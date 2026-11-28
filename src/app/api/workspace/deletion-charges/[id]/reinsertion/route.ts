@@ -22,6 +22,8 @@ const STATUS: Record<RefusalCode, number> = {
   INVOICE_UNPAID_VOID_FIRST: 409,
   REFUND_NOT_FOUND: 400,
   NOT_REVERSED: 409,
+  REFUND_INSUFFICIENT: 409,
+  REFUND_NOT_ELIGIBLE: 409,
 };
 
 /** Staff resolve a reinsertion flag: confirm it, dismiss it, or settle the resulting credit by refund. */

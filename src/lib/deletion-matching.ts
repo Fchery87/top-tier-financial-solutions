@@ -146,7 +146,7 @@ function needsReview(candidate: Scored): boolean {
  * Any collection under a collector the baseline does not name could be the debt sold on, whether or
  * not lineage or balance carry over, so it always goes to review.
  */
-function looksLikeTransfer(baseline: MatchRow, row: MatchRow): boolean {
+export function looksLikeTransfer(baseline: MatchRow, row: MatchRow): boolean {
   if (!isCollection(row)) return false;
   if (compareMaskedDigits(baseline.accountNumber, row.accountNumber) === 'agree') return false;
   return !names(baseline).includes(matchName(row.creditorName));

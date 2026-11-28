@@ -56,6 +56,8 @@ describe('POST /api/workspace/deletion-charges/[id]/reinsertion', () => {
     ['REFUND_NOT_FOUND', 400],
     ['NOT_REVERSED', 409],
     ['CHARGE_NOT_FOUND', 404],
+    ['REFUND_INSUFFICIENT', 409],
+    ['REFUND_NOT_ELIGIBLE', 409],
   ])('maps %s to %i', async (code, status) => {
     storeMock.resolveReinsertion.mockResolvedValue({ result: 'rejected', status, code, error: 'no' });
     const { POST } = await import('@/app/api/workspace/deletion-charges/[id]/reinsertion/route');

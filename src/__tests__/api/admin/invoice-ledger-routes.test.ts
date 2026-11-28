@@ -218,6 +218,7 @@ describe('POST /api/workspace/billing/invoices/[id]/payments', () => {
       invoice: { status: 'paid', paidAt: new Date('2026-03-01T00:00:00.000Z'), paymentMethod: 'check' },
       entries: [{ kind: 'payment', amountCents: 10000, receivedAt: new Date('2026-03-01T00:00:00.000Z') }],
       voidSelects: [
+        [], // no reversed charge of this invoice is credited elsewhere
         [{ id: 'line-1', deletionChargeId: 'dc-1' }],
         [{ id: 'dc-1', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-1', creditLineItemId: null, refundPaymentId: null }],
       ],
@@ -233,6 +234,48 @@ describe('POST /api/workspace/billing/invoices/[id]/payments', () => {
     const refundId = (ledgerInsert.values.mock.calls[0][0] as { id: string }).id;
     expect(chargeUpdate.set).toHaveBeenCalledWith(expect.objectContaining({ refundPaymentId: refundId }));
     expect(settleAudit.values.mock.calls[0][0]).toMatchObject({ action: 'reinsertion_credit_settled_by_refund', invoiceId: 'invoice-1', performedById: 'staff-1' });
+  });
+
+  describe('refunds of money already credited for a reinserted deletion', () => {
+    // Invoice A: $200, paid in full. Its charge c1 ($100) was reversed and credited on issued invoice B.
+    const paidA = {
+      invoice: { amount: 20000, status: 'paid', paidAt: new Date('2026-03-01T00:00:00.000Z'), paymentMethod: 'check' },
+      entries: [{ kind: 'payment', amountCents: 20000, receivedAt: new Date('2026-03-01T00:00:00.000Z') }],
+    };
+    const creditedOnB = [
+      [{ id: 'dc-1', amountCents: 10000, creditLineItemId: 'b-credit-line' }],
+      [{ id: 'b-credit-line', status: 'pending' }],
+    ];
+
+    it.each([20000, 15000])('rejects a refund of %i cents that reaches the credited amount', async (amountCents) => {
+      const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+      loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
+      const { tx } = setupLedger({ ...paidA, voidSelects: creditedOnB });
+      const response = await POST(postPayment({ ...payment, kind: 'refund', method: 'check', amountCents, notes: 'Refund' }), context);
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toMatchObject({ code: 'REFUND_EXCEEDS_UNCREDITED' });
+      expect(tx.insert).not.toHaveBeenCalled();
+      expect(tx.update).not.toHaveBeenCalled();
+    });
+
+    it('allows a refund within the uncredited remainder', async () => {
+      const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+      loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
+      const { tx, ledgerInsert, auditInsert } = setupLedger({ ...paidA, voidSelects: creditedOnB });
+      tx.insert.mockReturnValueOnce(ledgerInsert).mockReturnValueOnce(auditInsert);
+      const response = await POST(postPayment({ ...payment, kind: 'refund', method: 'check', amountCents: 10000, notes: 'Refund' }), context);
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ net_paid_cents: 10000 });
+    });
+
+    it('ignores a credit whose invoice was voided', async () => {
+      const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+      loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
+      const { tx, ledgerInsert, auditInsert } = setupLedger({ ...paidA, voidSelects: [creditedOnB[0], [{ id: 'b-credit-line', status: 'void' }]] });
+      tx.insert.mockReturnValueOnce(ledgerInsert).mockReturnValueOnce(auditInsert);
+      const response = await POST(postPayment({ ...payment, kind: 'refund', method: 'check', amountCents: 15000, notes: 'Refund' }), context);
+      expect(response.status).toBe(200);
+    });
   });
 
   it('rejects an unknown method before touching the database', async () => {

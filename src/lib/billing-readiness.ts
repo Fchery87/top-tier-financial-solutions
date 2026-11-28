@@ -134,7 +134,9 @@ export function decideInvoicePayable(facts: PayableFacts): PayableDecision {
       const allBillable = deletionLines.length > 0 && deletionLines.every((line) =>
         line.chargeEngagementId === facts.engagementId
         && (line.chargeStatus === 'verified'
-          || (line.chargeStatus === 'invoiced' && line.chargeInvoiceLineItemId === line.lineId)));
+          // A reversed line stays on the issued invoice (lines are immutable); its credit is carried
+          // separately, so the rest of the invoice must stay collectable.
+          || ((line.chargeStatus === 'invoiced' || line.chargeStatus === 'reversed') && line.chargeInvoiceLineItemId === line.lineId)));
       if (!allBillable) blockers.push({ kind: 'pay_per_delete_line_unverified' });
     } else if (!facts.engagement.resultsVerifiedAt || !facts.engagement.resultsVerificationReportDate) {
       blockers.push({ kind: 'pay_per_delete_results_unverified' });

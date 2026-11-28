@@ -455,8 +455,9 @@ function auditWriter(tx: Tx, invoiceId: string, now: Date, actor: Actor): Charge
 /**
  * The invoice that billed a reversed charge has given all its money back, so the charge's reinsertion
  * credit is already paid out by that refund. Records the refund on the charge, so the credit can never
- * be applied (again) on a later invoice. A credit already sitting on a draft then blocks that draft
- * from issuing (CREDIT_NOT_OPEN); one already on an issued invoice is logged for staff.
+ * be applied on a later invoice. A credit already applied on a live invoice cannot get here: the ledger
+ * refuses a refund that would reach credited money (REFUND_EXCEEDS_UNCREDITED). If it does, the
+ * transaction rolls back rather than pay the client twice.
  */
 async function settleReversedCharge(
   tx: Tx,
@@ -467,6 +468,9 @@ async function settleReversedCharge(
   now: Date,
   audit: ChargeAudit,
 ): Promise<void> {
+  if (charge.creditLineItemId) {
+    throw new Error(`Deletion charge ${charge.id} was credited on another invoice; refusing to settle it by refund as well`);
+  }
   const updated = await tx
     .update(deletionCharges)
     .set({ refundPaymentId, updatedAt: now })
@@ -474,23 +478,14 @@ async function settleReversedCharge(
       eq(deletionCharges.id, charge.id),
       eq(deletionCharges.status, 'reversed'),
       eq(deletionCharges.invoiceLineItemId, lineId),
+      isNull(deletionCharges.creditLineItemId),
       isNull(deletionCharges.refundPaymentId),
     ))
     .returning({ id: deletionCharges.id });
   if (updated.length !== 1) throw new Error(`Could not settle the reinsertion credit of deletion charge ${charge.id}`);
   await audit(charge.clientId, 'reinsertion_credit_settled_by_refund', {
     deletion_charge_id: charge.id, refund_payment_id: refundPaymentId, invoice_line_item_id: lineId, reason,
-    credit_line_item_id: charge.creditLineItemId,
   });
-  if (charge.creditLineItemId) {
-    logServerEvent({
-      level: 'warn',
-      event: 'server.lib.round_invoice.reinsertion_credit_already_applied',
-      resourceType: 'deletion_charge',
-      resourceId: charge.id,
-      metadata: { credit_line_item_id: charge.creditLineItemId, refund_payment_id: refundPaymentId, reason },
-    });
-  }
 }
 
 async function lockLineCharge(tx: Tx, chargeId: string) {

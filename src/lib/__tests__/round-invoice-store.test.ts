@@ -94,14 +94,14 @@ describe('releaseChargesForVoidedInvoice', () => {
     expect(JSON.parse(inserts[0].details as string)).toMatchObject({ deletion_charge_id: 'dc-1', refund_payment_id: 'refund-7', reason: 'invoice_voided' });
   });
 
-  it('closes a reversed charge credit already placed on a draft, so that draft cannot issue it', async () => {
+  it('refuses (rolls back) settling a reversed charge whose credit is already on another invoice', async () => {
     const { tx, sets } = recordingTx([
       [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' }],
       [{ id: 'dc-1', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-1', creditLineItemId: 'credit-line-9', refundPaymentId: null }],
       [{ id: 'refund-7' }],
     ]);
-    await releaseChargesForVoidedInvoice(tx as never, 'inv-1', NOW);
-    expect(sets).toEqual([{ refundPaymentId: 'refund-7', updatedAt: NOW }]);
+    await expect(releaseChargesForVoidedInvoice(tx as never, 'inv-1', NOW)).rejects.toThrow(/credited on another invoice/);
+    expect(sets).toEqual([]);
   });
 
   it('rolls the void back when a reversed charge has no refund to settle it', async () => {

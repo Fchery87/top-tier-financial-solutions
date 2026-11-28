@@ -1,8 +1,9 @@
 import { randomUUID } from 'crypto';
-import { and, asc, eq, ne } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   creditReports,
+  deletionCharges,
   invoiceLineItems,
   invoicePayments,
   invoices,
@@ -15,6 +16,7 @@ import { loadPayableFacts, qualifyingEventFor } from '@/lib/billing-facts';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
 import {
   decideLedgerCommand,
+  summarizeInvoice,
   type InvoiceStatus,
   type InvoiceSummary,
   type LedgerCommand,
@@ -265,6 +267,23 @@ export async function applyLedgerCommand(input: {
 
     if (!decision.ok) return { result: 'rejected' as const, decision };
 
+    // Money already credited on another live invoice for a reversed deletion was given back once;
+    // refunding it as well would pay the client twice. Partial refunds count too.
+    if (input.command.type === 'record_refund') {
+      const creditedCents = await creditedReversalCents(tx, locked.id);
+      const netPaidCents = summarizeInvoice({ amountCents: locked.amount, status: (locked.status ?? 'draft') as InvoiceStatus }, entries).netPaidCents;
+      if (input.command.amountCents > netPaidCents - creditedCents) {
+        return {
+          result: 'rejected' as const,
+          decision: {
+            ok: false as const,
+            code: 'REFUND_EXCEEDS_UNCREDITED' as const,
+            reason: 'Part of this payment was already credited to the client on a later invoice for a reinserted item. Refund at most the uncredited amount',
+          },
+        };
+      }
+    }
+
     let entryId: string | null = null;
     if (decision.entry) {
       entryId = randomUUID();
@@ -331,6 +350,33 @@ export async function applyLedgerCommand(input: {
 
     return { result: 'applied' as const, summary: next, entryId };
   });
+}
+
+/**
+ * Cents of this invoice's reversed deletions whose credit sits on a live (non-void) invoice and was not
+ * settled by refund. Locks those charges (the invoice is already locked: invoice, then charges).
+ */
+async function creditedReversalCents(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], invoiceId: string): Promise<number> {
+  const reversed = await tx
+    .select({ id: deletionCharges.id, amountCents: deletionCharges.amountCents, creditLineItemId: deletionCharges.creditLineItemId })
+    .from(deletionCharges)
+    .innerJoin(invoiceLineItems, eq(invoiceLineItems.id, deletionCharges.invoiceLineItemId))
+    .where(and(
+      eq(invoiceLineItems.invoiceId, invoiceId),
+      eq(deletionCharges.status, 'reversed'),
+      isNotNull(deletionCharges.creditLineItemId),
+      isNull(deletionCharges.refundPaymentId),
+    ))
+    .orderBy(asc(deletionCharges.id))
+    .for('update');
+  if (reversed.length === 0) return 0;
+  const creditLines = await tx
+    .select({ id: invoiceLineItems.id, status: invoices.status })
+    .from(invoiceLineItems)
+    .innerJoin(invoices, eq(invoices.id, invoiceLineItems.invoiceId))
+    .where(inArray(invoiceLineItems.id, reversed.map((charge) => charge.creditLineItemId!)));
+  const live = new Set(creditLines.filter((line) => line.status !== 'void').map((line) => line.id));
+  return reversed.filter((charge) => live.has(charge.creditLineItemId!)).reduce((sum, charge) => sum + charge.amountCents, 0);
 }
 
 export type BillingFactsPatch = {

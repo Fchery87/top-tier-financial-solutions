@@ -68,6 +68,19 @@ describe('planReinsertionFlags', () => {
     expect(planReinsertionFlags({ charges: [charge], report: report(), rows: [sold] })).toEqual(['dc-1']);
   });
 
+  it('flags when any transfer-like row agrees, even after an unrelated one (probe)', () => {
+    const unrelated: MatchRow = { ...baseline, id: 'pra-1', creditorName: 'Portfolio Recovery', originalCreditor: 'Verizon', accountNumber: 'XXXX5555', balance: 90 };
+    const lvnv: MatchRow = { ...baseline, id: 'lvnv-1', creditorName: 'LVNV Funding', originalCreditor: 'Chase', accountNumber: 'XXXX7777', balance: 505 };
+    expect(planReinsertionFlags({ charges: [charge], report: report(), rows: [unrelated, lvnv] })).toEqual(['dc-1']);
+  });
+
+  it('ignores transfer-like rows with no known bureau', () => {
+    const sold: MatchRow = { ...baseline, id: 'sold-1', bureau: null, creditorName: 'Portfolio Recovery', originalCreditor: null, accountNumber: 'XXXX5555', balance: 510 };
+    // An unrelated experian row keeps the report covering experian; the bureau-less look-alike must not count.
+    const experianOther: MatchRow = { ...unrelatedRow, id: 'exp-2', bureau: 'experian' };
+    expect(planReinsertionFlags({ charges: [charge], report: report(), rows: [experianOther, sold] })).toEqual([]);
+  });
+
   it('does not flag an unrelated collection under another collector', () => {
     const otherDebt: MatchRow = { ...baseline, id: 'other-1', creditorName: 'Portfolio Recovery', originalCreditor: 'Verizon', accountNumber: 'XXXX5555', balance: 90 };
     expect(planReinsertionFlags({ charges: [charge], report: report(), rows: [otherDebt] })).toEqual([]);
@@ -125,7 +138,7 @@ describe('runReinsertionCheck', () => {
       [{ parseStatus: 'completed', parserReviewStatus: 'approved' }],
       [{ id: 'dc-1' }],
     ]);
-    await expect(runReinsertionCheck({ engagementId: 'e1', reportId: 'r-2', now: NOW })).resolves.toEqual({ flagged: 1 });
+    await expect(runReinsertionCheck({ reportId: 'r-2', now: NOW })).resolves.toEqual({ flagged: 1 });
     expect(tx.select).toHaveBeenCalledTimes(2);
     expect(sets).toEqual([{ reinsertionFlaggedAt: NOW, reinsertionReportId: 'r-2', updatedAt: NOW }]);
     expect(inserts).toHaveLength(1);
@@ -143,7 +156,7 @@ describe('runReinsertionCheck', () => {
       [{ parseStatus: 'completed', parserReviewStatus: 'approved' }],
       [{ id: 'dc-1' }],
     ], [[]]);
-    await expect(runReinsertionCheck({ engagementId: 'e1', reportId: 'r-2', now: NOW })).resolves.toEqual({ flagged: 0 });
+    await expect(runReinsertionCheck({ reportId: 'r-2', now: NOW })).resolves.toEqual({ flagged: 0 });
     expect(inserts).toEqual([]);
   });
 
@@ -152,13 +165,13 @@ describe('runReinsertionCheck', () => {
       .mockReturnValueOnce(queryChain([approvedReport]))
       .mockReturnValueOnce(queryChain([invoicedCharge]))
       .mockReturnValueOnce(queryChain([{ details: JSON.stringify({ deletion_charge_id: 'dc-1', reinsertion_report_id: 'r-2' }) }]));
-    await expect(runReinsertionCheck({ engagementId: 'e1', reportId: 'r-2', now: NOW })).resolves.toEqual({ flagged: 0 });
+    await expect(runReinsertionCheck({ reportId: 'r-2', now: NOW })).resolves.toEqual({ flagged: 0 });
     expect(dbMock.transaction).not.toHaveBeenCalled();
   });
 
   it('does nothing for a report that is not approved', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([{ ...approvedReport, parserReviewStatus: 'needs_review' }]));
-    await expect(runReinsertionCheck({ engagementId: 'e1', reportId: 'r-2', now: NOW })).resolves.toEqual({ flagged: 0 });
+    await expect(runReinsertionCheck({ reportId: 'r-2', now: NOW })).resolves.toEqual({ flagged: 0 });
     expect(dbMock.transaction).not.toHaveBeenCalled();
   });
 
@@ -168,7 +181,7 @@ describe('runReinsertionCheck', () => {
       .mockReturnValueOnce(queryChain([invoicedCharge]))
       .mockReturnValueOnce(queryChain([]));
     const { sets, inserts } = recordingTx([[{ parseStatus: 'completed', parserReviewStatus: 'rejected' }]]);
-    await expect(runReinsertionCheck({ engagementId: 'e1', reportId: 'r-2', now: NOW })).resolves.toEqual({ flagged: 0 });
+    await expect(runReinsertionCheck({ reportId: 'r-2', now: NOW })).resolves.toEqual({ flagged: 0 });
     expect(sets).toEqual([]);
     expect(inserts).toEqual([]);
   });
@@ -179,7 +192,7 @@ describe('runReinsertionCheck', () => {
       .mockReturnValueOnce(queryChain([approvedReport]))
       .mockReturnValueOnce(queryChain([invoicedCharge]))
       .mockReturnValueOnce(queryChain([]));
-    await expect(runReinsertionCheck({ engagementId: 'e1', reportId: 'r-2', now: NOW })).resolves.toEqual({ flagged: 0 });
+    await expect(runReinsertionCheck({ reportId: 'r-2', now: NOW })).resolves.toEqual({ flagged: 0 });
     expect(dbMock.transaction).not.toHaveBeenCalled();
   });
 });
@@ -289,28 +302,74 @@ describe('resolveReinsertion', () => {
     expect(inserts[0].values).toMatchObject({ invoiceId: 'inv-1', performedById: 'staff-1', ipAddress: '1.2.3.4' });
   });
 
-  it('confirm on a partly paid invoice treats it as paid', async () => {
+  it('confirm on a partly paid invoice with less paid than the charge asks to void first ($300, paid $50)', async () => {
     const { sets } = recordingTx([
-      [peek()], [{ id: 'r-2' }], [{ invoiceId: 'inv-1' }], [{ id: 'inv-1', status: 'pending', amount: 30000 }], [lockedCharge()],
+      [peek()], [{ id: 'r-2' }], [{ invoiceId: 'inv-1' }], [{ id: 'inv-1', status: 'pending', amount: 30000 }], [lockedCharge({ amountCents: 20000 })],
       [{ kind: 'payment', amountCents: 5000, receivedAt: NOW }],
+    ]);
+    await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'confirm', ...actor }))
+      .resolves.toMatchObject({ result: 'rejected', status: 409, code: 'INVOICE_UNPAID_VOID_FIRST', invoiceId: 'inv-1' });
+    expect(sets).toEqual([]);
+  });
+
+  it('confirm on a partly paid invoice that covers the charge reverses it for the full amount ($300, paid $200)', async () => {
+    const { sets, inserts } = recordingTx([
+      [peek()], [{ id: 'r-2' }], [{ invoiceId: 'inv-1' }], [{ id: 'inv-1', status: 'pending', amount: 30000 }], [lockedCharge({ amountCents: 20000 })],
+      [{ kind: 'payment', amountCents: 20000, receivedAt: NOW }],
     ]);
     await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'confirm', ...actor }))
       .resolves.toEqual({ result: 'updated', status: 'reversed' });
     expect(sets[0]).toMatchObject({ status: 'reversed', reversalReason: 'reinserted' });
+    expect(JSON.parse(inserts[0].values.details as string)).toMatchObject({ credit_cents: 20000, net_paid_cents: 20000 });
   });
 
+  const reversedAt = new Date('2026-04-25T15:00:00.000Z');
+  const settleSelects = (o: { refund?: Record<string, unknown>; invoiceStatus?: string; charge?: Record<string, unknown>; settled?: unknown[] } = {}) => [
+    [peek()],
+    [{ id: 'r-2' }],
+    [{ id: 'pay-9', invoiceId: 'inv-1' }],
+    [{ id: 'inv-1', status: o.invoiceStatus ?? 'paid', amount: 15000 }],
+    [{ id: 'pay-9', amountCents: 15000, receivedAt: new Date('2026-04-25T00:00:00.000Z'), ...o.refund }],
+    [lockedCharge({ status: 'reversed', reversedAt, ...o.charge })],
+    o.settled ?? [],
+  ];
+
   it('settle_by_refund records the refund on a reversed charge with an open credit', async () => {
-    const { sets, inserts } = recordingTx([
-      [peek()],
-      [{ id: 'r-2' }],
-      [{ id: 'pay-9', invoiceId: 'inv-1' }],
-      [{ id: 'inv-1', status: 'paid', amount: 15000 }],
-      [lockedCharge({ status: 'reversed' })],
-    ]);
+    const { tx, sets, inserts } = recordingTx(settleSelects());
     await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'settle_by_refund', refundPaymentId: 'pay-9', ...actor }))
       .resolves.toEqual({ result: 'updated', status: 'reversed' });
     expect(sets).toEqual([{ refundPaymentId: 'pay-9', updatedAt: NOW }]);
     expect(inserts[0].values).toMatchObject({ action: 'reinsertion_credit_settled_by_refund', invoiceId: 'inv-1', performedById: 'staff-1' });
+    // The refund row itself is locked (FOR UPDATE) before the charge.
+    const refundLock = tx.select.mock.results[4].value as { for: ReturnType<typeof vi.fn> };
+    expect(refundLock.for).toHaveBeenCalledWith('update');
+  });
+
+  it('settle_by_refund lets one refund settle two charges only while it covers both', async () => {
+    const ok = recordingTx(settleSelects({ refund: { amountCents: 30000 }, settled: [{ amountCents: 15000 }] }));
+    await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'settle_by_refund', refundPaymentId: 'pay-9', ...actor }))
+      .resolves.toEqual({ result: 'updated', status: 'reversed' });
+    expect(ok.sets).toEqual([{ refundPaymentId: 'pay-9', updatedAt: NOW }]);
+
+    const short = recordingTx(settleSelects({ refund: { amountCents: 25000 }, settled: [{ amountCents: 15000 }] }));
+    await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'settle_by_refund', refundPaymentId: 'pay-9', ...actor }))
+      .resolves.toMatchObject({ result: 'rejected', status: 409, code: 'REFUND_INSUFFICIENT' });
+    expect(short.sets).toEqual([]);
+  });
+
+  it('settle_by_refund refuses a refund smaller than the charge', async () => {
+    recordingTx(settleSelects({ refund: { amountCents: 14999 } }));
+    await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'settle_by_refund', refundPaymentId: 'pay-9', ...actor }))
+      .resolves.toMatchObject({ code: 'REFUND_INSUFFICIENT' });
+  });
+
+  it('settle_by_refund refuses a refund made before the reversal, or on a voided invoice', async () => {
+    recordingTx(settleSelects({ refund: { receivedAt: new Date('2026-04-24T23:00:00.000Z') } }));
+    await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'settle_by_refund', refundPaymentId: 'pay-9', ...actor }))
+      .resolves.toMatchObject({ result: 'rejected', status: 409, code: 'REFUND_NOT_ELIGIBLE' });
+    recordingTx(settleSelects({ invoiceStatus: 'void' }));
+    await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'settle_by_refund', refundPaymentId: 'pay-9', ...actor }))
+      .resolves.toMatchObject({ code: 'REFUND_NOT_ELIGIBLE' });
   });
 
   it('settle_by_refund refuses an unknown refund or one of another client', async () => {
@@ -323,8 +382,8 @@ describe('resolveReinsertion', () => {
   });
 
   it('settle_by_refund refuses a charge that is not reversed, or whose credit is already applied or refunded', async () => {
-    for (const state of [{ status: 'invoiced' }, { status: 'reversed', creditLineItemId: 'credit-line' }, { status: 'reversed', refundPaymentId: 'pay-1' }]) {
-      const { sets } = recordingTx([[peek()], [{ id: 'r-2' }], [{ id: 'pay-9', invoiceId: 'inv-1' }], [{ id: 'inv-1', status: 'paid', amount: 15000 }], [lockedCharge(state)]]);
+    for (const state of [{ status: 'invoiced' }, { creditLineItemId: 'credit-line' }, { refundPaymentId: 'pay-1' }]) {
+      const { sets } = recordingTx(settleSelects({ charge: state }));
       await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'settle_by_refund', refundPaymentId: 'pay-9', ...actor }))
         .resolves.toMatchObject({ result: 'rejected', status: 409, code: 'NOT_REVERSED' });
       expect(sets).toEqual([]);

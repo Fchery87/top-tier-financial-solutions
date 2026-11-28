@@ -31,7 +31,7 @@ describe('runPostImportBilling', () => {
     dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }]));
     const { runPostImportBilling } = await import('@/lib/post-import-billing');
     await runPostImportBilling({ reportId: 'r1', now });
-    expect(reinsertionMock.runReinsertionCheck).toHaveBeenCalledWith({ engagementId: 'e1', reportId: 'r1', now });
+    expect(reinsertionMock.runReinsertionCheck).toHaveBeenCalledWith({ reportId: 'r1', now });
     expect(order).toEqual(['detection', 'reinsertion']);
   });
 
@@ -40,7 +40,26 @@ describe('runPostImportBilling', () => {
     dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }]));
     const { runPostImportBilling } = await import('@/lib/post-import-billing');
     await expect(runPostImportBilling({ reportId: 'r1', now })).resolves.toBeUndefined();
+    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'post_import_reinsertion_check_failed' }));
+  });
+
+  it('still runs the reinsertion check when detection fails', async () => {
+    detectionMock.runDeletionDetection.mockRejectedValue(new Error('detect down'));
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }]));
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await expect(runPostImportBilling({ reportId: 'r1', now })).resolves.toBeUndefined();
+    expect(reinsertionMock.runReinsertionCheck).toHaveBeenCalledWith({ reportId: 'r1', now });
     expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'post_import_billing_failed' }));
+  });
+
+  it('runs the reinsertion check even when no active engagement resolves', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: null, reviewStatus: 'approved' }]))
+      .mockReturnValueOnce(queryChain([]));
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await runPostImportBilling({ reportId: 'r1', now });
+    expect(detectionMock.runDeletionDetection).not.toHaveBeenCalled();
+    expect(reinsertionMock.runReinsertionCheck).toHaveBeenCalledWith({ reportId: 'r1', now });
   });
 
   it('skips and logs when the client has more than one active engagement', async () => {

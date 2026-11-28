@@ -5,7 +5,7 @@ import { creditReports, deletionCharges, invoiceLineItems, invoicePayments, invo
 import type { DeletionChargeStatus } from '@/db/schema';
 import { canTransition } from '@/lib/deletion-charge-status';
 import { loadBaselineRow, loadReportMatchRows } from '@/lib/deletion-detection';
-import { classifyDeletion, type MatchRow } from '@/lib/deletion-matching';
+import { classifyDeletion, looksLikeTransfer, scoreCandidate, type MatchRow } from '@/lib/deletion-matching';
 import { summarizeInvoice, type InvoiceStatus } from '@/lib/invoice-ledger';
 import { bureauName } from '@/lib/item-timeline';
 import { isWithinReinsertionWindow } from '@/lib/reinsertion-window';
@@ -35,9 +35,10 @@ export interface ReinsertionFinding {
 
 /**
  * Which billed charges a report shows back on their bureau. The report must be approved, cover the
- * bureau, and be dated inside the charge's window. The item must be `present`, or a likely transfer
- * (a collection under a new collector that names the same creditor or carries the same balance).
- * A weak or unidentifiable match is not a reinsertion. Flags only ever go to staff; nothing reverses here.
+ * bureau, and be dated inside the charge's window. Only rows on the charge's own bureau are compared.
+ * The item must be `present`, or a likely transfer: any collection under a new collector on that bureau
+ * that names the same creditor (or original creditor) or carries a balance within 10%. A weak or
+ * unidentifiable match is not a reinsertion. Flags only ever go to staff; nothing reverses here.
  */
 export function planReinsertionFindings(input: {
   charges: ReinsertionChargeFact[];
@@ -49,13 +50,19 @@ export function planReinsertionFindings(input: {
   for (const charge of input.charges) {
     if (!reportCoversBureau(input.report.bureau, charge.bureau, input.rows)) continue;
     if (!isWithinReinsertionWindow(charge.issuedAt, input.report.reportDate)) continue;
-    const result = classifyDeletion({ baseline: charge.baseline, bureau: charge.bureau, newRows: input.rows });
+    const sameBureau = input.rows.filter((row) => row.bureau?.trim().toLowerCase() === charge.bureau);
+    const result = classifyDeletion({ baseline: charge.baseline, bureau: charge.bureau, newRows: sameBureau });
     if (result.kind === 'present') {
       findings.push({ chargeId: charge.id, classification: 'present', confidence: result.confidence, candidateId: result.candidateId });
-    } else if (result.kind === 'uncertain' && result.reason === 'possible_transfer'
-      && (result.signals?.creditor === 'agree' || result.signals?.balanceWithin10Percent === true)) {
-      findings.push({ chargeId: charge.id, classification: 'possible_transfer', confidence: result.confidence, candidateId: result.candidateId });
+      continue;
     }
+    // Every transfer-like row is considered, not just the first one the deletion matcher stops at.
+    const transfer = sameBureau.find((row) => {
+      if (!looksLikeTransfer(charge.baseline, row)) return false;
+      const signals = scoreCandidate(charge.baseline, row);
+      return signals.creditor === 'agree' || signals.balanceWithin10Percent === true;
+    });
+    if (transfer) findings.push({ chargeId: charge.id, classification: 'possible_transfer', confidence: 50, candidateId: transfer.id });
   }
   return findings;
 }
@@ -63,6 +70,10 @@ export function planReinsertionFindings(input: {
 /** Charge ids to flag (see planReinsertionFindings). */
 export function planReinsertionFlags(input: { charges: ReinsertionChargeFact[]; report: ReinsertionReportFact; rows: MatchRow[] }): string[] {
   return planReinsertionFindings(input).map((finding) => finding.chargeId);
+}
+
+function utcDay(date: Date): number {
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
 }
 
 const SPECIFIC: readonly string[] = ['transunion', 'experian', 'equifax'];
@@ -82,11 +93,11 @@ function parseDetails(raw: string | null): Record<string, unknown> | null {
 }
 
 /**
- * Checks an approved report against the engagement's invoiced, unflagged charges and flags those the
- * report shows back. Idempotent: a flagged charge is not re-flagged, and a flag staff dismissed for
+ * Checks an approved report against all of the client's invoiced, unflagged charges (whatever the state
+ * of the engagement that billed them) and flags those the report shows back. Idempotent: a flagged charge is not re-flagged, and a flag staff dismissed for
  * this same report is not raised again.
  */
-export async function runReinsertionCheck(input: { engagementId: string; reportId: string; now: Date }): Promise<{ flagged: number }> {
+export async function runReinsertionCheck(input: { reportId: string; now: Date }): Promise<{ flagged: number }> {
   const [report] = await db
     .select({
       id: creditReports.id,
@@ -115,7 +126,6 @@ export async function runReinsertionCheck(input: { engagementId: string; reportI
     .innerJoin(invoiceLineItems, eq(invoiceLineItems.id, deletionCharges.invoiceLineItemId))
     .innerJoin(invoices, eq(invoices.id, invoiceLineItems.invoiceId))
     .where(and(
-      eq(deletionCharges.serviceEngagementId, input.engagementId),
       eq(deletionCharges.clientId, report.clientId),
       eq(deletionCharges.status, 'invoiced'),
       isNull(deletionCharges.reinsertionFlaggedAt),
@@ -202,7 +212,9 @@ export async function runReinsertionCheck(input: { engagementId: string; reportI
   });
 }
 
-type ResolveCode = 'CHARGE_NOT_FOUND' | 'NOT_FLAGGED' | 'INVOICE_UNPAID_VOID_FIRST' | 'REFUND_NOT_FOUND' | 'NOT_REVERSED';
+type ResolveCode =
+  | 'CHARGE_NOT_FOUND' | 'NOT_FLAGGED' | 'INVOICE_UNPAID_VOID_FIRST' | 'REFUND_NOT_FOUND' | 'NOT_REVERSED'
+  | 'REFUND_INSUFFICIENT' | 'REFUND_NOT_ELIGIBLE';
 
 export type ResolveReinsertionResult =
   | { result: 'updated'; status: DeletionChargeStatus }
@@ -229,10 +241,13 @@ function hasOpenFlag(charge: { status: DeletionChargeStatus; reinsertionFlaggedA
  * Staff resolution of a reinsertion flag.
  * - dismiss: clears the flag; the charge stays billed, or billable again if its invoice was voided.
  * - confirm: an unpaid invoice must be voided first (the void returns the charge to `verified`, still
- *   flagged); a flagged `verified` charge is then rejected as `reinserted`. On a paid or partly paid
- *   invoice the charge is reversed, leaving an open reinsertion credit. Either way a staff task is created.
- * - settle_by_refund: settles a reversed charge's open credit with a recorded refund instead.
- * Lock order: report row, then invoice, then charge.
+ *   flagged); a flagged `verified` charge is then rejected as `reinserted`. An invoice with less paid
+ *   than the charge counts as unpaid. Otherwise the charge is reversed, leaving an open reinsertion
+ *   credit of its full amount. Either way a staff task is created.
+ * - settle_by_refund: settles a reversed charge's open credit with a recorded refund instead. The refund
+ *   must be on a live invoice, made on or after the reversal, and large enough for this credit plus
+ *   every credit it already settles.
+ * Lock order: report row, then invoice, then refund row, then charge.
  */
 export async function resolveReinsertion(input: {
   chargeId: string;
@@ -291,6 +306,16 @@ export async function resolveReinsertion(input: {
           .limit(1)
         : [];
 
+      // The refund row is locked after its invoice and before the charge, so two settlements cannot share it.
+      const [lockedRefund] = input.action === 'settle_by_refund'
+        ? await tx
+          .select({ id: invoicePayments.id, amountCents: invoicePayments.amountCents, receivedAt: invoicePayments.receivedAt })
+          .from(invoicePayments)
+          .where(eq(invoicePayments.id, input.refundPaymentId!))
+          .for('update')
+          .limit(1)
+        : [];
+
       const [charge] = await tx
         .select({
           id: deletionCharges.id,
@@ -301,6 +326,7 @@ export async function resolveReinsertion(input: {
           refundPaymentId: deletionCharges.refundPaymentId,
           reinsertionFlaggedAt: deletionCharges.reinsertionFlaggedAt,
           reinsertionReportId: deletionCharges.reinsertionReportId,
+          reversedAt: deletionCharges.reversedAt,
           creditorName: deletionCharges.creditorName,
           bureau: deletionCharges.bureau,
           amountCents: deletionCharges.amountCents,
@@ -346,6 +372,21 @@ export async function resolveReinsertion(input: {
         if (charge.status !== 'reversed' || charge.creditLineItemId !== null || charge.refundPaymentId !== null) {
           return refuse(409, 'NOT_REVERSED', 'Only a reversed charge with an open credit can be settled by refund');
         }
+        if (!lockedRefund || !invoice || invoice.status === 'void') {
+          return refuse(409, 'REFUND_NOT_ELIGIBLE', 'This refund belongs to a voided invoice and cannot settle a credit');
+        }
+        // A refund paid out before the reversal was for something else.
+        if (!charge.reversedAt || utcDay(lockedRefund.receivedAt) < utcDay(charge.reversedAt)) {
+          return refuse(409, 'REFUND_NOT_ELIGIBLE', 'The refund was made before this charge was reversed');
+        }
+        const alreadySettled = await tx
+          .select({ amountCents: deletionCharges.amountCents })
+          .from(deletionCharges)
+          .where(eq(deletionCharges.refundPaymentId, lockedRefund.id));
+        const usedCents = alreadySettled.reduce((sum, row) => sum + row.amountCents, 0);
+        if (lockedRefund.amountCents < charge.amountCents + usedCents) {
+          return refuse(409, 'REFUND_INSUFFICIENT', 'This refund does not cover the credit, given the credits it already settles');
+        }
         mustUpdate(await tx
           .update(deletionCharges)
           .set({ refundPaymentId: input.refundPaymentId!, updatedAt: input.now })
@@ -383,9 +424,10 @@ export async function resolveReinsertion(input: {
           .from(invoicePayments)
           .where(eq(invoicePayments.invoiceId, invoice.id));
         const summary = summarizeInvoice({ amountCents: invoice.amount, status: (invoice.status ?? 'draft') as InvoiceStatus }, entries);
-        // Nothing held: void and reissue without the charge, so the issued invoice stays immutable.
-        if (summary.netPaidCents === 0) {
-          return refuse(409, 'INVOICE_UNPAID_VOID_FIRST', 'Void the unpaid invoice that bills this charge, then confirm the reinsertion', invoice.id);
+        // Less paid than this charge: refund what was paid, void and reissue without the charge, so the
+        // issued invoice stays immutable and the client is never credited more than they paid for it.
+        if (summary.netPaidCents < charge.amountCents) {
+          return refuse(409, 'INVOICE_UNPAID_VOID_FIRST', 'Refund any payment and void the invoice that bills this charge, then confirm the reinsertion', invoice.id);
         }
         if (!canTransition('invoiced', 'reversed')) return notFlagged();
         mustUpdate(await tx

@@ -182,6 +182,14 @@ describe('pay-per-delete with invoice lines', () => {
     expect(decideInvoicePayable(ppd([del('a', 'verified'), del('b', 'detected')]))).toEqual(lineBlocked);
   });
 
+  it('keeps a partly paid invoice collectable after one of its charges is reversed', () => {
+    expect(decideInvoicePayable(ppd([del('a', 'reversed', 'a'), del('b', 'invoiced', 'b')]))).toEqual({ payable: true });
+  });
+
+  it('blocks a reversed charge bound to another line', () => {
+    expect(decideInvoicePayable(ppd([del('a', 'reversed', 'other-line')]))).toEqual(lineBlocked);
+  });
+
   it('blocks a charge invoiced through a different line', () => {
     expect(decideInvoicePayable(ppd([del('a', 'invoiced', 'someone-elses-line')]))).toEqual(lineBlocked);
     expect(decideInvoicePayable(ppd([del('a', 'invoiced', null)]))).toEqual(lineBlocked);
