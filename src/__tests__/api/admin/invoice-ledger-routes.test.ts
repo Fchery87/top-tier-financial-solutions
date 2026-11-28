@@ -40,6 +40,7 @@ function payableFacts(salesChannel: 'online' | null): LoadedPayableFacts {
     facts: {
       blockingGateChecks: [],
       hasServicesRenderedEvent: true,
+      invoiceLines: null,
       feeModel: 'flat_fee',
       engagement: {
         status: 'active',

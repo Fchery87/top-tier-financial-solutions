@@ -13,10 +13,12 @@ const dbMock = vi.hoisted(() => ({
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const loadPayableFactsMock = vi.hoisted(() => vi.fn());
 const headersMock = vi.hoisted(() => vi.fn());
+const loadLockedPricesMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('next/headers', () => ({ headers: headersMock }));
+vi.mock('@/lib/client-fee-terms-store', () => ({ loadLockedPrices: loadLockedPricesMock }));
 vi.mock('@/lib/billing-facts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/billing-facts')>()),
   loadPayableFacts: loadPayableFactsMock,
@@ -50,6 +52,7 @@ function loaded(options: {
       blockingGateChecks: getBlockingComplianceGateChecks(gateRecords),
       hasServicesRenderedEvent: true,
       feeModel: feePlan?.feeModel ?? null,
+      invoiceLines: null,
       engagement: {
         status: 'active',
         salesChannel: 'online',
@@ -64,9 +67,9 @@ function loaded(options: {
   };
 }
 
-function queueLookups(options: { events?: unknown[]; invoiced?: unknown[] } = {}) {
+function queueLookups(options: { events?: unknown[]; invoiced?: unknown[]; serviceType?: string } = {}) {
   dbMock.select
-    .mockReturnValueOnce(queryChain([{ id: 'engagement-1', serviceType: 'credit_restoration' }]))
+    .mockReturnValueOnce(queryChain([{ id: 'engagement-1', serviceType: options.serviceType ?? 'credit_restoration' }]))
     .mockReturnValueOnce(queryChain(options.events ?? [event]))
     .mockReturnValueOnce(queryChain(options.invoiced ?? []));
 }
@@ -75,9 +78,10 @@ function captureTransaction() {
   const tx = { insert: vi.fn() };
   const invoiceInsert = queryChain(undefined);
   const auditInsert = queryChain(undefined);
-  tx.insert.mockReturnValueOnce(invoiceInsert).mockReturnValueOnce(auditInsert);
+  const lineInsert = queryChain(undefined);
+  tx.insert.mockReturnValueOnce(invoiceInsert).mockReturnValueOnce(auditInsert).mockReturnValueOnce(lineInsert);
   dbMock.transaction.mockImplementationOnce(async (callback: (executor: typeof tx) => Promise<void>) => callback(tx));
-  return { invoiceInsert, auditInsert };
+  return { invoiceInsert, auditInsert, lineInsert };
 }
 
 function createRequest(body: Record<string, unknown>) {
@@ -193,7 +197,7 @@ describe('POST /api/workspace/billing invoice creation', () => {
     const { POST } = await import('@/app/api/workspace/billing/route');
     queueLookups();
     loadPayableFactsMock.mockResolvedValue(loaded());
-    const { invoiceInsert, auditInsert } = captureTransaction();
+    const { invoiceInsert, auditInsert, lineInsert } = captureTransaction();
 
     const response = await POST(createRequest({ description: 'First round' }));
     const body = await response.json();
@@ -209,6 +213,12 @@ describe('POST /api/workspace/billing invoice creation', () => {
       status: 'pending',
       description: 'First round',
     }));
+    expect(lineInsert.values).toHaveBeenCalledWith(expect.objectContaining({
+      invoiceId: body.id,
+      kind: 'legacy',
+      amountCents: 9900,
+      servicesRenderedEventId: 'event-1',
+    }));
     const audit = auditInsert.values.mock.calls[0][0] as { action: string; performedById: string; ipAddress: string; details: string };
     expect(audit).toMatchObject({ action: 'invoice_created', performedById: 'staff-1', ipAddress: '127.0.0.1' });
     expect(JSON.parse(audit.details)).toEqual({
@@ -222,6 +232,53 @@ describe('POST /api/workspace/billing invoice creation', () => {
       services_rendered_event_type: 'first_dispute_package_submitted',
       services_rendered_event_occurred_at: '2026-03-08T00:00:00.000Z',
     });
+  });
+
+  it('refuses a credit audit invoice when only a dispute-package event exists', async () => {
+    const { POST } = await import('@/app/api/workspace/billing/route');
+    // The store filters by the audit event type, so the lookup finds nothing.
+    queueLookups({ serviceType: 'credit_audit', events: [] });
+
+    const response = await POST(createRequest({ invoiceServiceType: 'credit_audit', amount: 15000 }));
+    const body = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(body.code).toBe('SERVICES_RENDERED_EVENT_REQUIRED');
+    expect(dbMock.transaction).not.toHaveBeenCalled();
+  });
+
+  it('creates a credit audit invoice from the delivered event with a credit_audit line priced from locked terms', async () => {
+    const { POST } = await import('@/app/api/workspace/billing/route');
+    const auditEvent = { id: 'event-9', eventType: 'credit_audit_delivered', occurredAt: new Date('2026-03-09T00:00:00.000Z') };
+    queueLookups({ serviceType: 'credit_audit', events: [auditEvent] });
+    loadPayableFactsMock.mockResolvedValue(loaded());
+    loadLockedPricesMock.mockResolvedValue({ deletion: { other: 1000 }, credit_audit: 12500 });
+    const { lineInsert } = captureTransaction();
+
+    const response = await POST(createRequest({ invoiceServiceType: 'credit_audit' }));
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.amount).toBe(12500);
+    expect(lineInsert.values).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'credit_audit',
+      amountCents: 12500,
+      servicesRenderedEventId: 'event-9',
+    }));
+  });
+
+  it('falls back to the fee plan amount for a legacy audit engagement without locked terms', async () => {
+    const { POST } = await import('@/app/api/workspace/billing/route');
+    queueLookups({ serviceType: 'credit_audit', events: [{ ...event, eventType: 'credit_audit_delivered' }] });
+    loadPayableFactsMock.mockResolvedValue(loaded());
+    loadLockedPricesMock.mockResolvedValue(null);
+    captureTransaction();
+
+    const response = await POST(createRequest({ invoiceServiceType: 'credit_audit' }));
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.amount).toBe(9900);
   });
 
   it('rejects a non-positive or fractional amount', async () => {

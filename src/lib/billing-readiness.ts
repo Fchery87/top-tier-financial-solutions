@@ -1,4 +1,5 @@
 import type { ComplianceGateCheckKey } from '@/lib/compliance-gate';
+import type { DeletionChargeStatus, InvoiceLineKind } from '@/db/schema';
 
 export type SalesChannel = 'telemarketing' | 'online' | 'in_person';
 
@@ -19,6 +20,7 @@ export type Blocker =
   | { kind: 'sales_channel_unknown' }
   | { kind: 'telemarketing_results_unverified'; reasons: TelemarketingLockReason[]; earliestReportDate: Date | null }
   | { kind: 'pay_per_delete_results_unverified' }
+  | { kind: 'pay_per_delete_line_unverified' }
   | { kind: 'engagement_closed_without_service' };
 
 export type PayableDecision = { payable: true } | { payable: false; blockers: Blocker[] };
@@ -28,6 +30,8 @@ export type PayableFacts = {
   blockingGateChecks: ComplianceGateCheckKey[];
   hasServicesRenderedEvent: boolean;
   feeModel: FeeModel | null;
+  /** Lines of the invoice being decided; null when deciding without a specific invoice. */
+  invoiceLines: Array<{ kind: InvoiceLineKind; chargeStatus: DeletionChargeStatus | null }> | null;
   engagement: {
     status: 'active' | 'closed' | 'superseded';
     salesChannel: SalesChannel | null;
@@ -104,8 +108,16 @@ export function decideInvoicePayable(facts: PayableFacts): PayableDecision {
     if (lock) blockers.push(lock);
   }
 
-  if (facts.feeModel === 'pay_per_delete' && (!facts.engagement.resultsVerifiedAt || !facts.engagement.resultsVerificationReportDate)) {
-    blockers.push({ kind: 'pay_per_delete_results_unverified' });
+  if (facts.feeModel === 'pay_per_delete') {
+    const lines = facts.invoiceLines;
+    if (lines !== null && lines.some((line) => line.kind !== 'legacy')) {
+      const deletionLines = lines.filter((line) => line.kind === 'deletion');
+      const allBillable = deletionLines.length > 0
+        && deletionLines.every((line) => line.chargeStatus === 'verified' || line.chargeStatus === 'invoiced');
+      if (!allBillable) blockers.push({ kind: 'pay_per_delete_line_unverified' });
+    } else if (!facts.engagement.resultsVerifiedAt || !facts.engagement.resultsVerificationReportDate) {
+      blockers.push({ kind: 'pay_per_delete_results_unverified' });
+    }
   }
 
   return blockers.length > 0 ? { payable: false, blockers } : { payable: true };
@@ -142,5 +154,7 @@ export function describeBlocker(blocker: Blocker): string {
     }
     case 'pay_per_delete_results_unverified':
       return 'Pay-per-delete fees stay locked until a credit report verifying the result is recorded.';
+    case 'pay_per_delete_line_unverified':
+      return 'Every deletion on this invoice must be verified by staff before it can be charged.';
   }
 }

@@ -2,7 +2,9 @@ import { and, desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   clientBillingProfiles,
+  deletionCharges,
   feeConfigurations,
+  invoiceLineItems,
   serviceEngagements,
   servicesRenderedEvents,
 } from '@/db/schema';
@@ -10,7 +12,10 @@ import { getBlockingComplianceGateChecks, type ComplianceGateCheckRecord } from 
 import { syncComplianceGate } from '@/lib/compliance-gate-sync';
 import type { FeeModel, PayableFacts } from '@/lib/billing-readiness';
 
-export const QUALIFYING_SERVICES_RENDERED_EVENT = 'first_dispute_package_submitted';
+/** The services-rendered event that makes an engagement billable. Audits bill on delivery; restoration on the first dispute package. */
+export function qualifyingEventFor(serviceType: 'credit_audit' | 'credit_restoration') {
+  return serviceType === 'credit_audit' ? 'credit_audit_delivered' as const : 'first_dispute_package_submitted' as const;
+}
 
 export type FeePlan = {
   billingProfileId: string;
@@ -52,13 +57,14 @@ export type LoadedPayableFacts = {
 };
 
 /** Syncs the gate, then gathers every fact decideInvoicePayable reads. Null when the engagement does not exist. */
-export async function loadPayableFacts(engagementId: string, now: Date): Promise<LoadedPayableFacts | null> {
+export async function loadPayableFacts(engagementId: string, now: Date, invoiceId?: string): Promise<LoadedPayableFacts | null> {
   const gateRecords = await syncComplianceGate(engagementId, now);
   if (!gateRecords) return null;
 
   const [engagement] = await db
     .select({
       clientId: serviceEngagements.clientId,
+      serviceType: serviceEngagements.serviceType,
       status: serviceEngagements.status,
       salesChannel: serviceEngagements.salesChannel,
       servicePeriodEndsAt: serviceEngagements.servicePeriodEndsAt,
@@ -77,12 +83,20 @@ export async function loadPayableFacts(engagementId: string, now: Date): Promise
     .from(servicesRenderedEvents)
     .where(and(
       eq(servicesRenderedEvents.serviceEngagementId, engagementId),
-      eq(servicesRenderedEvents.eventType, QUALIFYING_SERVICES_RENDERED_EVENT),
+      eq(servicesRenderedEvents.eventType, qualifyingEventFor(engagement.serviceType)),
     ))
     .limit(1);
 
   const feePlan = await loadFeePlan(engagement.clientId);
-  const { clientId, ...engagementFacts } = engagement;
+  const { clientId, serviceType: _serviceType, ...engagementFacts } = engagement;
+
+  const invoiceLines = invoiceId
+    ? await db
+      .select({ kind: invoiceLineItems.kind, chargeStatus: deletionCharges.status })
+      .from(invoiceLineItems)
+      .leftJoin(deletionCharges, eq(invoiceLineItems.deletionChargeId, deletionCharges.id))
+      .where(eq(invoiceLineItems.invoiceId, invoiceId))
+    : null;
 
   return {
     clientId,
@@ -92,6 +106,7 @@ export async function loadPayableFacts(engagementId: string, now: Date): Promise
       blockingGateChecks: getBlockingComplianceGateChecks(gateRecords),
       hasServicesRenderedEvent: Boolean(event),
       feeModel: feePlan?.feeModel ?? null,
+      invoiceLines,
       engagement: engagementFacts,
       now,
     },

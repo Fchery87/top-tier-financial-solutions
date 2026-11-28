@@ -14,6 +14,7 @@ function facts(overrides: Partial<Omit<PayableFacts, 'engagement'>> & { engageme
     blockingGateChecks: [],
     hasServicesRenderedEvent: true,
     feeModel: 'flat_fee',
+    invoiceLines: null,
     now,
     ...rest,
     engagement: {
@@ -157,5 +158,59 @@ describe('describeBlocker', () => {
     })).toBe(
       'Telemarketed credit repair cannot be billed yet: the verifying credit report is dated less than 6 months after the results. The verifying report must be dated 2026-09-15 or later.',
     );
+  });
+});
+
+describe('pay-per-delete with invoice lines', () => {
+  const ppd = (invoiceLines: PayableFacts['invoiceLines']): PayableFacts =>
+    facts({ feeModel: 'pay_per_delete', invoiceLines });
+
+  it('is payable when every deletion line is verified or invoiced, without the engagement-level date', () => {
+    expect(decideInvoicePayable(ppd([{ kind: 'deletion', chargeStatus: 'verified' }, { kind: 'deletion', chargeStatus: 'invoiced' }]))).toEqual({ payable: true });
+  });
+
+  it('blocks when any deletion line points to an unverified charge', () => {
+    expect(decideInvoicePayable(ppd([{ kind: 'deletion', chargeStatus: 'verified' }, { kind: 'deletion', chargeStatus: 'detected' }])))
+      .toEqual({ payable: false, blockers: [{ kind: 'pay_per_delete_line_unverified' }] });
+  });
+
+  it('blocks a deletion line with no charge', () => {
+    expect(decideInvoicePayable(ppd([{ kind: 'deletion', chargeStatus: null }])))
+      .toEqual({ payable: false, blockers: [{ kind: 'pay_per_delete_line_unverified' }] });
+  });
+
+  it('blocks a line invoice with no deletion line', () => {
+    expect(decideInvoicePayable(ppd([{ kind: 'reinsertion_credit', chargeStatus: 'reversed' }])))
+      .toMatchObject({ payable: false, blockers: [{ kind: 'pay_per_delete_line_unverified' }] });
+  });
+
+  it('keeps the engagement-level check for legacy-only invoices', () => {
+    expect(decideInvoicePayable(ppd([{ kind: 'legacy', chargeStatus: null }])))
+      .toMatchObject({ payable: false, blockers: [{ kind: 'pay_per_delete_results_unverified' }] });
+  });
+
+  it('keeps the engagement-level check when no invoice is given', () => {
+    expect(decideInvoicePayable(ppd(null))).toMatchObject({ payable: false, blockers: [{ kind: 'pay_per_delete_results_unverified' }] });
+  });
+
+  it('still blocks line-based pay-per-delete on the gate, services-rendered and telemarketing checks', () => {
+    const decision = decideInvoicePayable(facts({
+      feeModel: 'pay_per_delete',
+      invoiceLines: [{ kind: 'deletion', chargeStatus: 'verified' }],
+      blockingGateChecks: ['fee_terms_disclosed'],
+      hasServicesRenderedEvent: false,
+      engagement: { salesChannel: 'telemarketing' },
+    }));
+    expect(decision).toMatchObject({ payable: false });
+    if (decision.payable) throw new Error('unreachable');
+    expect(decision.blockers.map((b) => b.kind)).toEqual(['compliance_gate', 'no_services_rendered', 'telemarketing_results_unverified']);
+  });
+
+  it('does not apply the line rule to other fee models', () => {
+    expect(decideInvoicePayable(facts({ feeModel: 'flat_fee', invoiceLines: [{ kind: 'deletion', chargeStatus: 'detected' }] }))).toEqual({ payable: true });
+  });
+
+  it('describes the line blocker', () => {
+    expect(describeBlocker({ kind: 'pay_per_delete_line_unverified' })).toMatch(/verified by staff/);
   });
 });

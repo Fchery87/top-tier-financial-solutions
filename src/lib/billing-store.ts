@@ -3,6 +3,7 @@ import { and, asc, eq, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   creditReports,
+  invoiceLineItems,
   invoicePayments,
   invoices,
   paymentAuditLog,
@@ -10,7 +11,8 @@ import {
   servicesRenderedEvents,
 } from '@/db/schema';
 import { decideInvoicePayable, type Blocker, type PayableDecision, type SalesChannel } from '@/lib/billing-readiness';
-import { loadPayableFacts, QUALIFYING_SERVICES_RENDERED_EVENT } from '@/lib/billing-facts';
+import { loadPayableFacts, qualifyingEventFor } from '@/lib/billing-facts';
+import { loadLockedPrices } from '@/lib/client-fee-terms-store';
 import {
   decideLedgerCommand,
   type InvoiceStatus,
@@ -75,7 +77,7 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
     .from(servicesRenderedEvents)
     .where(and(
       eq(servicesRenderedEvents.serviceEngagementId, input.serviceEngagementId),
-      eq(servicesRenderedEvents.eventType, QUALIFYING_SERVICES_RENDERED_EVENT),
+      eq(servicesRenderedEvents.eventType, qualifyingEventFor(engagement.serviceType)),
     ))
     .orderBy(asc(servicesRenderedEvents.occurredAt));
 
@@ -123,9 +125,12 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
     };
   }
 
-  const amountCents = input.amountCents === undefined || input.amountCents === null
-    ? loaded.feePlan?.amountCents
-    : input.amountCents;
+  const amountDefaulted = input.amountCents === undefined || input.amountCents === null;
+  // A credit audit prices from the locked terms; legacy audit engagements without terms use the fee plan.
+  const defaultAmount = engagement.serviceType === 'credit_audit'
+    ? (await loadLockedPrices(input.serviceEngagementId))?.credit_audit ?? loaded.feePlan?.amountCents
+    : loaded.feePlan?.amountCents;
+  const amountCents = amountDefaulted ? defaultAmount : input.amountCents;
 
   if (amountCents === undefined) {
     return { result: 'rejected', status: 400, code: 'AMOUNT_REQUIRED', error: 'Set a fee plan or enter an amount' };
@@ -164,7 +169,7 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
           details: JSON.stringify({
             invoice_number: invoiceNumber,
             amount: amountCents,
-            amount_source: input.amountCents === undefined || input.amountCents === null ? 'fee_plan' : 'staff',
+            amount_source: amountDefaulted ? 'fee_plan' : 'staff',
             fee_config_id: loaded.feePlan?.feeConfigId ?? null,
             readiness_reason: 'payable_decision',
             service_engagement_id: input.serviceEngagementId,
@@ -174,6 +179,17 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
           }),
           performedById: input.actorUserId,
           ipAddress: input.ipAddress,
+          createdAt: input.now,
+        });
+
+        // Every invoice carries lines: an audit line for audits, a legacy line (engagement-level billing rules) otherwise.
+        await tx.insert(invoiceLineItems).values({
+          id: randomUUID(),
+          invoiceId: id,
+          kind: engagement.serviceType === 'credit_audit' ? 'credit_audit' : 'legacy',
+          description: input.description ?? (engagement.serviceType === 'credit_audit' ? 'Credit audit' : `Invoice ${invoiceNumber}`),
+          amountCents,
+          servicesRenderedEventId: event.id,
           createdAt: input.now,
         });
       });
@@ -223,7 +239,7 @@ export async function applyLedgerCommand(input: {
 
   let payable: PayableDecision = { payable: false, blockers: [{ kind: 'no_services_rendered' }] };
   if (invoice.serviceEngagementId) {
-    const loaded = await loadPayableFacts(invoice.serviceEngagementId, input.now);
+    const loaded = await loadPayableFacts(invoice.serviceEngagementId, input.now, input.invoiceId);
     if (loaded) payable = decideInvoicePayable(loaded.facts);
   }
 
