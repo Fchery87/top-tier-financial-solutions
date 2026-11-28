@@ -298,9 +298,9 @@ Full white-label SaaS features are deferred, including custom domains, multi-ten
 
 ### Payment Collection
 
-Invoice tracking, Services Rendered records, payment status, and payment audit logs are in near-term scope.
+Invoice tracking, Services Rendered records, payment status, and payment audit logs are in near-term scope. Invoices are composed of lines (deletion, credit audit, reinsertion credit, legacy).
 
-Live payment processor charging is deferred until Compliance Gate and Results-Verified Billing Lock enforcement are implemented. Payment automation must not be able to charge clients before billing compliance conditions are satisfied.
+Live payment collection is still deferred to Phase 2 and needs its own ADR. Live payment processor charging is deferred until Compliance Gate and Results-Verified Billing Lock enforcement are implemented. Payment automation must not be able to charge clients before billing compliance conditions are satisfied.
 
 ### Credit Report Parsing
 
@@ -341,6 +341,26 @@ Do not merge Deletion, Update, Verified, and Improvement into one generic succes
 A neutral lifecycle state meaning the Service Engagement is no longer active.
 
 Closed does not imply successful completion. Closure reasons carry the meaning and may include completed, cancelled by client, nonresponsive, nonpayment, out of scope, referred out, duplicate, or administratively closed.
+
+### Deletion Charge
+
+A billable record of one tradeline's Deletion from one bureau, backed by proof (a newer approved report without the item, or an uploaded bureau letter) and staff verification. One account deleted from two bureaus is two Deletion Charges.
+
+### Fee Schedule
+
+The firm's versioned standard price list by item type, plus the credit audit price. Never edited once active; at most one is active.
+
+### Client Fee Terms
+
+A client's prices for one Service Engagement, copied from the active Fee Schedule, adjustable by staff while draft and frozen when the agreement is signed.
+
+### Round Invoice
+
+The invoice for one dispute round, with one line per verified Deletion Charge. Staff review it as a draft; issuing it is the approval of its deletion claims.
+
+### Reinsertion Credit
+
+A negative invoice line, or a refund, that reverses a Deletion Charge when the item reappears on the same bureau within 6 calendar months of the invoice's issue date.
 
 ## Implementation Direction
 

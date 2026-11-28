@@ -4,6 +4,8 @@
 
 Accepted
 
+Amended by ADR 0006: for pay-per-delete invoices the engagement-level results lock is replaced by a per-charge rule.
+
 ## Context
 
 Credit restoration services are subject to strict consumer protection requirements. The product must avoid enabling advance-fee billing or automated charges before qualifying work has been performed. Some result-based or telemarketing-related billing scenarios may require even stricter verification before fees are collected.

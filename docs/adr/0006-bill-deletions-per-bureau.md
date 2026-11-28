@@ -1,0 +1,48 @@
+# ADR 0006: Bill Deletions per Bureau from Verified Proof
+
+## Status
+
+Accepted
+
+Amends ADR 0002: for pay-per-delete invoices the engagement-level Results-Verified Billing Lock is replaced by a per-charge rule. Phase 2 (live bank-account collection) remains deferred and requires its own ADR.
+
+## Context
+
+The firm bills pay-per-deletion, priced by item type, plus a separately priced credit audit. The code before this change could not do that: the only qualifying billing event was `first_dispute_package_submitted`, an invoice covered one event at one flat amount, a `deleted` dispute outcome created no charge, and the pay-per-delete lock checked one engagement-level verification date rather than each deletion. Audit reports were also visible to clients before any Report Release Approval.
+
+ADR 0002 requires that fees be gated by services rendered and, for result-based billing, by verified results. That intent stands. This ADR changes the granularity at which results are verified and billed.
+
+## Decision
+
+The billable unit is one Deletion of one tradeline from one bureau. One account deleted from two bureaus is two charges.
+
+Proof is a newer approved credit report that no longer shows the item, or an uploaded bureau results letter. Staff verify every charge; uncertain matches are never offered for one-click confirmation.
+
+Charges are priced from Client Fee Terms frozen at signing. A locked row is never edited; new prices need a new agreement.
+
+Verified charges are invoiced once per dispute round, one line per charge. A Round Invoice is a draft until staff issue it, and issuing is the staff approval of the deletion claims it makes to the client.
+
+A reinsertion on the same bureau within 6 calendar months of the invoice's issue date reverses the charge, settled by credit on a later invoice or by refund. Reappearance after 6 months is informational only.
+
+The engagement-level Results-Verified Billing Lock still applies to invoices whose lines are all `legacy`, so existing invoices are not newly blocked.
+
+## Consequences
+
+Every deletion claim is backed by stored evidence and a named staff verifier, and every status change is written to the payment audit log.
+
+Implemented behavior beyond the original spec:
+
+- A charge stays `verified` while it sits on a draft round invoice and becomes `invoiced` only when the invoice is issued. Voiding the invoice returns its charges to `verified`.
+- A charge verified after its round was invoiced rides the next round's invoice.
+- When an import shows a billed item back on its bureau inside the window, the charge is flagged for staff, who confirm or dismiss the flag. Confirming on a paid invoice reverses the charge and opens a credit, applied to the next invoice or settled by refund. If the invoice is unpaid, or partly paid for less than the charge, the invoice is voided first.
+- Refunds are capped so a client is never paid twice for one reversal (`REFUND_EXCEEDS_UNCREDITED`).
+- The line-based pay-per-delete rule applies only to `credit_restoration` engagements. `credit_audit` invoices use the engagement-level `credit_audit_delivered` Services Rendered event, recorded when an audit report is released.
+- Audit report release is gated: the portal serves only the stored snapshot of the latest released report, and client score endpoints use only analyses at or before the latest release. Clients see slightly stale scores until the next release.
+- Backfilling charges from past `deleted` outcomes always creates them as `needs_review`, and skips disputes responded on or before the engagement's latest non-void legacy invoice, which already billed them. A genuinely new deletion in that span must be added through a bureau letter upload.
+- Only an approved parse can prove absence, so Phase 1 adds a staff action to approve or reject a parse.
+
+Billing remains tracked, not collected. Phase 2, live bank-account collection, is deferred and needs its own ADR.
+
+## Rollout
+
+Migration 0056 and the application deploy must ship together, because 0056 backfills `release_status` to `released` for existing audit reports and the new portal code only serves released reports. Migration 0057 adds the `invoice_issued` email trigger and must be applied together with 0055 and 0056, since the issue action sends that email. Apply the migrations in order after a production backup and the enum precheck.
