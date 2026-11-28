@@ -45,8 +45,8 @@ describe('parser review store', () => {
   it('moves detected charges citing the rejected report to needs_review with audit rows', async () => {
     dbMock.select
       .mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'approved' })]))
-      .mockReturnValueOnce(queryChain([{ id: 'dc1', status: 'detected', matchSignals: JSON.stringify({ kind: 'gone' }) }, { id: 'dc2', status: 'needs_review', matchSignals: null }]));
-    const update = queryChain(undefined);
+      .mockReturnValueOnce(queryChain([{ id: 'dc1', status: 'detected', matchSignals: JSON.stringify({ kind: 'gone' }) }, { id: 'dc2', status: 'needs_review', matchSignals: JSON.stringify({ kind: 'uncertain', reason: 'possible_transfer' }) }]));
+    const update = queryChain([{ id: 'dc1' }]);
     const insert = queryChain(undefined);
     dbMock.update.mockReturnValue(update);
     dbMock.insert.mockReturnValue(insert);
@@ -56,10 +56,14 @@ describe('parser review store', () => {
     const chargeSet = sets.find((value) => value.status === 'needs_review');
     expect(chargeSet).toBeDefined();
     expect(JSON.parse(chargeSet.matchSignals)).toMatchObject({ kind: 'gone', reviewReason: 'proof_report_rejected' });
+    expect(JSON.parse(chargeSet.matchSignals)).toMatchObject({ proofReportRejected: true });
     expect(sets.filter((value) => value.status === 'needs_review')).toHaveLength(1);
+    // The already-flagged-for-review charge keeps its own reason and gains the rejected-proof flag.
+    const flagged = sets.find((value) => value.status === undefined && value.matchSignals);
+    expect(JSON.parse(flagged.matchSignals)).toMatchObject({ kind: 'uncertain', reason: 'possible_transfer', proofReportRejected: true });
     expect(sets).toContainEqual({ parserReviewStatus: 'rejected' });
     const actions = insert.values.mock.calls.map((call) => call[0].action);
-    expect(actions).toEqual(expect.arrayContaining(['deletion_charge_needs_review', 'parser_review_rejected']));
+    expect(actions).toEqual(expect.arrayContaining(['deletion_charge_needs_review', 'deletion_charge_proof_report_rejected', 'parser_review_rejected']));
   });
 
   it('refuses to reject a report that a verified or invoiced charge cites', async () => {
@@ -70,5 +74,59 @@ describe('parser review store', () => {
     await expect(reviewParserReport({ reportId: 'r1', decision: 'reject', actorUserId: 'u1', now })).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'CHARGES_CONFIRMED' });
     expect(dbMock.update).not.toHaveBeenCalled();
     expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('locks the report row and the cited charges before deciding', async () => {
+    const reportChain = queryChain([report({ parserReviewStatus: 'approved' })]);
+    const chargeChain = queryChain([]);
+    dbMock.select.mockReturnValueOnce(reportChain).mockReturnValueOnce(chargeChain);
+    dbMock.update.mockReturnValue(queryChain([]));
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await reviewParserReport({ reportId: 'r1', decision: 'reject', actorUserId: 'u1', now });
+    expect(reportChain.for).toHaveBeenCalledWith('update');
+    expect(chargeChain.for).toHaveBeenCalledWith('update');
+  });
+
+  it('locks the report row when approving', async () => {
+    const reportChain = queryChain([report()]);
+    dbMock.select.mockReturnValueOnce(reportChain);
+    dbMock.update.mockReturnValue(queryChain([]));
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now });
+    expect(reportChain.for).toHaveBeenCalledWith('update');
+  });
+
+  it('treats a charge that became verified between read and update as confirmed', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'approved' })]))
+      .mockReturnValueOnce(queryChain([{ id: 'dc1', status: 'detected', matchSignals: null }]));
+    dbMock.update.mockReturnValue(queryChain([]));
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'reject', actorUserId: 'u1', now })).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'CHARGES_CONFIRMED' });
+    // The report status is never changed after the failed charge update (the transaction rolls back).
+    expect(dbMock.update.mock.calls.length).toBe(1);
+  });
+
+  it('writes no audit row and no update when the status does not change', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'approved' })]));
+    dbMock.update.mockReturnValue(queryChain([]));
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toEqual({ result: 'updated', parserReviewStatus: 'approved' });
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('says invoiced charges must be voided or reversed', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'approved' })]))
+      .mockReturnValueOnce(queryChain([{ id: 'dc1', status: 'invoiced', matchSignals: null }]));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    const outcome = await reviewParserReport({ reportId: 'r1', decision: 'reject', actorUserId: 'u1', now });
+    expect(outcome).toMatchObject({ result: 'rejected', code: 'CHARGES_CONFIRMED' });
+    expect((outcome as { error: string }).error).toMatch(/voided or reversed/);
   });
 });

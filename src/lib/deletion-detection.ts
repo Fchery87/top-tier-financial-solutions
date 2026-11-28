@@ -43,7 +43,7 @@ export type PlannedCharge = DetectionCandidate & {
 export type SkipReason =
   | 'bureau_not_covered' | 'report_not_approved' | 'still_present' | 'already_charged' | 'fee_terms_not_locked'
   | 'proof_report_undated' | 'baseline_undated' | 'dispute_not_sent' | 'proof_not_newer'
-  | 'superseded_by_newer_report' | 'baseline_row_not_found';
+  | 'superseded_by_newer_report' | 'baseline_row_not_found' | 'proof_report_not_approved';
 
 export type DetectionSkip = { negativeItemId: string; bureau: SpecificBureau; reason: SkipReason };
 
@@ -252,6 +252,114 @@ async function loadSupersededBureaus(clientId: string, proof: { id: string; repo
   return new Set(rows.map((row) => canonicalBureau(row.bureau)).filter((value): value is string => Boolean(value)));
 }
 
+/** A report must still be completed and approved at the moment charges are written. */
+export function proofReportAllowsConfirmation(report: { parseStatus: string | null; parserReviewStatus: string | null } | null | undefined): boolean {
+  return report?.parseStatus === 'completed' && report.parserReviewStatus === 'approved';
+}
+
+type ReadTx = Pick<typeof db, 'select'>;
+
+/** For confirm paths: refuses a report-proven charge whose proof report is no longer approved. */
+export async function assertProofReportApproved(
+  tx: ReadTx,
+  chargeId: string,
+): Promise<{ ok: true } | { ok: false; reason: 'charge_not_found' | 'proof_report_not_approved' }> {
+  const [charge] = await tx
+    .select({ proofKind: deletionCharges.proofKind, proofReportId: deletionCharges.proofReportId })
+    .from(deletionCharges)
+    .where(eq(deletionCharges.id, chargeId))
+    .limit(1);
+  if (!charge) return { ok: false, reason: 'charge_not_found' };
+  if (charge.proofKind !== 'report_absence') return { ok: true };
+  if (!charge.proofReportId) return { ok: false, reason: 'proof_report_not_approved' };
+  const [report] = await tx
+    .select({ parseStatus: creditReports.parseStatus, parserReviewStatus: creditReports.parserReviewStatus })
+    .from(creditReports)
+    .where(eq(creditReports.id, charge.proofReportId))
+    .limit(1);
+  return proofReportAllowsConfirmation(report) ? { ok: true } : { ok: false, reason: 'proof_report_not_approved' };
+}
+
+/**
+ * Writes the planned charges. The proof report row is locked and re-checked first so a concurrent
+ * reject cannot slip between planning and writing; if approval was withdrawn nothing is inserted.
+ */
+export async function persistDetectionPlan(input: {
+  clientId: string;
+  engagementId: string;
+  proofReportId: string;
+  plan: DetectionPlan;
+  now: Date;
+}): Promise<{ created: number; plan: DetectionPlan }> {
+  if (input.plan.charges.length === 0) return { created: 0, plan: input.plan };
+  return db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select({ parseStatus: creditReports.parseStatus, parserReviewStatus: creditReports.parserReviewStatus })
+      .from(creditReports)
+      .where(eq(creditReports.id, input.proofReportId))
+      .for('update')
+      .limit(1);
+    if (!proofReportAllowsConfirmation(locked)) {
+      return {
+        created: 0,
+        plan: {
+          charges: [],
+          skipped: [
+            ...input.plan.skipped,
+            ...input.plan.charges.map((charge) => ({ negativeItemId: charge.negativeItemId, bureau: charge.bureau, reason: 'proof_report_not_approved' as const })),
+          ],
+        },
+      };
+    }
+    let inserted = 0;
+    for (const charge of input.plan.charges) {
+      const id = randomUUID();
+      const rows = await tx
+        .insert(deletionCharges)
+        .values({
+          id,
+          clientId: input.clientId,
+          serviceEngagementId: input.engagementId,
+          negativeItemId: charge.negativeItemId,
+          bureau: charge.bureau,
+          tradelineIdentity: charge.tradelineIdentity,
+          disputeId: charge.disputeId,
+          disputeRound: charge.disputeRound,
+          itemType: charge.itemType,
+          creditorName: charge.baseline.creditorName,
+          accountNumberMasked: charge.baseline.accountNumber,
+          amountCents: charge.amountCents,
+          status: charge.status,
+          proofKind: 'report_absence',
+          baselineReportId: charge.baselineReportId,
+          proofReportId: input.proofReportId,
+          matchConfidence: Math.round(charge.matchConfidence),
+          matchSignals: charge.matchSignals,
+          detectedAt: input.now,
+          createdAt: input.now,
+          updatedAt: input.now,
+        })
+        .onConflictDoNothing()
+        .returning({ id: deletionCharges.id });
+      if (rows.length === 0) continue;
+      inserted += 1;
+      await tx.insert(paymentAuditLog).values({
+        id: randomUUID(),
+        clientId: input.clientId,
+        action: 'deletion_charge_detected',
+        details: JSON.stringify({
+          deletion_charge_id: id,
+          tradeline_identity: charge.tradelineIdentity,
+          status: charge.status,
+          amount_cents: charge.amountCents,
+        }),
+        createdAt: input.now,
+      });
+    }
+    return { created: inserted, plan: input.plan };
+  });
+}
+
 export type RunDeletionDetectionResult =
   | { result: 'ran'; created: number; plan: DetectionPlan }
   | { result: 'skipped'; reason: 'not_pay_per_delete' | 'engagement_not_found' | 'report_not_found' };
@@ -301,56 +409,6 @@ export async function runDeletionDetection(input: { engagementId: string; proofR
   });
   plan.skipped.push(...loaderSkipped);
 
-  let created = 0;
-  if (plan.charges.length > 0) {
-    created = await db.transaction(async (tx) => {
-      let inserted = 0;
-      for (const charge of plan.charges) {
-        const id = randomUUID();
-        const rows = await tx
-          .insert(deletionCharges)
-          .values({
-            id,
-            clientId: engagement.clientId,
-            serviceEngagementId: input.engagementId,
-            negativeItemId: charge.negativeItemId,
-            bureau: charge.bureau,
-            tradelineIdentity: charge.tradelineIdentity,
-            disputeId: charge.disputeId,
-            disputeRound: charge.disputeRound,
-            itemType: charge.itemType,
-            creditorName: charge.baseline.creditorName,
-            accountNumberMasked: charge.baseline.accountNumber,
-            amountCents: charge.amountCents,
-            status: charge.status,
-            proofKind: 'report_absence',
-            baselineReportId: charge.baselineReportId,
-            proofReportId: input.proofReportId,
-            matchConfidence: Math.round(charge.matchConfidence),
-            matchSignals: charge.matchSignals,
-            detectedAt: input.now,
-            createdAt: input.now,
-            updatedAt: input.now,
-          })
-          .onConflictDoNothing()
-          .returning({ id: deletionCharges.id });
-        if (rows.length === 0) continue;
-        inserted += 1;
-        await tx.insert(paymentAuditLog).values({
-          id: randomUUID(),
-          clientId: engagement.clientId,
-          action: 'deletion_charge_detected',
-          details: JSON.stringify({
-            deletion_charge_id: id,
-            tradeline_identity: charge.tradelineIdentity,
-            status: charge.status,
-            amount_cents: charge.amountCents,
-          }),
-          createdAt: input.now,
-        });
-      }
-      return inserted;
-    });
-  }
-  return { result: 'ran', created, plan };
+  const persisted = await persistDetectionPlan({ clientId: engagement.clientId, engagementId: input.engagementId, proofReportId: input.proofReportId, plan, now: input.now });
+  return { result: 'ran', created: persisted.created, plan: persisted.plan };
 }
