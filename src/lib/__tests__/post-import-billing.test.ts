@@ -1,0 +1,57 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+
+const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
+const detectionMock = vi.hoisted(() => ({ runDeletionDetection: vi.fn() }));
+const logMock = vi.hoisted(() => ({ logServerEvent: vi.fn() }));
+vi.mock('@/db/client', () => ({ db: dbMock }));
+vi.mock('@/lib/deletion-detection', () => detectionMock);
+vi.mock('@/lib/server-logger', () => logMock);
+
+const now = new Date('2024-03-01');
+
+describe('runPostImportBilling', () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it('resolves the active credit restoration engagement when the report has none', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: null, reviewStatus: 'approved' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'e1' }]));
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await runPostImportBilling({ reportId: 'r1', now });
+    expect(detectionMock.runDeletionDetection).toHaveBeenCalledWith({ engagementId: 'e1', proofReportId: 'r1', now });
+  });
+
+  it('skips and logs when the client has more than one active engagement', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: null, reviewStatus: 'approved' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'e1' }, { id: 'e2' }]));
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await runPostImportBilling({ reportId: 'r1', now });
+    expect(detectionMock.runDeletionDetection).not.toHaveBeenCalled();
+    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'post_import_billing_engagement_unresolved' }));
+  });
+
+  it('skips and logs when the client has no active engagement', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: null, reviewStatus: 'approved' }]))
+      .mockReturnValueOnce(queryChain([]));
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await runPostImportBilling({ reportId: 'r1', now });
+    expect(detectionMock.runDeletionDetection).not.toHaveBeenCalled();
+    expect(logMock.logServerEvent).toHaveBeenCalled();
+  });
+
+  it('does nothing for a report that is not approved', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'needs_review' }]));
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await runPostImportBilling({ reportId: 'r1', now });
+    expect(detectionMock.runDeletionDetection).not.toHaveBeenCalled();
+  });
+
+  it('never throws', async () => {
+    dbMock.select.mockImplementation(() => { throw new Error('db down'); });
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await expect(runPostImportBilling({ reportId: 'r1', now })).resolves.toBeUndefined();
+  });
+});

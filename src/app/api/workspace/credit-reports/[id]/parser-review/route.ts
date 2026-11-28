@@ -1,10 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from '@/db/client';
-import { creditReports } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
+import { reviewParserReport } from '@/lib/parser-review-store';
 import { runPostImportBilling } from '@/lib/post-import-billing';
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -19,14 +17,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
   if (!parsed.success) return NextResponse.json({ error: 'decision must be approve or reject' }, { status: 400 });
 
   const { id: reportId } = await context.params;
-  const [report] = await db.select({ id: creditReports.id, parseStatus: creditReports.parseStatus }).from(creditReports).where(eq(creditReports.id, reportId)).limit(1);
-  if (!report) return NextResponse.json({ error: 'Report not found' }, { status: 404 });
-  if (parsed.data.decision === 'approve' && report.parseStatus !== 'completed') {
-    return NextResponse.json({ error: 'Only a completed parse can be approved' }, { status: 409 });
-  }
-
-  const parserReviewStatus = parsed.data.decision === 'approve' ? 'approved' : 'rejected';
-  await db.update(creditReports).set({ parserReviewStatus }).where(eq(creditReports.id, reportId));
+  const outcome = await reviewParserReport({ reportId, decision: parsed.data.decision, actorUserId: user.id, now: new Date() });
+  if (outcome.result === 'rejected') return NextResponse.json({ code: outcome.code, error: outcome.error }, { status: outcome.status });
   if (parsed.data.decision === 'approve') await runPostImportBilling({ reportId, now: new Date() });
-  return NextResponse.json({ parser_review_status: parserReviewStatus });
+  return NextResponse.json({ parser_review_status: outcome.parserReviewStatus });
 }

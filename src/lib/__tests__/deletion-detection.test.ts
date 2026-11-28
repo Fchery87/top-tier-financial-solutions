@@ -1,20 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { isNegativeAccountRow, planDetection, type DetectionFacts } from '@/lib/deletion-detection';
+import { isNegativeAccountRow, planDetection, type DetectionCandidate, type DetectionFacts } from '@/lib/deletion-detection';
 
 const baseline = {
   id: 'old-1', bureau: 'experian', creditorName: 'MIDLAND', originalCreditor: 'CAPITAL ONE', accountNumber: '****1234',
   accountType: 'collection', accountStatus: 'collection', dateOpened: new Date('2021-03-15'), balance: 120000, isNegative: true,
 };
+const unrelated = { id: 'x', bureau: 'transunion', creditorName: 'CHASE', originalCreditor: null, accountNumber: '****9999', accountType: 'credit_card', accountStatus: 'open', dateOpened: new Date('2015-01-01'), balance: 100, isNegative: false };
+const proofReport = (o: Partial<DetectionFacts['proofReport']> = {}): DetectionFacts['proofReport'] =>
+  ({ id: 'r-2', bureau: 'combined', parseStatus: 'completed', parserReviewStatus: 'approved', reportDate: new Date('2024-03-01'), ...o });
+const candidate = (o: Partial<DetectionCandidate> = {}): DetectionCandidate => ({
+  negativeItemId: 'n-1', disputeId: 'd-1', disputeRound: 1, bureau: 'experian', itemType: 'collection', baselineReportId: 'r-1', baseline,
+  baselineReportDate: new Date('2024-01-01'), disputeSentAt: new Date('2024-01-15'), ...o,
+});
 const facts = (overrides: Partial<DetectionFacts> = {}): DetectionFacts => ({
-  proofReport: { id: 'r-2', bureau: 'combined', parseStatus: 'completed', parserReviewStatus: 'approved' },
-  proofRows: [],
-  candidates: [{ negativeItemId: 'n-1', disputeId: 'd-1', disputeRound: 1, bureau: 'experian', itemType: 'collection', baselineReportId: 'r-1', baseline }],
+  proofReport: proofReport(),
+  proofRows: [{ ...unrelated, bureau: 'experian' }],
+  candidates: [candidate()],
   existingIdentities: new Set(),
+  supersededBureaus: new Set(),
   prices: { deletion: { collection: 15000, other: 10000 } },
   ...overrides,
 });
-const unrelated = { id: 'x', bureau: 'transunion', creditorName: 'CHASE', originalCreditor: null, accountNumber: '****9999', accountType: 'credit_card', accountStatus: 'open', dateOpened: new Date('2015-01-01'), balance: 100, isNegative: false };
-
 describe('planDetection', () => {
   it('plans a detected charge at the frozen collection price', () => {
     const plan = planDetection(facts());
@@ -24,24 +30,24 @@ describe('planDetection', () => {
   });
 
   it('skips everything when the report is not approved', () => {
-    const plan = planDetection(facts({ proofReport: { id: 'r-2', bureau: 'combined', parseStatus: 'completed', parserReviewStatus: 'needs_review' } }));
+    const plan = planDetection(facts({ proofReport: proofReport({ parserReviewStatus: 'needs_review' }) }));
     expect(plan.charges).toEqual([]);
     expect(plan.skipped[0].reason).toBe('report_not_approved');
   });
 
   it('skips when the parse did not complete', () => {
-    const plan = planDetection(facts({ proofReport: { id: 'r-2', bureau: 'combined', parseStatus: 'failed', parserReviewStatus: 'approved' } }));
+    const plan = planDetection(facts({ proofReport: proofReport({ parseStatus: 'failed' }) }));
     expect(plan.skipped[0].reason).toBe('report_not_approved');
   });
 
   it('skips a bureau a single-bureau report does not cover', () => {
-    const plan = planDetection(facts({ proofReport: { id: 'r-2', bureau: 'equifax', parseStatus: 'completed', parserReviewStatus: 'approved' } }));
+    const plan = planDetection(facts({ proofReport: proofReport({ bureau: 'equifax' }) }));
     expect(plan.skipped[0].reason).toBe('bureau_not_covered');
   });
 
   it('treats a missing or unrecognized report bureau as covering nothing', () => {
     for (const bureau of [null, '', 'exp', 'mystery']) {
-      const plan = planDetection(facts({ proofReport: { id: 'r-2', bureau, parseStatus: 'completed', parserReviewStatus: 'approved' } }));
+      const plan = planDetection(facts({ proofReport: proofReport({ bureau }) }));
       expect(plan.charges).toEqual([]);
       expect(plan.skipped[0].reason).toBe('bureau_not_covered');
     }
@@ -58,13 +64,61 @@ describe('planDetection', () => {
     expect(plan.charges[0].status).toBe('detected');
   });
 
+  it('creates nothing from an approved report with no parsed accounts', () => {
+    for (const bureau of ['combined', 'experian']) {
+      const plan = planDetection(facts({ proofReport: proofReport({ bureau }), proofRows: [] }));
+      expect(plan.charges).toEqual([]);
+      expect(plan.skipped[0].reason).toBe('bureau_not_covered');
+    }
+  });
+
+  it('does not let a single-bureau report prove absence without rows for that bureau', () => {
+    const plan = planDetection(facts({ proofReport: proofReport({ bureau: 'experian' }), proofRows: [unrelated] }));
+    expect(plan.charges).toEqual([]);
+  });
+
+  it('skips an undated proof report, such as a December pull uploaded in March', () => {
+    const plan = planDetection(facts({ proofReport: proofReport({ reportDate: null }) }));
+    expect(plan.charges).toEqual([]);
+    expect(plan.skipped[0].reason).toBe('proof_report_undated');
+  });
+
+  it('skips when the baseline report is undated', () => {
+    const plan = planDetection(facts({ candidates: [candidate({ baselineReportDate: null })] }));
+    expect(plan.charges).toEqual([]);
+    expect(plan.skipped[0].reason).toBe('baseline_undated');
+  });
+
+  it('skips a dispute that was never sent', () => {
+    const plan = planDetection(facts({ candidates: [candidate({ disputeSentAt: null })] }));
+    expect(plan.charges).toEqual([]);
+    expect(plan.skipped[0].reason).toBe('dispute_not_sent');
+  });
+
+  it('skips a pull dated between the baseline and the dispute being sent', () => {
+    const plan = planDetection(facts({ proofReport: proofReport({ reportDate: new Date('2024-01-10') }) }));
+    expect(plan.charges).toEqual([]);
+    expect(plan.skipped[0].reason).toBe('proof_not_newer');
+  });
+
+  it('skips a pull dated the same instant as the dispute being sent', () => {
+    const plan = planDetection(facts({ proofReport: proofReport({ reportDate: new Date('2024-01-15') }) }));
+    expect(plan.skipped[0].reason).toBe('proof_not_newer');
+  });
+
+  it('skips a bureau a newer approved report already covers', () => {
+    const plan = planDetection(facts({ supersededBureaus: new Set(['experian']) }));
+    expect(plan.charges).toEqual([]);
+    expect(plan.skipped[0].reason).toBe('superseded_by_newer_report');
+  });
+
   it('skips a tradeline that already has a live charge', () => {
     const plan = planDetection(facts({ existingIdentities: new Set(['experian|digits:1234|2021-03']) }));
     expect(plan.skipped[0].reason).toBe('already_charged');
   });
 
   it('plans one charge when two candidates share a tradeline', () => {
-    const first = facts().candidates[0];
+    const first = candidate();
     const plan = planDetection(facts({ candidates: [first, { ...first, negativeItemId: 'n-2', disputeId: 'd-2', disputeRound: 2 }] }));
     expect(plan.charges).toHaveLength(1);
     expect(plan.skipped[0].reason).toBe('already_charged');
@@ -100,7 +154,7 @@ describe('planDetection', () => {
   });
 
   it('plans needs_review when the baseline has no tradeline identity', () => {
-    const plan = planDetection(facts({ candidates: [{ ...facts().candidates[0], baseline: { ...baseline, dateOpened: null } }] }));
+    const plan = planDetection(facts({ candidates: [candidate({ baseline: { ...baseline, dateOpened: null } })] }));
     expect(plan.charges[0]).toMatchObject({ status: 'needs_review', tradelineIdentity: 'experian|item:n-1' });
   });
 });
