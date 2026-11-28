@@ -65,11 +65,11 @@ describe('loadPayableFacts', () => {
     const loaded = await loadPayableFacts('engagement-1', now);
 
     expect(eventTypesQueried(eventChain)).toContain(eventType);
-    expect(loaded?.facts).toMatchObject({ serviceType, hasServicesRenderedEvent: true, invoiceLines: null });
+    expect(loaded?.facts).toMatchObject({ serviceType, engagementId: 'engagement-1', hasServicesRenderedEvent: true, invoiceLines: null });
   });
 
   it('fills invoiceLines only when an invoice id is given', async () => {
-    const lines = [{ lineId: 'line-1', kind: 'deletion', chargeStatus: 'invoiced', chargeInvoiceLineItemId: 'line-1' }];
+    const lines = [{ lineId: 'line-1', kind: 'deletion', chargeStatus: 'invoiced', chargeInvoiceLineItemId: 'line-1', chargeEngagementId: 'engagement-1' }];
     queue('credit_restoration', true, lines);
     const loaded = await loadPayableFacts('engagement-1', now, 'invoice-1');
 

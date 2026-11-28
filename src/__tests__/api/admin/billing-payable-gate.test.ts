@@ -54,6 +54,7 @@ function loaded(options: {
       feeModel: feePlan?.feeModel ?? null,
       invoiceLines: null,
       serviceType: 'credit_restoration',
+      engagementId: 'engagement-1',
       engagement: {
         status: 'active',
         salesChannel: 'online',

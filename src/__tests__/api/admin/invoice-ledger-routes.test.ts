@@ -42,6 +42,7 @@ function payableFacts(salesChannel: 'online' | null): LoadedPayableFacts {
       hasServicesRenderedEvent: true,
       invoiceLines: null,
       serviceType: 'credit_restoration',
+      engagementId: 'engagement-1',
       feeModel: 'flat_fee',
       engagement: {
         status: 'active',

@@ -31,10 +31,14 @@ export type InvoiceLineFact = {
   chargeStatus: DeletionChargeStatus | null;
   /** The invoice line the linked charge currently points at; null when there is no charge or it is unlinked. */
   chargeInvoiceLineItemId: string | null;
+  /** The engagement the linked charge belongs to; null when there is no charge. */
+  chargeEngagementId: string | null;
 };
 
 /** Loaded from the database for one engagement. Never built from a request body. */
 export type PayableFacts = {
+  /** The engagement being decided; deletion charges must belong to it. */
+  engagementId: string;
   blockingGateChecks: ComplianceGateCheckKey[];
   hasServicesRenderedEvent: boolean;
   feeModel: FeeModel | null;
@@ -128,8 +132,9 @@ export function decideInvoicePayable(facts: PayableFacts): PayableDecision {
     if (lineBased) {
       const deletionLines = lines.filter((line) => line.kind === 'deletion');
       const allBillable = deletionLines.length > 0 && deletionLines.every((line) =>
-        line.chargeStatus === 'verified'
-        || (line.chargeStatus === 'invoiced' && line.chargeInvoiceLineItemId === line.lineId));
+        line.chargeEngagementId === facts.engagementId
+        && (line.chargeStatus === 'verified'
+          || (line.chargeStatus === 'invoiced' && line.chargeInvoiceLineItemId === line.lineId)));
       if (!allBillable) blockers.push({ kind: 'pay_per_delete_line_unverified' });
     } else if (!facts.engagement.resultsVerifiedAt || !facts.engagement.resultsVerificationReportDate) {
       blockers.push({ kind: 'pay_per_delete_results_unverified' });

@@ -16,6 +16,7 @@ function facts(overrides: Partial<Omit<PayableFacts, 'engagement'>> & { engageme
     feeModel: 'flat_fee',
     invoiceLines: null,
     serviceType: 'credit_restoration',
+    engagementId: 'eng-1',
     now,
     ...rest,
     engagement: {
@@ -164,10 +165,10 @@ describe('describeBlocker', () => {
 
 describe('pay-per-delete with invoice lines', () => {
   type Line = NonNullable<PayableFacts['invoiceLines']>[number];
-  const del = (lineId: string, chargeStatus: Line['chargeStatus'], chargeInvoiceLineItemId: string | null = lineId): Line =>
-    ({ lineId, kind: 'deletion', chargeStatus, chargeInvoiceLineItemId });
+  const del = (lineId: string, chargeStatus: Line['chargeStatus'], chargeInvoiceLineItemId: string | null = lineId, chargeEngagementId: string | null = 'eng-1'): Line =>
+    ({ lineId, kind: 'deletion', chargeStatus, chargeInvoiceLineItemId, chargeEngagementId });
   const other = (kind: Line['kind'], chargeStatus: Line['chargeStatus'] = null): Line =>
-    ({ lineId: `${kind}-line`, kind, chargeStatus, chargeInvoiceLineItemId: null });
+    ({ lineId: `${kind}-line`, kind, chargeStatus, chargeInvoiceLineItemId: null, chargeEngagementId: null });
   const ppd = (invoiceLines: PayableFacts['invoiceLines'], extra: Partial<PayableFacts> = {}): PayableFacts =>
     facts({ feeModel: 'pay_per_delete', invoiceLines, ...extra });
   const lineBlocked = { payable: false, blockers: [{ kind: 'pay_per_delete_line_unverified' }] };
@@ -184,6 +185,16 @@ describe('pay-per-delete with invoice lines', () => {
   it('blocks a charge invoiced through a different line', () => {
     expect(decideInvoicePayable(ppd([del('a', 'invoiced', 'someone-elses-line')]))).toEqual(lineBlocked);
     expect(decideInvoicePayable(ppd([del('a', 'invoiced', null)]))).toEqual(lineBlocked);
+  });
+
+  it('blocks a charge that belongs to another engagement, verified or invoiced', () => {
+    expect(decideInvoicePayable(ppd([del('a', 'verified', null, 'eng-other')]))).toEqual(lineBlocked);
+    expect(decideInvoicePayable(ppd([del('a', 'invoiced', 'a', 'eng-other')]))).toEqual(lineBlocked);
+    expect(decideInvoicePayable(ppd([del('a', 'verified', null, null)]))).toEqual(lineBlocked);
+  });
+
+  it('passes a verified charge from the engagement being decided', () => {
+    expect(decideInvoicePayable(ppd([del('a', 'verified', null, 'eng-1')]))).toEqual({ payable: true });
   });
 
   it('blocks a deletion line with no charge', () => {

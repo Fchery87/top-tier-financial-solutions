@@ -97,6 +97,7 @@ export async function loadPayableFacts(engagementId: string, now: Date, invoiceI
         kind: invoiceLineItems.kind,
         chargeStatus: deletionCharges.status,
         chargeInvoiceLineItemId: deletionCharges.invoiceLineItemId,
+        chargeEngagementId: deletionCharges.serviceEngagementId,
       })
       .from(invoiceLineItems)
       .leftJoin(deletionCharges, eq(invoiceLineItems.deletionChargeId, deletionCharges.id))
@@ -113,6 +114,7 @@ export async function loadPayableFacts(engagementId: string, now: Date, invoiceI
       feeModel: feePlan?.feeModel ?? null,
       invoiceLines,
       serviceType,
+      engagementId,
       engagement: engagementFacts,
       now,
     },
