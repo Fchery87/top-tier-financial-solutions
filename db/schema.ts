@@ -1111,6 +1111,8 @@ export const clientNotes = pgTable('client_notes', {
 ]);
 
 // Credit Audit Reports (generated diagnostic reports for sales)
+export const auditReleaseStatusEnum = pgEnum('audit_release_status', ['draft', 'released']);
+
 export const auditReports = pgTable('audit_reports', {
   id: text('id').primaryKey(),
   clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
@@ -1126,6 +1128,10 @@ export const auditReports = pgTable('audit_reports', {
   emailSentAt: timestamp('email_sent_at'),
   generatedAt: timestamp('generated_at').defaultNow(),
   createdAt: timestamp('created_at').defaultNow(),
+  serviceEngagementId: text('service_engagement_id').references(() => serviceEngagements.id, { onDelete: 'set null' }),
+  releaseStatus: auditReleaseStatusEnum('release_status').default('draft').notNull(),
+  releasedById: text('released_by_id').references(() => user.id, { onDelete: 'set null' }),
+  releasedAt: timestamp('released_at'),
 }, (table) => [
   index("audit_reports_clientId_idx").on(table.clientId),
 ]);
@@ -1534,6 +1540,8 @@ export const invoices = pgTable('invoices', {
   refundedAt: timestamp('refunded_at'),
   refundAmount: integer('refund_amount'),
   refundReason: text('refund_reason'),
+  disputeRound: integer('dispute_round'),
+  issuedAt: timestamp('issued_at'),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
 }, (table) => [
@@ -1545,6 +1553,9 @@ export const invoices = pgTable('invoices', {
   uniqueIndex('invoices_one_open_per_services_rendered_event')
     .on(table.servicesRenderedEventId)
     .where(sql`${table.servicesRenderedEventId} IS NOT NULL AND ${table.status} <> 'void'`),
+  uniqueIndex('invoices_one_live_per_round')
+    .on(table.serviceEngagementId, table.disputeRound)
+    .where(sql`${table.disputeRound} IS NOT NULL AND ${table.status} <> 'void'`),
 ]);
 
 export const invoicePaymentKindEnum = pgEnum('invoice_payment_kind', ['payment', 'refund']);
@@ -1605,6 +1616,121 @@ export const paymentAuditLog = pgTable('payment_audit_log', {
   index("payment_audit_log_clientId_idx").on(table.clientId),
   index("payment_audit_log_invoiceId_idx").on(table.invoiceId),
   index("payment_audit_log_createdAt_idx").on(table.createdAt),
+]);
+
+export const specificBureauEnum = pgEnum('specific_bureau', ['transunion', 'experian', 'equifax']);
+export const feeChargeKindEnum = pgEnum('fee_charge_kind', ['deletion', 'credit_audit']);
+export const feeScheduleStatusEnum = pgEnum('fee_schedule_status', ['draft', 'active', 'retired']);
+export const clientFeeTermsStatusEnum = pgEnum('client_fee_terms_status', ['draft', 'locked', 'superseded']);
+export const deletionChargeStatusEnum = pgEnum('deletion_charge_status', ['detected', 'needs_review', 'verified', 'rejected', 'invoiced', 'reversed', 'waived']);
+export type DeletionChargeStatus = (typeof deletionChargeStatusEnum.enumValues)[number];
+export const deletionProofKindEnum = pgEnum('deletion_proof_kind', ['report_absence', 'bureau_letter']);
+export const invoiceLineKindEnum = pgEnum('invoice_line_kind', ['deletion', 'credit_audit', 'reinsertion_credit', 'legacy']);
+export type InvoiceLineKind = (typeof invoiceLineKindEnum.enumValues)[number];
+export type { SpecificBureau } from '../src/lib/tradeline-matching';
+
+export const feeSchedules = pgTable('fee_schedules', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  version: integer('version').notNull(),
+  status: feeScheduleStatusEnum('status').default('draft').notNull(),
+  activatedAt: timestamp('activated_at'),
+  createdById: text('created_by_id').references(() => user.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('fee_schedules_one_active').on(table.status).where(sql`${table.status} = 'active'`),
+  uniqueIndex('fee_schedules_version_unique').on(table.version),
+]);
+
+export const feeScheduleItems = pgTable('fee_schedule_items', {
+  id: text('id').primaryKey(),
+  feeScheduleId: text('fee_schedule_id').notNull().references(() => feeSchedules.id, { onDelete: 'cascade' }),
+  chargeKind: feeChargeKindEnum('charge_kind').notNull(),
+  itemType: negativeItemTypeEnum('item_type'),
+  amountCents: integer('amount_cents').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('fee_schedule_items_unique_price').on(table.feeScheduleId, table.chargeKind, table.itemType),
+  check('fee_schedule_items_amount_positive', sql`${table.amountCents} > 0`),
+  check('fee_schedule_items_item_type_matches_kind', sql`(${table.chargeKind} = 'deletion') = (${table.itemType} IS NOT NULL)`),
+]);
+
+export const clientFeeTerms = pgTable('client_fee_terms', {
+  id: text('id').primaryKey(),
+  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
+  serviceEngagementId: text('service_engagement_id').notNull().references(() => serviceEngagements.id, { onDelete: 'cascade' }),
+  sourceFeeScheduleId: text('source_fee_schedule_id').references(() => feeSchedules.id, { onDelete: 'set null' }),
+  sourceFeeScheduleVersion: integer('source_fee_schedule_version'),
+  prices: text('prices').notNull(),
+  status: clientFeeTermsStatusEnum('status').default('draft').notNull(),
+  lockedAt: timestamp('locked_at'),
+  clientAgreementId: text('client_agreement_id').references(() => clientAgreements.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('client_fee_terms_clientId_idx').on(table.clientId),
+  uniqueIndex('client_fee_terms_one_current_per_engagement').on(table.serviceEngagementId).where(sql`${table.status} <> 'superseded'`),
+]);
+
+export const invoiceLineItems = pgTable('invoice_line_items', {
+  id: text('id').primaryKey(),
+  invoiceId: text('invoice_id').notNull().references(() => invoices.id, { onDelete: 'restrict' }),
+  kind: invoiceLineKindEnum('kind').notNull(),
+  description: text('description').notNull(),
+  amountCents: integer('amount_cents').notNull(),
+  deletionChargeId: text('deletion_charge_id').references((): AnyPgColumn => deletionCharges.id, { onDelete: 'restrict' }),
+  servicesRenderedEventId: text('services_rendered_event_id').references(() => servicesRenderedEvents.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  index('invoice_line_items_invoiceId_idx').on(table.invoiceId),
+  check('invoice_line_items_sign', sql`(${table.kind} = 'reinsertion_credit' AND ${table.amountCents} < 0) OR (${table.kind} <> 'reinsertion_credit' AND ${table.amountCents} > 0)`),
+]);
+
+export const deletionCharges = pgTable('deletion_charges', {
+  id: text('id').primaryKey(),
+  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'restrict' }),
+  serviceEngagementId: text('service_engagement_id').notNull().references(() => serviceEngagements.id, { onDelete: 'restrict' }),
+  negativeItemId: text('negative_item_id').references(() => negativeItems.id, { onDelete: 'set null' }),
+  bureau: specificBureauEnum('bureau').notNull(),
+  tradelineIdentity: text('tradeline_identity').notNull(),
+  disputeId: text('dispute_id').references(() => disputes.id, { onDelete: 'set null' }),
+  disputeRound: integer('dispute_round').notNull(),
+  itemType: negativeItemTypeEnum('item_type').notNull(),
+  creditorName: text('creditor_name').notNull(),
+  accountNumberMasked: text('account_number_masked'),
+  amountCents: integer('amount_cents').notNull(),
+  status: deletionChargeStatusEnum('status').notNull(),
+  proofKind: deletionProofKindEnum('proof_kind').notNull(),
+  baselineReportId: text('baseline_report_id').references(() => creditReports.id, { onDelete: 'set null' }),
+  proofReportId: text('proof_report_id').references(() => creditReports.id, { onDelete: 'set null' }),
+  proofDocumentUrl: text('proof_document_url'),
+  proofDocumentName: text('proof_document_name'),
+  matchConfidence: integer('match_confidence'),
+  matchSignals: text('match_signals'),
+  detectedAt: timestamp('detected_at').notNull(),
+  verifiedById: text('verified_by_id').references(() => user.id, { onDelete: 'set null' }),
+  verifiedAt: timestamp('verified_at'),
+  rejectedById: text('rejected_by_id').references(() => user.id, { onDelete: 'set null' }),
+  rejectionReason: text('rejection_reason'),
+  invoiceLineItemId: text('invoice_line_item_id').references((): AnyPgColumn => invoiceLineItems.id, { onDelete: 'set null' }),
+  reinsertionFlaggedAt: timestamp('reinsertion_flagged_at'),
+  reinsertionReportId: text('reinsertion_report_id').references(() => creditReports.id, { onDelete: 'set null' }),
+  reversedById: text('reversed_by_id').references(() => user.id, { onDelete: 'set null' }),
+  reversedAt: timestamp('reversed_at'),
+  reversalReason: text('reversal_reason'),
+  creditLineItemId: text('credit_line_item_id').references((): AnyPgColumn => invoiceLineItems.id, { onDelete: 'set null' }),
+  refundPaymentId: text('refund_payment_id').references(() => invoicePayments.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('deletion_charges_clientId_idx').on(table.clientId),
+  index('deletion_charges_engagement_status_idx').on(table.serviceEngagementId, table.status),
+  uniqueIndex('deletion_charges_one_live_per_tradeline')
+    .on(table.serviceEngagementId, table.tradelineIdentity)
+    .where(sql`${table.status} <> 'rejected'`),
+  check('deletion_charges_amount_positive', sql`${table.amountCents} > 0`),
 ]);
 
 // ============================================
