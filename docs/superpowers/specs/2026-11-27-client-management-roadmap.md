@@ -17,8 +17,8 @@ and is reviewed before the next phase starts.
 | 0 | Capability-based route authorization | Short; no separate spec | none |
 | 1 | Per-deletion billing | `2026-11-27-per-deletion-billing-design.md` | 0 |
 | 2 | Bank account payments (demand draft + ACH) | To be written | 1 |
-| 3 | Client workspace | To be written | 0 |
-| 4 | Import and dispute experience | To be written | 1, 3 |
+| 3 | Client workspace | `2026-11-27-client-workspace-design.md` | 0 |
+| 4 | Import and dispute experience | `2026-11-27-import-and-disputes-design.md` | 1, 3 |
 
 ### Phase 0: capability-based route authorization
 
@@ -79,7 +79,7 @@ an ADR recording that the gates are now enforced and collection is allowed behin
   checks move out of the Billing tab into Overview; Billing links to them).
 - Documents tab: staff view and upload, request a document from the client. The legacy
   `client_documents` / `client_cases` storage is merged into `client_identity_documents`.
-- Automated reminders: unsigned agreement, missing required document, re-import due.
+- Automated reminders: unsigned agreement, missing required document, re-import due (35 days after a round is sent, or when every response is in).
 - Scores: manual score entry (`source = 'manual_entry'`), source shown per history row,
   dispute events overlaid on the score chart.
 - Messages and a latest-communications feed on the client page.
@@ -93,7 +93,6 @@ an ADR recording that the gates are now enforced and collection is allowed behin
   of the parsed values, never overwriting them, with who and when.
 - Side-by-side bureau comparison with expandable rows.
 - Start a dispute and draft a letter from a report row.
-- Re-import reminders tied to the bureau response window.
 - A credit-report connector interface; today's file upload becomes the first connector.
   No API connector is built until a credit-data API is available.
 - Large files are split only where this phase touches them (for example
