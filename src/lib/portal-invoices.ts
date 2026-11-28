@@ -1,3 +1,4 @@
+import { maskAccountNumber } from '@/lib/account-mask';
 import { summarizeInvoice, type InvoiceStatus, type LedgerEntry } from '@/lib/invoice-ledger';
 
 export interface PortalInvoice {
@@ -56,13 +57,6 @@ export interface PortalReportSource {
 
 /** Charge states in which the stored proof still supports the line. */
 const PROOF_VALID_STATUSES = new Set(['verified', 'invoiced']);
-
-/** Same rule as deletion-charge-store's maskAccountNumber, kept here so this module stays free of database imports. */
-function maskAccountNumber(value: string | null): string | null {
-  if (!value) return null;
-  if (/[*xX•]/.test(value)) return value;
-  return value.length <= 4 ? '****' : `****${value.slice(-4)}`;
-}
 
 function approvedReportDate(reports: Map<string, PortalReportSource>, id: string | null): string | null {
   if (!id) return null;

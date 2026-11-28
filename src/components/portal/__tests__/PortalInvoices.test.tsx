@@ -35,7 +35,7 @@ describe('PortalInvoices', () => {
 
     const toggle = screen.getByRole('button', { name: /Midland, Collection, Experian/ });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByText(/Before: on your report dated/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Before: on your report dated/)).not.toBeVisible();
     await userEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText(/Before: on your report dated Nov 1, 2026 · After: not on your report dated Jan 5, 2027/)).toBeInTheDocument();
@@ -51,7 +51,38 @@ describe('PortalInvoices', () => {
     const credit = await screen.findByRole('button', { name: /Credit: Midland reappeared/ });
     expect(credit).toHaveTextContent('-$4.50');
     await userEvent.click(credit);
-    expect(screen.queryByText(/Proof:/)).not.toBeInTheDocument();
+    expect(screen.getByText('No further details for this line.')).toBeVisible();
+  });
+
+  it('shows the UTC calendar day for midnight-UTC dates in a US timezone', async () => {
+    const original = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      mockFetch([{ ...invoice, issuedAt: '2027-01-10T00:00:00.000Z', lines: [{ ...invoice.lines[0], proof: { kind: 'report_absence', beforeReportDate: '2026-11-01T00:00:00.000Z', afterReportDate: '2027-01-05T00:00:00.000Z' } }] }]);
+      render(<PortalInvoices />);
+      expect(await screen.findByText(/Issued Jan 10, 2027/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: /Midland/ }));
+      expect(screen.getByText(/dated Nov 1, 2026 · After: not on your report dated Jan 5, 2027/)).toBeInTheDocument();
+    } finally {
+      if (original === undefined) delete process.env.TZ; else process.env.TZ = original;
+    }
+  });
+
+  it('hides the balance on a refunded invoice', async () => {
+    mockFetch([{ ...invoice, status: 'refunded', balanceCents: 12000 }]);
+    render(<PortalInvoices />);
+    await screen.findByText('INV-0001');
+    expect(screen.queryByText('Balance')).not.toBeInTheDocument();
+  });
+
+  it('does not claim report dates it does not have, and keeps aria-controls resolvable', async () => {
+    mockFetch([{ ...invoice, lines: [{ ...invoice.lines[0], proof: { kind: 'report_absence', beforeReportDate: null, afterReportDate: null } }] }]);
+    render(<PortalInvoices />);
+    const toggle = await screen.findByRole('button', { name: /Midland/ });
+    expect(document.getElementById(toggle.getAttribute('aria-controls')!)).not.toBeNull();
+    await userEvent.click(toggle);
+    expect(screen.getByText('Proof on file')).toBeInTheDocument();
+    expect(screen.queryByText(/earlier report|later report/)).not.toBeInTheDocument();
   });
 
   it('does not write invoice data to localStorage', async () => {

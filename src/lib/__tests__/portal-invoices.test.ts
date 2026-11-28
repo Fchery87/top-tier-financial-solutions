@@ -65,6 +65,24 @@ describe('toPortalInvoice', () => {
     expect(toPortalInvoice(full, [dLine], [charge()], reports)).toMatchObject({ balanceCents: 0, status: 'paid' });
   });
 
+  it('reports a refunded invoice as refunded', () => {
+    const refunded = { ...invoice, payments: [
+      { kind: 'payment' as const, amountCents: 8000, receivedAt: new Date('2027-01-11T00:00:00Z') },
+      { kind: 'refund' as const, amountCents: 8000, receivedAt: new Date('2027-01-12T00:00:00Z') },
+    ] };
+    expect(toPortalInvoice(refunded, [dLine], [charge()], reports)!.status).toBe('refunded');
+  });
+
+  it('falls back to the creation date when issuedAt is null', () => {
+    expect(toPortalInvoice({ ...invoice, issuedAt: null }, [], [], reports)!.issuedAt).toBe('2027-01-09T00:00:00.000Z');
+  });
+
+  it('re-masks an unmasked number that merely contains an x', () => {
+    const result = toPortalInvoice(invoice, [dLine], [charge({ accountNumberMasked: 'X12345678' })], reports)!;
+    expect(result.lines[0]!.accountNumberMasked).toBe('****5678');
+    expect(JSON.stringify(result)).not.toContain('12345678');
+  });
+
   it('leaks no internal ids or match internals', () => {
     const json = JSON.stringify(toPortalInvoice(invoice, [dLine], [charge()], reports));
     for (const s of ['rep-base', 'rep-after', 'chg-secret', 'line-secret', 'matchSignals', 'confidence']) expect(json).not.toContain(s);

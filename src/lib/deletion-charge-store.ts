@@ -4,6 +4,7 @@ import { db } from '@/db/client';
 import { creditReports, deletionCharges, disputes, paymentAuditLog } from '@/db/schema';
 import type { DeletionChargeStatus, NegativeItemType } from '@/db/schema';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
+import { maskAccountNumber } from '@/lib/account-mask';
 import { canTransition } from '@/lib/deletion-charge-status';
 import {
   assertPayPerDeleteEngagement,
@@ -216,13 +217,6 @@ export function publicMatchSignals(raw: Record<string, unknown> | null): Record<
     out.classification = safe;
   }
   return out;
-}
-
-/** Already-masked values pass through; anything else is reduced to its last four characters. */
-export function maskAccountNumber(value: string | null): string | null {
-  if (!value) return null;
-  if (/[*xX\u2022]/.test(value)) return value;
-  return value.length <= 4 ? '****' : `****${value.slice(-4)}`;
 }
 
 export interface ChargeView {

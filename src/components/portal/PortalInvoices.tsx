@@ -3,10 +3,16 @@
 import * as React from 'react';
 import { ChevronDown, Receipt } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
-import { formatCurrency, formatDate } from '@/lib/format';
+import { formatCurrency } from '@/lib/format';
+import { lastFour } from '@/lib/account-mask';
 import type { PortalInvoice } from '@/lib/portal-invoices';
 
 type Line = PortalInvoice['lines'][number];
+
+// Report and issue dates are calendar dates stored at midnight UTC; format in UTC so US viewers do not see the day before.
+function formatDate(value: string): string {
+  return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(value));
+}
 
 const STATUS_LABEL: Record<PortalInvoice['status'], string> = {
   pending: 'Pending',
@@ -18,14 +24,16 @@ function proofText(proof: NonNullable<Line['proof']>): string {
   if (proof.kind === 'bureau_letter') {
     return proof.letterName ? `Proof: bureau letter ${proof.letterName}` : 'Proof: bureau letter';
   }
-  const before = proof.beforeReportDate ? `on your report dated ${formatDate(proof.beforeReportDate)}` : 'on an earlier report';
-  const after = proof.afterReportDate ? `not on your report dated ${formatDate(proof.afterReportDate)}` : 'not on a later report';
-  return `Before: ${before} · After: ${after}`;
+  if (!proof.beforeReportDate || !proof.afterReportDate) {
+    return proof.beforeReportDate || proof.afterReportDate ? 'Proof pending verification' : 'Proof on file';
+  }
+  return `Before: on your report dated ${formatDate(proof.beforeReportDate)} · After: not on your report dated ${formatDate(proof.afterReportDate)}`;
 }
 
 function InvoiceLine({ line, id }: { line: Line; id: string }) {
   const [open, setOpen] = React.useState(false);
   const panelId = `${id}-details`;
+  const digits = lastFour(line.accountNumberMasked);
   return (
     <li className="border-t border-border first:border-t-0">
       <button
@@ -41,13 +49,11 @@ function InvoiceLine({ line, id }: { line: Line; id: string }) {
         </span>
         <span className="shrink-0 font-medium tabular-nums text-foreground">{formatCurrency(line.amountCents)}</span>
       </button>
-      {open && (
-        <div id={panelId} className="space-y-1 pb-3 pl-6 text-xs text-muted-foreground">
-          {line.accountNumberMasked && <p>Account ending {line.accountNumberMasked.replace(/^[^0-9A-Za-z]+/, '')}</p>}
-          {line.proof && <p>{proofText(line.proof)}</p>}
-          {!line.accountNumberMasked && !line.proof && <p>No further details for this line.</p>}
-        </div>
-      )}
+      <div id={panelId} hidden={!open} className="space-y-1 pb-3 pl-6 text-xs text-muted-foreground">
+        {digits && <p>Account ending {digits}</p>}
+        {line.proof && <p>{proofText(line.proof)}</p>}
+        {!digits && !line.proof && <p>No further details for this line.</p>}
+      </div>
     </li>
   );
 }
@@ -89,7 +95,9 @@ export default function PortalInvoices() {
             </div>
             <dl className="mt-2 flex gap-6 text-sm">
               <div><dt className="text-xs text-muted-foreground">Total</dt><dd className="tabular-nums">{formatCurrency(invoice.totalCents)}</dd></div>
-              <div><dt className="text-xs text-muted-foreground">Balance</dt><dd className="tabular-nums">{formatCurrency(invoice.balanceCents)}</dd></div>
+              {invoice.status !== 'refunded' && (
+                <div><dt className="text-xs text-muted-foreground">Balance</dt><dd className="tabular-nums">{formatCurrency(invoice.balanceCents)}</dd></div>
+              )}
             </dl>
             <ul className="mt-2">
               {invoice.lines.map((line, index) => (
