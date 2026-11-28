@@ -1,0 +1,59 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn(), transaction: vi.fn() }));
+const lockMock = vi.hoisted(() => vi.fn());
+const getSessionMock = vi.hoisted(() => vi.fn());
+
+vi.mock('@/db/client', () => ({ db: dbMock }));
+vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: getSessionMock } } }));
+vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers({ 'user-agent': 'vitest' })) }));
+vi.mock('@/lib/client-fee-terms-store', () => ({ lockTermsForAgreement: lockMock }));
+vi.mock('@/lib/client-display-identity', () => ({ decryptClientName: () => ({ fullName: 'Jo Client' }) }));
+
+describe('POST /api/portal/agreement/sign', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    getSessionMock.mockResolvedValue({ user: { id: 'u1' } });
+    dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
+  });
+
+  it('signs the agreement and locks its fee terms in one transaction', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'client-1', email: 'jo@example.com', firstName: 'a', lastName: 'b' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'agr-1', clientId: 'client-1', status: 'pending', content: '<p>{{client_signature}}</p>', expiresAt: null }]))
+      .mockReturnValueOnce(queryChain([]));
+    const signUpdate = queryChain(undefined);
+    dbMock.update.mockReturnValueOnce(signUpdate).mockReturnValue(queryChain(undefined));
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+
+    const { POST } = await import('@/app/api/portal/agreement/sign/route');
+    const response = await POST(new NextRequest('http://localhost/x', {
+      method: 'POST',
+      body: JSON.stringify({ agreementId: 'agr-1', signatureData: 'Jo Client', signatureType: 'typed' }),
+    }));
+
+    expect(response.status).toBe(200);
+    expect(dbMock.transaction).toHaveBeenCalledTimes(1);
+    expect(signUpdate.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'signed' }));
+    expect(lockMock).toHaveBeenCalledWith(dbMock, { agreementId: 'agr-1', now: expect.any(Date) });
+  });
+
+  it('does not report success when locking fails', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'client-1', email: 'jo@example.com', firstName: 'a', lastName: 'b' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'agr-1', clientId: 'client-1', status: 'pending', content: 'x', expiresAt: null }]))
+      .mockReturnValueOnce(queryChain([]));
+    dbMock.update.mockReturnValue(queryChain(undefined));
+    lockMock.mockRejectedValue(new Error('boom'));
+
+    const { POST } = await import('@/app/api/portal/agreement/sign/route');
+    const response = await POST(new NextRequest('http://localhost/x', {
+      method: 'POST',
+      body: JSON.stringify({ agreementId: 'agr-1', signatureData: 'Jo Client', signatureType: 'typed' }),
+    }));
+
+    expect(response.status).toBe(500);
+  });
+});

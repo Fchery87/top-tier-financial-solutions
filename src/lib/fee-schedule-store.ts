@@ -4,6 +4,7 @@ import { db } from '@/db/client';
 import { feeScheduleItems, feeSchedules, paymentAuditLog, type NegativeItemType } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import type { FeePrices } from '@/lib/fee-terms';
+import { uniqueViolationConstraint } from '@/lib/unique-violation';
 
 type ItemRow = { chargeKind: 'deletion' | 'credit_audit'; itemType: NegativeItemType | null; amountCents: number };
 
@@ -13,16 +14,6 @@ export type FeeScheduleRejection = {
   code: 'NOT_FOUND' | 'NOT_DRAFT' | 'ACTIVATION_CONFLICT' | 'VERSION_CONFLICT';
   error: string;
 };
-
-function uniqueViolationConstraint(error: unknown): string | null {
-  let current: unknown = error;
-  for (let depth = 0; depth < 3 && current && typeof current === 'object'; depth += 1) {
-    const candidate = current as { code?: string; constraint?: string; cause?: unknown };
-    if (candidate.code === '23505') return candidate.constraint ?? '';
-    current = candidate.cause;
-  }
-  return null;
-}
 
 const VERSION_ATTEMPTS = 3;
 

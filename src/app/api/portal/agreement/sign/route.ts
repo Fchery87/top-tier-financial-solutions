@@ -7,6 +7,7 @@ import { auth } from '@/lib/auth';
 import { headers } from 'next/headers';
 import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
+import { lockTermsForAgreement } from '@/lib/client-fee-terms-store';
 
 // Calculate business days (excludes weekends)
 function addBusinessDays(date: Date, days: number): Date {
@@ -199,21 +200,24 @@ export async function POST(request: NextRequest) {
     );
     signedContent += signatureBlock;
 
-    // Update agreement
-    await db
-      .update(clientAgreements)
-      .set({
-        status: 'signed',
-        content: signedContent,
-        signedAt,
-        signatureData: signatureType === 'typed' ? signatureData : 'drawn_signature',
-        signatureType,
-        signerIpAddress: ipAddress,
-        signerUserAgent: userAgent,
-        cancellationDeadline,
-        updatedAt: new Date(),
-      })
-      .where(eq(clientAgreements.id, agreementId));
+    // Sign the agreement and lock its fee terms atomically
+    await db.transaction(async (tx) => {
+      await tx
+        .update(clientAgreements)
+        .set({
+          status: 'signed',
+          content: signedContent,
+          signedAt,
+          signatureData: signatureType === 'typed' ? signatureData : 'drawn_signature',
+          signatureType,
+          signerIpAddress: ipAddress,
+          signerUserAgent: userAgent,
+          cancellationDeadline,
+          updatedAt: new Date(),
+        })
+        .where(eq(clientAgreements.id, agreementId));
+      await lockTermsForAgreement(tx, { agreementId, now: signedAt });
+    });
 
     // Automatically complete any "sign agreement" client tasks and create an internal follow-up task
     try {

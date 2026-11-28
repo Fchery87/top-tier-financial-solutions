@@ -4,7 +4,8 @@ import type { FeePlan } from '@/lib/billing-facts';
 import { adminUser } from '@/__tests__/fixtures/capability';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
-const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn() }));
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
+const attachMock = vi.hoisted(() => vi.fn());
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const loadFeePlanMock = vi.hoisted(() => vi.fn());
 const decryptClientDataMock = vi.hoisted(() => vi.fn());
@@ -12,6 +13,10 @@ const decryptClientDataMock = vi.hoisted(() => vi.fn());
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers()) }));
+vi.mock('@/lib/client-fee-terms-store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/client-fee-terms-store')>()),
+  attachTermsToAgreement: attachMock,
+}));
 vi.mock('@/lib/billing-facts', () => ({ loadFeePlan: loadFeePlanMock }));
 vi.mock('@/lib/db-encryption', () => ({
   DECRYPTION_FAILED: '[decryption-failed]',
@@ -35,10 +40,10 @@ const feePlan: FeePlan = {
   setupFeeCents: 0,
 };
 
-function request() {
+function request(extra: Record<string, unknown> = {}) {
   return new NextRequest('http://localhost/api/workspace/agreements', {
     method: 'POST',
-    body: JSON.stringify({ type: 'agreement', clientId: 'client-1', templateId: 'template-1' }),
+    body: JSON.stringify({ type: 'agreement', clientId: 'client-1', templateId: 'template-1', ...extra }),
   });
 }
 
@@ -46,6 +51,7 @@ describe('POST /api/workspace/agreements (send to client)', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     requireCapabilityMock.mockResolvedValue(adminUser);
+    dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
     dbMock.select
       .mockReturnValueOnce(queryChain([template]))
       .mockReturnValueOnce(queryChain([encryptedClient]));
@@ -107,5 +113,68 @@ describe('POST /api/workspace/agreements (send to client)', () => {
     expect(response.status).toBe(500);
     expect(await response.json()).toMatchObject({ code: 'CLIENT_PII_UNREADABLE' });
     expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  const payPerDelete: FeePlan = { ...feePlan, feeModel: 'pay_per_delete', amountCents: 10000 };
+
+  it('requires an engagement for a pay-per-delete plan', async () => {
+    const { POST } = await import('@/app/api/workspace/agreements/route');
+    loadFeePlanMock.mockResolvedValue(payPerDelete);
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ code: 'ENGAGEMENT_REQUIRED' });
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('uses item terms for a credit audit engagement under another fee model', async () => {
+    const { POST } = await import('@/app/api/workspace/agreements/route');
+    loadFeePlanMock.mockResolvedValue(feePlan);
+    dbMock.select.mockReturnValueOnce(queryChain([{ serviceType: 'credit_audit' }]));
+    attachMock.mockResolvedValue(null);
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    dbMock.update.mockReturnValue(queryChain(undefined));
+
+    const response = await POST(request({ serviceEngagementId: 'eng-1' }));
+
+    expect(response.status).toBe(409);
+    expect(attachMock).toHaveBeenCalled();
+  });
+
+  it('refuses with 409 FEE_TERMS_REQUIRED when no terms exist', async () => {
+    const { POST } = await import('@/app/api/workspace/agreements/route');
+    loadFeePlanMock.mockResolvedValue(payPerDelete);
+    dbMock.select.mockReturnValueOnce(queryChain([{ serviceType: 'credit_restoration' }]));
+    attachMock.mockResolvedValue(null);
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+
+    const response = await POST(request({ serviceEngagementId: 'eng-1' }));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "Set this client's fee terms before sending the agreement",
+      code: 'FEE_TERMS_REQUIRED',
+    });
+  });
+
+  it('renders the per-item price table into the snapshot and content', async () => {
+    const { POST } = await import('@/app/api/workspace/agreements/route');
+    loadFeePlanMock.mockResolvedValue(payPerDelete);
+    dbMock.select.mockReturnValueOnce(queryChain([{ serviceType: 'credit_restoration' }]));
+    attachMock.mockResolvedValue({ deletion: { collection: 15000, other: 10000 } });
+    const agreementInsert = queryChain(undefined);
+    dbMock.insert.mockReturnValueOnce(agreementInsert).mockReturnValue(queryChain(undefined));
+    const agreementUpdate = queryChain(undefined);
+    dbMock.update.mockReturnValueOnce(agreementUpdate);
+
+    const response = await POST(request({ serviceEngagementId: 'eng-1' }));
+
+    expect(response.status).toBe(200);
+    expect(attachMock).toHaveBeenCalledWith(dbMock, expect.objectContaining({ engagementId: 'eng-1' }));
+    const set = agreementUpdate.set.mock.calls[0][0] as { content: string; feeTermsSnapshot: string };
+    expect(set.feeTermsSnapshot).toBe('Pay-per-deletion fees, charged only after each deletion is verified:\nCollection deletion, per bureau: $150.00\nAny other item deletion, per bureau: $100.00');
+    expect(set.content).toContain('<table');
+    expect(set.content).not.toContain('{{service_package}}');
   });
 });

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { agreementTemplates, clientAgreements, disclosureAcknowledgments, clients } from '@/db/schema';
-import { eq, desc, sql } from 'drizzle-orm';
+import { agreementTemplates, clientAgreements, disclosureAcknowledgments, clients, serviceEngagements } from '@/db/schema';
+import { and, eq, desc, sql } from 'drizzle-orm';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { DISCLOSURE_TEXTS, REQUIRED_DISCLOSURES_NY } from '@/lib/service-agreement-template';
@@ -10,6 +10,9 @@ import { loadFeePlan } from '@/lib/billing-facts';
 import { DECRYPTION_FAILED, decryptClientData } from '@/lib/db-encryption';
 import { feeTermsHtml, fillAgreementTemplate, renderFeeTerms } from '@/lib/agreement-content';
 import { decryptClientName } from '@/lib/client-display-identity';
+import { attachTermsToAgreement, describeTermsForAgreement } from '@/lib/client-fee-terms-store';
+
+class FeeTermsMissing extends Error {}
 
 // GET - List agreement templates or client agreements
 export async function GET(request: NextRequest) {
@@ -127,7 +130,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ id, message: 'Template created successfully' });
     } else {
       // Send agreement to client
-      const { clientId, templateId } = body;
+      const { clientId, templateId, serviceEngagementId } = body;
 
       if (!clientId || !templateId) {
         return NextResponse.json({ error: 'Client ID and template ID are required' }, { status: 400 });
@@ -162,6 +165,26 @@ export async function POST(request: NextRequest) {
         }, { status: 409 });
       }
 
+      let engagementType: 'credit_audit' | 'credit_restoration' | null = null;
+      if (typeof serviceEngagementId === 'string' && serviceEngagementId) {
+        const [engagement] = await db
+          .select({ serviceType: serviceEngagements.serviceType })
+          .from(serviceEngagements)
+          .where(and(eq(serviceEngagements.id, serviceEngagementId), eq(serviceEngagements.clientId, clientId)))
+          .limit(1);
+        if (!engagement) {
+          return NextResponse.json({ error: 'Engagement not found for this client', code: 'ENGAGEMENT_NOT_FOUND' }, { status: 404 });
+        }
+        engagementType = engagement.serviceType;
+      }
+      const usesItemTerms = feePlan.feeModel === 'pay_per_delete' || engagementType === 'credit_audit';
+      if (usesItemTerms && !engagementType) {
+        return NextResponse.json({
+          error: 'Select the service engagement this agreement covers',
+          code: 'ENGAGEMENT_REQUIRED',
+        }, { status: 400 });
+      }
+
       const pii = decryptClientData(client) as typeof client;
       // decryptClientData returns a sentinel instead of throwing when a key cannot decrypt a field.
       // An agreement is a signed legal record, so never render that sentinel into one.
@@ -177,8 +200,7 @@ export async function POST(request: NextRequest) {
           code: 'CLIENT_PII_UNREADABLE',
         }, { status: 500 });
       }
-      const feeTermsSnapshot = renderFeeTerms(feePlan);
-      const content = fillAgreementTemplate(
+      const renderContent = (servicePackageHtml: string) => fillAgreementTemplate(
         template[0].content,
         {
           client_name: `${pii.firstName} ${pii.lastName}`,
@@ -187,40 +209,69 @@ export async function POST(request: NextRequest) {
           date: new Date().toLocaleDateString('en-US'),
           company_name: 'Top Tier Financial Solutions',
         },
-        { service_package: feeTermsHtml(feeTermsSnapshot) },
+        { service_package: servicePackageHtml },
       );
 
       // Create agreement
       const agreementId = crypto.randomUUID();
       const expiresAt = new Date();
       expiresAt.setDate(expiresAt.getDate() + 7); // Expires in 7 days if not signed
-
-      await db.insert(clientAgreements).values({
+      const sentAt = new Date();
+      const baseValues = {
         id: agreementId,
         clientId,
         templateId,
         templateVersion: template[0].version,
-        status: 'pending',
-        content,
-        feeTermsSnapshot,
-        sentAt: new Date(),
+        status: 'pending' as const,
+        sentAt,
         sentById: adminUser.id,
         expiresAt,
-      });
+      };
 
-      // Create disclosure acknowledgment records (NY GBL Article 28-BB compliant)
-      const disclosures = template[0].requiredDisclosures 
-        ? JSON.parse(template[0].requiredDisclosures) 
-        : REQUIRED_DISCLOSURES_NY;
+      try {
+        await db.transaction(async (tx) => {
+          if (usesItemTerms) {
+            // The terms link needs the agreement row, so insert first, then render with the attached prices.
+            await tx.insert(clientAgreements).values({ ...baseValues, content: '', feeTermsSnapshot: '' });
+            const prices = await attachTermsToAgreement(tx, { engagementId: serviceEngagementId, agreementId, now: sentAt });
+            if (!prices) throw new FeeTermsMissing();
+            const described = describeTermsForAgreement(prices);
+            await tx
+              .update(clientAgreements)
+              .set({ content: renderContent(described.html), feeTermsSnapshot: described.text })
+              .where(eq(clientAgreements.id, agreementId));
+          } else {
+            const feeTermsSnapshot = renderFeeTerms(feePlan);
+            await tx.insert(clientAgreements).values({
+              ...baseValues,
+              content: renderContent(feeTermsHtml(feeTermsSnapshot)),
+              feeTermsSnapshot,
+            });
+          }
 
-      for (const disclosureType of disclosures) {
-        await db.insert(disclosureAcknowledgments).values({
-          id: crypto.randomUUID(),
-          agreementId,
-          disclosureType,
-          disclosureText: DISCLOSURE_TEXTS[disclosureType as keyof typeof DISCLOSURE_TEXTS] || disclosureType,
-          acknowledged: false,
+          // Create disclosure acknowledgment records (NY GBL Article 28-BB compliant)
+          const disclosures = template[0].requiredDisclosures 
+            ? JSON.parse(template[0].requiredDisclosures) 
+            : REQUIRED_DISCLOSURES_NY;
+
+          for (const disclosureType of disclosures) {
+            await tx.insert(disclosureAcknowledgments).values({
+              id: crypto.randomUUID(),
+              agreementId,
+              disclosureType,
+              disclosureText: DISCLOSURE_TEXTS[disclosureType as keyof typeof DISCLOSURE_TEXTS] || disclosureType,
+              acknowledged: false,
+            });
+          }
         });
+      } catch (error) {
+        if (error instanceof FeeTermsMissing) {
+          return NextResponse.json({
+            error: "Set this client's fee terms before sending the agreement",
+            code: 'FEE_TERMS_REQUIRED',
+          }, { status: 409 });
+        }
+        throw error;
       }
 
       return NextResponse.json({ 
