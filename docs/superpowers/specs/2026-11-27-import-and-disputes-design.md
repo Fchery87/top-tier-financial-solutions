@@ -88,8 +88,9 @@ interface BureauCell {
   item timeline; corrections with originals; actions "Dispute this", "Correct", "Not
   disputing".
 - Below `md`, bureau cells stack inside each row, with a bureau label on each.
-- Rows render through a virtualised list once there are more than 60, so large reports stay
-  responsive.
+- Rows render 60 at a time with a "Show 60 more" button, so large reports stay
+  responsive without adding a virtualisation dependency. Filters and search apply to all
+  rows before paging.
 
 ## Item corrections
 
