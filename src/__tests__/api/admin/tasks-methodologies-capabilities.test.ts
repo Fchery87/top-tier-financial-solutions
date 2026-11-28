@@ -19,7 +19,7 @@ describe('tasks and methodologies authorize by capability', () => {
     const { GET } = await import('@/app/api/workspace/tasks/route');
     const response = await GET(new NextRequest('http://localhost/api/workspace/tasks'));
     expect(requireCapabilityMock).toHaveBeenCalledWith('tasks:read');
-    expect([401, 403]).toContain(response.status);
+    expect(response.status).toBe(403);
     expect(dbMock.select).not.toHaveBeenCalled();
   });
 
@@ -27,7 +27,7 @@ describe('tasks and methodologies authorize by capability', () => {
     const { POST } = await import('@/app/api/workspace/tasks/route');
     const response = await POST(new NextRequest('http://localhost/api/workspace/tasks', { method: 'POST', body: '{}' }));
     expect(requireCapabilityMock).toHaveBeenCalledWith('tasks:write');
-    expect([401, 403]).toContain(response.status);
+    expect(response.status).toBe(403);
     expect(dbMock.insert).not.toHaveBeenCalled();
   });
 

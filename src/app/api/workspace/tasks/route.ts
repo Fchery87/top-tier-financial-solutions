@@ -11,9 +11,9 @@ import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
 
 async function validateAdmin(capability: Capability) {
-  const user = await requireCapability(capability);
-  if (!user) return { error: 'Forbidden' as const };
-  return { user };
+  const sessionUser = await requireCapability(capability);
+  if (!sessionUser) return { error: 'Forbidden' as const };
+  return { user: sessionUser };
 }
 
 export async function GET(request: NextRequest) {
