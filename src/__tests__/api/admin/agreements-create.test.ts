@@ -75,6 +75,7 @@ describe('POST /api/workspace/agreements (send to client)', () => {
   it('decrypts the client, substitutes escaped fee terms and stores the same terms as the snapshot', async () => {
     const { POST } = await import('@/app/api/workspace/agreements/route');
     loadFeePlanMock.mockResolvedValue(feePlan);
+    dbMock.select.mockReturnValueOnce(queryChain([])); // no active credit audit engagement
     const agreementInsert = queryChain(undefined);
     const disclosureInsert = queryChain(undefined);
     dbMock.insert.mockReturnValueOnce(agreementInsert).mockReturnValueOnce(disclosureInsert);
@@ -106,6 +107,7 @@ describe('POST /api/workspace/agreements (send to client)', () => {
   it('refuses to render an agreement when client PII cannot be decrypted', async () => {
     const { POST } = await import('@/app/api/workspace/agreements/route');
     loadFeePlanMock.mockResolvedValue(feePlan);
+    dbMock.select.mockReturnValueOnce(queryChain([]));
     decryptClientDataMock.mockReturnValue({ ...encryptedClient, firstName: '[decryption-failed]', lastName: 'Neil', phone: null });
 
     const response = await POST(request());
@@ -176,5 +178,17 @@ describe('POST /api/workspace/agreements (send to client)', () => {
     expect(set.feeTermsSnapshot).toBe('Pay-per-deletion fees, charged only after each deletion is verified:\nCollection deletion, per bureau: $150.00\nAny other item deletion, per bureau: $100.00');
     expect(set.content).toContain('<table');
     expect(set.content).not.toContain('{{service_package}}');
+  });
+
+  it('requires an engagement when a non-pay-per-delete client has an active credit audit engagement', async () => {
+    const { POST } = await import('@/app/api/workspace/agreements/route');
+    loadFeePlanMock.mockResolvedValue(feePlan);
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'audit-1' }]));
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ code: 'ENGAGEMENT_REQUIRED' });
+    expect(dbMock.insert).not.toHaveBeenCalled();
   });
 });

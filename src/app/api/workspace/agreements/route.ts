@@ -177,7 +177,20 @@ export async function POST(request: NextRequest) {
         }
         engagementType = engagement.serviceType;
       }
-      const usesItemTerms = feePlan.feeModel === 'pay_per_delete' || engagementType === 'credit_audit';
+      let usesItemTerms = feePlan.feeModel === 'pay_per_delete' || engagementType === 'credit_audit';
+      if (!usesItemTerms && !engagementType) {
+        // Never fall back to the flat-fee path for a client who has an audit engagement that needs item terms.
+        const [auditEngagement] = await db
+          .select({ id: serviceEngagements.id })
+          .from(serviceEngagements)
+          .where(and(
+            eq(serviceEngagements.clientId, clientId),
+            eq(serviceEngagements.status, 'active'),
+            eq(serviceEngagements.serviceType, 'credit_audit'),
+          ))
+          .limit(1);
+        usesItemTerms = Boolean(auditEngagement);
+      }
       if (usesItemTerms && !engagementType) {
         return NextResponse.json({
           error: 'Select the service engagement this agreement covers',

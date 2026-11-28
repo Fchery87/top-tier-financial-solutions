@@ -56,17 +56,19 @@ function money(amountCents: number): string {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amountCents / 100);
 }
 
-export function renderPriceTable(prices: FeePrices): string[] {
+export type PriceTableOptions = { omitFallback?: boolean };
+
+export function renderPriceTable(prices: FeePrices, options: PriceTableOptions = {}): string[] {
   const lines = SPECIFIC_TYPES
     .filter((type) => prices.deletion[type] !== undefined)
     .map((type) => `${ITEM_TYPE_LABEL[type]} deletion, per bureau: ${money(prices.deletion[type]!)}`);
-  lines.push(`Any other item deletion, per bureau: ${money(prices.deletion.other)}`);
+  if (!options.omitFallback) lines.push(`Any other item deletion, per bureau: ${money(prices.deletion.other)}`);
   if (prices.credit_audit !== undefined) lines.push(`Credit audit: ${money(prices.credit_audit)}`);
   return lines;
 }
 
-export function priceTableHtml(prices: FeePrices): string {
-  const rows = renderPriceTable(prices).map((line) => {
+export function priceTableHtml(prices: FeePrices, options: PriceTableOptions = {}): string {
+  const rows = renderPriceTable(prices, options).map((line) => {
     const index = line.lastIndexOf(': ');
     return `<tr><td>${line.slice(0, index)}</td><td style="text-align:right">${line.slice(index + 2)}</td></tr>`;
   });

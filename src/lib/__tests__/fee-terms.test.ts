@@ -35,4 +35,11 @@ describe('fee terms', () => {
     expect(priceTableHtml(prices)).toContain('<table');
     expect(priceTableHtml(prices)).toContain('$150.00');
   });
+
+  it('can omit the fallback deletion line for credit audit terms', () => {
+    const prices = { deletion: { other: 10000 }, credit_audit: 9900 };
+    expect(renderPriceTable(prices, { omitFallback: true })).toEqual(['Credit audit: $99.00']);
+    expect(priceTableHtml(prices, { omitFallback: true })).not.toContain('Any other item');
+    expect(renderPriceTable(prices)).toContain('Any other item deletion, per bureau: $100.00');
+  });
 });

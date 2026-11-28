@@ -12,5 +12,7 @@ describe('describeTermsForAgreement', () => {
     const result = describeTermsForAgreement({ deletion: { other: 10000 }, credit_audit: 9900 });
     expect(result.text.split('\n')[0]).toBe('Credit audit fee, charged after the audit report is delivered:');
     expect(result.text).toContain('Credit audit: $99.00');
+    expect(result.text).not.toContain('Any other item');
+    expect(result.html).not.toContain('Any other item');
   });
 });

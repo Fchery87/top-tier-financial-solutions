@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { and, eq, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clientFeeTerms, paymentAuditLog, serviceEngagements } from '@/db/schema';
+import { clientAgreements, clientFeeTerms, paymentAuditLog, serviceEngagements } from '@/db/schema';
 import { loadActiveSchedule } from '@/lib/fee-schedule-store';
 import { parseFeePrices, priceTableHtml, renderPriceTable, type FeePrices } from '@/lib/fee-terms';
 import { feeTermsHtml } from '@/lib/agreement-content';
@@ -16,6 +16,13 @@ export type ClientFeeTermsRejection = {
   error: string;
 };
 
+export type LockTermsRejection = {
+  result: 'rejected';
+  status: 409;
+  code: 'FEE_TERMS_CHANGED' | 'FEE_TERMS_NOT_LINKED';
+  error: string;
+};
+
 const reject = (status: 404 | 409, code: ClientFeeTermsRejection['code'], error: string): ClientFeeTermsRejection => ({
   result: 'rejected',
   status,
@@ -25,6 +32,15 @@ const reject = (status: 404 | 409, code: ClientFeeTermsRejection['code'], error:
 
 const CURRENT = (engagementId: string) =>
   and(eq(clientFeeTerms.serviceEngagementId, engagementId), ne(clientFeeTerms.status, 'superseded'));
+
+export async function engagementBelongsToClient(engagementId: string, clientId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: serviceEngagements.id })
+    .from(serviceEngagements)
+    .where(and(eq(serviceEngagements.id, engagementId), eq(serviceEngagements.clientId, clientId)))
+    .limit(1);
+  return Boolean(row);
+}
 
 export async function loadCurrentTerms(engagementId: string) {
   const [row] = await db.select().from(clientFeeTerms).where(CURRENT(engagementId)).limit(1);
@@ -123,9 +139,10 @@ export async function updateDraftTerms(input: {
     if (row.status !== 'draft') return reject(409, 'LOCKED', 'Locked fee terms cannot be edited');
     await tx
       .update(clientFeeTerms)
-      .set({ prices: JSON.stringify(input.prices), updatedAt: input.now })
+      // Editing invalidates any agreement already sent with the old prices: only re-sending re-links.
+      .set({ prices: JSON.stringify(input.prices), clientAgreementId: null, updatedAt: input.now })
       .where(eq(clientFeeTerms.id, row.id));
-    await audit(tx, 'client_fee_terms_updated', row, input.now, { engagement_id: input.engagementId, prices: input.prices }, input.actorUserId);
+    await audit(tx, 'client_fee_terms_updated', row, input.now, { engagement_id: input.engagementId, prices: input.prices, unlinked_client_agreement_id: row.clientAgreementId }, input.actorUserId);
     return { result: 'updated' as const };
   });
 }
@@ -180,15 +197,49 @@ export async function attachTermsToAgreement(
   return parseFeePrices(row.prices);
 }
 
-/** Called inside the signing transaction: locks the draft linked to the agreement. */
-export async function lockTermsForAgreement(tx: Tx, input: { agreementId: string; now: Date }): Promise<void> {
+export type LockTermsResult =
+  | { result: 'locked' | 'already_locked' | 'not_item_terms' }
+  | LockTermsRejection;
+
+const lockRejection = (code: LockTermsRejection['code'], error: string): LockTermsRejection => ({ result: 'rejected', status: 409, code, error });
+
+/**
+ * Called inside the signing transaction. For an item-terms agreement it locks the draft linked to it,
+ * after checking the draft still renders exactly the snapshot the client was shown. Never succeeds
+ * silently without terms: an item-terms agreement with nothing to lock is rejected.
+ */
+export async function lockTermsForAgreement(tx: Tx, input: { agreementId: string; now: Date }): Promise<LockTermsResult> {
+  const [agreement] = await tx
+    .select({ id: clientAgreements.id, clientId: clientAgreements.clientId, feeTermsSnapshot: clientAgreements.feeTermsSnapshot })
+    .from(clientAgreements)
+    .where(eq(clientAgreements.id, input.agreementId))
+    .limit(1)
+    .for('update');
+  if (!agreement || !isItemTermsSnapshot(agreement.feeTermsSnapshot)) return { result: 'not_item_terms' };
+  const snapshot = agreement.feeTermsSnapshot as string;
+
   const [row] = await tx
     .select()
     .from(clientFeeTerms)
     .where(and(eq(clientFeeTerms.clientAgreementId, input.agreementId), eq(clientFeeTerms.status, 'draft')))
     .limit(1)
     .for('update');
-  if (!row) return;
+  if (!row) {
+    // A re-sent agreement for already-locked terms is not linked (locked rows are never touched); accept it
+    // only when the client's locked terms render exactly what was sent.
+    const locked = await tx
+      .select()
+      .from(clientFeeTerms)
+      .where(and(eq(clientFeeTerms.clientId, agreement.clientId), eq(clientFeeTerms.status, 'locked')));
+    if (locked.some((candidate) => describeTermsForAgreement(parseFeePrices(candidate.prices)).text === snapshot)) {
+      return { result: 'already_locked' };
+    }
+    return lockRejection('FEE_TERMS_NOT_LINKED', 'No fee terms are linked to this agreement; re-send it');
+  }
+  const prices = parseFeePrices(row.prices);
+  if (describeTermsForAgreement(prices).text !== snapshot) {
+    return lockRejection('FEE_TERMS_CHANGED', 'Terms changed since this agreement was sent; re-send it');
+  }
   await tx
     .update(clientFeeTerms)
     .set({ status: 'superseded', updatedAt: input.now })
@@ -200,15 +251,24 @@ export async function lockTermsForAgreement(tx: Tx, input: { agreementId: string
   await audit(tx, 'client_fee_terms_locked', row, input.now, {
     engagement_id: row.serviceEngagementId,
     client_agreement_id: input.agreementId,
-    prices: parseFeePrices(row.prices),
+    prices,
   });
+  return { result: 'locked' };
+}
+
+const PER_DELETION_HEADING = 'Pay-per-deletion fees, charged only after each deletion is verified:';
+const CREDIT_AUDIT_HEADING = 'Credit audit fee, charged after the audit report is delivered:';
+
+/** True when a fee terms snapshot was produced by describeTermsForAgreement. */
+export function isItemTermsSnapshot(snapshot: string | null | undefined): boolean {
+  return Boolean(snapshot) && (snapshot!.startsWith(PER_DELETION_HEADING) || snapshot!.startsWith(CREDIT_AUDIT_HEADING));
 }
 
 export function describeTermsForAgreement(prices: FeePrices): { text: string; html: string } {
+  // Audit terms carry only the unused fallback deletion price, which must not appear in the agreement.
   const auditOnly = prices.credit_audit !== undefined && Object.keys(prices.deletion).length === 1;
-  const heading = auditOnly
-    ? 'Credit audit fee, charged after the audit report is delivered:'
-    : 'Pay-per-deletion fees, charged only after each deletion is verified:';
-  const text = [heading, ...renderPriceTable(prices)].join('\n');
-  return { text, html: feeTermsHtml(heading) + priceTableHtml(prices) };
+  const heading = auditOnly ? CREDIT_AUDIT_HEADING : PER_DELETION_HEADING;
+  const options = { omitFallback: auditOnly };
+  const text = [heading, ...renderPriceTable(prices, options)].join('\n');
+  return { text, html: feeTermsHtml(heading) + priceTableHtml(prices, options) };
 }

@@ -4,7 +4,7 @@ import { adminUser } from '@/__tests__/fixtures/capability';
 
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const storeMock = vi.hoisted(() => ({
-  loadCurrentTerms: vi.fn(), createDraftTerms: vi.fn(), updateDraftTerms: vi.fn(), supersedeTerms: vi.fn(),
+  engagementBelongsToClient: vi.fn(), loadCurrentTerms: vi.fn(), createDraftTerms: vi.fn(), updateDraftTerms: vi.fn(), supersedeTerms: vi.fn(),
 }));
 
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
@@ -19,6 +19,7 @@ describe('client fee terms route', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     requireCapabilityMock.mockResolvedValue(adminUser);
+    storeMock.engagementBelongsToClient.mockResolvedValue(true);
   });
 
   it('refuses without billing:client', async () => {
@@ -33,7 +34,7 @@ describe('client fee terms route', () => {
   it('returns the current terms', async () => {
     storeMock.loadCurrentTerms.mockResolvedValue({ id: 't1', status: 'draft' });
     const { GET } = await import('@/app/api/workspace/clients/[id]/fee-terms/route');
-    const response = await GET(req('GET', undefined, 'http://localhost/x?engagementId=e1'));
+    const response = await GET(req('GET', undefined, 'http://localhost/x?engagementId=e1'), context);
     expect(storeMock.loadCurrentTerms).toHaveBeenCalledWith('e1');
     await expect(response.json()).resolves.toEqual({ terms: { id: 't1', status: 'draft' } });
   });
@@ -57,7 +58,7 @@ describe('client fee terms route', () => {
 
   it('rejects invalid prices with 400', async () => {
     const { PUT } = await import('@/app/api/workspace/clients/[id]/fee-terms/route');
-    const response = await PUT(req('PUT', { engagementId: 'e1', prices: { deletion: { collection: 15000 } } }));
+    const response = await PUT(req('PUT', { engagementId: 'e1', prices: { deletion: { collection: 15000 } } }), context);
     expect(response.status).toBe(400);
     expect(storeMock.updateDraftTerms).not.toHaveBeenCalled();
   });
@@ -65,7 +66,7 @@ describe('client fee terms route', () => {
   it('maps LOCKED to 409 on update', async () => {
     storeMock.updateDraftTerms.mockResolvedValue({ result: 'rejected', status: 409, code: 'LOCKED', error: 'Locked fee terms cannot be edited' });
     const { PUT } = await import('@/app/api/workspace/clients/[id]/fee-terms/route');
-    const response = await PUT(req('PUT', { engagementId: 'e1', prices: { deletion: { other: 10000 } } }));
+    const response = await PUT(req('PUT', { engagementId: 'e1', prices: { deletion: { other: 10000 } } }), context);
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toMatchObject({ code: 'LOCKED' });
   });
@@ -73,7 +74,22 @@ describe('client fee terms route', () => {
   it('updates a draft', async () => {
     storeMock.updateDraftTerms.mockResolvedValue({ result: 'updated' });
     const { PUT } = await import('@/app/api/workspace/clients/[id]/fee-terms/route');
-    const response = await PUT(req('PUT', { engagementId: 'e1', prices: { deletion: { other: 10000 } } }));
+    const response = await PUT(req('PUT', { engagementId: 'e1', prices: { deletion: { other: 10000 } } }), context);
     expect(response.status).toBe(200);
+  });
+
+  it('returns 404 when the engagement belongs to another client', async () => {
+    storeMock.engagementBelongsToClient.mockResolvedValue(false);
+    const { GET, POST, PUT } = await import('@/app/api/workspace/clients/[id]/fee-terms/route');
+
+    const get = await GET(req('GET', undefined, 'http://localhost/x?engagementId=e9'), context);
+    const revise = await POST(req('POST', { engagementId: 'e9', action: 'revise' }), context);
+    const put = await PUT(req('PUT', { engagementId: 'e9', prices: { deletion: { other: 10000 } } }), context);
+
+    expect([get.status, revise.status, put.status]).toEqual([404, 404, 404]);
+    expect(storeMock.engagementBelongsToClient).toHaveBeenCalledWith('e9', 'client-1');
+    expect(storeMock.loadCurrentTerms).not.toHaveBeenCalled();
+    expect(storeMock.supersedeTerms).not.toHaveBeenCalled();
+    expect(storeMock.updateDraftTerms).not.toHaveBeenCalled();
   });
 });

@@ -24,6 +24,7 @@ describe('POST /api/portal/agreement/sign', () => {
       .mockReturnValueOnce(queryChain([{ id: 'client-1', email: 'jo@example.com', firstName: 'a', lastName: 'b' }]))
       .mockReturnValueOnce(queryChain([{ id: 'agr-1', clientId: 'client-1', status: 'pending', content: '<p>{{client_signature}}</p>', expiresAt: null }]))
       .mockReturnValueOnce(queryChain([]));
+    lockMock.mockResolvedValue({ result: 'locked' });
     const signUpdate = queryChain(undefined);
     dbMock.update.mockReturnValueOnce(signUpdate).mockReturnValue(queryChain(undefined));
     dbMock.insert.mockReturnValue(queryChain(undefined));
@@ -55,5 +56,24 @@ describe('POST /api/portal/agreement/sign', () => {
     }));
 
     expect(response.status).toBe(500);
+  });
+
+  it('aborts the signature with 409 FEE_TERMS_CHANGED when the lock rejects', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'client-1', email: 'jo@example.com', firstName: 'a', lastName: 'b' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'agr-1', clientId: 'client-1', status: 'pending', content: 'x', expiresAt: null }]))
+      .mockReturnValueOnce(queryChain([]));
+    dbMock.update.mockReturnValue(queryChain(undefined));
+    lockMock.mockResolvedValue({ result: 'rejected', status: 409, code: 'FEE_TERMS_CHANGED', error: 'Terms changed since this agreement was sent; re-send it' });
+
+    const { POST } = await import('@/app/api/portal/agreement/sign/route');
+    const response = await POST(new NextRequest('http://localhost/x', {
+      method: 'POST',
+      body: JSON.stringify({ agreementId: 'agr-1', signatureData: 'Jo Client', signatureType: 'typed' }),
+    }));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({ code: 'FEE_TERMS_CHANGED' });
+    expect(dbMock.insert).not.toHaveBeenCalled(); // no follow-up task: the transaction threw and the sign was refused
   });
 });

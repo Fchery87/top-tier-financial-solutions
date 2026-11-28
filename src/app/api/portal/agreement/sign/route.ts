@@ -9,6 +9,12 @@ import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { lockTermsForAgreement } from '@/lib/client-fee-terms-store';
 
+class FeeTermsLockFailed extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+  }
+}
+
 // Calculate business days (excludes weekends)
 function addBusinessDays(date: Date, days: number): Date {
   const result = new Date(date);
@@ -200,24 +206,32 @@ export async function POST(request: NextRequest) {
     );
     signedContent += signatureBlock;
 
-    // Sign the agreement and lock its fee terms atomically
-    await db.transaction(async (tx) => {
-      await tx
-        .update(clientAgreements)
-        .set({
-          status: 'signed',
-          content: signedContent,
-          signedAt,
-          signatureData: signatureType === 'typed' ? signatureData : 'drawn_signature',
-          signatureType,
-          signerIpAddress: ipAddress,
-          signerUserAgent: userAgent,
-          cancellationDeadline,
-          updatedAt: new Date(),
-        })
-        .where(eq(clientAgreements.id, agreementId));
-      await lockTermsForAgreement(tx, { agreementId, now: signedAt });
-    });
+    // Sign the agreement and lock its fee terms atomically; a lock refusal rolls the signature back
+    try {
+      await db.transaction(async (tx) => {
+        await tx
+          .update(clientAgreements)
+          .set({
+            status: 'signed',
+            content: signedContent,
+            signedAt,
+            signatureData: signatureType === 'typed' ? signatureData : 'drawn_signature',
+            signatureType,
+            signerIpAddress: ipAddress,
+            signerUserAgent: userAgent,
+            cancellationDeadline,
+            updatedAt: new Date(),
+          })
+          .where(eq(clientAgreements.id, agreementId));
+        const locked = await lockTermsForAgreement(tx, { agreementId, now: signedAt });
+        if (locked.result === 'rejected') throw new FeeTermsLockFailed(locked.code, locked.error);
+      });
+    } catch (error) {
+      if (error instanceof FeeTermsLockFailed) {
+        return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
+      }
+      throw error;
+    }
 
     // Automatically complete any "sign agreement" client tasks and create an internal follow-up task
     try {

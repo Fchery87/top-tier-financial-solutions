@@ -9,6 +9,11 @@ const row = (status: 'draft' | 'locked') => ({
   prices: JSON.stringify({ deletion: { other: 10000 } }), status, clientAgreementId: null,
 });
 
+import { describeTermsForAgreement } from '@/lib/client-fee-terms-store';
+
+const PRICES = { deletion: { other: 10000 } };
+const SNAPSHOT = describeTermsForAgreement(PRICES).text;
+
 describe('client fee terms store', () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -57,5 +62,65 @@ describe('client fee terms store', () => {
 
     dbMock.select.mockReturnValueOnce(queryChain([]));
     await expect(attachTermsToAgreement(tx, { engagementId: 'e1', agreementId: 'a1', now: new Date() })).resolves.toBeNull();
+  });
+
+  it('unlinks a draft from its pending agreement when staff edit it', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ ...row('draft'), clientAgreementId: 'a1' }]));
+    const updateChain = queryChain(undefined);
+    dbMock.update.mockReturnValueOnce(updateChain);
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { updateDraftTerms } = await import('@/lib/client-fee-terms-store');
+    await expect(updateDraftTerms({ engagementId: 'e1', prices: { deletion: { other: 12000 } }, now: new Date() }))
+      .resolves.toEqual({ result: 'updated' });
+    expect(updateChain.set).toHaveBeenCalledWith(expect.objectContaining({ clientAgreementId: null }));
+  });
+
+  describe('lockTermsForAgreement', () => {
+    const agreement = (feeTermsSnapshot: string | null) => ({ id: 'a1', clientId: 'c1', feeTermsSnapshot });
+    const run = async () => {
+      const { lockTermsForAgreement } = await import('@/lib/client-fee-terms-store');
+      return lockTermsForAgreement(dbMock as never, { agreementId: 'a1', now: new Date() });
+    };
+
+    it('does nothing for a flat-fee agreement', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([agreement('Service package: X\nFee model: Flat fee')]));
+      await expect(run()).resolves.toEqual({ result: 'not_item_terms' });
+      expect(dbMock.update).not.toHaveBeenCalled();
+    });
+
+    it('locks the linked draft when its prices match the snapshot', async () => {
+      dbMock.select
+        .mockReturnValueOnce(queryChain([agreement(SNAPSHOT)]))
+        .mockReturnValueOnce(queryChain([{ ...row('draft'), clientAgreementId: 'a1' }]));
+      const updateChain = queryChain(undefined);
+      dbMock.update.mockReturnValue(updateChain);
+      dbMock.insert.mockReturnValue(queryChain(undefined));
+      await expect(run()).resolves.toEqual({ result: 'locked' });
+      expect(updateChain.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'locked' }));
+    });
+
+    it('rejects with FEE_TERMS_CHANGED when the draft no longer matches the snapshot', async () => {
+      dbMock.select
+        .mockReturnValueOnce(queryChain([agreement(SNAPSHOT)]))
+        .mockReturnValueOnce(queryChain([{ ...row('draft'), prices: JSON.stringify({ deletion: { other: 99999 } }), clientAgreementId: 'a1' }]));
+      await expect(run()).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'FEE_TERMS_CHANGED' });
+      expect(dbMock.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects with FEE_TERMS_NOT_LINKED when an item-terms agreement has no linked or locked terms', async () => {
+      dbMock.select
+        .mockReturnValueOnce(queryChain([agreement(SNAPSHOT)]))
+        .mockReturnValueOnce(queryChain([]))
+        .mockReturnValueOnce(queryChain([]));
+      await expect(run()).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'FEE_TERMS_NOT_LINKED' });
+    });
+
+    it('accepts a re-signed agreement whose prices equal the client already-locked terms', async () => {
+      dbMock.select
+        .mockReturnValueOnce(queryChain([agreement(SNAPSHOT)]))
+        .mockReturnValueOnce(queryChain([]))
+        .mockReturnValueOnce(queryChain([row('locked')]));
+      await expect(run()).resolves.toEqual({ result: 'already_locked' });
+    });
   });
 });
