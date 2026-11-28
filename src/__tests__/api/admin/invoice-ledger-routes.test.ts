@@ -236,6 +236,74 @@ describe('POST /api/workspace/billing/invoices/[id]/payments', () => {
     expect(settleAudit.values.mock.calls[0][0]).toMatchObject({ action: 'reinsertion_credit_settled_by_refund', invoiceId: 'invoice-1', performedById: 'staff-1' });
   });
 
+  describe('refunds while a reinsertion credit is still open', () => {
+    // Invoice A: $200, paid in full. Its charge c1 ($100) was reversed; its credit is open (on no invoice yet).
+    const paidA = {
+      invoice: { amount: 20000, status: 'paid', paidAt: new Date('2026-03-01T00:00:00.000Z'), paymentMethod: 'check' },
+      entries: [{ kind: 'payment', amountCents: 20000, receivedAt: new Date('2026-03-01T00:00:00.000Z') }],
+    };
+    const openCredit = [[{ id: 'dc-1', amountCents: 10000, creditLineItemId: null }]];
+
+    it('rejects a partial refund that reaches the open credit ($150)', async () => {
+      const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+      loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
+      const { tx } = setupLedger({ ...paidA, voidSelects: openCredit });
+      const response = await POST(postPayment({ ...payment, kind: 'refund', method: 'check', amountCents: 15000, notes: 'Refund' }), context);
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toMatchObject({ code: 'REFUND_EXCEEDS_UNCREDITED' });
+      expect(tx.insert).not.toHaveBeenCalled();
+    });
+
+    it('allows a refund of the uncommitted amount ($100), leaving the credit for settle_by_refund', async () => {
+      const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+      loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
+      const { tx, ledgerInsert, auditInsert } = setupLedger({ ...paidA, voidSelects: openCredit });
+      tx.insert.mockReturnValueOnce(ledgerInsert).mockReturnValueOnce(auditInsert);
+      const response = await POST(postPayment({ ...payment, kind: 'refund', method: 'check', amountCents: 10000, notes: 'Refund' }), context);
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ net_paid_cents: 10000 });
+      // Not refunded in full, so the open credit is not consumed here.
+      expect(tx.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows a full refund, which settles the open credit in the same transaction', async () => {
+      const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+      loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
+      const { tx, ledgerInsert, auditInsert, invoiceUpdate } = setupLedger({
+        ...paidA,
+        voidSelects: [
+          ...openCredit,
+          [{ id: 'line-1', deletionChargeId: 'dc-1' }],
+          [{ id: 'dc-1', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-1', creditLineItemId: null, refundPaymentId: null }],
+        ],
+      });
+      const settleAudit = queryChain(undefined);
+      const chargeUpdate = queryChain([{ id: 'dc-1' }]);
+      tx.insert.mockReturnValueOnce(ledgerInsert).mockReturnValueOnce(auditInsert).mockReturnValueOnce(settleAudit);
+      tx.update.mockReturnValueOnce(invoiceUpdate).mockReturnValueOnce(chargeUpdate);
+      const response = await POST(postPayment({ ...payment, kind: 'refund', method: 'check', amountCents: 20000, notes: 'Refund' }), context);
+      expect(response.status).toBe(200);
+      expect(chargeUpdate.set).toHaveBeenCalledWith(expect.objectContaining({ refundPaymentId: expect.any(String) }));
+    });
+
+    it('locks every reversed charge of the invoice, open or applied, so a concurrent draft cannot apply a credit meanwhile', async () => {
+      const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+      loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
+      const { tx } = setupLedger({ ...paidA, voidSelects: openCredit });
+      await POST(postPayment({ ...payment, kind: 'refund', method: 'check', amountCents: 15000, notes: 'Refund' }), context);
+      const chargeRead = tx.select.mock.results[2].value as { for: ReturnType<typeof vi.fn> };
+      expect(chargeRead.for).toHaveBeenCalledWith('update');
+    });
+
+    it('rejects a full refund when part of it is already credited on another invoice', async () => {
+      const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+      loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
+      setupLedger({ ...paidA, voidSelects: [[{ id: 'dc-1', amountCents: 10000, creditLineItemId: 'b-line' }], [{ id: 'b-line', status: 'pending' }]] });
+      const response = await POST(postPayment({ ...payment, kind: 'refund', method: 'check', amountCents: 20000, notes: 'Refund' }), context);
+      expect(response.status).toBe(409);
+    });
+  });
+
   describe('refunds of money already credited for a reinserted deletion', () => {
     // Invoice A: $200, paid in full. Its charge c1 ($100) was reversed and credited on issued invoice B.
     const paidA = {
@@ -268,13 +336,16 @@ describe('POST /api/workspace/billing/invoices/[id]/payments', () => {
       await expect(response.json()).resolves.toMatchObject({ net_paid_cents: 10000 });
     });
 
-    it('ignores a credit whose invoice was voided', async () => {
+    it('treats a credit whose invoice was voided as open again', async () => {
       const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
       loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
+      setupLedger({ ...paidA, voidSelects: [creditedOnB[0], [{ id: 'b-credit-line', status: 'void' }]] });
+      const rejected = await POST(postPayment({ ...payment, kind: 'refund', method: 'check', amountCents: 15000, notes: 'Refund' }), context);
+      expect(rejected.status).toBe(409);
       const { tx, ledgerInsert, auditInsert } = setupLedger({ ...paidA, voidSelects: [creditedOnB[0], [{ id: 'b-credit-line', status: 'void' }]] });
       tx.insert.mockReturnValueOnce(ledgerInsert).mockReturnValueOnce(auditInsert);
-      const response = await POST(postPayment({ ...payment, kind: 'refund', method: 'check', amountCents: 15000, notes: 'Refund' }), context);
-      expect(response.status).toBe(200);
+      const allowed = await POST(postPayment({ ...payment, kind: 'refund', method: 'check', amountCents: 10000, notes: 'Refund' }), context);
+      expect(allowed.status).toBe(200);
     });
   });
 

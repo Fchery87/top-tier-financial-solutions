@@ -61,7 +61,8 @@ export function groupAcrossBureaus<T extends BureauTradeline>(rows: T[]): Array<
   return result;
 }
 
-function canonicalBureau(value: string | null | undefined): string | null {
+/** Trimmed, lower-cased bureau, or null when missing. Shared by the coverage rule and its callers. */
+export function canonicalBureau(value: string | null | undefined): string | null {
   const normalized = value?.trim().toLowerCase() ?? '';
   return normalized || null;
 }

@@ -10,7 +10,7 @@ import { summarizeInvoice, type InvoiceStatus } from '@/lib/invoice-ledger';
 import { bureauName } from '@/lib/item-timeline';
 import { isWithinReinsertionWindow } from '@/lib/reinsertion-window';
 import { logServerEvent } from '@/lib/server-logger';
-import { reportCoversBureau, type SpecificBureau } from '@/lib/tradeline-matching';
+import { canonicalBureau, reportCoversBureau, type SpecificBureau } from '@/lib/tradeline-matching';
 
 export interface ReinsertionChargeFact {
   id: string;
@@ -50,7 +50,7 @@ export function planReinsertionFindings(input: {
   for (const charge of input.charges) {
     if (!reportCoversBureau(input.report.bureau, charge.bureau, input.rows)) continue;
     if (!isWithinReinsertionWindow(charge.issuedAt, input.report.reportDate)) continue;
-    const sameBureau = input.rows.filter((row) => row.bureau?.trim().toLowerCase() === charge.bureau);
+    const sameBureau = input.rows.filter((row) => canonicalBureau(row.bureau) === charge.bureau);
     const result = classifyDeletion({ baseline: charge.baseline, bureau: charge.bureau, newRows: sameBureau });
     if (result.kind === 'present') {
       findings.push({ chargeId: charge.id, classification: 'present', confidence: result.confidence, candidateId: result.candidateId });
@@ -424,9 +424,16 @@ export async function resolveReinsertion(input: {
           .from(invoicePayments)
           .where(eq(invoicePayments.invoiceId, invoice.id));
         const summary = summarizeInvoice({ amountCents: invoice.amount, status: (invoice.status ?? 'draft') as InvoiceStatus }, entries);
-        // Less paid than this charge: refund what was paid, void and reissue without the charge, so the
+        // Credits already owed back for other reversed charges on this invoice use up part of what was paid.
+        const owed = await tx
+          .select({ amountCents: deletionCharges.amountCents })
+          .from(deletionCharges)
+          .innerJoin(invoiceLineItems, eq(invoiceLineItems.id, deletionCharges.invoiceLineItemId))
+          .where(and(eq(invoiceLineItems.invoiceId, invoice.id), eq(deletionCharges.status, 'reversed'), isNull(deletionCharges.refundPaymentId)));
+        const availableCents = summary.netPaidCents - owed.reduce((sum, row) => sum + row.amountCents, 0);
+        // Less left than this charge: refund what was paid, void and reissue without the charge, so the
         // issued invoice stays immutable and the client is never credited more than they paid for it.
-        if (summary.netPaidCents < charge.amountCents) {
+        if (availableCents < charge.amountCents) {
           return refuse(409, 'INVOICE_UNPAID_VOID_FIRST', 'Refund any payment and void the invoice that bills this charge, then confirm the reinsertion', invoice.id);
         }
         if (!canTransition('invoiced', 'reversed')) return notFlagged();
@@ -436,7 +443,7 @@ export async function resolveReinsertion(input: {
           .where(and(eq(deletionCharges.id, charge.id), eq(deletionCharges.status, 'invoiced'), eq(deletionCharges.invoiceLineItemId, charge.invoiceLineItemId!)))
           .returning({ id: deletionCharges.id }));
         await audit('deletion_charge_reversed', {
-          from: 'invoiced', to: 'reversed', reinsertion_report_id: charge.reinsertionReportId, net_paid_cents: summary.netPaidCents,
+          from: 'invoiced', to: 'reversed', reinsertion_report_id: charge.reinsertionReportId, net_paid_cents: summary.netPaidCents, available_cents: availableCents,
           credit_cents: charge.amountCents, reason: reason ?? 'reinserted',
         }, invoice.id);
         next = 'reversed';

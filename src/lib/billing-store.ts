@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, asc, eq, inArray, isNotNull, isNull, ne } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   creditReports,
@@ -267,18 +267,22 @@ export async function applyLedgerCommand(input: {
 
     if (!decision.ok) return { result: 'rejected' as const, decision };
 
-    // Money already credited on another live invoice for a reversed deletion was given back once;
-    // refunding it as well would pay the client twice. Partial refunds count too.
+    // Money committed to a reversed deletion (credited on another live invoice, or owed as an open
+    // credit) must not be refunded as well, or the client is paid twice. Partial refunds count too. A full
+    // refund is allowed when nothing is applied elsewhere: the settle step below then consumes the open
+    // credits in this same transaction. Staff can cash out an open credit by refunding the uncommitted
+    // amount and settling the credit with that refund (settle_by_refund).
     if (input.command.type === 'record_refund') {
-      const creditedCents = await creditedReversalCents(tx, locked.id);
+      const { appliedCents, openCents } = await committedReversalCents(tx, locked.id);
       const netPaidCents = summarizeInvoice({ amountCents: locked.amount, status: (locked.status ?? 'draft') as InvoiceStatus }, entries).netPaidCents;
-      if (input.command.amountCents > netPaidCents - creditedCents) {
+      const fullRefundOfOpenCredits = input.command.amountCents === netPaidCents && appliedCents === 0;
+      if (!fullRefundOfOpenCredits && input.command.amountCents > netPaidCents - appliedCents - openCents) {
         return {
           result: 'rejected' as const,
           decision: {
             ok: false as const,
             code: 'REFUND_EXCEEDS_UNCREDITED' as const,
-            reason: 'Part of this payment was already credited to the client on a later invoice for a reinserted item. Refund at most the uncredited amount',
+            reason: 'Part of this payment is owed back as a credit for a reinserted item. Refund at most the uncredited amount, then settle the credit with that refund',
           },
         };
       }
@@ -353,10 +357,15 @@ export async function applyLedgerCommand(input: {
 }
 
 /**
- * Cents of this invoice's reversed deletions whose credit sits on a live (non-void) invoice and was not
- * settled by refund. Locks those charges (the invoice is already locked: invoice, then charges).
+ * Cents of this invoice's reversed deletions not settled by refund: `appliedCents` whose credit sits on a
+ * live (non-void) invoice, `openCents` whose credit is not on any live invoice yet. Locks every such
+ * charge, open or applied (invoice already locked: invoice, then charges), so a concurrent draft cannot
+ * apply an open credit while the refund is decided.
  */
-async function creditedReversalCents(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], invoiceId: string): Promise<number> {
+async function committedReversalCents(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  invoiceId: string,
+): Promise<{ appliedCents: number; openCents: number }> {
   const reversed = await tx
     .select({ id: deletionCharges.id, amountCents: deletionCharges.amountCents, creditLineItemId: deletionCharges.creditLineItemId })
     .from(deletionCharges)
@@ -364,19 +373,25 @@ async function creditedReversalCents(tx: Parameters<Parameters<typeof db.transac
     .where(and(
       eq(invoiceLineItems.invoiceId, invoiceId),
       eq(deletionCharges.status, 'reversed'),
-      isNotNull(deletionCharges.creditLineItemId),
       isNull(deletionCharges.refundPaymentId),
     ))
     .orderBy(asc(deletionCharges.id))
     .for('update');
-  if (reversed.length === 0) return 0;
-  const creditLines = await tx
+  if (reversed.length === 0) return { appliedCents: 0, openCents: 0 };
+  const creditLineIds = reversed.map((charge) => charge.creditLineItemId).filter((id): id is string => id !== null);
+  const creditLines = creditLineIds.length === 0 ? [] : await tx
     .select({ id: invoiceLineItems.id, status: invoices.status })
     .from(invoiceLineItems)
     .innerJoin(invoices, eq(invoices.id, invoiceLineItems.invoiceId))
-    .where(inArray(invoiceLineItems.id, reversed.map((charge) => charge.creditLineItemId!)));
+    .where(inArray(invoiceLineItems.id, creditLineIds));
   const live = new Set(creditLines.filter((line) => line.status !== 'void').map((line) => line.id));
-  return reversed.filter((charge) => live.has(charge.creditLineItemId!)).reduce((sum, charge) => sum + charge.amountCents, 0);
+  let appliedCents = 0;
+  let openCents = 0;
+  for (const charge of reversed) {
+    if (charge.creditLineItemId && live.has(charge.creditLineItemId)) appliedCents += charge.amountCents;
+    else openCents += charge.amountCents;
+  }
+  return { appliedCents, openCents };
 }
 
 export type BillingFactsPatch = {

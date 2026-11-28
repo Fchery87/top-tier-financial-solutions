@@ -81,6 +81,14 @@ describe('planReinsertionFlags', () => {
     expect(planReinsertionFlags({ charges: [charge], report: report(), rows: [experianOther, sold] })).toEqual([]);
   });
 
+  it('reads bureaus the same way the coverage rule does', () => {
+    const tuCharge = { ...charge, bureau: 'transunion' as const, baseline: { ...baseline, bureau: 'transunion' } };
+    const spaced: MatchRow = { ...presentRow, bureau: ' TransUnion ' };
+    expect(planReinsertionFlags({ charges: [tuCharge], report: report(), rows: [spaced] })).toEqual(['dc-1']);
+    const unknown: MatchRow = { ...presentRow, bureau: 'Trans Union' };
+    expect(planReinsertionFlags({ charges: [tuCharge], report: report(), rows: [unknown, { ...unrelatedRow, bureau: 'transunion' }] })).toEqual([]);
+  });
+
   it('does not flag an unrelated collection under another collector', () => {
     const otherDebt: MatchRow = { ...baseline, id: 'other-1', creditorName: 'Portfolio Recovery', originalCreditor: 'Verizon', accountNumber: 'XXXX5555', balance: 90 };
     expect(planReinsertionFlags({ charges: [charge], report: report(), rows: [otherDebt] })).toEqual([]);
@@ -334,6 +342,21 @@ describe('resolveReinsertion', () => {
     o.settled ?? [],
   ];
 
+  it('confirm subtracts credits already owed on this invoice ($300 invoice, $100 paid)', async () => {
+    const invoiceRows = [[peek()], [{ id: 'r-2' }], [{ invoiceId: 'inv-1' }], [{ id: 'inv-1', status: 'pending', amount: 30000 }]];
+    const paid = [{ kind: 'payment', amountCents: 10000, receivedAt: NOW }];
+    const first = recordingTx([...invoiceRows, [lockedCharge({ amountCents: 10000 })], paid, []]);
+    await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'confirm', ...actor }))
+      .resolves.toEqual({ result: 'updated', status: 'reversed' });
+    expect(first.sets[0]).toMatchObject({ status: 'reversed' });
+
+    // A second charge on the same invoice: the $100 paid is already owed back for the first one.
+    const second = recordingTx([...invoiceRows, [lockedCharge({ id: 'dc-2', amountCents: 10000 })], paid, [{ amountCents: 10000 }]]);
+    await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'confirm', ...actor }))
+      .resolves.toMatchObject({ result: 'rejected', status: 409, code: 'INVOICE_UNPAID_VOID_FIRST', invoiceId: 'inv-1' });
+    expect(second.sets).toEqual([]);
+  });
+
   it('settle_by_refund records the refund on a reversed charge with an open credit', async () => {
     const { tx, sets, inserts } = recordingTx(settleSelects());
     await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'settle_by_refund', refundPaymentId: 'pay-9', ...actor }))
@@ -343,6 +366,14 @@ describe('resolveReinsertion', () => {
     // The refund row itself is locked (FOR UPDATE) before the charge.
     const refundLock = tx.select.mock.results[4].value as { for: ReturnType<typeof vi.fn> };
     expect(refundLock.for).toHaveBeenCalledWith('update');
+  });
+
+  it('settle_by_refund cashes out an open credit with a refund of the uncommitted amount', async () => {
+    // Invoice A $200 paid; c1 $100 reversed with an open credit; staff refunded $100 (the uncommitted amount).
+    const { sets } = recordingTx(settleSelects({ refund: { amountCents: 10000 }, charge: { amountCents: 10000 } }));
+    await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'settle_by_refund', refundPaymentId: 'pay-9', ...actor }))
+      .resolves.toEqual({ result: 'updated', status: 'reversed' });
+    expect(sets).toEqual([{ refundPaymentId: 'pay-9', updatedAt: NOW }]);
   });
 
   it('settle_by_refund lets one refund settle two charges only while it covers both', async () => {
