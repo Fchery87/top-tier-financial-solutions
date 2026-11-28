@@ -22,21 +22,26 @@ and is reviewed before the next phase starts.
 
 ### Phase 0: capability-based route authorization
 
-Eight workspace API routes check `session.user.role === 'admin' || 'super_admin'` by hand
-instead of using `requireCapability`:
+Seven workspace API routes authorize by hand instead of using `requireCapability`. Most read
+the role from the session cookie cache, and none enforce the MFA rule `requireCapability`
+applies:
 
 - `src/app/api/workspace/agreements/route.ts`
 - `src/app/api/workspace/agreements/[id]/route.ts`
 - `src/app/api/workspace/messages/route.ts`
 - `src/app/api/workspace/messages/attachments/route.ts`
-- `src/app/api/workspace/tasks/route.ts` (partly uses `can()`)
+- `src/app/api/workspace/tasks/route.ts` (reads the role from the database with `can()`,
+  but skips the MFA check)
 - `src/app/api/workspace/disputes/methodologies/route.ts`
-- `src/app/api/workspace/disputes/drafts/generate/route.ts`
 - `src/app/api/workspace/settings/llm/test/route.ts` (super-admin only; keep that rule)
 
+`disputes/drafts/generate/route.ts` re-exports `generate-letter`, which already uses
+`requireCapability`, so it needs no change.
+
 Each moves to `requireCapability` with the matching capability, and each gets a test that a
-role without the capability is refused. Behaviour for today's admin and super-admin users
-does not change.
+role without the capability is refused. Admins and super-admins keep the access they have
+today, except where the MFA rule now applies. Staff gain access exactly where their
+capabilities allow.
 
 ### Phase 1: per-deletion billing
 

@@ -86,7 +86,7 @@ optionally adjusted by staff.
 
 - `id`, `client_id`, `service_engagement_id`, `source_fee_schedule_id`,
   `source_fee_schedule_version`.
-- `prices` (jsonb): `{ deletion: { [item_type]: cents }, credit_audit?: cents }`,
+- `prices` (text holding JSON, as the rest of the schema does): `{ deletion: { [item_type]: cents }, credit_audit?: cents }`,
   validated with zod on every read and write.
 - `status`: `draft` | `locked` | `superseded`. `locked_at`, `client_agreement_id`.
 - One non-superseded row per engagement.
@@ -105,9 +105,9 @@ One row per negative item per bureau that may be billable.
   `amount_cents` (from the engagement's locked `client_fee_terms`).
 - `status` (`deletion_charge_status`).
 - Proof: `proof_kind`, `baseline_report_id` (last report showing the item),
-  `proof_report_id` (report without it, for `report_absence`), `proof_document_id`
-  (uploaded letter, for `bureau_letter`).
-- Matching evidence: `match_confidence` (0–100), `match_signals` (jsonb: which signals
+  `proof_report_id` (report without it, for `report_absence`), `proof_document_url` and
+  `proof_document_name` (uploaded letter in R2, for `bureau_letter`).
+- Matching evidence: `match_confidence` (0–100), `match_signals` (text holding JSON: which signals
   matched, the digits compared, the creditor names compared, the reason for the
   classification).
 - Review: `detected_at`, `verified_by_id`, `verified_at`, `rejected_by_id`,
@@ -116,9 +116,15 @@ One row per negative item per bureau that may be billable.
 - Reversal: `reinsertion_report_id`, `reversed_by_id`, `reversed_at`, `reversal_reason`,
   `credit_line_item_id` (the credit line that settled it, or null until applied),
   `refund_payment_id` (when settled by refund instead).
-- Partial unique index on (`negative_item_id`, `bureau`) where `status <> 'rejected'`, so an
-  item can never have two live charges on one bureau, and a rejected detection does not
-  block a later real deletion.
+- `tradeline_identity`: `<bureau>|<tradelineMatchKey>` from `src/lib/tradeline-matching.ts`
+  (computed with `tradelineKey: null`, as `item-timeline.ts` does across pulls). When no key
+  can be computed (no date opened), it is `<bureau>|item:<negative_item_id>` and the charge
+  is always `needs_review`.
+- Partial unique index on (`service_engagement_id`, `tradeline_identity`) where
+  `status <> 'rejected'`. Negative items are stored per report, so the same account has a
+  new `negative_items` row on every import; uniqueness must follow the tradeline, not the
+  row. One deleted tradeline on one bureau is one charge, priced by the disputed item's
+  type. A rejected detection does not block a later real deletion.
 
 ### `invoice_line_items`
 
@@ -144,8 +150,12 @@ not build a second matcher.
 
 ### Trigger
 
-1. A credit report finishes parsing for a client with a Credit Restoration engagement on
-   the pay-per-delete fee model.
+1. A credit report reaches `parser_review_status = 'approved'` for a client with a Credit
+   Restoration engagement on the pay-per-delete fee model. Today only an automatic parse
+   sets `approved` (`src/lib/credit-analysis.ts:497`); reports parsed as `needs_review` have
+   no way to be approved. Phase 1 adds a staff action to approve or reject a parse
+   (`disputes:write`), and approving runs detection. Staff can also re-run detection from
+   the Billing tab.
 2. Staff upload a bureau results letter and pick which items and bureaus it covers.
 
 ### Which items are checked
@@ -332,3 +342,21 @@ the per-charge rule.
 - **Fee Schedule** and **Client Fee Terms**.
 - **Round Invoice**.
 - **Reinsertion Credit**.
+
+## Implementation notes (added while planning)
+
+- `deletion_charges` also gets `reinsertion_flagged_at`, set when an import shows a billed
+  item back on its bureau and cleared if staff dismiss the flag.
+- The qualifying Services Rendered event depends on the engagement type:
+  `first_dispute_package_submitted` for Credit Restoration, `credit_audit_delivered` for
+  Credit Audit. Today `createInvoice` requires `first_dispute_package_submitted` for every
+  engagement, so audit engagements cannot be invoiced at all.
+- A round's draft invoice is created by the "Bill this round" action, and automatically
+  when a verification leaves the round with no `detected` or `needs_review` charges and
+  every dispute in the round has a response. Outcomes are usually recorded before the
+  proving report is imported, so drafting at response time alone would be empty.
+- Invoices whose lines are all `legacy` keep the old engagement-level pay-per-delete check,
+  so payments on existing invoices are not blocked.
+- A charge on a draft invoice keeps `verified` and carries `invoice_line_item_id`. Issuing
+  sets `invoiced`. Voiding the invoice clears `invoice_line_item_id` and returns its
+  charges to `verified`.
