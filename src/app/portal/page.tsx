@@ -14,6 +14,7 @@ import PortalScoreHistory from '@/components/portal/PortalScoreHistory';
 import PortalTasks from '@/components/portal/PortalTasks';
 import PortalDocuments from '@/components/portal/PortalDocuments';
 import PortalAuditReportCard from '@/components/portal/PortalAuditReportCard';
+import PortalInvoices from '@/components/portal/PortalInvoices';
 import PortalLetterConsent from '@/components/portal/PortalLetterConsent';
 import PortalFeedbackCard from '@/components/portal/PortalFeedbackCard';
 import PortalTwoFactorCard from '@/components/portal/PortalTwoFactorCard';
@@ -163,6 +164,7 @@ export default function PortalPage() {
                 <PortalTasks tasks={tasks} />
                 <PortalDocuments documents={documents} onUpload={() => setShowUploadModal(true)} />
                 {auditReport && <PortalAuditReportCard auditReport={auditReport} />}
+                <PortalInvoices />
                 <PortalLetterConsent
                   letters={letters} pendingLetters={pendingLetters}
                   signature={signature} approvingLetters={approvingLetters}
