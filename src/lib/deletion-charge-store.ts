@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, asc, eq, isNull, or } from 'drizzle-orm';
+import { and, asc, eq, isNull, lte, or } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditReports, deletionCharges, disputes, paymentAuditLog } from '@/db/schema';
 import type { DeletionChargeStatus, NegativeItemType } from '@/db/schema';
@@ -16,6 +16,8 @@ import { classifyDeletion, tradelineIdentity } from '@/lib/deletion-matching';
 import { validateProofFile } from '@/lib/deletion-proof-file';
 import { deletionPriceFor } from '@/lib/fee-terms';
 import { deleteFromR2, uploadToR2 } from '@/lib/r2-storage';
+import { decideRoundReady } from '@/lib/round-invoice';
+import { loadLiveInvoicedRounds } from '@/lib/round-invoice-rounds';
 import type { SpecificBureau } from '@/lib/tradeline-matching';
 
 type Refusal = { result: 'rejected'; status: 400 | 404 | 409; code: string; error: string };
@@ -64,14 +66,19 @@ export type ReviewChargeResult =
   | { result: 'updated'; status: DeletionChargeStatus; roundReady?: boolean; engagementId: string; round: number }
   | Refusal;
 
-/** True when the round has nothing left to review, something to bill, and every dispute has a response. */
+/** A hint for the auto-draft (see decideRoundReady); createRoundDraft re-reads everything under lock. */
 async function isRoundReady(engagementId: string, round: number): Promise<boolean> {
   const charges = await db
-    .select({ status: deletionCharges.status, invoiceLineItemId: deletionCharges.invoiceLineItemId })
+    .select({
+      disputeRound: deletionCharges.disputeRound,
+      status: deletionCharges.status,
+      invoiceLineItemId: deletionCharges.invoiceLineItemId,
+      reinsertionFlaggedAt: deletionCharges.reinsertionFlaggedAt,
+    })
     .from(deletionCharges)
-    .where(and(eq(deletionCharges.serviceEngagementId, engagementId), eq(deletionCharges.disputeRound, round)));
-  if (charges.some((charge) => charge.status === 'detected' || charge.status === 'needs_review')) return false;
-  if (!charges.some((charge) => charge.status === 'verified' && !charge.invoiceLineItemId)) return false;
+    .where(and(eq(deletionCharges.serviceEngagementId, engagementId), lte(deletionCharges.disputeRound, round)));
+  const liveInvoicedRounds = await loadLiveInvoicedRounds(db, engagementId);
+  if (!decideRoundReady({ round, charges, liveInvoicedRounds, allDisputesAnswered: true })) return false;
   const roundDisputes = await db
     .select({ responseReceivedAt: disputes.responseReceivedAt })
     .from(disputes)

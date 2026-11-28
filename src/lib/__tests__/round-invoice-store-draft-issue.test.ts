@@ -46,7 +46,10 @@ function recordingTx(selects: unknown[][], updateRows: unknown[] = [{ id: 'row' 
 }
 
 const draftInput = { clientId: 'client-1', engagementId: 'e1', round: 2, actorUserId: 'staff-1', ipAddress: '1.2.3.4', now: NOW };
-const verifiedCharge = (id: string, amountCents: number) => ({ id, creditorName: 'Midland Credit', itemType: 'collection', bureau: 'experian', amountCents });
+const verifiedCharge = (id: string, amountCents: number, disputeRound = 2) => ({
+  id, creditorName: 'Midland Credit', itemType: 'collection', bureau: 'experian', amountCents,
+  disputeRound, status: 'verified', invoiceLineItemId: null, reinsertionFlaggedAt: null,
+});
 
 describe('createRoundDraft', () => {
   beforeEach(() => {
@@ -66,7 +69,7 @@ describe('createRoundDraft', () => {
   });
 
   it('refuses ROUND_ALREADY_INVOICED when a live invoice exists for the round', async () => {
-    const { inserts } = recordingTx([[{ id: 'e1' }], [{ id: 'inv-live' }]]);
+    const { inserts } = recordingTx([[{ id: 'e1' }], [{ disputeRound: 2 }]]);
     await expect(createRoundDraft(draftInput)).resolves.toMatchObject({ status: 409, code: 'ROUND_ALREADY_INVOICED' });
     expect(inserts).toEqual([]);
   });
@@ -105,6 +108,30 @@ describe('createRoundDraft', () => {
     expect(audit).toMatchObject({ action: 'round_invoice_drafted', invoiceId: invoice.id, performedById: 'staff-1', ipAddress: '1.2.3.4' });
   });
 
+  it('carries a late charge from an issued round onto the next round draft', async () => {
+    // Round 1 is already invoiced; c-late was verified in round 1 afterwards.
+    const { inserts } = recordingTx([
+      [{ id: 'e1' }],
+      [{ disputeRound: 1 }],
+      [verifiedCharge('c-late', 10000, 1), verifiedCharge('c2', 20000, 2)],
+      [],
+      [{ amountCents: 10000 }, { amountCents: 20000 }],
+    ]);
+    await expect(createRoundDraft(draftInput)).resolves.toMatchObject({ result: 'created', totalCents: 30000 });
+    const lines = inserts[1] as Array<Record<string, unknown>>;
+    expect(lines.map((line) => line.deletionChargeId)).toEqual(['c-late', 'c2']);
+  });
+
+  it('leaves an earlier round with no live invoice to its own draft', async () => {
+    recordingTx([[{ id: 'e1' }], [], [verifiedCharge('c-r1', 10000, 1)], []]);
+    await expect(createRoundDraft(draftInput)).resolves.toMatchObject({ code: 'NOTHING_TO_BILL' });
+  });
+
+  it('never drafts a reinsertion-flagged charge', async () => {
+    recordingTx([[{ id: 'e1' }], [], [{ ...verifiedCharge('c1', 10000), reinsertionFlaggedAt: NOW }], []]);
+    await expect(createRoundDraft(draftInput)).resolves.toMatchObject({ code: 'NOTHING_TO_BILL' });
+  });
+
   it('rolls back when a charge cannot be bound to its line', async () => {
     recordingTx([[{ id: 'e1' }], [], [verifiedCharge('c1', 15000)], []], []);
     await expect(createRoundDraft(draftInput)).rejects.toThrow(/could not bind/);
@@ -121,7 +148,9 @@ describe('issueRoundInvoice', () => {
   const draft = { id: 'inv-1', status: 'draft', disputeRound: 2, serviceEngagementId: 'e1' };
   const locked = { ...draft, clientId: 'client-1', amount: 15000, invoiceNumber: 'INV-2702-AAAA' };
   const line = { id: 'line-1', kind: 'deletion', amountCents: 15000, deletionChargeId: 'c1' };
-  const boundCharge = { id: 'c1', status: 'verified', invoiceLineItemId: 'line-1', serviceEngagementId: 'e1' };
+  const boundCharge = { id: 'c1', status: 'verified', invoiceLineItemId: 'line-1', creditLineItemId: null, refundPaymentId: null, reinsertionFlaggedAt: null, serviceEngagementId: 'e1' };
+  const creditLine = { id: 'line-2', kind: 'reinsertion_credit', amountCents: -5000, deletionChargeId: 'r1' };
+  const openCredit = { id: 'r1', status: 'reversed', invoiceLineItemId: 'old', creditLineItemId: 'line-2', refundPaymentId: null, reinsertionFlaggedAt: null, serviceEngagementId: 'e1' };
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -161,6 +190,27 @@ describe('issueRoundInvoice', () => {
   it('refuses when the charge under lock is bound to another line', async () => {
     const { sets } = recordingTx([[locked], [line], [{ ...boundCharge, invoiceLineItemId: 'other' }]]);
     await expect(issueRoundInvoice(issueInput)).resolves.toMatchObject({ code: 'INVOICE_NOT_PAYABLE', blockers: [{ kind: 'pay_per_delete_line_unverified' }] });
+    expect(sets).toEqual([]);
+  });
+
+  it('refuses to issue when a deletion charge is flagged as reinserted', async () => {
+    const { sets } = recordingTx([[locked], [line], [{ ...boundCharge, reinsertionFlaggedAt: NOW }]]);
+    await expect(issueRoundInvoice(issueInput)).resolves.toMatchObject({ status: 409, code: 'REINSERTION_FLAGGED' });
+    expect(sets).toEqual([]);
+  });
+
+  it('issues with an open credit still bound to its line', async () => {
+    recordingTx([[{ ...locked, amount: 10000 }], [line, creditLine], [boundCharge, openCredit]]);
+    await expect(issueRoundInvoice(issueInput)).resolves.toEqual({ result: 'issued' });
+  });
+
+  it.each([
+    ['no longer reversed', { status: 'invoiced' }],
+    ['bound to another credit line', { creditLineItemId: 'other' }],
+    ['already refunded', { refundPaymentId: 'pay-1' }],
+  ])('refuses CREDIT_NOT_OPEN when the credited charge is %s', async (_label, change) => {
+    const { sets } = recordingTx([[{ ...locked, amount: 10000 }], [line, creditLine], [boundCharge, { ...openCredit, ...change }]]);
+    await expect(issueRoundInvoice(issueInput)).resolves.toMatchObject({ status: 409, code: 'CREDIT_NOT_OPEN' });
     expect(sets).toEqual([]);
   });
 

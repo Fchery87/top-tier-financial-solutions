@@ -296,13 +296,15 @@ describe('POST /api/workspace/billing/invoices/[id]/void', () => {
       ],
     });
     const releaseAudit = queryChain(undefined);
+    const chargeUpdate = queryChain([{ id: 'dc-1' }]);
     tx.insert.mockReturnValueOnce(auditInsert).mockReturnValueOnce(releaseAudit);
+    tx.update.mockReturnValueOnce(invoiceUpdate).mockReturnValueOnce(chargeUpdate);
 
     const response = await POST(postVoid('Wrong amount'), context);
 
     expect(response.status).toBe(200);
     expect(invoiceUpdate.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'void' }));
-    expect(invoiceUpdate.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'verified', invoiceLineItemId: null }));
+    expect(chargeUpdate.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'verified', invoiceLineItemId: null }));
     const audit = releaseAudit.values.mock.calls[0][0] as { action: string; invoiceId: string };
     expect(audit).toMatchObject({ action: 'deletion_charge_released', invoiceId: 'invoice-1' });
   });

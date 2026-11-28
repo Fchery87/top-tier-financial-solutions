@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { composeRoundLines, lineDescription } from '@/lib/round-invoice';
+import { composeRoundLines, decideRoundReady, isBillableInRound, lineDescription, type RoundChargeFact } from '@/lib/round-invoice';
 
 const charge = (id: string, amountCents: number) => ({ id, creditorName: 'Midland Credit', itemType: 'collection' as const, bureau: 'experian' as const, amountCents });
 const credit = (chargeId: string, amountCents: number) => ({ chargeId, creditorName: 'LVNV Funding', bureau: 'equifax' as const, amountCents });
@@ -39,5 +39,42 @@ describe('composeRoundLines', () => {
       { kind: 'deletion', description: 'Midland Credit, Collection, Experian', amountCents: 15000, deletionChargeId: 'c-1' },
       { kind: 'reinsertion_credit', description: 'Credit: LVNV Funding reappeared on Equifax', amountCents: -5000, deletionChargeId: 'r-1' },
     ]);
+  });
+});
+
+describe('round charge selection', () => {
+  const fact = (o: Partial<RoundChargeFact> = {}): RoundChargeFact => ({ disputeRound: 2, status: 'verified', invoiceLineItemId: null, reinsertionFlaggedAt: null, ...o });
+
+  it('carries a late charge from an already-invoiced round onto the next round', () => {
+    expect(isBillableInRound(fact({ disputeRound: 1 }), 2, new Set([1]))).toBe(true);
+  });
+
+  it('does not pull from an earlier round that has no live invoice yet', () => {
+    expect(isBillableInRound(fact({ disputeRound: 1 }), 2, new Set())).toBe(false);
+  });
+
+  it('never pulls from a later round', () => {
+    expect(isBillableInRound(fact({ disputeRound: 3 }), 2, new Set([3]))).toBe(false);
+  });
+
+  it('excludes unverified, already-linked, and reinsertion-flagged charges', () => {
+    expect(isBillableInRound(fact({ status: 'invoiced' }), 2, new Set())).toBe(false);
+    expect(isBillableInRound(fact({ invoiceLineItemId: 'line-1' }), 2, new Set())).toBe(false);
+    expect(isBillableInRound(fact({ reinsertionFlaggedAt: new Date() }), 2, new Set())).toBe(false);
+  });
+
+  it('is ready when nothing is left to review, something is billable, and disputes are answered', () => {
+    expect(decideRoundReady({ round: 2, charges: [fact()], liveInvoicedRounds: new Set(), allDisputesAnswered: true })).toBe(true);
+    expect(decideRoundReady({ round: 2, charges: [fact()], liveInvoicedRounds: new Set(), allDisputesAnswered: false })).toBe(false);
+    expect(decideRoundReady({ round: 2, charges: [fact(), fact({ status: 'needs_review' })], liveInvoicedRounds: new Set(), allDisputesAnswered: true })).toBe(false);
+    expect(decideRoundReady({ round: 2, charges: [fact({ reinsertionFlaggedAt: new Date() })], liveInvoicedRounds: new Set(), allDisputesAnswered: true })).toBe(false);
+  });
+
+  it('defers a late charge verified in an already-invoiced round', () => {
+    expect(decideRoundReady({ round: 1, charges: [fact({ disputeRound: 1 })], liveInvoicedRounds: new Set([1]), allDisputesAnswered: true })).toBe(false);
+  });
+
+  it('counts carried charges toward the next round being ready', () => {
+    expect(decideRoundReady({ round: 2, charges: [fact({ disputeRound: 1 })], liveInvoicedRounds: new Set([1]), allDisputesAnswered: true })).toBe(true);
   });
 });
