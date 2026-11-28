@@ -1,29 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { adminUser } from '@/__tests__/fixtures/capability';
 
 const dbMock = vi.hoisted(() => ({
   select: vi.fn(),
 }));
 
-const authMock = vi.hoisted(() => ({
-  api: {
-    getSession: vi.fn(),
-  },
-}));
-
-const adminAuthMock = vi.hoisted(() => ({
-  getUserRole: vi.fn(),
-}));
+const requireCapabilityMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/db/client', () => ({
   db: dbMock,
 }));
 
-vi.mock('@/lib/auth', () => ({
-  auth: authMock,
+vi.mock('@/lib/admin-session', () => ({
+  requireCapability: requireCapabilityMock,
 }));
-
-vi.mock('@/lib/admin-auth', () => adminAuthMock);
 
 vi.mock('next/headers', () => ({
   headers: vi.fn().mockResolvedValue(new Headers()),
@@ -35,8 +26,7 @@ describe('permission-based admin access', () => {
   });
 
   it('allows a non-super-admin with task read permission to list admin tasks', async () => {
-    authMock.api.getSession.mockResolvedValue({ user: { id: 'admin-1', email: 'admin@example.com' } });
-    adminAuthMock.getUserRole.mockResolvedValue('admin');
+    requireCapabilityMock.mockResolvedValue(adminUser);
     dbMock.select
       .mockReturnValueOnce({
         from: vi.fn().mockReturnValue({
@@ -65,8 +55,7 @@ describe('permission-based admin access', () => {
   }, 30000);
 
   it('returns forbidden for an authenticated user without the task read permission', async () => {
-    authMock.api.getSession.mockResolvedValue({ user: { id: 'user-1', email: 'client@example.com' } });
-    adminAuthMock.getUserRole.mockResolvedValue('user');
+    requireCapabilityMock.mockResolvedValue(null);
 
     const { GET } = await import('@/app/api/workspace/tasks/route');
     const response = await GET(new NextRequest('http://localhost/api/workspace/tasks'));

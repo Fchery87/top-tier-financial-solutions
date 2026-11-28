@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { headers } from 'next/headers';
+import { requireCapability } from '@/lib/admin-session';
+import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import {
   getAllMethodologies,
   getAllReasonCodesFlat,
@@ -11,24 +11,11 @@ import {
 } from '@/lib/dispute-config-loader';
 import { logServerEvent } from '@/lib/server-logger';
 
-async function validateAdmin() {
-  const session = await auth.api.getSession({
-    // Use real request headers so Better-Auth can read cookies
-    headers: await headers(),
-  });
-  
-  if (!session?.user || (session.user.role !== 'admin' && session.user.role !== 'super_admin')) {
-    return null;
-  }
-  
-  return session.user;
-}
-
 // GET - Fetch all methodologies and related configuration
 export async function GET(request: Request) {
-  const adminUser = await validateAdmin();
+  const adminUser = await requireCapability('disputes:read');
   if (!adminUser) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 401 }));
   }
 
   try {

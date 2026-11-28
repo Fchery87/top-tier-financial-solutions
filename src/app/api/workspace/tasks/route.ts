@@ -1,10 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { tasks, clients, user } from '@/db/schema';
-import { auth } from '@/lib/auth';
-import { headers } from 'next/headers';
-import { getUserRole } from '@/lib/admin-auth';
-import { can, type Capability } from '@/lib/capabilities';
+import { requireCapability } from '@/lib/admin-session';
+import { capabilityDeniedResponse } from '@/lib/capability-denial';
+import type { Capability } from '@/lib/capabilities';
 import { desc, asc, count, eq, or, ilike, and, gte, lte, isNull } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { triggerAutomation } from '@/lib/email-service';
@@ -12,26 +11,15 @@ import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
 
 async function validateAdmin(capability: Capability) {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-
-  if (!session?.user?.email) {
-    return { error: 'Unauthorized' as const };
-  }
-
-  const role = await getUserRole(session.user.email);
-  if (!can(role, capability)) {
-    return { error: 'Forbidden' as const };
-  }
-
-  return { user: { ...session.user, role } };
+  const user = await requireCapability(capability);
+  if (!user) return { error: 'Forbidden' as const };
+  return { user };
 }
 
 export async function GET(request: NextRequest) {
   const adminUser = await validateAdmin('tasks:read');
   if ('error' in adminUser) {
-    return NextResponse.json({ error: adminUser.error }, { status: adminUser.error === 'Unauthorized' ? 401 : 403 });
+    return capabilityDeniedResponse(NextResponse.json({ error: adminUser.error }, { status: 403 }));
   }
 
   const searchParams = request.nextUrl.searchParams;
@@ -164,7 +152,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const adminUser = await validateAdmin('tasks:write');
   if ('error' in adminUser) {
-    return NextResponse.json({ error: adminUser.error }, { status: adminUser.error === 'Unauthorized' ? 401 : 403 });
+    return capabilityDeniedResponse(NextResponse.json({ error: adminUser.error }, { status: 403 }));
   }
 
   try {
