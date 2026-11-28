@@ -36,6 +36,7 @@ import { buildCrossBureauDiscrepancies, buildTimelineDiscrepancies } from './cre
 import { loadTimelineFindings } from './item-timeline-loader';
 import { collectItemFindings } from './letter-findings';
 import { bureauName, type TimelineFinding } from './item-timeline';
+import { runPostImportBilling } from './post-import-billing';
 import { loadComparableTradelines } from './cross-bureau-loader';
 import { normalizeCreditReport } from './credit-report-normalization/normalize-report';
 import { requiresNormalizationReview } from './credit-report-normalization/review-gate';
@@ -506,6 +507,9 @@ export async function analyzeCreditReport(reportId: string): Promise<void> {
         }),
       })
       .where(eq(creditReports.id, reportId));
+
+    // Never throws, so billing cannot change the import result.
+    await runPostImportBilling({ reportId, now: new Date() });
 
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.lib.credit.analysis.error', error: error });

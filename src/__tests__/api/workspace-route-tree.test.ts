@@ -25,6 +25,7 @@ client-outcome-analytics/route.ts
 clients/[id]/audit-report/route.ts
 clients/[id]/billing/route.ts
 clients/[id]/compare-reports/route.ts
+clients/[id]/deletion-charges/detect/route.ts
 clients/[id]/fee-terms/route.ts
 clients/[id]/held-findings/route.ts
 clients/[id]/nudge/route.ts
@@ -33,6 +34,7 @@ clients/documents/route.ts
 clients/route.ts
 credit-report-pulls/route.ts
 credit-reports/[id]/parse/route.ts
+credit-reports/[id]/parser-review/route.ts
 credit-reports/[id]/route.ts
 credit-reports/upload/route.ts
 dashboard/calendar/route.ts
