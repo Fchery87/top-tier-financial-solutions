@@ -128,6 +128,7 @@ CREATE INDEX "deletion_charges_clientId_idx" ON "deletion_charges" USING btree (
 CREATE INDEX "deletion_charges_engagement_status_idx" ON "deletion_charges" USING btree ("service_engagement_id","status");--> statement-breakpoint
 CREATE UNIQUE INDEX "deletion_charges_one_live_per_tradeline" ON "deletion_charges" USING btree ("service_engagement_id","tradeline_identity") WHERE "deletion_charges"."status" <> 'rejected';--> statement-breakpoint
 CREATE UNIQUE INDEX "fee_schedule_items_unique_price" ON "fee_schedule_items" USING btree ("fee_schedule_id","charge_kind","item_type");--> statement-breakpoint
+CREATE UNIQUE INDEX "fee_schedule_items_one_audit_price" ON "fee_schedule_items" USING btree ("fee_schedule_id") WHERE "fee_schedule_items"."item_type" IS NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "fee_schedules_one_active" ON "fee_schedules" USING btree ("status") WHERE "fee_schedules"."status" = 'active';--> statement-breakpoint
 CREATE UNIQUE INDEX "fee_schedules_version_unique" ON "fee_schedules" USING btree ("version");--> statement-breakpoint
 CREATE INDEX "invoice_line_items_invoiceId_idx" ON "invoice_line_items" USING btree ("invoice_id");--> statement-breakpoint

@@ -1653,6 +1653,8 @@ export const feeScheduleItems = pgTable('fee_schedule_items', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => [
   uniqueIndex('fee_schedule_items_unique_price').on(table.feeScheduleId, table.chargeKind, table.itemType),
+  // NULL item_type rows (credit_audit) are distinct under the index above, so cap them at one per schedule.
+  uniqueIndex('fee_schedule_items_one_audit_price').on(table.feeScheduleId).where(sql`${table.itemType} IS NULL`),
   check('fee_schedule_items_amount_positive', sql`${table.amountCents} > 0`),
   check('fee_schedule_items_item_type_matches_kind', sql`(${table.chargeKind} = 'deletion') = (${table.itemType} IS NOT NULL)`),
 ]);

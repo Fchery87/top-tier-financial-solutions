@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getTableConfig } from 'drizzle-orm/pg-core';
-import { clientFeeTerms, deletionCharges, feeScheduleItems, feeSchedules, invoiceLineItems, invoices, auditReports } from '@/db/schema';
+import { specificBureauEnum, type SpecificBureau, clientFeeTerms, deletionCharges, feeScheduleItems, feeSchedules, invoiceLineItems, invoices, auditReports } from '@/db/schema';
 
 const indexNames = (table: Parameters<typeof getTableConfig>[0]) => getTableConfig(table).indexes.map((index) => index.config.name);
 
@@ -10,6 +10,7 @@ describe('per-deletion billing schema', () => {
     expect(indexNames(invoices)).toContain('invoices_one_live_per_round');
     expect(indexNames(feeSchedules)).toContain('fee_schedules_one_active');
     expect(indexNames(feeScheduleItems)).toContain('fee_schedule_items_unique_price');
+    expect(indexNames(feeScheduleItems)).toContain('fee_schedule_items_one_audit_price');
     expect(indexNames(clientFeeTerms)).toContain('client_fee_terms_one_current_per_engagement');
   });
 
@@ -22,5 +23,12 @@ describe('per-deletion billing schema', () => {
     expect(columns(invoiceLineItems)).toEqual(expect.arrayContaining(['invoice_id', 'kind', 'amount_cents', 'deletion_charge_id']));
     expect(columns(invoices)).toEqual(expect.arrayContaining(['dispute_round', 'issued_at']));
     expect(columns(auditReports)).toEqual(expect.arrayContaining(['service_engagement_id', 'release_status', 'released_at']));
+  });
+
+  it('keeps specificBureauEnum in sync with the SpecificBureau union', () => {
+    const union: Record<SpecificBureau, true> = { transunion: true, experian: true, equifax: true };
+    expect([...specificBureauEnum.enumValues].sort()).toEqual(Object.keys(union).sort());
+    const values: SpecificBureau[] = [...specificBureauEnum.enumValues];
+    expect(values).toHaveLength(3);
   });
 });

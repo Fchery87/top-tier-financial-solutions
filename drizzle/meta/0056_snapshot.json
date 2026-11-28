@@ -1,5 +1,5 @@
 {
-  "id": "0472f28c-64e3-4c01-84de-7a905d8965dd",
+  "id": "09591618-b6b2-4795-892b-1bff8a831edf",
   "prevId": "e3665be7-5e37-4f85-8108-ad57c8cf2634",
   "version": "7",
   "dialect": "postgresql",
@@ -7033,6 +7033,22 @@
             }
           ],
           "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "fee_schedule_items_one_audit_price": {
+          "name": "fee_schedule_items_one_audit_price",
+          "columns": [
+            {
+              "expression": "fee_schedule_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"fee_schedule_items\".\"item_type\" IS NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
