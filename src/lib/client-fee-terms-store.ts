@@ -225,13 +225,15 @@ export async function lockTermsForAgreement(tx: Tx, input: { agreementId: string
     .limit(1)
     .for('update');
   if (!row) {
-    // A re-sent agreement for already-locked terms is not linked (locked rows are never touched); accept it
-    // only when the client's locked terms render exactly what was sent.
+    // Only a true re-sign of this same agreement may find nothing to lock: its locked row still carries
+    // this agreement's id. Another engagement's locked terms (even at equal prices) never qualify.
     const locked = await tx
       .select()
       .from(clientFeeTerms)
-      .where(and(eq(clientFeeTerms.clientId, agreement.clientId), eq(clientFeeTerms.status, 'locked')));
-    if (locked.some((candidate) => describeTermsForAgreement(parseFeePrices(candidate.prices)).text === snapshot)) {
+      .where(and(eq(clientFeeTerms.clientAgreementId, input.agreementId), eq(clientFeeTerms.status, 'locked')))
+      .for('update');
+    if (locked.some((candidate) => candidate.clientAgreementId === input.agreementId
+      && describeTermsForAgreement(parseFeePrices(candidate.prices)).text === snapshot)) {
       return { result: 'already_locked' };
     }
     return lockRejection('FEE_TERMS_NOT_LINKED', 'No fee terms are linked to this agreement; re-send it');

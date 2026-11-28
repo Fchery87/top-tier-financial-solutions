@@ -115,12 +115,22 @@ describe('client fee terms store', () => {
       await expect(run()).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'FEE_TERMS_NOT_LINKED' });
     });
 
-    it('accepts a re-signed agreement whose prices equal the client already-locked terms', async () => {
+    it('returns already_locked for a true re-sign: the locked row is linked to this same agreement', async () => {
       dbMock.select
         .mockReturnValueOnce(queryChain([agreement(SNAPSHOT)]))
         .mockReturnValueOnce(queryChain([]))
-        .mockReturnValueOnce(queryChain([row('locked')]));
+        .mockReturnValueOnce(queryChain([{ ...row('locked'), clientAgreementId: 'a1' }]));
       await expect(run()).resolves.toEqual({ result: 'already_locked' });
+    });
+
+    it('refuses when only another engagement is locked at the same prices', async () => {
+      // Engagement e1's draft was unlinked by an edit; engagement e2 is locked at identical prices.
+      dbMock.select
+        .mockReturnValueOnce(queryChain([agreement(SNAPSHOT)]))
+        .mockReturnValueOnce(queryChain([]))
+        .mockReturnValueOnce(queryChain([{ ...row('locked'), id: 't2', serviceEngagementId: 'e2', clientAgreementId: 'other-agreement' }]));
+      await expect(run()).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'FEE_TERMS_NOT_LINKED' });
+      expect(dbMock.update).not.toHaveBeenCalled();
     });
   });
 });

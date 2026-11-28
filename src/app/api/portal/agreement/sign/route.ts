@@ -15,6 +15,8 @@ class FeeTermsLockFailed extends Error {
   }
 }
 
+class AgreementNotPending extends Error {}
+
 // Calculate business days (excludes weekends)
 function addBusinessDays(date: Date, days: number): Date {
   const result = new Date(date);
@@ -209,7 +211,7 @@ export async function POST(request: NextRequest) {
     // Sign the agreement and lock its fee terms atomically; a lock refusal rolls the signature back
     try {
       await db.transaction(async (tx) => {
-        await tx
+        const updated = await tx
           .update(clientAgreements)
           .set({
             status: 'signed',
@@ -222,11 +224,16 @@ export async function POST(request: NextRequest) {
             cancellationDeadline,
             updatedAt: new Date(),
           })
-          .where(eq(clientAgreements.id, agreementId));
+          .where(and(eq(clientAgreements.id, agreementId), eq(clientAgreements.status, 'pending')))
+          .returning({ id: clientAgreements.id });
+        if (updated.length === 0) throw new AgreementNotPending();
         const locked = await lockTermsForAgreement(tx, { agreementId, now: signedAt });
         if (locked.result === 'rejected') throw new FeeTermsLockFailed(locked.code, locked.error);
       });
     } catch (error) {
+      if (error instanceof AgreementNotPending) {
+        return NextResponse.json({ error: 'Agreement is already signed' }, { status: 409 });
+      }
       if (error instanceof FeeTermsLockFailed) {
         return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
       }
