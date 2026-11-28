@@ -2,7 +2,6 @@ import { maskAccountNumber } from '@/lib/account-mask';
 import { summarizeInvoice, type InvoiceStatus, type LedgerEntry } from '@/lib/invoice-ledger';
 
 export interface PortalInvoice {
-  id: string;
   invoiceNumber: string;
   status: 'pending' | 'paid' | 'refunded';
   issuedAt: string;
@@ -80,7 +79,6 @@ export function toPortalInvoice(
   const reportById = new Map(reports.map((report) => [report.id, report]));
 
   return {
-    id: invoice.id,
     invoiceNumber: invoice.invoiceNumber,
     status: summary.status,
     issuedAt: (invoice.issuedAt ?? invoice.createdAt).toISOString(),

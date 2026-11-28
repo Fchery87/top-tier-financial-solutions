@@ -86,6 +86,7 @@ describe('parser review store', () => {
     await reviewParserReport({ reportId: 'r1', decision: 'reject', actorUserId: 'u1', now });
     expect(reportChain.for).toHaveBeenCalledWith('update');
     expect(chargeChain.for).toHaveBeenCalledWith('update');
+    expect(chargeChain.orderBy).toHaveBeenCalled();
   });
 
   it('locks the report row when approving', async () => {

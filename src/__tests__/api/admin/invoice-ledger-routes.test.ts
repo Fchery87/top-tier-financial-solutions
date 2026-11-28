@@ -220,6 +220,7 @@ describe('POST /api/workspace/billing/invoices/[id]/payments', () => {
       voidSelects: [
         [], // no reversed charge of this invoice is credited elsewhere
         [{ id: 'line-1', deletionChargeId: 'dc-1' }],
+        [], // id-ordered charge pre-lock
         [{ id: 'dc-1', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-1', creditLineItemId: null, refundPaymentId: null }],
       ],
     });
@@ -274,6 +275,7 @@ describe('POST /api/workspace/billing/invoices/[id]/payments', () => {
         voidSelects: [
           ...openCredit,
           [{ id: 'line-1', deletionChargeId: 'dc-1' }],
+          [], // id-ordered charge pre-lock
           [{ id: 'dc-1', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-1', creditLineItemId: null, refundPaymentId: null }],
         ],
       });
@@ -430,6 +432,7 @@ describe('POST /api/workspace/billing/invoices/[id]/void', () => {
     const { tx, auditInsert, invoiceUpdate } = setupLedger({
       voidSelects: [
         [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' }],
+        [], // id-ordered charge pre-lock
         [{ id: 'dc-1', clientId: 'client-1', status: 'invoiced', invoiceLineItemId: 'line-1', creditLineItemId: null }],
       ],
     });

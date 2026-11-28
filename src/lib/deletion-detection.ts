@@ -1,9 +1,10 @@
 import { randomUUID } from 'crypto';
 import { and, asc, desc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { creditAccounts, creditReports, deletionCharges, disputes, invoiceLineItems, invoices, negativeItems, paymentAuditLog, serviceEngagements } from '@/db/schema';
+import { clientFeeTerms, creditAccounts, creditReports, deletionCharges, disputes, invoiceLineItems, invoices, negativeItems, paymentAuditLog, serviceEngagements } from '@/db/schema';
 import type { NegativeItemType } from '@/db/schema';
 import { loadFeePlan } from '@/lib/billing-facts';
+import { maskAccountNumber } from '@/lib/account-mask';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
 import { classifyDeletion, tradelineIdentity, type MatchRow } from '@/lib/deletion-matching';
 import { deletionPriceFor, type FeePrices } from '@/lib/fee-terms';
@@ -20,6 +21,7 @@ export interface DetectionCandidate {
   baseline: MatchRow;
   baselineReportDate: Date | null;
   disputeSentAt: Date | null;
+  disputeResponseReceivedAt: Date | null;
 }
 
 export interface DetectionFacts {
@@ -30,6 +32,18 @@ export interface DetectionFacts {
   prices: FeePrices | null;
   /** Bureaus a newer approved report already covers; this report must not decide them. */
   supersededBureaus: Set<string>;
+  /**
+   * Live billing guards. Null on the backfill path, which exists for exactly the disputes these
+   * guards keep out of automatic billing.
+   */
+  guards: LiveBillingGuards | null;
+}
+
+export interface LiveBillingGuards {
+  /** Issue date of the engagement's latest non-void legacy flat-fee invoice. */
+  legacyCutoff: Date | null;
+  /** When the current fee terms were locked; null when unknown (everything is then treated as pre-terms). */
+  termsLockedAt: Date | null;
 }
 
 export type PlannedCharge = DetectionCandidate & {
@@ -43,7 +57,8 @@ export type PlannedCharge = DetectionCandidate & {
 export type SkipReason =
   | 'bureau_not_covered' | 'report_not_approved' | 'still_present' | 'already_charged' | 'fee_terms_not_locked'
   | 'proof_report_undated' | 'baseline_undated' | 'dispute_not_sent' | 'proof_not_newer'
-  | 'superseded_by_newer_report' | 'baseline_row_not_found' | 'proof_report_not_approved';
+  | 'superseded_by_newer_report' | 'baseline_row_not_found' | 'proof_report_not_approved'
+  | 'covered_by_legacy_invoice' | 'before_terms_locked';
 
 export type DetectionSkip = { negativeItemId: string; bureau: SpecificBureau; reason: SkipReason };
 
@@ -82,6 +97,18 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
     if (baselineTime === undefined || Number.isNaN(baselineTime)) { skip('baseline_undated'); continue; }
     const sentTime = candidate.disputeSentAt?.getTime();
     if (sentTime === undefined || Number.isNaN(sentTime)) { skip('dispute_not_sent'); continue; }
+    let preTerms = false;
+    if (facts.guards) {
+      const { legacyCutoff, termsLockedAt } = facts.guards;
+      const responded = candidate.disputeResponseReceivedAt?.getTime();
+      if (responded !== undefined && !Number.isNaN(responded)) {
+        // Answered before the latest legacy invoice or before the terms existed: the backfill path owns it.
+        if (legacyCutoff && responded <= legacyCutoff.getTime()) { skip('covered_by_legacy_invoice'); continue; }
+        if (!termsLockedAt || responded < termsLockedAt.getTime()) { skip('before_terms_locked'); continue; }
+      }
+      // Sent before the terms (or before a legacy invoice) with no response yet: billable only after staff verify.
+      preTerms = !termsLockedAt || sentTime < termsLockedAt.getTime() || Boolean(legacyCutoff && sentTime <= legacyCutoff.getTime());
+    }
     // The pull must postdate both the report the dispute was filed against and the dispute being sent.
     if (proofTime <= Math.max(baselineTime, sentTime)) { skip('proof_not_newer'); continue; }
     if (!facts.prices) { skip('fee_terms_not_locked'); continue; }
@@ -95,7 +122,7 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
     const result = classifyDeletion({ baseline: candidate.baseline, bureau: candidate.bureau, newRows: facts.proofRows });
     if (result.kind === 'present') { skip('still_present'); continue; }
 
-    const detected = result.kind === 'gone' && computed;
+    const detected = result.kind === 'gone' && computed && !preTerms;
     plan.charges.push({
       ...candidate,
       tradelineIdentity: identity,
@@ -105,6 +132,7 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
       matchSignals: JSON.stringify({
         ...result,
         ...(result.kind === 'gone' && !computed ? { reviewReason: 'no_tradeline_identity' } : {}),
+        ...(preTerms ? { ...(result.kind === 'gone' && !computed ? { priorReviewReason: 'no_tradeline_identity' } : {}), reviewReason: 'pre_terms_dispute' } : {}),
         proofReportId: facts.proofReport.id,
         accountNumberCompared: candidate.baseline.accountNumber,
       }),
@@ -167,6 +195,7 @@ async function loadCandidates(input: { engagementId: string; proofReportId?: str
       itemType: negativeItems.itemType,
       creditAccountId: negativeItems.creditAccountId,
       sentAt: disputes.sentAt,
+      responseReceivedAt: disputes.responseReceivedAt,
       baselineReportId: negativeItems.creditReportId,
     })
     .from(disputes)
@@ -229,6 +258,7 @@ async function loadCandidates(input: { engagementId: string; proofReportId?: str
       baseline: matchRow,
       baselineReportDate: reportDates.get(row.baselineReportId) ?? null,
       disputeSentAt: row.sentAt ?? null,
+      disputeResponseReceivedAt: row.responseReceivedAt ?? null,
     });
   }
   return { candidates, skipped };
@@ -376,7 +406,7 @@ export async function persistDetectionPlan(input: {
           disputeRound: charge.disputeRound,
           itemType: charge.itemType,
           creditorName: charge.baseline.creditorName,
-          accountNumberMasked: charge.baseline.accountNumber,
+          accountNumberMasked: maskAccountNumber(charge.baseline.accountNumber),
           amountCents: charge.amountCents,
           status: charge.status,
           proofKind: 'report_absence',
@@ -407,6 +437,27 @@ export async function persistDetectionPlan(input: {
     }
     return { created: inserted, plan: input.plan };
   });
+}
+
+/**
+ * Tradelines live detection must not create a charge for: every existing charge, rejected ones
+ * included (staff rejected them), except a charge rejected as reinserted, which may be detected
+ * again only by a proof report dated after that rejection.
+ */
+export function blockingIdentities(
+  rows: Array<{ identity: string; status: string; rejectionReason: string | null; updatedAt: Date | null }>,
+  proofReportDate: Date | null,
+): Set<string> {
+  const blocked = new Set<string>();
+  for (const row of rows) {
+    const reinsertedAndSuperseded = row.status === 'rejected'
+      && row.rejectionReason === 'reinserted'
+      && row.updatedAt !== null
+      && proofReportDate !== null
+      && proofReportDate.getTime() > row.updatedAt.getTime();
+    if (!reinsertedAndSuperseded) blocked.add(row.identity);
+  }
+  return blocked;
 }
 
 export type RunDeletionDetectionResult =
@@ -457,17 +508,29 @@ export async function runDeletionDetection(input: { engagementId: string; proofR
   const supersededBureaus = await loadSupersededBureaus(engagement.clientId, report);
   const proofAccounts = await db.select(ACCOUNT_COLUMNS).from(creditAccounts).where(eq(creditAccounts.creditReportId, input.proofReportId));
   const existing = await db
-    .select({ identity: deletionCharges.tradelineIdentity })
+    .select({
+      identity: deletionCharges.tradelineIdentity,
+      status: deletionCharges.status,
+      rejectionReason: deletionCharges.rejectionReason,
+      updatedAt: deletionCharges.updatedAt,
+    })
     .from(deletionCharges)
-    .where(and(eq(deletionCharges.serviceEngagementId, input.engagementId), ne(deletionCharges.status, 'rejected')));
+    .where(eq(deletionCharges.serviceEngagementId, input.engagementId));
+  const legacy = await loadLegacyInvoices(input.engagementId);
+  const [terms] = await db
+    .select({ lockedAt: clientFeeTerms.lockedAt })
+    .from(clientFeeTerms)
+    .where(and(eq(clientFeeTerms.serviceEngagementId, input.engagementId), eq(clientFeeTerms.status, 'locked')))
+    .limit(1);
 
   const plan = planDetection({
     proofReport: { id: report.id, bureau: report.bureau, parseStatus: report.parseStatus, parserReviewStatus: report.parserReviewStatus, reportDate: report.reportDate },
     proofRows: proofAccounts.map(toMatchRow),
     candidates,
-    existingIdentities: new Set(existing.map((row) => row.identity)),
+    existingIdentities: blockingIdentities(existing, report.reportDate),
     prices: await loadLockedPrices(input.engagementId),
     supersededBureaus,
+    guards: { legacyCutoff: legacy.cutoff, termsLockedAt: terms?.lockedAt ?? null },
   });
   plan.skipped.push(...loaderSkipped);
 
@@ -584,7 +647,7 @@ export async function persistBackfillCharges(input: {
           disputeRound: charge.disputeRound,
           itemType: charge.itemType,
           creditorName: charge.baseline.creditorName,
-          accountNumberMasked: charge.baseline.accountNumber,
+          accountNumberMasked: maskAccountNumber(charge.baseline.accountNumber),
           amountCents: charge.amountCents,
           status: 'needs_review',
           proofKind: charge.proofReportId ? 'report_absence' : 'bureau_letter',
@@ -728,6 +791,7 @@ export async function runBackfillDetection(input: {
       existingIdentities: seen,
       prices,
       supersededBureaus: superseded.get(report.id) ?? new Set(),
+      guards: null,
     });
     for (const item of plan.skipped) skip(item.reason);
     for (const charge of plan.charges) {

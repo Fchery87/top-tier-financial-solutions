@@ -88,7 +88,7 @@ export default function PortalInvoices() {
       </CardHeader>
       <CardContent className="space-y-6">
         {invoices.map((invoice) => (
-          <section key={invoice.id} aria-label={`Invoice ${invoice.invoiceNumber}`}>
+          <section key={invoice.invoiceNumber} aria-label={`Invoice ${invoice.invoiceNumber}`}>
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h3 className="text-sm font-semibold text-foreground">{invoice.invoiceNumber}</h3>
               <span className="text-xs text-muted-foreground">{STATUS_LABEL[invoice.status]} · Issued {formatDate(invoice.issuedAt)}</span>
@@ -101,7 +101,7 @@ export default function PortalInvoices() {
             </dl>
             <ul className="mt-2">
               {invoice.lines.map((line, index) => (
-                <InvoiceLine key={index} id={`${invoice.id}-${index}`} line={line} />
+                <InvoiceLine key={index} id={`${invoice.invoiceNumber}-${index}`} line={line} />
               ))}
             </ul>
           </section>

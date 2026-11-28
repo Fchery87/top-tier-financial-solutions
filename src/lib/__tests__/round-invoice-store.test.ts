@@ -35,11 +35,16 @@ function recordingTx(selects: unknown[][], updateRows: unknown[] = [{ id: 'updat
   return { tx, sets, inserts };
 }
 
+/** Like recordingTx, but answers the id-ordered charge pre-lock (the second select) with an empty result. */
+function lockedTx(selects: unknown[][], updateRows: unknown[] = [{ id: 'updated' }]) {
+  return recordingTx([selects[0], [], ...selects.slice(1)], updateRows);
+}
+
 describe('releaseChargesForVoidedInvoice', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('returns an invoiced charge to verified and unbinds it from the line', async () => {
-    const { tx, sets, inserts } = recordingTx([
+    const { tx, sets, inserts } = lockedTx([
       [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' }],
       [{ id: 'dc-1', clientId: 'client-1', status: 'invoiced', invoiceLineItemId: 'line-1', creditLineItemId: null }],
     ]);
@@ -51,7 +56,7 @@ describe('releaseChargesForVoidedInvoice', () => {
   });
 
   it('unbinds a verified charge from a voided draft and keeps it verified', async () => {
-    const { tx, sets } = recordingTx([
+    const { tx, sets } = lockedTx([
       [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' }],
       [{ id: 'dc-1', clientId: 'client-1', status: 'verified', invoiceLineItemId: 'line-1', creditLineItemId: null }],
     ]);
@@ -60,7 +65,7 @@ describe('releaseChargesForVoidedInvoice', () => {
   });
 
   it('reopens an applied reinsertion credit', async () => {
-    const { tx, sets, inserts } = recordingTx([
+    const { tx, sets, inserts } = lockedTx([
       [{ id: 'line-2', kind: 'reinsertion_credit', deletionChargeId: 'dc-9' }],
       [{ id: 'dc-9', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'old-line', creditLineItemId: 'line-2' }],
     ]);
@@ -70,7 +75,7 @@ describe('releaseChargesForVoidedInvoice', () => {
   });
 
   it('returns a reinsertion-flagged charge to verified with its flag kept, never rejecting it on the void', async () => {
-    const { tx, sets, inserts } = recordingTx([
+    const { tx, sets, inserts } = lockedTx([
       [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' }],
       [{ id: 'dc-1', clientId: 'client-1', status: 'invoiced', invoiceLineItemId: 'line-1', creditLineItemId: null, reinsertionFlaggedAt: NOW }],
     ]);
@@ -82,7 +87,7 @@ describe('releaseChargesForVoidedInvoice', () => {
   });
 
   it('settles the open credit of a reversed charge with the voided invoice refund', async () => {
-    const { tx, sets, inserts } = recordingTx([
+    const { tx, sets, inserts } = lockedTx([
       [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' }],
       [{ id: 'dc-1', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-1', creditLineItemId: null, refundPaymentId: null }],
       [{ id: 'refund-7' }],
@@ -95,7 +100,7 @@ describe('releaseChargesForVoidedInvoice', () => {
   });
 
   it('refuses (rolls back) settling a reversed charge whose credit is already on another invoice', async () => {
-    const { tx, sets } = recordingTx([
+    const { tx, sets } = lockedTx([
       [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' }],
       [{ id: 'dc-1', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-1', creditLineItemId: 'credit-line-9', refundPaymentId: null }],
       [{ id: 'refund-7' }],
@@ -105,7 +110,7 @@ describe('releaseChargesForVoidedInvoice', () => {
   });
 
   it('rolls the void back when a reversed charge has no refund to settle it', async () => {
-    const { tx } = recordingTx([
+    const { tx } = lockedTx([
       [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' }],
       [{ id: 'dc-1', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-1', creditLineItemId: null, refundPaymentId: null }],
       [],
@@ -114,7 +119,7 @@ describe('releaseChargesForVoidedInvoice', () => {
   });
 
   it('rolls the void back when a locked charge does not update', async () => {
-    const { tx } = recordingTx([
+    const { tx } = lockedTx([
       [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' }],
       [{ id: 'dc-1', clientId: 'client-1', status: 'invoiced', invoiceLineItemId: 'line-1', creditLineItemId: null, reinsertionFlaggedAt: null }],
     ], []);
@@ -122,7 +127,7 @@ describe('releaseChargesForVoidedInvoice', () => {
   });
 
   it('leaves charges bound to another line, or no longer billable, untouched', async () => {
-    const { tx, sets, inserts } = recordingTx([
+    const { tx, sets, inserts } = lockedTx([
       [
         { id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' },
         { id: 'line-2', kind: 'deletion', deletionChargeId: 'dc-2' },
@@ -140,7 +145,7 @@ describe('settleCreditsForRefundedInvoice', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('settles every open reversed charge the fully refunded invoice billed, and nothing else', async () => {
-    const { tx, sets, inserts } = recordingTx([
+    const { tx, sets, inserts } = lockedTx([
       [
         { id: 'line-1', deletionChargeId: 'dc-1' },
         { id: 'line-2', deletionChargeId: 'dc-2' },
@@ -155,5 +160,30 @@ describe('settleCreditsForRefundedInvoice', () => {
     expect(inserts).toHaveLength(1);
     expect(JSON.parse(inserts[0].details as string)).toMatchObject({ deletion_charge_id: 'dc-1', refund_payment_id: 'refund-7', reason: 'invoice_refunded' });
     expect(inserts[0]).toMatchObject({ performedById: 'staff-1', ipAddress: '1.2.3.4' });
+  });
+});
+
+describe('charge lock order', () => {
+  const lockChain = (tx: { select: ReturnType<typeof vi.fn> }, index: number) => tx.select.mock.results[index].value as Record<string, ReturnType<typeof vi.fn>>;
+
+  it('release pre-locks every charge in id order before touching any', async () => {
+    const { tx } = lockedTx([
+      [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-9' }, { id: 'line-2', kind: 'deletion', deletionChargeId: 'dc-1' }],
+      [{ id: 'dc-9', clientId: 'c', status: 'verified', invoiceLineItemId: 'line-1', creditLineItemId: null }],
+      [{ id: 'dc-1', clientId: 'c', status: 'verified', invoiceLineItemId: 'line-2', creditLineItemId: null }],
+    ]);
+    await releaseChargesForVoidedInvoice(tx as never, 'inv-1', NOW);
+    const prelock = lockChain(tx, 1);
+    expect(prelock.orderBy).toHaveBeenCalled();
+    expect(prelock.for).toHaveBeenCalledWith('update');
+    expect(tx.select).toHaveBeenCalledTimes(4);
+  });
+
+  it('refund settlement pre-locks charges in id order', async () => {
+    const { tx } = lockedTx([[{ id: 'line-1', deletionChargeId: 'dc-2' }], []]);
+    await settleCreditsForRefundedInvoice(tx as never, 'inv-1', 'refund-1', NOW);
+    const prelock = lockChain(tx, 1);
+    expect(prelock.orderBy).toHaveBeenCalled();
+    expect(prelock.for).toHaveBeenCalledWith('update');
   });
 });

@@ -85,7 +85,7 @@ describe('toPortalInvoice', () => {
 
   it('leaks no internal ids or match internals', () => {
     const json = JSON.stringify(toPortalInvoice(invoice, [dLine], [charge()], reports));
-    for (const s of ['rep-base', 'rep-after', 'chg-secret', 'line-secret', 'matchSignals', 'confidence']) expect(json).not.toContain(s);
+    for (const s of ['inv-internal-1', 'rep-base', 'rep-after', 'chg-secret', 'line-secret', 'matchSignals', 'confidence']) expect(json).not.toContain(s);
     expect(json).not.toContain('1234567890');
   });
 });

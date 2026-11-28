@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isNegativeAccountRow, planBackfill, planBackfillWithoutReport, planDetection, type DetectionCandidate, type DetectionFacts } from '@/lib/deletion-detection';
+import { blockingIdentities, isNegativeAccountRow, planBackfill, planBackfillWithoutReport, planDetection, type DetectionCandidate, type DetectionFacts } from '@/lib/deletion-detection';
 
 const baseline = {
   id: 'old-1', bureau: 'experian', creditorName: 'MIDLAND', originalCreditor: 'CAPITAL ONE', accountNumber: '****1234',
@@ -10,7 +10,7 @@ const proofReport = (o: Partial<DetectionFacts['proofReport']> = {}): DetectionF
   ({ id: 'r-2', bureau: 'combined', parseStatus: 'completed', parserReviewStatus: 'approved', reportDate: new Date('2024-03-01'), ...o });
 const candidate = (o: Partial<DetectionCandidate> = {}): DetectionCandidate => ({
   negativeItemId: 'n-1', disputeId: 'd-1', disputeRound: 1, bureau: 'experian', itemType: 'collection', baselineReportId: 'r-1', baseline,
-  baselineReportDate: new Date('2024-01-01'), disputeSentAt: new Date('2024-01-15'), ...o,
+  baselineReportDate: new Date('2024-01-01'), disputeSentAt: new Date('2024-01-15'), disputeResponseReceivedAt: null, ...o,
 });
 const facts = (overrides: Partial<DetectionFacts> = {}): DetectionFacts => ({
   proofReport: proofReport(),
@@ -18,6 +18,7 @@ const facts = (overrides: Partial<DetectionFacts> = {}): DetectionFacts => ({
   candidates: [candidate()],
   existingIdentities: new Set(),
   supersededBureaus: new Set(),
+  guards: { legacyCutoff: null, termsLockedAt: new Date('2024-01-01') },
   prices: { deletion: { collection: 15000, other: 10000 } },
   ...overrides,
 });
@@ -205,5 +206,62 @@ describe('planBackfillWithoutReport', () => {
   it('skips without locked prices and for an identity already charged', () => {
     expect(planBackfillWithoutReport(input({ prices: null }))).toEqual({ skip: 'fee_terms_not_locked' });
     expect(planBackfillWithoutReport(input({ existingIdentities: new Set(['experian|digits:1234|2021-03']) }))).toEqual({ skip: 'already_charged' });
+  });
+});
+
+describe('legacy and pre-terms guards', () => {
+  const legacyFacts = (candidateOverrides: Partial<DetectionCandidate>, guards = { legacyCutoff: new Date('2026-04-01') as Date | null, termsLockedAt: new Date('2026-06-01') as Date | null }) =>
+    facts({
+      proofReport: proofReport({ reportDate: new Date('2026-12-10') }),
+      candidates: [candidate({ baselineReportDate: new Date('2026-01-01'), disputeSentAt: new Date('2026-02-01'), ...candidateOverrides })],
+      guards,
+    });
+
+  it('creates no charge for a round-1 dispute answered before the legacy invoice', () => {
+    const plan = planDetection(legacyFacts({ disputeResponseReceivedAt: new Date('2026-03-15') }));
+    expect(plan.charges).toEqual([]);
+    expect(plan.skipped[0].reason).toBe('covered_by_legacy_invoice');
+  });
+
+  it('creates no charge for a dispute answered before the terms were locked', () => {
+    const plan = planDetection(legacyFacts({ disputeResponseReceivedAt: new Date('2026-05-01') }, { legacyCutoff: null, termsLockedAt: new Date('2026-06-01') }));
+    expect(plan.charges).toEqual([]);
+    expect(plan.skipped[0].reason).toBe('before_terms_locked');
+  });
+
+  it('forces needs_review for a dispute sent before the terms with no response yet', () => {
+    const plan = planDetection(legacyFacts({ disputeResponseReceivedAt: null }, { legacyCutoff: null, termsLockedAt: new Date('2026-06-01') }));
+    expect(plan.charges).toHaveLength(1);
+    expect(plan.charges[0].status).toBe('needs_review');
+    expect(JSON.parse(plan.charges[0].matchSignals)).toMatchObject({ kind: 'gone', reviewReason: 'pre_terms_dispute' });
+  });
+
+  it('treats unknown lock time as pre-terms', () => {
+    const plan = planDetection(legacyFacts({ disputeResponseReceivedAt: null }, { legacyCutoff: null, termsLockedAt: null }));
+    expect(plan.charges[0].status).toBe('needs_review');
+    expect(planDetection(legacyFacts({ disputeResponseReceivedAt: new Date('2026-07-01') }, { legacyCutoff: null, termsLockedAt: null })).charges).toEqual([]);
+  });
+
+  it('still detects a dispute sent and answered after the terms were locked', () => {
+    const plan = planDetection(legacyFacts({ disputeSentAt: new Date('2026-07-01'), disputeResponseReceivedAt: new Date('2026-08-01') }));
+    expect(plan.charges[0].status).toBe('detected');
+  });
+});
+
+describe('blockingIdentities', () => {
+  const row = (o: object) => ({ identity: 'experian|digits:1234|2021-03', status: 'rejected', rejectionReason: 'wrong match', updatedAt: new Date('2024-02-01'), ...o });
+  it('blocks a staff-rejected charge forever', () => {
+    expect(blockingIdentities([row({})], new Date('2030-01-01')).has('experian|digits:1234|2021-03')).toBe(true);
+    const plan = planDetection(facts({ existingIdentities: blockingIdentities([row({})], new Date('2024-03-01')) }));
+    expect(plan.charges).toEqual([]);
+    expect(plan.skipped[0].reason).toBe('already_charged');
+  });
+  it('lets a reinserted rejection be detected again only by a later report', () => {
+    expect(blockingIdentities([row({ rejectionReason: 'reinserted' })], new Date('2024-03-01')).size).toBe(0);
+    expect(blockingIdentities([row({ rejectionReason: 'reinserted' })], new Date('2024-02-01')).size).toBe(1);
+    expect(blockingIdentities([row({ rejectionReason: 'reinserted' })], null).size).toBe(1);
+  });
+  it('blocks live charges regardless of reason', () => {
+    expect(blockingIdentities([row({ status: 'verified', rejectionReason: null })], new Date('2030-01-01')).size).toBe(1);
   });
 });

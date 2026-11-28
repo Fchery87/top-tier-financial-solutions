@@ -8,7 +8,7 @@ const now = new Date('2024-03-01');
 const plan = () => ({
   charges: [{
     negativeItemId: 'n1', disputeId: 'd1', disputeRound: 1, bureau: 'experian' as const, itemType: 'collection' as const, baselineReportId: 'r0',
-    baselineReportDate: new Date('2024-01-01'), disputeSentAt: new Date('2024-01-15'),
+    baselineReportDate: new Date('2024-01-01'), disputeSentAt: new Date('2024-01-15'), disputeResponseReceivedAt: null,
     baseline: { id: 'a', bureau: 'experian', creditorName: 'MIDLAND', originalCreditor: null, accountNumber: '****1234', accountType: 'collection', accountStatus: 'collection', dateOpened: new Date('2021-03-01'), balance: 1, isNegative: true },
     tradelineIdentity: 'experian|digits:1234|2021-03', status: 'detected' as const, amountCents: 15000, matchConfidence: 100, matchSignals: '{}',
   }],
@@ -31,6 +31,17 @@ describe('persistDetectionPlan', () => {
     expect(reportChain.for).toHaveBeenCalledWith('update');
     expect(outcome.created).toBe(1);
     expect(insert.values.mock.calls.map((call) => call[0].action ?? 'charge')).toEqual(['charge', 'deletion_charge_detected']);
+  });
+
+  it('stores a masked account number even when the parsed value was a raw number', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ parseStatus: 'completed', parserReviewStatus: 'approved' }]));
+    const insert = queryChain([{ id: 'x' }]);
+    dbMock.insert.mockReturnValue(insert);
+    const input = plan();
+    input.charges[0].baseline = { ...input.charges[0].baseline, accountNumber: '1234567890' };
+    const { persistDetectionPlan } = await import('@/lib/deletion-detection');
+    await persistDetectionPlan({ clientId: 'c1', engagementId: 'e1', proofReportId: 'r2', plan: input, now });
+    expect(insert.values.mock.calls[0][0].accountNumberMasked).toBe('****7890');
   });
 
   it('inserts nothing and reports every charge skipped when approval was withdrawn', async () => {

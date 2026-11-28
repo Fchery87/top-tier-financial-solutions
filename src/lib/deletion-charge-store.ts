@@ -20,6 +20,7 @@ import { deleteFromR2, uploadToR2 } from '@/lib/r2-storage';
 import { decideRoundReady } from '@/lib/round-invoice';
 import { loadLiveInvoicedRounds } from '@/lib/round-invoice-rounds';
 import type { SpecificBureau } from '@/lib/tradeline-matching';
+import { Refused } from '@/lib/refused';
 
 type Refusal = { result: 'rejected'; status: 400 | 404 | 409; code: string; error: string };
 const refuse = (status: Refusal['status'], code: string, error: string): Refusal => ({ result: 'rejected', status, code, error });
@@ -85,12 +86,6 @@ async function isRoundReady(engagementId: string, round: number): Promise<boolea
     .from(disputes)
     .where(and(eq(disputes.serviceEngagementId, engagementId), round === 1 ? or(eq(disputes.round, 1), isNull(disputes.round)) : eq(disputes.round, round)));
   return roundDisputes.every((dispute) => dispute.responseReceivedAt !== null);
-}
-
-class Refused extends Error {
-  constructor(readonly refusal: Refusal) {
-    super(refusal.code);
-  }
 }
 
 export async function reviewCharge(input: {
@@ -381,7 +376,7 @@ export async function recordLetterProof(input: {
           disputeRound: plan.candidate.disputeRound,
           itemType: plan.candidate.itemType,
           creditorName: plan.candidate.baseline.creditorName,
-          accountNumberMasked: plan.candidate.baseline.accountNumber,
+          accountNumberMasked: maskAccountNumber(plan.candidate.baseline.accountNumber),
           amountCents: plan.amountCents,
           status: plan.status,
           proofKind: 'bureau_letter',

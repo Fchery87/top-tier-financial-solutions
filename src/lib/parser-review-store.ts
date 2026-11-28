@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, eq, ne } from 'drizzle-orm';
+import { and, asc, eq, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditReports, deletionCharges, paymentAuditLog } from '@/db/schema';
 import { canTransition } from '@/lib/deletion-charge-status';
@@ -63,6 +63,7 @@ export async function reviewParserReport(input: {
           .select({ id: deletionCharges.id, status: deletionCharges.status, matchSignals: deletionCharges.matchSignals })
           .from(deletionCharges)
           .where(and(eq(deletionCharges.proofReportId, input.reportId), ne(deletionCharges.status, 'rejected')))
+          .orderBy(asc(deletionCharges.id))
           .for('update');
         if (cited.some((charge) => charge.status === 'verified' || charge.status === 'invoiced')) throw new ConfirmedChargesError();
 

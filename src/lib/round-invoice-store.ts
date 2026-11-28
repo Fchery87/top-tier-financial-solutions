@@ -12,6 +12,7 @@ import { composeRoundLines, isBillableInRound } from '@/lib/round-invoice';
 import { loadLiveInvoicedRounds } from '@/lib/round-invoice-rounds';
 import { logServerEvent } from '@/lib/server-logger';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
+import { Refused } from '@/lib/refused';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Actor = { actorUserId: string | null; ipAddress: string | null };
@@ -28,12 +29,6 @@ type DraftRefusal = Extract<CreateRoundDraftResult, { result: 'rejected' }>;
 type IssueRefusal = Extract<IssueRoundInvoiceResult, { result: 'rejected' }>;
 
 /** Thrown inside a transaction to roll it back and hand a typed refusal to the caller. */
-class Refused<T> extends Error {
-  constructor(readonly refusal: T) {
-    super('refused');
-  }
-}
-
 const ROUND_ALREADY_INVOICED: DraftRefusal = {
   result: 'rejected',
   status: 409,
@@ -488,6 +483,18 @@ async function settleReversedCharge(
   });
 }
 
+/** Locks every charge the lines name in id order, so all transactions that lock charges agree on order. */
+async function lockChargesInIdOrder(tx: Tx, chargeIds: Array<string | null>): Promise<void> {
+  const ids = [...new Set(chargeIds.filter((id): id is string => id !== null))].sort();
+  if (ids.length === 0) return;
+  await tx
+    .select({ id: deletionCharges.id })
+    .from(deletionCharges)
+    .where(inArray(deletionCharges.id, ids))
+    .orderBy(asc(deletionCharges.id))
+    .for('update');
+}
+
 async function lockLineCharge(tx: Tx, chargeId: string) {
   const [charge] = await tx
     .select({
@@ -529,6 +536,7 @@ export async function releaseChargesForVoidedInvoice(
     .from(invoiceLineItems)
     .where(and(eq(invoiceLineItems.invoiceId, invoiceId), isNotNull(invoiceLineItems.deletionChargeId)))
     .orderBy(...LINE_ORDER);
+  await lockChargesInIdOrder(tx, lines.map((line) => line.deletionChargeId));
 
   const audit = auditWriter(tx, invoiceId, now, actor);
   const mustUpdate = (rows: unknown[], chargeId: string) => {
@@ -603,6 +611,7 @@ export async function settleCreditsForRefundedInvoice(
     .from(invoiceLineItems)
     .where(and(eq(invoiceLineItems.invoiceId, invoiceId), eq(invoiceLineItems.kind, 'deletion'), isNotNull(invoiceLineItems.deletionChargeId)))
     .orderBy(...LINE_ORDER);
+  await lockChargesInIdOrder(tx, lines.map((line) => line.deletionChargeId));
   const audit = auditWriter(tx, invoiceId, now, actor);
   for (const line of lines) {
     if (!line.deletionChargeId) continue;

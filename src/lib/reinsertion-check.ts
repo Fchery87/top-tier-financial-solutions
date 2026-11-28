@@ -11,6 +11,7 @@ import { bureauName } from '@/lib/item-timeline';
 import { isWithinReinsertionWindow } from '@/lib/reinsertion-window';
 import { logServerEvent } from '@/lib/server-logger';
 import { canonicalBureau, reportCoversBureau, type SpecificBureau } from '@/lib/tradeline-matching';
+import { Refused } from '@/lib/refused';
 
 export interface ReinsertionChargeFact {
   id: string;
@@ -221,12 +222,6 @@ export type ResolveReinsertionResult =
   | { result: 'rejected'; status: 400 | 404 | 409; code: ResolveCode; error: string; invoiceId?: string };
 
 type ResolveRefusal = Extract<ResolveReinsertionResult, { result: 'rejected' }>;
-
-class Refused extends Error {
-  constructor(readonly refusal: ResolveRefusal) {
-    super(refusal.code);
-  }
-}
 
 const refuse = (status: ResolveRefusal['status'], code: ResolveCode, error: string, invoiceId?: string): never => {
   throw new Refused(invoiceId ? { result: 'rejected', status, code, error, invoiceId } : { result: 'rejected', status, code, error });
