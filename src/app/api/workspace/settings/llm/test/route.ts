@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { headers } from 'next/headers';
-import { auth } from '@/lib/auth';
+import { requireCapability } from '@/lib/admin-session';
+import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { getLLMConfig, type LLMConfig } from '@/lib/settings-service';
 import { generateLetterDraft, LetterDraftError } from '@/lib/letter-rendering/provider-adapter';
 import { logServerEvent } from '@/lib/server-logger';
@@ -13,21 +13,15 @@ const PROVIDER_LABELS: Record<LLMConfig['provider'], string> = {
   custom: 'Custom Provider',
 };
 
-// Check if user is super admin
+// Super admin only: capability (MFA rule, DB-backed role) first, then role.
+// Both refusals keep this route's historical 403.
 async function checkSuperAdmin() {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-  if (!session?.user) {
-    return { authorized: false, error: 'Unauthorized' };
+  const user = await requireCapability('settings:write');
+  if (!user) return { authorized: false as const, error: 'Unauthorized', status: 403 };
+  if (user.role !== 'super_admin') {
+    return { authorized: false as const, error: 'Super admin access required', status: 403 };
   }
-
-  const userRole = (session.user as { role?: string }).role;
-  if (userRole !== 'super_admin') {
-    return { authorized: false, error: 'Super admin access required' };
-  }
-
-  return { authorized: true, userId: session.user.id };
+  return { authorized: true as const, userId: user.id };
 }
 
 /**
@@ -37,7 +31,9 @@ async function checkSuperAdmin() {
 export async function POST(_request: NextRequest) {
   const authCheck = await checkSuperAdmin();
   if (!authCheck.authorized) {
-    return NextResponse.json({ error: authCheck.error }, { status: 403 });
+    return capabilityDeniedResponse(
+      NextResponse.json({ error: authCheck.error }, { status: authCheck.status }),
+    );
   }
 
   try {

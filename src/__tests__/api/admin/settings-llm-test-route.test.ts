@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const getSessionMock = vi.hoisted(() => vi.fn());
+import { adminUser, superAdminUser } from '@/__tests__/fixtures/capability';
+
+const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const getLLMConfigMock = vi.hoisted(() => vi.fn());
 const generateLetterDraftMock = vi.hoisted(() => vi.fn());
 
 vi.mock('next/headers', () => ({ headers: async () => new Headers() }));
-vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: getSessionMock } } }));
+vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/settings-service', () => ({ getLLMConfig: getLLMConfigMock }));
 vi.mock('@/lib/letter-rendering/provider-adapter', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/letter-rendering/provider-adapter')>()),
@@ -24,7 +26,7 @@ const DEEPSEEK = {
 describe('POST /api/workspace/settings/llm/test', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    getSessionMock.mockResolvedValue({ user: { id: 'admin-1', role: 'super_admin' } });
+    requireCapabilityMock.mockResolvedValue(superAdminUser);
     getLLMConfigMock.mockResolvedValue(DEEPSEEK);
   });
 
@@ -54,5 +56,22 @@ describe('POST /api/workspace/settings/llm/test', () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual({ success: false, error: 'Custom LLM provider requires a model (llm.model)' });
+  });
+
+  it('refuses an admin who is not a super admin', async () => {
+    requireCapabilityMock.mockResolvedValue(adminUser);
+    const { POST } = await import('@/app/api/workspace/settings/llm/test/route');
+    const response = await POST(new Request('http://localhost/api/workspace/settings/llm/test', { method: 'POST' }) as never);
+    expect(requireCapabilityMock).toHaveBeenCalledWith('settings:write');
+    expect(response.status).toBe(403);
+    expect(getLLMConfigMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses when requireCapability refuses', async () => {
+    requireCapabilityMock.mockResolvedValue(null);
+    const { POST } = await import('@/app/api/workspace/settings/llm/test/route');
+    const response = await POST(new Request('http://localhost/api/workspace/settings/llm/test', { method: 'POST' }) as never);
+    expect([401, 403]).toContain(response.status);
+    expect(getLLMConfigMock).not.toHaveBeenCalled();
   });
 });
