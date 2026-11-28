@@ -1,0 +1,109 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import { adminUser } from '@/__tests__/fixtures/capability';
+
+const requireCapabilityMock = vi.hoisted(() => vi.fn());
+const storeMock = vi.hoisted(() => ({ listCharges: vi.fn(), reviewCharge: vi.fn(), recordLetterProof: vi.fn() }));
+vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
+vi.mock('@/lib/deletion-charge-store', () => storeMock);
+
+const clientContext = { params: Promise.resolve({ id: 'client-1' }) };
+const chargeContext = { params: Promise.resolve({ id: 'dc1' }) };
+const json = (method: string, body: unknown) =>
+  new NextRequest('http://localhost/x', { method, body: JSON.stringify(body), headers: { 'x-forwarded-for': '9.9.9.9' } });
+const pdf = () => new File([new Uint8Array([1, 2, 3])], 'letter.pdf', { type: 'application/pdf' });
+function letterRequest(fields: { file?: File | null; engagementId?: string; items?: string }) {
+  const form = new FormData();
+  if (fields.file !== null) form.set('file', fields.file ?? pdf());
+  form.set('engagementId', fields.engagementId ?? 'e1');
+  if (fields.items !== undefined) form.set('items', fields.items);
+  return new NextRequest('http://localhost/x', { method: 'POST', body: form });
+}
+
+describe('deletion charge routes', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    requireCapabilityMock.mockResolvedValue(adminUser);
+  });
+
+  it('refuses every route without billing:client', async () => {
+    requireCapabilityMock.mockResolvedValue(null);
+    const list = await import('@/app/api/workspace/clients/[id]/deletion-charges/route');
+    const letter = await import('@/app/api/workspace/clients/[id]/deletion-charges/letter/route');
+    const review = await import('@/app/api/workspace/deletion-charges/[id]/route');
+    expect((await list.GET(new Request('http://localhost/x'), clientContext)).status).toBe(403);
+    expect((await letter.POST(letterRequest({ items: '[{"disputeId":"d1"}]' }), clientContext)).status).toBe(403);
+    expect((await review.PATCH(json('PATCH', { clientId: 'client-1', action: 'verify' }), chargeContext)).status).toBe(403);
+    expect(requireCapabilityMock).toHaveBeenCalledTimes(3);
+    expect(requireCapabilityMock).toHaveBeenCalledWith('billing:client');
+    expect(storeMock.listCharges).not.toHaveBeenCalled();
+    expect(storeMock.reviewCharge).not.toHaveBeenCalled();
+    expect(storeMock.recordLetterProof).not.toHaveBeenCalled();
+  });
+
+  it('lists charges for the client', async () => {
+    storeMock.listCharges.mockResolvedValue([{ id: 'dc1' }]);
+    const { GET } = await import('@/app/api/workspace/clients/[id]/deletion-charges/route');
+    const response = await GET(new Request('http://localhost/x'), clientContext);
+    expect(storeMock.listCharges).toHaveBeenCalledWith('client-1');
+    await expect(response.json()).resolves.toEqual({ charges: [{ id: 'dc1' }] });
+  });
+
+  it('PATCH passes the actor and ip and returns the new status', async () => {
+    storeMock.reviewCharge.mockResolvedValue({ result: 'updated', status: 'verified', roundReady: true });
+    const { PATCH } = await import('@/app/api/workspace/deletion-charges/[id]/route');
+    const response = await PATCH(json('PATCH', { clientId: 'client-1', action: 'verify', acknowledgedFlag: true }), chargeContext);
+    expect(storeMock.reviewCharge).toHaveBeenCalledWith(expect.objectContaining({
+      chargeId: 'dc1', clientId: 'client-1', action: 'verify', acknowledgedFlag: true, actorUserId: adminUser.id, ipAddress: '9.9.9.9',
+    }));
+    await expect(response.json()).resolves.toEqual({ status: 'verified', roundReady: true });
+  });
+
+  it.each([
+    ['INVALID_TRANSITION', 409],
+    ['REASON_REQUIRED', 400],
+    ['ACKNOWLEDGEMENT_REQUIRED', 400],
+    ['PROOF_REPORT_NOT_APPROVED', 409],
+    ['CHARGE_NOT_FOUND', 404],
+  ])('PATCH maps %s to %i', async (code, status) => {
+    storeMock.reviewCharge.mockResolvedValue({ result: 'rejected', status, code, error: 'nope' });
+    const { PATCH } = await import('@/app/api/workspace/deletion-charges/[id]/route');
+    const response = await PATCH(json('PATCH', { clientId: 'client-1', action: 'reject' }), chargeContext);
+    expect(response.status).toBe(status);
+    await expect(response.json()).resolves.toMatchObject({ code });
+  });
+
+  it('PATCH rejects an invalid body before the store', async () => {
+    const { PATCH } = await import('@/app/api/workspace/deletion-charges/[id]/route');
+    expect((await PATCH(json('PATCH', { clientId: 'client-1', action: 'waive' }), chargeContext)).status).toBe(400);
+    expect(storeMock.reviewCharge).not.toHaveBeenCalled();
+  });
+
+  it('letter POST rejects a missing file and an empty items list before the store', async () => {
+    const { POST } = await import('@/app/api/workspace/clients/[id]/deletion-charges/letter/route');
+    expect((await POST(letterRequest({ file: null, items: '[{"disputeId":"d1"}]' }), clientContext)).status).toBe(400);
+    expect((await POST(letterRequest({ items: '[]' }), clientContext)).status).toBe(400);
+    expect((await POST(letterRequest({ items: 'not json' }), clientContext)).status).toBe(400);
+    expect((await POST(letterRequest({}), clientContext)).status).toBe(400);
+    expect(storeMock.recordLetterProof).not.toHaveBeenCalled();
+  });
+
+  it('letter POST rejects an unsupported file type before the store', async () => {
+    const { POST } = await import('@/app/api/workspace/clients/[id]/deletion-charges/letter/route');
+    const gif = new File([new Uint8Array([1])], 'x.gif', { type: 'image/gif' });
+    expect((await POST(letterRequest({ file: gif, items: '[{"disputeId":"d1"}]' }), clientContext)).status).toBe(400);
+    expect(storeMock.recordLetterProof).not.toHaveBeenCalled();
+  });
+
+  it('letter POST records proof and maps store refusals', async () => {
+    storeMock.recordLetterProof.mockResolvedValue({ result: 'created', created: 2, needsReview: 1 });
+    const { POST } = await import('@/app/api/workspace/clients/[id]/deletion-charges/letter/route');
+    const response = await POST(letterRequest({ items: '[{"disputeId":"d1"},{"disputeId":"d2"}]' }), clientContext);
+    expect(response.status).toBe(201);
+    expect(storeMock.recordLetterProof).toHaveBeenCalledWith(expect.objectContaining({
+      clientId: 'client-1', engagementId: 'e1', items: [{ disputeId: 'd1' }, { disputeId: 'd2' }], actorUserId: adminUser.id,
+    }));
+    storeMock.recordLetterProof.mockResolvedValue({ result: 'rejected', status: 404, code: 'DISPUTE_NOT_FOUND', error: 'x' });
+    expect((await POST(letterRequest({ items: '[{"disputeId":"d1"}]' }), clientContext)).status).toBe(404);
+  });
+});

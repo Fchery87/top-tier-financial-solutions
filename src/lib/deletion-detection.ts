@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, asc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditAccounts, creditReports, deletionCharges, disputes, negativeItems, paymentAuditLog, serviceEngagements } from '@/db/schema';
 import type { NegativeItemType } from '@/db/schema';
@@ -63,7 +63,7 @@ function canonicalBureau(value: string | null | undefined): string | null {
  * A report can only prove absence on a bureau it covers: it must be for that bureau (or combined)
  * and must have parsed at least one row for it. A report with no rows for the bureau covers nothing.
  */
-function covers(reportBureau: string | null, bureau: SpecificBureau, rows: MatchRow[]): boolean {
+export function covers(reportBureau: string | null, bureau: SpecificBureau, rows: MatchRow[]): boolean {
   const reportScope = canonicalBureau(reportBureau);
   if (!reportScope) return false;
   if (reportScope !== 'combined' && reportScope !== bureau) return false;
@@ -163,7 +163,7 @@ const ACCOUNT_COLUMNS = {
 
 const DISPUTE_STATUSES = ['sent', 'in_progress', 'responded', 'resolved', 'escalated'];
 
-async function loadCandidates(input: { engagementId: string; proofReportId: string }): Promise<{ candidates: DetectionCandidate[]; skipped: DetectionSkip[] }> {
+async function loadCandidates(input: { engagementId: string; proofReportId?: string; disputeId?: string }): Promise<{ candidates: DetectionCandidate[]; skipped: DetectionSkip[] }> {
   const rows = await db
     .select({
       disputeId: disputes.id,
@@ -179,6 +179,7 @@ async function loadCandidates(input: { engagementId: string; proofReportId: stri
     .innerJoin(negativeItems, eq(disputes.negativeItemId, negativeItems.id))
     .where(and(
       eq(disputes.serviceEngagementId, input.engagementId),
+      ...(input.disputeId ? [eq(disputes.id, input.disputeId)] : []),
       inArray(disputes.bureau, [...SPECIFIC]),
       inArray(disputes.status, DISPUTE_STATUSES),
       isNotNull(disputes.negativeItemId),
@@ -193,7 +194,7 @@ async function loadCandidates(input: { engagementId: string; proofReportId: stri
 
   for (const row of rows) {
     const bureau = row.bureau as SpecificBureau;
-    if (row.baselineReportId === input.proofReportId) continue;
+    if (input.proofReportId && row.baselineReportId === input.proofReportId) continue;
 
     if (!accountsByReport.has(row.baselineReportId)) {
       const accounts = await db.select(ACCOUNT_COLUMNS).from(creditAccounts).where(eq(creditAccounts.creditReportId, row.baselineReportId));
@@ -237,6 +238,34 @@ async function loadCandidates(input: { engagementId: string; proofReportId: stri
     });
   }
   return { candidates, skipped };
+}
+
+/** The candidate for one dispute inside one engagement, or null when it is not a checkable disputed tradeline. */
+export async function loadDetectionCandidate(disputeId: string, engagementId: string): Promise<DetectionCandidate | null> {
+  const { candidates } = await loadCandidates({ engagementId, disputeId });
+  return candidates[0] ?? null;
+}
+
+/**
+ * The newest approved report that covers the bureau, with that bureau's parsed rows.
+ * Reads original parsed values only.
+ */
+export async function loadNewestCoveringReport(
+  clientId: string,
+  bureau: SpecificBureau,
+): Promise<{ id: string; reportDate: Date; rows: MatchRow[] } | null> {
+  const reports = await db
+    .select({ id: creditReports.id, bureau: creditReports.bureau, reportDate: creditReports.reportDate })
+    .from(creditReports)
+    .where(and(eq(creditReports.clientId, clientId), eq(creditReports.parseStatus, 'completed'), eq(creditReports.parserReviewStatus, 'approved'), isNotNull(creditReports.reportDate)))
+    .orderBy(desc(creditReports.reportDate));
+  for (const report of reports) {
+    if (!report.reportDate) continue;
+    const accounts = await db.select(ACCOUNT_COLUMNS).from(creditAccounts).where(eq(creditAccounts.creditReportId, report.id));
+    const rows = accounts.map(toMatchRow);
+    if (covers(report.bureau, bureau, rows)) return { id: report.id, reportDate: report.reportDate, rows };
+  }
+  return null;
 }
 
 /** Bureaus covered by a later approved report for the client; an older report must not decide those. */

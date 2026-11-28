@@ -1,0 +1,353 @@
+import { randomUUID } from 'crypto';
+import { and, asc, eq } from 'drizzle-orm';
+import { db } from '@/db/client';
+import { creditReports, deletionCharges, disputes, paymentAuditLog } from '@/db/schema';
+import type { DeletionChargeStatus, NegativeItemType } from '@/db/schema';
+import { engagementBelongsToClient, loadLockedPrices } from '@/lib/client-fee-terms-store';
+import { canTransition } from '@/lib/deletion-charge-status';
+import {
+  assertProofReportApproved,
+  loadDetectionCandidate,
+  loadNewestCoveringReport,
+  type DetectionCandidate,
+} from '@/lib/deletion-detection';
+import { classifyDeletion, tradelineIdentity } from '@/lib/deletion-matching';
+import { validateProofFile } from '@/lib/deletion-proof-file';
+import { deletionPriceFor } from '@/lib/fee-terms';
+import { uploadToR2 } from '@/lib/r2-storage';
+import type { SpecificBureau } from '@/lib/tradeline-matching';
+
+type Refusal = { result: 'rejected'; status: 400 | 404 | 409; code: string; error: string };
+const refuse = (status: Refusal['status'], code: string, error: string): Refusal => ({ result: 'rejected', status, code, error });
+
+export type ReviewDecision =
+  | { ok: true; next: DeletionChargeStatus }
+  | { ok: false; code: 'INVALID_TRANSITION' | 'REASON_REQUIRED' | 'ACKNOWLEDGEMENT_REQUIRED'; error: string };
+
+export function decideReview(input: {
+  status: DeletionChargeStatus;
+  action: 'verify' | 'reject';
+  reason: string | null;
+  acknowledgedFlag: boolean;
+}): ReviewDecision {
+  const next: DeletionChargeStatus = input.action === 'verify' ? 'verified' : 'rejected';
+  if (!['detected', 'needs_review'].includes(input.status) || !canTransition(input.status, next)) {
+    return { ok: false, code: 'INVALID_TRANSITION', error: `A ${input.status} charge cannot be ${input.action === 'verify' ? 'verified' : 'rejected'}` };
+  }
+  if (input.action === 'reject' && !input.reason?.trim()) {
+    return { ok: false, code: 'REASON_REQUIRED', error: 'Give a reason for rejecting this deletion' };
+  }
+  if (input.action === 'verify' && input.status === 'needs_review' && !input.acknowledgedFlag) {
+    return { ok: false, code: 'ACKNOWLEDGEMENT_REQUIRED', error: 'Confirm you checked the flagged signal before verifying' };
+  }
+  return { ok: true, next };
+}
+
+function parseSignals(raw: string | null): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+const REVIEW_STATUS: Record<'INVALID_TRANSITION' | 'REASON_REQUIRED' | 'ACKNOWLEDGEMENT_REQUIRED', 400 | 409> = {
+  INVALID_TRANSITION: 409,
+  REASON_REQUIRED: 400,
+  ACKNOWLEDGEMENT_REQUIRED: 400,
+};
+
+export type ReviewChargeResult =
+  | { result: 'updated'; status: DeletionChargeStatus; roundReady: boolean }
+  | Refusal;
+
+/** True when the round has nothing left to review, something to bill, and every dispute has a response. */
+async function isRoundReady(engagementId: string, round: number): Promise<boolean> {
+  const charges = await db
+    .select({ status: deletionCharges.status, invoiceLineItemId: deletionCharges.invoiceLineItemId })
+    .from(deletionCharges)
+    .where(and(eq(deletionCharges.serviceEngagementId, engagementId), eq(deletionCharges.disputeRound, round)));
+  if (charges.some((charge) => charge.status === 'detected' || charge.status === 'needs_review')) return false;
+  if (!charges.some((charge) => charge.status === 'verified' && !charge.invoiceLineItemId)) return false;
+  const roundDisputes = await db
+    .select({ responseReceivedAt: disputes.responseReceivedAt })
+    .from(disputes)
+    .where(and(eq(disputes.serviceEngagementId, engagementId), eq(disputes.round, round)));
+  return roundDisputes.every((dispute) => dispute.responseReceivedAt !== null);
+}
+
+class Refused extends Error {
+  constructor(readonly refusal: Refusal) {
+    super(refusal.code);
+  }
+}
+
+export async function reviewCharge(input: {
+  chargeId: string;
+  clientId: string;
+  action: 'verify' | 'reject';
+  reason: string | null;
+  acknowledgedFlag: boolean;
+  actorUserId: string;
+  ipAddress: string | null;
+  now: Date;
+}): Promise<ReviewChargeResult> {
+  const notFound = () => refuse(404, 'CHARGE_NOT_FOUND', 'Deletion charge not found');
+  let engagementId = '';
+  let round = 1;
+  let finalStatus: DeletionChargeStatus;
+  try {
+    const outcome = await db.transaction(async (tx) => {
+      const [peek] = await tx
+        .select({ clientId: deletionCharges.clientId, proofKind: deletionCharges.proofKind, proofReportId: deletionCharges.proofReportId })
+        .from(deletionCharges)
+        .where(eq(deletionCharges.id, input.chargeId))
+        .limit(1);
+      if (!peek || peek.clientId !== input.clientId) throw new Refused(notFound());
+
+      // Lock order matches parser review and detection: report row first, then charge rows.
+      if (input.action === 'verify' && peek.proofKind === 'report_absence' && peek.proofReportId) {
+        await tx.select({ id: creditReports.id }).from(creditReports).where(eq(creditReports.id, peek.proofReportId)).for('update').limit(1);
+      }
+      const [charge] = await tx
+        .select({
+          id: deletionCharges.id,
+          clientId: deletionCharges.clientId,
+          serviceEngagementId: deletionCharges.serviceEngagementId,
+          disputeRound: deletionCharges.disputeRound,
+          status: deletionCharges.status,
+          matchSignals: deletionCharges.matchSignals,
+        })
+        .from(deletionCharges)
+        .where(eq(deletionCharges.id, input.chargeId))
+        .for('update')
+        .limit(1);
+      if (!charge || charge.clientId !== input.clientId) throw new Refused(notFound());
+
+      if (input.action === 'verify') {
+        const proof = await assertProofReportApproved(tx, charge.id);
+        if (!proof.ok) {
+          throw new Refused(refuse(409, proof.reason === 'charge_not_found' ? 'CHARGE_NOT_FOUND' : 'PROOF_REPORT_NOT_APPROVED', 'The report that proves this deletion is no longer approved'));
+        }
+      }
+
+      const flagged = parseSignals(charge.matchSignals)?.proofReportRejected === true;
+      if (input.action === 'verify' && flagged && !input.acknowledgedFlag) {
+        throw new Refused(refuse(400, 'ACKNOWLEDGEMENT_REQUIRED', 'The proof report was rejected; confirm you checked the flagged signal before verifying'));
+      }
+
+      const decision = decideReview({ status: charge.status, action: input.action, reason: input.reason, acknowledgedFlag: input.acknowledgedFlag });
+      if (!decision.ok) throw new Refused(refuse(REVIEW_STATUS[decision.code], decision.code, decision.error));
+
+      const verify = decision.next === 'verified';
+      const updated = await tx
+        .update(deletionCharges)
+        .set(
+          verify
+            ? { status: decision.next, verifiedById: input.actorUserId, verifiedAt: input.now, updatedAt: input.now }
+            : { status: decision.next, rejectedById: input.actorUserId, rejectionReason: input.reason!.trim(), updatedAt: input.now },
+        )
+        .where(and(eq(deletionCharges.id, charge.id), eq(deletionCharges.status, charge.status)))
+        .returning({ id: deletionCharges.id });
+      if (updated.length === 0) throw new Refused(refuse(409, 'STATUS_CHANGED', 'This charge changed while you were reviewing it. Reload and try again'));
+
+      await tx.insert(paymentAuditLog).values({
+        id: randomUUID(),
+        clientId: charge.clientId,
+        action: verify ? 'deletion_charge_verified' : 'deletion_charge_rejected',
+        details: JSON.stringify({
+          deletion_charge_id: charge.id,
+          from: charge.status,
+          to: decision.next,
+          ...(verify ? { acknowledged_flag: input.acknowledgedFlag } : { reason: input.reason!.trim() }),
+        }),
+        performedById: input.actorUserId,
+        ipAddress: input.ipAddress,
+        createdAt: input.now,
+      });
+      return { status: decision.next, engagementId: charge.serviceEngagementId, round: charge.disputeRound };
+    });
+    finalStatus = outcome.status;
+    engagementId = outcome.engagementId;
+    round = outcome.round;
+  } catch (error) {
+    if (error instanceof Refused) return error.refusal;
+    throw error;
+  }
+  return { result: 'updated', status: finalStatus, roundReady: await isRoundReady(engagementId, round) };
+}
+
+export interface ChargeView {
+  id: string;
+  bureau: SpecificBureau;
+  creditorName: string;
+  accountNumberMasked: string | null;
+  itemType: NegativeItemType;
+  amountCents: number;
+  status: DeletionChargeStatus;
+  disputeRound: number;
+  proofKind: 'report_absence' | 'bureau_letter';
+  matchConfidence: number | null;
+  matchSignals: unknown;
+  baselineReportId: string | null;
+  proofReportId: string | null;
+  proofDocumentName: string | null;
+  reinsertionFlaggedAt: Date | null;
+  invoiceLineItemId: string | null;
+}
+
+export async function listCharges(clientId: string): Promise<ChargeView[]> {
+  const rows = await db
+    .select({
+      id: deletionCharges.id,
+      bureau: deletionCharges.bureau,
+      creditorName: deletionCharges.creditorName,
+      accountNumberMasked: deletionCharges.accountNumberMasked,
+      itemType: deletionCharges.itemType,
+      amountCents: deletionCharges.amountCents,
+      status: deletionCharges.status,
+      disputeRound: deletionCharges.disputeRound,
+      proofKind: deletionCharges.proofKind,
+      matchConfidence: deletionCharges.matchConfidence,
+      matchSignals: deletionCharges.matchSignals,
+      baselineReportId: deletionCharges.baselineReportId,
+      proofReportId: deletionCharges.proofReportId,
+      proofDocumentName: deletionCharges.proofDocumentName,
+      reinsertionFlaggedAt: deletionCharges.reinsertionFlaggedAt,
+      invoiceLineItemId: deletionCharges.invoiceLineItemId,
+    })
+    .from(deletionCharges)
+    .where(eq(deletionCharges.clientId, clientId))
+    .orderBy(asc(deletionCharges.disputeRound), asc(deletionCharges.createdAt));
+  return rows.map((row) => ({ ...row, matchSignals: parseSignals(row.matchSignals) }));
+}
+
+type LetterPlan = {
+  candidate: DetectionCandidate;
+  identity: string;
+  status: 'detected' | 'needs_review';
+  amountCents: number;
+  matchSignals: string;
+};
+
+export type RecordLetterProofResult = { result: 'created'; created: number; needsReview: number } | Refusal;
+
+export async function recordLetterProof(input: {
+  clientId: string;
+  engagementId: string;
+  file: { buffer: Buffer; name: string; type: string };
+  items: Array<{ disputeId: string }>;
+  actorUserId: string;
+  ipAddress: string | null;
+  now: Date;
+}): Promise<RecordLetterProofResult> {
+  const fileCheck = validateProofFile({ name: input.file.name, type: input.file.type, size: input.file.buffer.length });
+  if (!fileCheck.ok) return refuse(400, 'INVALID_FILE', fileCheck.error);
+  const disputeIds = [...new Set(input.items.map((item) => item.disputeId))];
+  if (disputeIds.length === 0) return refuse(400, 'ITEMS_REQUIRED', 'Pick at least one item the letter covers');
+
+  if (!(await engagementBelongsToClient(input.engagementId, input.clientId))) {
+    return refuse(404, 'ENGAGEMENT_NOT_FOUND', 'Engagement not found for this client');
+  }
+  const prices = await loadLockedPrices(input.engagementId);
+  if (!prices) return refuse(409, 'FEE_TERMS_NOT_LOCKED', 'Fee terms are not locked for this engagement');
+
+  const plans: LetterPlan[] = [];
+  const coverCache = new Map<SpecificBureau, Awaited<ReturnType<typeof loadNewestCoveringReport>>>();
+  const seen = new Set<string>();
+  for (const disputeId of disputeIds) {
+    const candidate = await loadDetectionCandidate(disputeId, input.engagementId);
+    if (!candidate) return refuse(404, 'DISPUTE_NOT_FOUND', 'A selected item is not a disputed item in this client\'s engagement');
+    const amountCents = deletionPriceFor(prices, candidate.itemType);
+    if (!Number.isInteger(amountCents) || amountCents <= 0) return refuse(409, 'FEE_TERMS_NOT_LOCKED', 'Fee terms have no price for a selected item');
+
+    const { identity, computed } = tradelineIdentity({ bureau: candidate.bureau, row: candidate.baseline, negativeItemId: candidate.negativeItemId });
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+
+    if (!coverCache.has(candidate.bureau)) coverCache.set(candidate.bureau, await loadNewestCoveringReport(input.clientId, candidate.bureau));
+    const report = coverCache.get(candidate.bureau) ?? null;
+    const baselineTime = candidate.baselineReportDate?.getTime();
+    const newer = report !== null
+      && report.id !== candidate.baselineReportId
+      && (baselineTime === undefined || Number.isNaN(baselineTime) || report.reportDate.getTime() > baselineTime);
+
+    let status: LetterPlan['status'] = 'detected';
+    const signals: Record<string, unknown> = { source: 'bureau_letter', accountNumberCompared: candidate.baseline.accountNumber };
+    if (newer && report) {
+      const result = classifyDeletion({ baseline: candidate.baseline, bureau: candidate.bureau, newRows: report.rows });
+      if (result.kind === 'present') {
+        status = 'needs_review';
+        signals.reason = 'letter_contradicted_by_report';
+        signals.reviewReason = 'letter_contradicted_by_report';
+        signals.contradictingReportId = report.id;
+        signals.classification = result;
+      }
+    }
+    if (!computed && status === 'detected') {
+      status = 'needs_review';
+      signals.reviewReason = 'no_tradeline_identity';
+    }
+    plans.push({ candidate, identity, status, amountCents, matchSignals: JSON.stringify(signals) });
+  }
+
+  const uploaded = await uploadToR2(input.file.buffer, input.file.name, input.file.type, `deletion-proof/${input.clientId}`);
+
+  return db.transaction(async (tx) => {
+    let created = 0;
+    let needsReview = 0;
+    for (const plan of plans) {
+      const id = randomUUID();
+      const rows = await tx
+        .insert(deletionCharges)
+        .values({
+          id,
+          clientId: input.clientId,
+          serviceEngagementId: input.engagementId,
+          negativeItemId: plan.candidate.negativeItemId,
+          bureau: plan.candidate.bureau,
+          tradelineIdentity: plan.identity,
+          disputeId: plan.candidate.disputeId,
+          disputeRound: plan.candidate.disputeRound,
+          itemType: plan.candidate.itemType,
+          creditorName: plan.candidate.baseline.creditorName,
+          accountNumberMasked: plan.candidate.baseline.accountNumber,
+          amountCents: plan.amountCents,
+          status: plan.status,
+          proofKind: 'bureau_letter',
+          baselineReportId: plan.candidate.baselineReportId,
+          proofReportId: null,
+          proofDocumentUrl: uploaded.key,
+          proofDocumentName: input.file.name,
+          matchSignals: plan.matchSignals,
+          detectedAt: input.now,
+          createdAt: input.now,
+          updatedAt: input.now,
+        })
+        .onConflictDoNothing()
+        .returning({ id: deletionCharges.id });
+      if (rows.length === 0) continue;
+      created += 1;
+      if (plan.status === 'needs_review') needsReview += 1;
+      await tx.insert(paymentAuditLog).values({
+        id: randomUUID(),
+        clientId: input.clientId,
+        action: 'deletion_charge_detected',
+        details: JSON.stringify({
+          deletion_charge_id: id,
+          tradeline_identity: plan.identity,
+          status: plan.status,
+          amount_cents: plan.amountCents,
+          proof_kind: 'bureau_letter',
+          proof_document: uploaded.key,
+        }),
+        performedById: input.actorUserId,
+        ipAddress: input.ipAddress,
+        createdAt: input.now,
+      });
+    }
+    return { result: 'created' as const, created, needsReview };
+  });
+}

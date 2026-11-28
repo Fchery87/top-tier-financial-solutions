@@ -26,6 +26,8 @@ clients/[id]/audit-report/route.ts
 clients/[id]/billing/route.ts
 clients/[id]/compare-reports/route.ts
 clients/[id]/deletion-charges/detect/route.ts
+clients/[id]/deletion-charges/letter/route.ts
+clients/[id]/deletion-charges/route.ts
 clients/[id]/fee-terms/route.ts
 clients/[id]/held-findings/route.ts
 clients/[id]/nudge/route.ts
@@ -40,6 +42,7 @@ credit-reports/upload/route.ts
 dashboard/calendar/route.ts
 dashboard/pipeline/route.ts
 dashboard/trends/route.ts
+deletion-charges/[id]/route.ts
 disclaimers/[id]/route.ts
 disclaimers/route.ts
 dispute-cycles/route.ts
