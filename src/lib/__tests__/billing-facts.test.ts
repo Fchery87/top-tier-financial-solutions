@@ -26,7 +26,7 @@ const engagementRow = {
   resultsVerifiedAt: null,
 };
 
-function eventTypesQueried(eventChain: { where?: unknown }): unknown[] {
+function eventTypesQueried(eventChain: Record<string, unknown>): unknown[] {
   const clause = (eventChain.where as ReturnType<typeof vi.fn>).mock.calls[0][0] as { parts: Array<{ value: unknown }> };
   return clause.parts.map((part) => part.value);
 }
