@@ -60,3 +60,23 @@ export function groupAcrossBureaus<T extends BureauTradeline>(rows: T[]): Array<
   }
   return result;
 }
+
+function canonicalBureau(value: string | null | undefined): string | null {
+  const normalized = value?.trim().toLowerCase() ?? '';
+  return normalized || null;
+}
+
+/**
+ * The coverage rule: a report speaks for a bureau only when it is for that bureau (or combined)
+ * and parsed at least one row for it. A report with no rows for the bureau covers nothing.
+ */
+export function reportCoversBureau(
+  reportBureau: string | null,
+  bureau: SpecificBureau,
+  rows: ReadonlyArray<{ bureau: string | null }>,
+): boolean {
+  const reportScope = canonicalBureau(reportBureau);
+  if (!reportScope) return false;
+  if (reportScope !== 'combined' && reportScope !== bureau) return false;
+  return rows.some((row) => canonicalBureau(row.bureau) === bureau);
+}

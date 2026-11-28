@@ -8,7 +8,7 @@ import { loadLockedPrices } from '@/lib/client-fee-terms-store';
 import { classifyDeletion, tradelineIdentity, type MatchRow } from '@/lib/deletion-matching';
 import { deletionPriceFor, type FeePrices } from '@/lib/fee-terms';
 import { logServerEvent } from '@/lib/server-logger';
-import type { SpecificBureau } from '@/lib/tradeline-matching';
+import { reportCoversBureau, type SpecificBureau } from '@/lib/tradeline-matching';
 
 export interface DetectionCandidate {
   negativeItemId: string;
@@ -59,15 +59,9 @@ function canonicalBureau(value: string | null | undefined): string | null {
   return normalized || null;
 }
 
-/**
- * A report can only prove absence on a bureau it covers: it must be for that bureau (or combined)
- * and must have parsed at least one row for it. A report with no rows for the bureau covers nothing.
- */
+/** A report can only prove absence on a bureau it covers (see reportCoversBureau). */
 export function covers(reportBureau: string | null, bureau: SpecificBureau, rows: MatchRow[]): boolean {
-  const reportScope = canonicalBureau(reportBureau);
-  if (!reportScope) return false;
-  if (reportScope !== 'combined' && reportScope !== bureau) return false;
-  return rows.some((row) => canonicalBureau(row.bureau) === bureau);
+  return reportCoversBureau(reportBureau, bureau, rows);
 }
 
 export function planDetection(facts: DetectionFacts): DetectionPlan {
@@ -266,6 +260,31 @@ export async function loadNewestCoveringReport(
     if (covers(report.bureau, bureau, rows)) return { id: report.id, reportDate: report.reportDate, rows };
   }
   return null;
+}
+
+/** A report's parsed account rows as match rows (original parsed values only). */
+export async function loadReportMatchRows(reportId: string): Promise<MatchRow[]> {
+  const accounts = await db.select(ACCOUNT_COLUMNS).from(creditAccounts).where(eq(creditAccounts.creditReportId, reportId));
+  return accounts.map(toMatchRow);
+}
+
+/**
+ * The parsed row a charge was detected from: the negative item's account on the baseline report for
+ * the charge's bureau, or the same tradeline on that report (as loadCandidates resolves it).
+ */
+export async function loadBaselineRow(input: { baselineReportId: string; negativeItemId: string; bureau: SpecificBureau }): Promise<MatchRow | null> {
+  const [item] = await db
+    .select({ creditAccountId: negativeItems.creditAccountId })
+    .from(negativeItems)
+    .where(eq(negativeItems.id, input.negativeItemId))
+    .limit(1);
+  if (!item?.creditAccountId) return null;
+  const accounts = await db.select(ACCOUNT_COLUMNS).from(creditAccounts).where(eq(creditAccounts.creditReportId, input.baselineReportId));
+  const linked = accounts.find((account) => account.id === item.creditAccountId);
+  const baseline = accounts.find((account) =>
+    canonicalBureau(account.bureau) === input.bureau
+    && (account.id === item.creditAccountId || (linked?.tradelineKey && account.tradelineKey === linked.tradelineKey)));
+  return baseline ? toMatchRow(baseline) : null;
 }
 
 /** Bureaus covered by a later approved report for the client; an older report must not decide those. */

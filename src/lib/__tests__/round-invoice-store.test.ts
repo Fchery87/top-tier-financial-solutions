@@ -3,7 +3,7 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 vi.mock('@/db/client', () => ({ db: { select: vi.fn(), transaction: vi.fn() } }));
 
-import { releaseChargesForVoidedInvoice } from '@/lib/round-invoice-store';
+import { releaseChargesForVoidedInvoice, settleCreditsForRefundedInvoice } from '@/lib/round-invoice-store';
 
 const NOW = new Date('2027-02-01T00:00:00.000Z');
 
@@ -69,19 +69,48 @@ describe('releaseChargesForVoidedInvoice', () => {
     expect(inserts[0]).toMatchObject({ action: 'reinsertion_credit_released' });
   });
 
-  it('rejects a reinsertion-flagged charge as reinserted, via verified, with an audit row per step', async () => {
+  it('returns a reinsertion-flagged charge to verified with its flag kept, never rejecting it on the void', async () => {
     const { tx, sets, inserts } = recordingTx([
       [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' }],
       [{ id: 'dc-1', clientId: 'client-1', status: 'invoiced', invoiceLineItemId: 'line-1', creditLineItemId: null, reinsertionFlaggedAt: NOW }],
     ]);
     await releaseChargesForVoidedInvoice(tx as never, 'inv-1', NOW, { actorUserId: 'staff-1', ipAddress: '1.2.3.4' });
-    expect(sets).toEqual([
-      { status: 'verified', invoiceLineItemId: null, updatedAt: NOW },
-      { status: 'rejected', rejectedById: 'staff-1', rejectionReason: 'reinserted', updatedAt: NOW },
+    // The flag is not cleared, so drafts keep excluding the charge until staff confirm or dismiss.
+    expect(sets).toEqual([{ status: 'verified', invoiceLineItemId: null, updatedAt: NOW }]);
+    expect(inserts.map((row) => row.action)).toEqual(['deletion_charge_released']);
+    expect(JSON.parse(inserts[0].details as string)).toMatchObject({ deletion_charge_id: 'dc-1', to: 'verified', reinsertion_flagged: true });
+  });
+
+  it('settles the open credit of a reversed charge with the voided invoice refund', async () => {
+    const { tx, sets, inserts } = recordingTx([
+      [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' }],
+      [{ id: 'dc-1', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-1', creditLineItemId: null, refundPaymentId: null }],
+      [{ id: 'refund-7' }],
     ]);
-    expect(inserts.map((row) => row.action)).toEqual(['deletion_charge_released', 'deletion_charge_rejected']);
-    expect(JSON.parse(inserts[1].details as string)).toMatchObject({ deletion_charge_id: 'dc-1', from: 'verified', to: 'rejected', reason: 'reinserted' });
-    expect(inserts[1]).toMatchObject({ performedById: 'staff-1', ipAddress: '1.2.3.4' });
+    await releaseChargesForVoidedInvoice(tx as never, 'inv-1', NOW, { actorUserId: 'staff-1', ipAddress: '1.2.3.4' });
+    expect(sets).toEqual([{ refundPaymentId: 'refund-7', updatedAt: NOW }]);
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]).toMatchObject({ action: 'reinsertion_credit_settled_by_refund', invoiceId: 'inv-1', performedById: 'staff-1', ipAddress: '1.2.3.4' });
+    expect(JSON.parse(inserts[0].details as string)).toMatchObject({ deletion_charge_id: 'dc-1', refund_payment_id: 'refund-7', reason: 'invoice_voided' });
+  });
+
+  it('closes a reversed charge credit already placed on a draft, so that draft cannot issue it', async () => {
+    const { tx, sets } = recordingTx([
+      [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' }],
+      [{ id: 'dc-1', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-1', creditLineItemId: 'credit-line-9', refundPaymentId: null }],
+      [{ id: 'refund-7' }],
+    ]);
+    await releaseChargesForVoidedInvoice(tx as never, 'inv-1', NOW);
+    expect(sets).toEqual([{ refundPaymentId: 'refund-7', updatedAt: NOW }]);
+  });
+
+  it('rolls the void back when a reversed charge has no refund to settle it', async () => {
+    const { tx } = recordingTx([
+      [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' }],
+      [{ id: 'dc-1', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-1', creditLineItemId: null, refundPaymentId: null }],
+      [],
+    ]);
+    await expect(releaseChargesForVoidedInvoice(tx as never, 'inv-1', NOW)).rejects.toThrow(/no refund/);
   });
 
   it('rolls the void back when a locked charge does not update', async () => {
@@ -99,10 +128,32 @@ describe('releaseChargesForVoidedInvoice', () => {
         { id: 'line-2', kind: 'deletion', deletionChargeId: 'dc-2' },
       ],
       [{ id: 'dc-1', clientId: 'client-1', status: 'invoiced', invoiceLineItemId: 'other-line', creditLineItemId: null }],
-      [{ id: 'dc-2', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-2', creditLineItemId: null }],
+      [{ id: 'dc-2', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-2', creditLineItemId: null, refundPaymentId: 'refund-1' }],
     ]);
     await releaseChargesForVoidedInvoice(tx as never, 'inv-1', NOW);
     expect(sets).toEqual([]);
     expect(inserts).toEqual([]);
+  });
+});
+
+describe('settleCreditsForRefundedInvoice', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('settles every open reversed charge the fully refunded invoice billed, and nothing else', async () => {
+    const { tx, sets, inserts } = recordingTx([
+      [
+        { id: 'line-1', deletionChargeId: 'dc-1' },
+        { id: 'line-2', deletionChargeId: 'dc-2' },
+        { id: 'line-3', deletionChargeId: 'dc-3' },
+      ],
+      [{ id: 'dc-1', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-1', creditLineItemId: null, refundPaymentId: null }],
+      [{ id: 'dc-2', clientId: 'client-1', status: 'invoiced', invoiceLineItemId: 'line-2', creditLineItemId: null, refundPaymentId: null }],
+      [{ id: 'dc-3', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-3', creditLineItemId: null, refundPaymentId: 'refund-0' }],
+    ]);
+    await settleCreditsForRefundedInvoice(tx as never, 'inv-1', 'refund-7', NOW, { actorUserId: 'staff-1', ipAddress: '1.2.3.4' });
+    expect(sets).toEqual([{ refundPaymentId: 'refund-7', updatedAt: NOW }]);
+    expect(inserts).toHaveLength(1);
+    expect(JSON.parse(inserts[0].details as string)).toMatchObject({ deletion_charge_id: 'dc-1', refund_payment_id: 'refund-7', reason: 'invoice_refunded' });
+    expect(inserts[0]).toMatchObject({ performedById: 'staff-1', ipAddress: '1.2.3.4' });
   });
 });

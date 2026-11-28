@@ -7,6 +7,8 @@ const logMock = vi.hoisted(() => ({ logServerEvent: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/deletion-detection', () => detectionMock);
 vi.mock('@/lib/server-logger', () => logMock);
+const reinsertionMock = vi.hoisted(() => ({ runReinsertionCheck: vi.fn() }));
+vi.mock('@/lib/reinsertion-check', () => reinsertionMock);
 
 const now = new Date('2024-03-01');
 
@@ -20,6 +22,25 @@ describe('runPostImportBilling', () => {
     const { runPostImportBilling } = await import('@/lib/post-import-billing');
     await runPostImportBilling({ reportId: 'r1', now });
     expect(detectionMock.runDeletionDetection).toHaveBeenCalledWith({ engagementId: 'e1', proofReportId: 'r1', now });
+  });
+
+  it('runs the reinsertion check after detection', async () => {
+    const order: string[] = [];
+    detectionMock.runDeletionDetection.mockImplementation(async () => { order.push('detection'); });
+    reinsertionMock.runReinsertionCheck.mockImplementation(async () => { order.push('reinsertion'); return { flagged: 0 }; });
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }]));
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await runPostImportBilling({ reportId: 'r1', now });
+    expect(reinsertionMock.runReinsertionCheck).toHaveBeenCalledWith({ engagementId: 'e1', reportId: 'r1', now });
+    expect(order).toEqual(['detection', 'reinsertion']);
+  });
+
+  it('logs and swallows a reinsertion check failure', async () => {
+    reinsertionMock.runReinsertionCheck.mockRejectedValue(new Error('boom'));
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }]));
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await expect(runPostImportBilling({ reportId: 'r1', now })).resolves.toBeUndefined();
+    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'post_import_billing_failed' }));
   });
 
   it('skips and logs when the client has more than one active engagement', async () => {
@@ -47,6 +68,7 @@ describe('runPostImportBilling', () => {
     const { runPostImportBilling } = await import('@/lib/post-import-billing');
     await runPostImportBilling({ reportId: 'r1', now });
     expect(detectionMock.runDeletionDetection).not.toHaveBeenCalled();
+    expect(reinsertionMock.runReinsertionCheck).not.toHaveBeenCalled();
   });
 
   it('never throws', async () => {

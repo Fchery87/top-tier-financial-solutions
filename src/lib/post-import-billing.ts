@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditReports, serviceEngagements } from '@/db/schema';
 import { runDeletionDetection } from '@/lib/deletion-detection';
+import { runReinsertionCheck } from '@/lib/reinsertion-check';
 import { logServerEvent } from '@/lib/server-logger';
 
 /** Runs after a report is approved. Never throws, so an import or approval is never undone by billing. */
@@ -42,6 +43,8 @@ export async function runPostImportBilling(input: { reportId: string; now: Date 
       engagementId = active[0].id;
     }
     await runDeletionDetection({ engagementId, proofReportId: input.reportId, now: input.now });
+    // Billed deletions back on this report are flagged for staff; nothing is reversed automatically.
+    await runReinsertionCheck({ engagementId, reportId: input.reportId, now: input.now });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'post_import_billing_failed', resourceType: 'credit_report', resourceId: input.reportId, error });
   }

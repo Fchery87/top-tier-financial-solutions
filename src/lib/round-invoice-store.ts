@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { deletionCharges, invoiceLineItems, invoices, paymentAuditLog, serviceEngagements } from '@/db/schema';
+import { deletionCharges, invoiceLineItems, invoicePayments, invoices, paymentAuditLog, serviceEngagements } from '@/db/schema';
 import type { DeletionChargeStatus, InvoiceLineKind } from '@/db/schema';
 import { decideInvoicePayable, type Blocker } from '@/lib/billing-readiness';
 import { loadFeePlan, loadPayableFacts } from '@/lib/billing-facts';
@@ -437,12 +437,90 @@ export async function issueRoundInvoice(input: {
 
 const RELEASABLE: readonly DeletionChargeStatus[] = ['verified', 'invoiced'];
 
+type ChargeAudit = (clientId: string, action: string, details: Record<string, unknown>) => Promise<unknown>;
+
+function auditWriter(tx: Tx, invoiceId: string, now: Date, actor: Actor): ChargeAudit {
+  return (clientId, action, details) => tx.insert(paymentAuditLog).values({
+    id: randomUUID(),
+    clientId,
+    invoiceId,
+    action,
+    details: JSON.stringify(details),
+    performedById: actor.actorUserId,
+    ipAddress: actor.ipAddress,
+    createdAt: now,
+  });
+}
+
+/**
+ * The invoice that billed a reversed charge has given all its money back, so the charge's reinsertion
+ * credit is already paid out by that refund. Records the refund on the charge, so the credit can never
+ * be applied (again) on a later invoice. A credit already sitting on a draft then blocks that draft
+ * from issuing (CREDIT_NOT_OPEN); one already on an issued invoice is logged for staff.
+ */
+async function settleReversedCharge(
+  tx: Tx,
+  charge: { id: string; clientId: string; creditLineItemId: string | null },
+  lineId: string,
+  refundPaymentId: string,
+  reason: 'invoice_voided' | 'invoice_refunded',
+  now: Date,
+  audit: ChargeAudit,
+): Promise<void> {
+  const updated = await tx
+    .update(deletionCharges)
+    .set({ refundPaymentId, updatedAt: now })
+    .where(and(
+      eq(deletionCharges.id, charge.id),
+      eq(deletionCharges.status, 'reversed'),
+      eq(deletionCharges.invoiceLineItemId, lineId),
+      isNull(deletionCharges.refundPaymentId),
+    ))
+    .returning({ id: deletionCharges.id });
+  if (updated.length !== 1) throw new Error(`Could not settle the reinsertion credit of deletion charge ${charge.id}`);
+  await audit(charge.clientId, 'reinsertion_credit_settled_by_refund', {
+    deletion_charge_id: charge.id, refund_payment_id: refundPaymentId, invoice_line_item_id: lineId, reason,
+    credit_line_item_id: charge.creditLineItemId,
+  });
+  if (charge.creditLineItemId) {
+    logServerEvent({
+      level: 'warn',
+      event: 'server.lib.round_invoice.reinsertion_credit_already_applied',
+      resourceType: 'deletion_charge',
+      resourceId: charge.id,
+      metadata: { credit_line_item_id: charge.creditLineItemId, refund_payment_id: refundPaymentId, reason },
+    });
+  }
+}
+
+async function lockLineCharge(tx: Tx, chargeId: string) {
+  const [charge] = await tx
+    .select({
+      id: deletionCharges.id,
+      clientId: deletionCharges.clientId,
+      status: deletionCharges.status,
+      invoiceLineItemId: deletionCharges.invoiceLineItemId,
+      creditLineItemId: deletionCharges.creditLineItemId,
+      refundPaymentId: deletionCharges.refundPaymentId,
+      reinsertionFlaggedAt: deletionCharges.reinsertionFlaggedAt,
+    })
+    .from(deletionCharges)
+    .where(eq(deletionCharges.id, chargeId))
+    .limit(1)
+    .for('update');
+  return charge;
+}
+
+const isOpenReversal = (charge: { status: DeletionChargeStatus; invoiceLineItemId: string | null; refundPaymentId?: string | null }, lineId: string) =>
+  charge.status === 'reversed' && charge.invoiceLineItemId === lineId && !charge.refundPaymentId;
+
 /**
  * Runs inside the void transaction. Deletion charges billed by the voided invoice return to `verified`
- * with no line, so a later round can bill them; a charge flagged as reinserted goes on to `rejected`
- * with reason `reinserted` (the spec's unpaid-reinsertion flow), via `verified`, since
- * `invoiced -> rejected` is not an allowed edge. Credits the invoice applied reopen for a later invoice.
- * Charges since bound elsewhere, or no longer billable (reversed, rejected, waived), are left alone.
+ * with no line, so a later round can bill them. A charge flagged as reinserted keeps its flag: it is not
+ * billable until staff confirm the reinsertion (rejecting it) or dismiss the flag (billable again).
+ * A reversed charge billed here was paid and then refunded (a void needs zero net paid), so its credit
+ * is settled by this invoice's latest refund. Credits the invoice applied reopen for a later invoice.
+ * Charges since bound elsewhere, or no longer billable (rejected, waived), are left alone.
  * Every row is locked first, so an update that misses is a programming error and rolls the void back.
  */
 export async function releaseChargesForVoidedInvoice(
@@ -457,38 +535,37 @@ export async function releaseChargesForVoidedInvoice(
     .where(and(eq(invoiceLineItems.invoiceId, invoiceId), isNotNull(invoiceLineItems.deletionChargeId)))
     .orderBy(...LINE_ORDER);
 
-  const audit = (clientId: string, action: string, details: Record<string, unknown>) => tx.insert(paymentAuditLog).values({
-    id: randomUUID(),
-    clientId,
-    invoiceId,
-    action,
-    details: JSON.stringify(details),
-    performedById: actor.actorUserId,
-    ipAddress: actor.ipAddress,
-    createdAt: now,
-  });
+  const audit = auditWriter(tx, invoiceId, now, actor);
   const mustUpdate = (rows: unknown[], chargeId: string) => {
     if (rows.length !== 1) throw new Error(`Void could not release deletion charge ${chargeId}`);
+  };
+  let latestRefundId: string | null | undefined;
+  const latestRefund = async (): Promise<string | null> => {
+    if (latestRefundId === undefined) {
+      const [refund] = await tx
+        .select({ id: invoicePayments.id })
+        .from(invoicePayments)
+        .where(and(eq(invoicePayments.invoiceId, invoiceId), eq(invoicePayments.kind, 'refund')))
+        .orderBy(desc(invoicePayments.receivedAt), desc(invoicePayments.createdAt), desc(invoicePayments.id))
+        .limit(1);
+      latestRefundId = refund?.id ?? null;
+    }
+    return latestRefundId;
   };
 
   for (const line of lines) {
     if (!line.deletionChargeId || (line.kind !== 'deletion' && line.kind !== 'reinsertion_credit')) continue;
-    const [charge] = await tx
-      .select({
-        id: deletionCharges.id,
-        clientId: deletionCharges.clientId,
-        status: deletionCharges.status,
-        invoiceLineItemId: deletionCharges.invoiceLineItemId,
-        creditLineItemId: deletionCharges.creditLineItemId,
-        reinsertionFlaggedAt: deletionCharges.reinsertionFlaggedAt,
-      })
-      .from(deletionCharges)
-      .where(eq(deletionCharges.id, line.deletionChargeId))
-      .limit(1)
-      .for('update');
+    const charge = await lockLineCharge(tx, line.deletionChargeId);
     if (!charge) continue;
 
     if (line.kind === 'deletion') {
+      if (isOpenReversal(charge, line.id)) {
+        const refundId = await latestRefund();
+        // Reversal needs money paid and a void needs it all refunded, so a refund must exist.
+        if (!refundId) throw new Error(`Void found reversed deletion charge ${charge.id} with no refund on its invoice`);
+        await settleReversedCharge(tx, charge, line.id, refundId, 'invoice_voided', now, audit);
+        continue;
+      }
       if (charge.invoiceLineItemId !== line.id || !RELEASABLE.includes(charge.status)) continue;
       if (charge.status !== 'verified' && !canTransition(charge.status, 'verified')) continue;
       mustUpdate(await tx
@@ -498,23 +575,11 @@ export async function releaseChargesForVoidedInvoice(
         .returning({ id: deletionCharges.id }), charge.id);
       await audit(charge.clientId, 'deletion_charge_released', {
         deletion_charge_id: charge.id, from: charge.status, to: 'verified', invoice_line_item_id: line.id, reason: 'invoice_voided',
+        reinsertion_flagged: charge.reinsertionFlaggedAt !== null,
       });
-
-      if (charge.reinsertionFlaggedAt && canTransition('verified', 'rejected')) {
-        mustUpdate(await tx
-          .update(deletionCharges)
-          .set({ status: 'rejected', rejectedById: actor.actorUserId, rejectionReason: 'reinserted', updatedAt: now })
-          .where(and(eq(deletionCharges.id, charge.id), eq(deletionCharges.status, 'verified'), isNull(deletionCharges.invoiceLineItemId)))
-          .returning({ id: deletionCharges.id }), charge.id);
-        await audit(charge.clientId, 'deletion_charge_rejected', {
-          deletion_charge_id: charge.id, from: 'verified', to: 'rejected', reason: 'reinserted', invoice_line_item_id: line.id,
-        });
-      }
       continue;
     }
 
-    // TODO(Task 12): paid reinsertions (reversed charges settled by credit or refund) are handled by the
-    // reinsertion flow. Here a voided invoice only reopens the credits it applied.
     if (charge.creditLineItemId !== line.id) continue;
     mustUpdate(await tx
       .update(deletionCharges)
@@ -524,6 +589,31 @@ export async function releaseChargesForVoidedInvoice(
     await audit(charge.clientId, 'reinsertion_credit_released', {
       deletion_charge_id: charge.id, credit_line_item_id: line.id, reason: 'invoice_voided',
     });
+  }
+}
+
+/**
+ * Runs inside the refund transaction once an invoice's net paid reaches zero: every reversed charge it
+ * billed is settled by that refund, so its open credit cannot also be applied to a later invoice.
+ */
+export async function settleCreditsForRefundedInvoice(
+  tx: Tx,
+  invoiceId: string,
+  refundPaymentId: string,
+  now: Date,
+  actor: Actor = { actorUserId: null, ipAddress: null },
+): Promise<void> {
+  const lines = await tx
+    .select({ id: invoiceLineItems.id, deletionChargeId: invoiceLineItems.deletionChargeId })
+    .from(invoiceLineItems)
+    .where(and(eq(invoiceLineItems.invoiceId, invoiceId), eq(invoiceLineItems.kind, 'deletion'), isNotNull(invoiceLineItems.deletionChargeId)))
+    .orderBy(...LINE_ORDER);
+  const audit = auditWriter(tx, invoiceId, now, actor);
+  for (const line of lines) {
+    if (!line.deletionChargeId) continue;
+    const charge = await lockLineCharge(tx, line.deletionChargeId);
+    if (!charge || !isOpenReversal(charge, line.id)) continue;
+    await settleReversedCharge(tx, charge, line.id, refundPaymentId, 'invoice_refunded', now, audit);
   }
 }
 

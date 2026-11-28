@@ -211,6 +211,30 @@ describe('POST /api/workspace/billing/invoices/[id]/payments', () => {
     expect((auditInsert.values.mock.calls[0][0] as { action: string }).action).toBe('refund_recorded');
   });
 
+  it('settles the open reinsertion credits of an invoice refunded in full, in the same transaction', async () => {
+    const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+    loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
+    const { tx, ledgerInsert, auditInsert, invoiceUpdate } = setupLedger({
+      invoice: { status: 'paid', paidAt: new Date('2026-03-01T00:00:00.000Z'), paymentMethod: 'check' },
+      entries: [{ kind: 'payment', amountCents: 10000, receivedAt: new Date('2026-03-01T00:00:00.000Z') }],
+      voidSelects: [
+        [{ id: 'line-1', deletionChargeId: 'dc-1' }],
+        [{ id: 'dc-1', clientId: 'client-1', status: 'reversed', invoiceLineItemId: 'line-1', creditLineItemId: null, refundPaymentId: null }],
+      ],
+    });
+    const settleAudit = queryChain(undefined);
+    const chargeUpdate = queryChain([{ id: 'dc-1' }]);
+    tx.insert.mockReturnValueOnce(ledgerInsert).mockReturnValueOnce(auditInsert).mockReturnValueOnce(settleAudit);
+    tx.update.mockReturnValueOnce(invoiceUpdate).mockReturnValueOnce(chargeUpdate);
+
+    const response = await POST(postPayment({ ...payment, kind: 'refund', method: 'check', amountCents: 10000, notes: 'Reinserted' }), context);
+
+    expect(response.status).toBe(200);
+    const refundId = (ledgerInsert.values.mock.calls[0][0] as { id: string }).id;
+    expect(chargeUpdate.set).toHaveBeenCalledWith(expect.objectContaining({ refundPaymentId: refundId }));
+    expect(settleAudit.values.mock.calls[0][0]).toMatchObject({ action: 'reinsertion_credit_settled_by_refund', invoiceId: 'invoice-1', performedById: 'staff-1' });
+  });
+
   it('rejects an unknown method before touching the database', async () => {
     const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
 

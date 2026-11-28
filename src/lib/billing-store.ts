@@ -23,7 +23,7 @@ import {
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
 import { generateInvoiceNumber, INVOICE_NUMBER_ATTEMPTS } from '@/lib/invoice-number';
-import { releaseChargesForVoidedInvoice } from '@/lib/round-invoice-store';
+import { releaseChargesForVoidedInvoice, settleCreditsForRefundedInvoice } from '@/lib/round-invoice-store';
 
 export { generateInvoiceNumber, uniqueViolationConstraint };
 
@@ -322,6 +322,11 @@ export async function applyLedgerCommand(input: {
     // A voided invoice gives its deletions back to the next round and reopens its credits.
     if (input.command.type === 'void') {
       await releaseChargesForVoidedInvoice(tx, locked.id, input.now, { actorUserId: input.actorUserId, ipAddress: input.ipAddress });
+    }
+
+    // A fully refunded invoice has paid back its reversed deletions; their credits must not be applied again.
+    if (input.command.type === 'record_refund' && entryId && next.netPaidCents === 0) {
+      await settleCreditsForRefundedInvoice(tx, locked.id, entryId, input.now, { actorUserId: input.actorUserId, ipAddress: input.ipAddress });
     }
 
     return { result: 'applied' as const, summary: next, entryId };

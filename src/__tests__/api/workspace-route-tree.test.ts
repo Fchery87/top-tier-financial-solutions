@@ -44,6 +44,7 @@ credit-reports/upload/route.ts
 dashboard/calendar/route.ts
 dashboard/pipeline/route.ts
 dashboard/trends/route.ts
+deletion-charges/[id]/reinsertion/route.ts
 deletion-charges/[id]/route.ts
 disclaimers/[id]/route.ts
 disclaimers/route.ts
