@@ -221,7 +221,7 @@ export function publicMatchSignals(raw: Record<string, unknown> | null): Record<
 /** Already-masked values pass through; anything else is reduced to its last four characters. */
 export function maskAccountNumber(value: string | null): string | null {
   if (!value) return null;
-  if (/[*xX•]/.test(value)) return value;
+  if (/[*xX\u2022]/.test(value)) return value;
   return value.length <= 4 ? '****' : `****${value.slice(-4)}`;
 }
 
