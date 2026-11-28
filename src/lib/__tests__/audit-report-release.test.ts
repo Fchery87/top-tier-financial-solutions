@@ -5,7 +5,7 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 
-import { releaseAuditReport, releasedAuditReportCondition } from '@/lib/audit-report-release';
+import { releaseAuditReport, releasedAuditReportCondition, releasedScoreCutoff } from '@/lib/audit-report-release';
 
 const now = new Date('2027-01-01T00:00:00.000Z');
 const input = { reportId: 'r1', actorUserId: 'staff-1', ipAddress: '1.2.3.4', now };
@@ -64,14 +64,16 @@ describe('releaseAuditReport', () => {
   });
 
   it('does not duplicate an existing delivery event', async () => {
+    const engagement = queryChain([{ serviceType: 'credit_audit', clientId: 'c1' }]);
     dbMock.select
       .mockReturnValueOnce(queryChain([draft()]))
-      .mockReturnValueOnce(queryChain([{ serviceType: 'credit_audit', clientId: 'c1' }]))
+      .mockReturnValueOnce(engagement)
       .mockReturnValueOnce(queryChain([{ id: 'ev-old' }]));
     dbMock.update.mockReturnValueOnce(queryChain([{ id: 'r1' }]));
     const audit = queryChain(undefined);
     dbMock.insert.mockReturnValueOnce(audit);
     expect(await releaseAuditReport(input)).toEqual({ result: 'released', servicesRenderedEventId: 'ev-old' });
+    expect(engagement.for).toHaveBeenCalledWith('update');
     expect(dbMock.insert).toHaveBeenCalledTimes(1);
   });
 
@@ -90,5 +92,15 @@ describe('releaseAuditReport', () => {
     dbMock.update.mockReturnValueOnce(queryChain([{ id: 'r1' }]));
     dbMock.insert.mockReturnValueOnce(queryChain(undefined));
     expect(await releaseAuditReport(input)).toEqual({ result: 'released', servicesRenderedEventId: null });
+  });
+});
+
+describe('releasedScoreCutoff', () => {
+  beforeEach(() => vi.resetAllMocks());
+  it('returns the latest release time, or null when nothing is released', async () => {
+    const at = new Date('2027-01-02');
+    dbMock.select.mockReturnValueOnce(queryChain([{ releasedAt: at }])).mockReturnValueOnce(queryChain([]));
+    expect(await releasedScoreCutoff('c1')).toBe(at);
+    expect(await releasedScoreCutoff('c1')).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { auditReports, paymentAuditLog, serviceEngagements, servicesRenderedEvents } from '@/db/schema';
 import { qualifyingEventFor } from '@/lib/billing-facts';
@@ -7,6 +7,20 @@ import { qualifyingEventFor } from '@/lib/billing-facts';
 /** Clients may only ever see audit reports that staff have released. */
 export function releasedAuditReportCondition(clientId: string) {
   return and(eq(auditReports.clientId, clientId), eq(auditReports.releaseStatus, 'released'))!;
+}
+
+/**
+ * Client-facing score reads may only use data recorded at or before the client's latest release.
+ * Returns null when nothing is released, in which case clients get no scores at all.
+ */
+export async function releasedScoreCutoff(clientId: string): Promise<Date | null> {
+  const [latest] = await db
+    .select({ releasedAt: auditReports.releasedAt })
+    .from(auditReports)
+    .where(releasedAuditReportCondition(clientId))
+    .orderBy(desc(auditReports.releasedAt))
+    .limit(1);
+  return latest?.releasedAt ?? null;
 }
 
 export type ReleaseAuditReportResult =
@@ -44,11 +58,13 @@ export async function releaseAuditReport(input: {
 
     let servicesRenderedEventId: string | null = null;
     if (report.serviceEngagementId) {
+      // Lock the engagement after the report so concurrent releases serialize into one delivery event.
       const [engagement] = await tx
         .select({ serviceType: serviceEngagements.serviceType, clientId: serviceEngagements.clientId })
         .from(serviceEngagements)
         .where(eq(serviceEngagements.id, report.serviceEngagementId))
-        .limit(1);
+        .limit(1)
+        .for('update');
       if (engagement?.serviceType === 'credit_audit' && engagement.clientId === report.clientId) {
         const eventType = qualifyingEventFor('credit_audit');
         const [existing] = await tx

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clients, auditReports, creditAnalyses } from '@/db/schema';
+import { clients, auditReports } from '@/db/schema';
 import { auth } from '@/lib/auth';
 import { headers } from 'next/headers';
 import { eq, desc } from 'drizzle-orm';
@@ -44,36 +44,27 @@ export async function GET(_request: NextRequest) {
       });
     }
 
-    // Clients only ever see released audit reports; a draft is invisible to them, scores included.
+    // Clients only ever see the stored data of their latest released report, never live analyses.
     const [savedReport] = await db
       .select()
       .from(auditReports)
       .where(releasedAuditReportCondition(client.id))
-      .orderBy(desc(auditReports.generatedAt))
+      .orderBy(desc(auditReports.releasedAt))
       .limit(1);
 
     if (!savedReport) {
       return NextResponse.json({ has_report: false });
     }
 
-    const [analysis] = await db
-      .select()
-      .from(creditAnalyses)
-      .where(eq(creditAnalyses.clientId, client.id))
-      .orderBy(desc(creditAnalyses.createdAt))
-      .limit(1);
-
-    const hasReport = true;
-
     return NextResponse.json({
-      has_report: hasReport,
+      has_report: true,
       client_name: decryptClientName(client.firstName, client.lastName).fullName,
-      report_date: savedReport.generatedAt?.toISOString() || analysis?.createdAt?.toISOString(),
-      scores: analysis ? {
-        transunion: analysis.scoreTransunion,
-        experian: analysis.scoreExperian,
-        equifax: analysis.scoreEquifax,
-      } : null,
+      report_date: (savedReport.releasedAt ?? savedReport.generatedAt)?.toISOString(),
+      scores: {
+        transunion: savedReport.scoreTransunion,
+        experian: savedReport.scoreExperian,
+        equifax: savedReport.scoreEquifax,
+      },
     });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.portal.audit.report.error', error: error });

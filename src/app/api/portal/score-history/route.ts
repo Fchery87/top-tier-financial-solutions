@@ -3,7 +3,8 @@ import { db } from '@/db/client';
 import { creditScoreHistory, clients } from '@/db/schema';
 import { auth } from '@/lib/auth';
 import { headers } from 'next/headers';
-import { eq, desc } from 'drizzle-orm';
+import { and, eq, desc, lte } from 'drizzle-orm';
+import { releasedScoreCutoff } from '@/lib/audit-report-release';
 import { logServerEvent } from '@/lib/server-logger';
 
 async function getAuthenticatedUser() {
@@ -39,11 +40,17 @@ export async function GET() {
       });
     }
 
+    // Clients only see scores recorded up to their latest released audit report.
+    const cutoff = await releasedScoreCutoff(client.id);
+    if (!cutoff) {
+      return NextResponse.json({ history: [], summary: null });
+    }
+
     // Fetch score history
     const history = await db
       .select()
       .from(creditScoreHistory)
-      .where(eq(creditScoreHistory.clientId, client.id))
+      .where(and(eq(creditScoreHistory.clientId, client.id), lte(creditScoreHistory.recordedAt, cutoff)))
       .orderBy(desc(creditScoreHistory.recordedAt))
       .limit(12);
 
