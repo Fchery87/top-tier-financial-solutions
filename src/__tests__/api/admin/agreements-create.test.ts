@@ -1,15 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import type { FeePlan } from '@/lib/billing-facts';
+import { adminUser } from '@/__tests__/fixtures/capability';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn() }));
-const getSessionMock = vi.hoisted(() => vi.fn());
+const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const loadFeePlanMock = vi.hoisted(() => vi.fn());
 const decryptClientDataMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
-vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: getSessionMock } } }));
+vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers()) }));
 vi.mock('@/lib/billing-facts', () => ({ loadFeePlan: loadFeePlanMock }));
 vi.mock('@/lib/db-encryption', () => ({
@@ -44,7 +45,7 @@ function request() {
 describe('POST /api/workspace/agreements (send to client)', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    getSessionMock.mockResolvedValue({ user: { id: 'admin-1', role: 'admin' } });
+    requireCapabilityMock.mockResolvedValue(adminUser);
     dbMock.select
       .mockReturnValueOnce(queryChain([template]))
       .mockReturnValueOnce(queryChain([encryptedClient]));

@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { agreementTemplates, clientAgreements, disclosureAcknowledgments } from '@/db/schema';
 import { eq } from 'drizzle-orm';
-import { auth } from '@/lib/auth';
-import { headers } from 'next/headers';
+import { requireCapability } from '@/lib/admin-session';
+import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
 
 // GET - Get single agreement template or client agreement
@@ -12,9 +12,9 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session || (session.user.role !== 'admin' && session.user.role !== 'super_admin')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const adminUser = await requireCapability('agreements:read');
+    if (!adminUser) {
+      return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 401 }));
     }
 
     const { id } = await params;
@@ -67,13 +67,17 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session || (session.user.role !== 'admin' && session.user.role !== 'super_admin')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const body = await request.json().catch(() => null);
+    const capability = body?.type === 'template' || !body ? 'templates:write' : 'agreements:write';
+    const adminUser = await requireCapability(capability);
+    if (!adminUser) {
+      return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 401 }));
+    }
+    if (!body) {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
     }
 
     const { id } = await params;
-    const body = await request.json();
     const { type } = body;
 
     if (type === 'template') {
@@ -128,14 +132,14 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session || (session.user.role !== 'admin' && session.user.role !== 'super_admin')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const type = new URL(request.url).searchParams.get('type') || 'template';
+    const capability = type === 'template' ? 'templates:write' : 'agreements:write';
+    const adminUser = await requireCapability(capability);
+    if (!adminUser) {
+      return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 401 }));
     }
 
     const { id } = await params;
-    const { searchParams } = new URL(request.url);
-    const type = searchParams.get('type') || 'template';
 
     if (type === 'template') {
       await db.delete(agreementTemplates).where(eq(agreementTemplates.id, id));

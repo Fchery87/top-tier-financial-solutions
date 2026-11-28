@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { agreementTemplates, clientAgreements, disclosureAcknowledgments, clients } from '@/db/schema';
 import { eq, desc, sql } from 'drizzle-orm';
-import { auth } from '@/lib/auth';
-import { headers } from 'next/headers';
+import { requireCapability } from '@/lib/admin-session';
+import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { DISCLOSURE_TEXTS, REQUIRED_DISCLOSURES_NY } from '@/lib/service-agreement-template';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadFeePlan } from '@/lib/billing-facts';
@@ -14,9 +14,9 @@ import { decryptClientName } from '@/lib/client-display-identity';
 // GET - List agreement templates or client agreements
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session || (session.user.role !== 'admin' && session.user.role !== 'super_admin')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const adminUser = await requireCapability('agreements:read');
+    if (!adminUser) {
+      return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 401 }));
     }
 
     const { searchParams } = new URL(request.url);
@@ -93,12 +93,16 @@ export async function GET(request: NextRequest) {
 // POST - Create agreement template or send agreement to client
 export async function POST(request: NextRequest) {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session || (session.user.role !== 'admin' && session.user.role !== 'super_admin')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const body = await request.json().catch(() => null);
+    const capability = body?.type === 'template' || !body ? 'templates:write' : 'agreements:write';
+    const adminUser = await requireCapability(capability);
+    if (!adminUser) {
+      return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 401 }));
+    }
+    if (!body) {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
     }
 
-    const body = await request.json();
     const { type } = body;
 
     if (type === 'template') {
@@ -200,7 +204,7 @@ export async function POST(request: NextRequest) {
         content,
         feeTermsSnapshot,
         sentAt: new Date(),
-        sentById: session.user.id,
+        sentById: adminUser.id,
         expiresAt,
       });
 
