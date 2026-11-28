@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clients, creditAnalyses, creditReports, negativeItems, creditAccounts } from '@/db/schema';
+import { clients, auditReports, creditAnalyses, creditReports, negativeItems, creditAccounts } from '@/db/schema';
 import { auth } from '@/lib/auth';
 import { headers } from 'next/headers';
 import { eq, desc } from 'drizzle-orm';
@@ -10,6 +10,7 @@ import { parseIdentityIQReport } from '@/lib/parsers/identityiq-parser';
 import { getFileFromR2 } from '@/lib/r2-storage';
 import type { BureauSummary, BureauCreditUtilization } from '@/lib/parsers/pdf-parser';
 import { logServerEvent } from '@/lib/server-logger';
+import { releasedAuditReportCondition } from '@/lib/audit-report-release';
 import { decryptClientName } from '@/lib/client-display-identity';
 
 async function getAuthenticatedUser() {
@@ -79,6 +80,16 @@ export async function GET(request: NextRequest) {
 
     if (!client) {
       return new NextResponse('No client profile found', { status: 404 });
+    }
+
+    // Nothing is shown until staff have released an audit report to this client.
+    const [releasedReport] = await db
+      .select({ id: auditReports.id })
+      .from(auditReports)
+      .where(releasedAuditReportCondition(client.id))
+      .limit(1);
+    if (!releasedReport) {
+      return new NextResponse('Report not available', { status: 404 });
     }
 
     // For comprehensive report, try to get fresh parsed data from latest credit report

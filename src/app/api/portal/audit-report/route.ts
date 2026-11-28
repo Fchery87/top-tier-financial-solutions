@@ -4,6 +4,7 @@ import { clients, auditReports, creditAnalyses } from '@/db/schema';
 import { auth } from '@/lib/auth';
 import { headers } from 'next/headers';
 import { eq, desc } from 'drizzle-orm';
+import { releasedAuditReportCondition } from '@/lib/audit-report-release';
 
 import type { BureauSummary, BureauCreditUtilization } from '@/lib/parsers/pdf-parser';
 import { logServerEvent } from '@/lib/server-logger';
@@ -43,7 +44,18 @@ export async function GET(_request: NextRequest) {
       });
     }
 
-    // Check if there's a completed analysis
+    // Clients only ever see released audit reports; a draft is invisible to them, scores included.
+    const [savedReport] = await db
+      .select()
+      .from(auditReports)
+      .where(releasedAuditReportCondition(client.id))
+      .orderBy(desc(auditReports.generatedAt))
+      .limit(1);
+
+    if (!savedReport) {
+      return NextResponse.json({ has_report: false });
+    }
+
     const [analysis] = await db
       .select()
       .from(creditAnalyses)
@@ -51,20 +63,12 @@ export async function GET(_request: NextRequest) {
       .orderBy(desc(creditAnalyses.createdAt))
       .limit(1);
 
-    // Check for saved audit reports
-    const [savedReport] = await db
-      .select()
-      .from(auditReports)
-      .where(eq(auditReports.clientId, client.id))
-      .orderBy(desc(auditReports.generatedAt))
-      .limit(1);
-
-    const hasReport = !!analysis || !!savedReport;
+    const hasReport = true;
 
     return NextResponse.json({
       has_report: hasReport,
       client_name: decryptClientName(client.firstName, client.lastName).fullName,
-      report_date: savedReport?.generatedAt?.toISOString() || analysis?.createdAt?.toISOString(),
+      report_date: savedReport.generatedAt?.toISOString() || analysis?.createdAt?.toISOString(),
       scores: analysis ? {
         transunion: analysis.scoreTransunion,
         experian: analysis.scoreExperian,

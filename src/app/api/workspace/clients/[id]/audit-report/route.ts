@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clients, creditAnalyses, negativeItems, creditAccounts, auditReports, creditReports } from '@/db/schema';
+import { clients, creditAnalyses, negativeItems, creditAccounts, auditReports, creditReports, serviceEngagements } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
-import { eq, desc } from 'drizzle-orm';
+import { and, eq, desc } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { generateAuditReportHTML, calculateProjectedScoreIncrease, type AuditReportData } from '@/lib/audit-report';
 import { generateCreditAnalysisReportHTML, type CreditAnalysisReportData } from '@/lib/credit-analysis-report';
@@ -243,7 +243,7 @@ function createEmptyCreditUtilization(): BureauCreditUtilization {
   };
 }
 
-// POST - Generate, save to database, and return report info
+// POST - Generate and save a draft report. Clients see nothing until staff release it.
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -255,6 +255,14 @@ export async function POST(
 
   const { id: clientId } = await params;
 
+  // The body is optional. The release status is never read from it: reports always save as drafts.
+  const body = await request.json().catch(() => null) as { service_engagement_id?: unknown; serviceEngagementId?: unknown } | null;
+  const rawEngagementId = body?.service_engagement_id ?? body?.serviceEngagementId;
+  if (rawEngagementId !== undefined && rawEngagementId !== null && (typeof rawEngagementId !== 'string' || !rawEngagementId.trim())) {
+    return NextResponse.json({ code: 'INVALID_ENGAGEMENT', error: 'service_engagement_id must be a non-empty string' }, { status: 400 });
+  }
+  const serviceEngagementId = typeof rawEngagementId === 'string' ? rawEngagementId.trim() : null;
+
   try {
     // Get client info
     const [client] = await db
@@ -265,6 +273,20 @@ export async function POST(
 
     if (!client) {
       return NextResponse.json({ error: 'Client not found' }, { status: 404 });
+    }
+
+    if (serviceEngagementId) {
+      const [engagement] = await db
+        .select({ id: serviceEngagements.id, serviceType: serviceEngagements.serviceType })
+        .from(serviceEngagements)
+        .where(and(eq(serviceEngagements.id, serviceEngagementId), eq(serviceEngagements.clientId, clientId)))
+        .limit(1);
+      if (!engagement) {
+        return NextResponse.json({ code: 'ENGAGEMENT_NOT_FOUND', error: 'Service engagement not found for this client' }, { status: 404 });
+      }
+      if (engagement.serviceType !== 'credit_audit') {
+        return NextResponse.json({ code: 'ENGAGEMENT_NOT_CREDIT_AUDIT', error: 'Audit reports can only be attached to a credit audit engagement' }, { status: 400 });
+      }
     }
 
     // Get latest analysis
@@ -347,6 +369,8 @@ export async function POST(
       totalDebt: analysis?.totalDebt || null,
       projectedScoreIncrease: projectedIncrease,
       sentViaEmail: false,
+      serviceEngagementId,
+      releaseStatus: 'draft',
       generatedAt: now,
       createdAt: now,
     });
@@ -355,6 +379,8 @@ export async function POST(
       id: reportId,
       client_id: clientId,
       generated_at: now.toISOString(),
+      release_status: 'draft',
+      service_engagement_id: serviceEngagementId,
       negative_items_count: negItems.length,
       projected_score_increase: projectedIncrease,
       scores: {

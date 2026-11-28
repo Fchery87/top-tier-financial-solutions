@@ -10,6 +10,7 @@ const legacyRouteRoot = join(appRoot, 'admin');
 
 const expectedRoutePaths = `agreements/[id]/route.ts
 agreements/route.ts
+audit-reports/[id]/release/route.ts
 automation/dispute-escalations/run/route.ts
 automation/route.ts
 billing/fee-schedules/[id]/route.ts
