@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { AlertTriangle, FileUp, Loader2, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertTriangle, FileUp, History, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils';
 import { BureauLetterUploadDialog } from './BureauLetterUploadDialog';
 import { DeletionEvidenceDialog, isProofReportRejected, reviewReasonOf, type InvoiceRef, type RefundRef, type ReportRef } from './DeletionEvidenceDialog';
 import { hasOpenCredit, isOpenReinsertionFlag } from './flags';
-import { describeError, detectDeletions, type Charge } from './api';
+import { backfillDeletions, describeError, detectDeletions, type Charge } from './api';
 
 const TABS = [
   { id: 'needs_review', label: 'Needs review' },
@@ -29,7 +29,37 @@ const REVIEW_REASON_LABEL: Record<string, string> = {
   weak_candidate: 'Something similar is still on the report',
   no_tradeline_identity: 'No date opened',
   letter_contradicted_by_report: 'A newer report still shows it',
+  backfill: 'Past deletion, check before billing',
+  backfill_without_report: 'No report after the response; needs a bureau letter',
 };
+
+const BACKFILL_SKIP_LABEL: Record<string, string> = {
+  no_response_date: 'no response date recorded',
+  not_a_checkable_item: 'not a checkable disputed item',
+  fee_terms_not_locked: 'fee terms not locked',
+  still_present: 'still on the newer report',
+  already_charged: 'already has a charge',
+  bureau_not_covered: 'the report does not cover that bureau',
+  report_not_approved: 'report not approved',
+  proof_report_not_approved: 'report no longer approved',
+  proof_report_undated: 'report has no date',
+  baseline_undated: 'original report has no date',
+  dispute_not_sent: 'dispute was never sent',
+  proof_not_newer: 'report is not newer than the dispute',
+  superseded_by_newer_report: 'a newer report decides it',
+  baseline_row_not_found: 'original account not found',
+};
+
+export function summarizeBackfill(result: { created: number; skipped: Array<{ reason: string }> }): string {
+  const found = result.created > 0
+    ? `${result.created} past ${result.created === 1 ? 'deletion' : 'deletions'} added for review.`
+    : 'No past deletions to add.';
+  if (result.skipped.length === 0) return found;
+  const counts = new Map<string, number>();
+  for (const item of result.skipped) counts.set(item.reason, (counts.get(item.reason) ?? 0) + 1);
+  const detail = [...counts].map(([reason, count]) => `${count} ${BACKFILL_SKIP_LABEL[reason] ?? 'could not be checked'}`).join(', ');
+  return `${found} Skipped ${result.skipped.length}: ${detail}.`;
+}
 
 export function DeletionChargesPanel({ clientId, engagementId, charges, reports = [], invoices = [], refunds = [], feeTermsLocked = true, onChanged }: {
   clientId: string;
@@ -45,6 +75,8 @@ export function DeletionChargesPanel({ clientId, engagementId, charges, reports 
   const [reviewing, setReviewing] = React.useState<string | null>(null);
   const [uploading, setUploading] = React.useState(false);
   const [rechecking, setRechecking] = React.useState(false);
+  const [backfilling, setBackfilling] = React.useState(false);
+  const [backfillSummary, setBackfillSummary] = React.useState<string | null>(null);
 
   const byTab = (id: TabId) => charges.filter((charge) => charge.status === id);
   const flagged = charges.filter(isOpenReinsertionFlag);
@@ -69,6 +101,21 @@ export function DeletionChargesPanel({ clientId, engagementId, charges, reports 
     }
   };
 
+  const backfill = async () => {
+    if (!engagementId) return;
+    setBackfilling(true);
+    setBackfillSummary(null);
+    try {
+      const result = await backfillDeletions(clientId, engagementId);
+      if (!result.ok) return void toast.error(describeError(result.body));
+      setBackfillSummary(summarizeBackfill(result.data));
+      if (result.data.created > 0) setTab('needs_review');
+      await onChanged();
+    } finally {
+      setBackfilling(false);
+    }
+  };
+
   return (
     <Card className="bg-card border border-border">
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
@@ -89,12 +136,20 @@ export function DeletionChargesPanel({ clientId, engagementId, charges, reports 
               {rechecking ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <RefreshCw className="w-4 h-4 mr-2" />}
               Re-check latest report
             </Button>
+            <Button size="sm" variant="outline" onClick={backfill} disabled={backfilling}>
+              {backfilling ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <History className="w-4 h-4 mr-2" />}
+              Review past deletions
+            </Button>
           </div>
         )}
       </CardHeader>
       <CardContent className="space-y-4">
         {!feeTermsLocked && (
           <Notice>Fee terms are not locked for this engagement. Deletions can&apos;t be priced until the agreement is signed.</Notice>
+        )}
+
+        {backfillSummary && (
+          <p role="status" className="rounded-md border border-border bg-muted/40 p-3 text-sm">{backfillSummary}</p>
         )}
 
         {flagged.length > 0 && (

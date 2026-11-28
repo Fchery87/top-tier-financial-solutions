@@ -185,4 +185,40 @@ describe('DeletionChargesPanel', () => {
     render(<DeletionChargesPanel {...props} charges={[]} feeTermsLocked={false} />);
     expect(screen.getByText(/Fee terms are not locked for this engagement/)).toBeInTheDocument();
   });
+
+  describe('review past deletions', () => {
+    it('posts the engagement, disables while pending, then summarizes created and skipped', async () => {
+      let release: (response: Response) => void = () => undefined;
+      global.fetch = vi.fn(() => new Promise<Response>((resolve) => { release = resolve; })) as never;
+      render(<DeletionChargesPanel {...props} charges={charges as never} />);
+      const button = screen.getByRole('button', { name: 'Review past deletions' });
+      await userEvent.click(button);
+      expect(button).toBeDisabled();
+      const [url, init] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toBe('/api/workspace/clients/client-1/deletion-charges/backfill');
+      expect(JSON.parse(init.body as string)).toEqual({ engagementId: 'eng-1' });
+      release(new Response(JSON.stringify({ created: 2, skipped: [{ disputeId: 'd1', reason: 'still_present' }, { disputeId: 'd2', reason: 'no_response_date' }] }), { status: 200 }));
+      const status = await screen.findByRole('status');
+      expect(status.textContent).toMatch(/2 past deletions added for review/);
+      expect(status.textContent).toMatch(/Skipped 2: 1 still on the newer report, 1 no response date recorded/);
+      expect(status.textContent).not.toMatch(/still_present|no_response_date/);
+      await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
+      expect(button).toBeEnabled();
+    });
+
+    it('shows a plain-language error and does not reload when refused', async () => {
+      global.fetch = respond(409, { code: 'NOT_PAY_PER_DELETE', error: 'Backfill skipped' }) as never;
+      const { toast } = await import('sonner');
+      render(<DeletionChargesPanel {...props} charges={charges as never} />);
+      await userEvent.click(screen.getByRole('button', { name: 'Review past deletions' }));
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('This client is not billed per deletion.'));
+      expect(props.onChanged).not.toHaveBeenCalled();
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    });
+
+    it('is not offered without an engagement', () => {
+      render(<DeletionChargesPanel {...props} engagementId={undefined} charges={charges as never} />);
+      expect(screen.queryByRole('button', { name: 'Review past deletions' })).not.toBeInTheDocument();
+    });
+  });
 });

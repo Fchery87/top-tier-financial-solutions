@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isNegativeAccountRow, planDetection, type DetectionCandidate, type DetectionFacts } from '@/lib/deletion-detection';
+import { isNegativeAccountRow, planBackfill, planBackfillWithoutReport, planDetection, type DetectionCandidate, type DetectionFacts } from '@/lib/deletion-detection';
 
 const baseline = {
   id: 'old-1', bureau: 'experian', creditorName: 'MIDLAND', originalCreditor: 'CAPITAL ONE', accountNumber: '****1234',
@@ -169,5 +169,41 @@ describe('isNegativeAccountRow', () => {
     expect(row({ paymentStatus: '30_days_late' })).toBe(true);
     expect(row({ paymentStatus: 'current', accountStatus: 'open' })).toBe(false);
     expect(row({})).toBe(false);
+  });
+});
+
+describe('planBackfill', () => {
+  it('forces a charge that live detection would mark detected to needs_review', () => {
+    expect(planDetection(facts()).charges[0].status).toBe('detected');
+    const plan = planBackfill(facts());
+    expect(plan.charges).toHaveLength(1);
+    expect(plan.charges[0]).toMatchObject({ status: 'needs_review', amountCents: 15000 });
+    expect(JSON.parse(plan.charges[0].matchSignals)).toMatchObject({ kind: 'gone', reviewReason: 'backfill', source: 'backfill', proofReportId: 'r-2' });
+  });
+
+  it('keeps every live safety rule', () => {
+    expect(planBackfill(facts({ proofReport: proofReport({ parserReviewStatus: 'needs_review' }) })).skipped[0].reason).toBe('report_not_approved');
+    expect(planBackfill(facts({ proofReport: proofReport({ reportDate: new Date('2024-01-10') }) })).skipped[0].reason).toBe('proof_not_newer');
+    expect(planBackfill(facts({ proofReport: proofReport({ reportDate: null }) })).skipped[0].reason).toBe('proof_report_undated');
+    expect(planBackfill(facts({ proofRows: [unrelated] })).skipped[0].reason).toBe('bureau_not_covered');
+    expect(planBackfill(facts({ prices: null })).skipped[0].reason).toBe('fee_terms_not_locked');
+    expect(planBackfill(facts({ proofRows: [{ ...baseline }] })).skipped[0].reason).toBe('still_present');
+    expect(planBackfill(facts({ existingIdentities: new Set(['experian|digits:1234|2021-03']) })).skipped[0].reason).toBe('already_charged');
+  });
+});
+
+describe('planBackfillWithoutReport', () => {
+  const input = (o: Record<string, unknown> = {}) => ({ candidate: candidate(), prices: { deletion: { collection: 15000, other: 10000 } }, existingIdentities: new Set<string>(), ...o });
+
+  it('plans a needs_review charge with no proof report, marked backfill_without_report', () => {
+    const planned = planBackfillWithoutReport(input());
+    if (!('charge' in planned)) throw new Error('expected a charge');
+    expect(planned.charge).toMatchObject({ status: 'needs_review', amountCents: 15000, proofReportId: null });
+    expect(JSON.parse(planned.charge.matchSignals)).toMatchObject({ reason: 'backfill_without_report', reviewReason: 'backfill_without_report', source: 'backfill' });
+  });
+
+  it('skips without locked prices and for an identity already charged', () => {
+    expect(planBackfillWithoutReport(input({ prices: null }))).toEqual({ skip: 'fee_terms_not_locked' });
+    expect(planBackfillWithoutReport(input({ existingIdentities: new Set(['experian|digits:1234|2021-03']) }))).toEqual({ skip: 'already_charged' });
   });
 });

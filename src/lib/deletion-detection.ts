@@ -247,7 +247,7 @@ export async function loadDetectionCandidate(disputeId: string, engagementId: st
 export async function loadNewestCoveringReport(
   clientId: string,
   bureau: SpecificBureau,
-): Promise<{ id: string; reportDate: Date; rows: MatchRow[] } | null> {
+): Promise<{ id: string; bureau: string | null; reportDate: Date; rows: MatchRow[] } | null> {
   const reports = await db
     .select({ id: creditReports.id, bureau: creditReports.bureau, reportDate: creditReports.reportDate })
     .from(creditReports)
@@ -257,7 +257,7 @@ export async function loadNewestCoveringReport(
     if (!report.reportDate) continue;
     const accounts = await db.select(ACCOUNT_COLUMNS).from(creditAccounts).where(eq(creditAccounts.creditReportId, report.id));
     const rows = accounts.map(toMatchRow);
-    if (covers(report.bureau, bureau, rows)) return { id: report.id, reportDate: report.reportDate, rows };
+    if (covers(report.bureau, bureau, rows)) return { id: report.id, bureau: report.bureau, reportDate: report.reportDate, rows };
   }
   return null;
 }
@@ -311,14 +311,15 @@ type ReadTx = Pick<typeof db, 'select'>;
 export async function assertProofReportApproved(
   tx: ReadTx,
   chargeId: string,
-): Promise<{ ok: true } | { ok: false; reason: 'charge_not_found' | 'proof_report_not_approved' }> {
+): Promise<{ ok: true } | { ok: false; reason: 'charge_not_found' | 'proof_report_not_approved' | 'proof_required' }> {
   const [charge] = await tx
-    .select({ proofKind: deletionCharges.proofKind, proofReportId: deletionCharges.proofReportId })
+    .select({ proofKind: deletionCharges.proofKind, proofReportId: deletionCharges.proofReportId, proofDocumentUrl: deletionCharges.proofDocumentUrl })
     .from(deletionCharges)
     .where(eq(deletionCharges.id, chargeId))
     .limit(1);
   if (!charge) return { ok: false, reason: 'charge_not_found' };
-  if (charge.proofKind !== 'report_absence') return { ok: true };
+  // A bureau-letter charge is only as good as the letter on file. Backfilled charges start without one.
+  if (charge.proofKind !== 'report_absence') return charge.proofDocumentUrl ? { ok: true } : { ok: false, reason: 'proof_required' };
   if (!charge.proofReportId) return { ok: false, reason: 'proof_report_not_approved' };
   const [report] = await tx
     .select({ parseStatus: creditReports.parseStatus, parserReviewStatus: creditReports.parserReviewStatus })
@@ -472,4 +473,230 @@ export async function runDeletionDetection(input: { engagementId: string; proofR
 
   const persisted = await persistDetectionPlan({ clientId: engagement.clientId, engagementId: input.engagementId, proofReportId: input.proofReportId, plan, now: input.now });
   return { result: 'ran', created: persisted.created, plan: persisted.plan };
+}
+
+
+export type BackfillSkipReason = SkipReason | 'no_response_date' | 'not_a_checkable_item' | 'fee_terms_not_locked';
+export type BackfillSkip = { disputeId: string; reason: BackfillSkipReason };
+
+/** A charge created from a past deletion: always needs_review, with or without a proof report. */
+export type BackfillCharge = PlannedCharge & { proofReportId: string | null };
+
+function backfillSignals(raw: string, extra: Record<string, unknown> = {}): string {
+  let parsed: Record<string, unknown> = {};
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (value && typeof value === 'object' && !Array.isArray(value)) parsed = value as Record<string, unknown>;
+  } catch {
+    parsed = {};
+  }
+  const prior = typeof parsed.reviewReason === 'string' ? { priorReviewReason: parsed.reviewReason } : {};
+  return JSON.stringify({ ...parsed, ...prior, reviewReason: 'backfill', source: 'backfill', ...extra });
+}
+
+/**
+ * planDetection with every planned charge forced to needs_review: a past deletion is never billed
+ * on the automatic path, so staff must verify each one.
+ */
+export function planBackfill(facts: DetectionFacts): DetectionPlan {
+  const plan = planDetection(facts);
+  return {
+    skipped: plan.skipped,
+    charges: plan.charges.map((charge) => ({ ...charge, status: 'needs_review' as const, matchSignals: backfillSignals(charge.matchSignals) })),
+  };
+}
+
+/**
+ * A recorded deletion with no later approved report to confirm it. The charge carries no proof report
+ * and no document, so it cannot be verified (see assertProofReportApproved) until staff rejects it
+ * and records a bureau letter.
+ */
+export function planBackfillWithoutReport(input: { candidate: DetectionCandidate; prices: FeePrices | null; existingIdentities: Set<string> }):
+  | { charge: BackfillCharge }
+  | { skip: BackfillSkipReason } {
+  if (!input.prices) return { skip: 'fee_terms_not_locked' };
+  const amountCents = deletionPriceFor(input.prices, input.candidate.itemType);
+  if (!Number.isInteger(amountCents) || amountCents <= 0) return { skip: 'fee_terms_not_locked' };
+  const { identity } = tradelineIdentity({ bureau: input.candidate.bureau, row: input.candidate.baseline, negativeItemId: input.candidate.negativeItemId });
+  if (input.existingIdentities.has(identity)) return { skip: 'already_charged' };
+  return {
+    charge: {
+      ...input.candidate,
+      tradelineIdentity: identity,
+      status: 'needs_review',
+      amountCents,
+      matchConfidence: 0,
+      proofReportId: null,
+      matchSignals: JSON.stringify({
+        reason: 'backfill_without_report',
+        reviewReason: 'backfill_without_report',
+        source: 'backfill',
+        accountNumberCompared: input.candidate.baseline.accountNumber,
+      }),
+    },
+  };
+}
+
+/**
+ * Writes backfilled charges. Every proof report they cite is locked (in id order) and re-checked
+ * first, so a concurrent reject cannot slip in; charges citing a withdrawn report are skipped.
+ * Each created charge gets an audit row with the actor and IP in the same transaction.
+ */
+export async function persistBackfillCharges(input: {
+  clientId: string;
+  engagementId: string;
+  charges: BackfillCharge[];
+  actorUserId: string;
+  ipAddress: string | null;
+  now: Date;
+}): Promise<{ created: number; skipped: BackfillSkip[] }> {
+  if (input.charges.length === 0) return { created: 0, skipped: [] };
+  return db.transaction(async (tx) => {
+    const reportIds = [...new Set(input.charges.map((charge) => charge.proofReportId).filter((id): id is string => id !== null))].sort();
+    const approved = new Set<string>();
+    for (const reportId of reportIds) {
+      const [locked] = await tx
+        .select({ parseStatus: creditReports.parseStatus, parserReviewStatus: creditReports.parserReviewStatus })
+        .from(creditReports)
+        .where(eq(creditReports.id, reportId))
+        .for('update')
+        .limit(1);
+      if (proofReportAllowsConfirmation(locked)) approved.add(reportId);
+    }
+    const skipped: BackfillSkip[] = [];
+    let created = 0;
+    for (const charge of input.charges) {
+      if (charge.proofReportId && !approved.has(charge.proofReportId)) {
+        skipped.push({ disputeId: charge.disputeId, reason: 'proof_report_not_approved' });
+        continue;
+      }
+      const id = randomUUID();
+      const rows = await tx
+        .insert(deletionCharges)
+        .values({
+          id,
+          clientId: input.clientId,
+          serviceEngagementId: input.engagementId,
+          negativeItemId: charge.negativeItemId,
+          bureau: charge.bureau,
+          tradelineIdentity: charge.tradelineIdentity,
+          disputeId: charge.disputeId,
+          disputeRound: charge.disputeRound,
+          itemType: charge.itemType,
+          creditorName: charge.baseline.creditorName,
+          accountNumberMasked: charge.baseline.accountNumber,
+          amountCents: charge.amountCents,
+          status: 'needs_review',
+          proofKind: charge.proofReportId ? 'report_absence' : 'bureau_letter',
+          baselineReportId: charge.baselineReportId,
+          proofReportId: charge.proofReportId,
+          matchConfidence: charge.proofReportId ? Math.round(charge.matchConfidence) : null,
+          matchSignals: charge.matchSignals,
+          detectedAt: input.now,
+          createdAt: input.now,
+          updatedAt: input.now,
+        })
+        .onConflictDoNothing()
+        .returning({ id: deletionCharges.id });
+      if (rows.length === 0) {
+        skipped.push({ disputeId: charge.disputeId, reason: 'already_charged' });
+        continue;
+      }
+      created += 1;
+      await tx.insert(paymentAuditLog).values({
+        id: randomUUID(),
+        clientId: input.clientId,
+        action: 'deletion_charge_detected',
+        details: JSON.stringify({
+          deletion_charge_id: id,
+          tradeline_identity: charge.tradelineIdentity,
+          status: 'needs_review',
+          amount_cents: charge.amountCents,
+          source: 'backfill',
+          proof_kind: charge.proofReportId ? 'report_absence' : 'bureau_letter',
+        }),
+        performedById: input.actorUserId,
+        ipAddress: input.ipAddress,
+        createdAt: input.now,
+      });
+    }
+    return { created, skipped };
+  });
+}
+
+export type RunBackfillResult =
+  | { result: 'ran'; created: number; skipped: BackfillSkip[] }
+  | { result: 'skipped'; reason: 'not_pay_per_delete' | 'engagement_not_found' };
+
+/**
+ * Staff-triggered review of disputes already recorded as deleted. Same safety rules as live detection
+ * (approved proof report covering the bureau, dated after the dispute and its baseline, locked prices),
+ * except every charge is created needs_review. A dispute with no later approved report becomes a
+ * needs_review charge with no proof, which staff must resolve with a bureau letter.
+ */
+export async function runBackfillDetection(input: {
+  engagementId: string;
+  clientId?: string;
+  actorUserId: string;
+  ipAddress: string | null;
+  now: Date;
+}): Promise<RunBackfillResult> {
+  const eligible = await assertPayPerDeleteEngagement(input.engagementId, input.clientId);
+  if (!eligible.ok) return { result: 'skipped', reason: eligible.reason };
+  const clientId = eligible.clientId;
+
+  const deleted = await db
+    .select({ id: disputes.id, responseReceivedAt: disputes.responseReceivedAt })
+    .from(disputes)
+    .where(and(eq(disputes.serviceEngagementId, input.engagementId), eq(disputes.outcome, 'deleted')))
+    .orderBy(asc(disputes.round), asc(disputes.createdAt));
+
+  const prices = await loadLockedPrices(input.engagementId);
+  const existing = await db
+    .select({ identity: deletionCharges.tradelineIdentity })
+    .from(deletionCharges)
+    .where(and(eq(deletionCharges.serviceEngagementId, input.engagementId), ne(deletionCharges.status, 'rejected')));
+  const seen = new Set(existing.map((row) => row.identity));
+
+  const skipped: BackfillSkip[] = [];
+  const charges: BackfillCharge[] = [];
+  const reports = new Map<SpecificBureau, Awaited<ReturnType<typeof loadNewestCoveringReport>>>();
+  const superseded = new Map<string, Set<string>>();
+
+  for (const dispute of deleted) {
+    const skip = (reason: BackfillSkipReason) => skipped.push({ disputeId: dispute.id, reason });
+    if (!dispute.responseReceivedAt) { skip('no_response_date'); continue; }
+    const candidate = await loadDetectionCandidate(dispute.id, input.engagementId);
+    if (!candidate) { skip('not_a_checkable_item'); continue; }
+
+    if (!reports.has(candidate.bureau)) reports.set(candidate.bureau, await loadNewestCoveringReport(clientId, candidate.bureau));
+    const report = reports.get(candidate.bureau) ?? null;
+
+    // Only a report pulled after the bureau responded can confirm the deletion.
+    if (!report || report.reportDate.getTime() <= dispute.responseReceivedAt.getTime()) {
+      const planned = planBackfillWithoutReport({ candidate, prices, existingIdentities: seen });
+      if ('skip' in planned) { skip(planned.skip); continue; }
+      charges.push(planned.charge);
+      seen.add(planned.charge.tradelineIdentity);
+      continue;
+    }
+
+    if (!superseded.has(report.id)) superseded.set(report.id, await loadSupersededBureaus(clientId, { id: report.id, reportDate: report.reportDate }));
+    const plan = planBackfill({
+      proofReport: { id: report.id, bureau: report.bureau, parseStatus: 'completed', parserReviewStatus: 'approved', reportDate: report.reportDate },
+      proofRows: report.rows,
+      candidates: [candidate],
+      existingIdentities: seen,
+      prices,
+      supersededBureaus: superseded.get(report.id) ?? new Set(),
+    });
+    for (const item of plan.skipped) skip(item.reason);
+    for (const charge of plan.charges) {
+      charges.push({ ...charge, proofReportId: report.id });
+      seen.add(charge.tradelineIdentity);
+    }
+  }
+
+  const persisted = await persistBackfillCharges({ clientId, engagementId: input.engagementId, charges, actorUserId: input.actorUserId, ipAddress: input.ipAddress, now: input.now });
+  return { result: 'ran', created: persisted.created, skipped: [...skipped, ...persisted.skipped] };
 }

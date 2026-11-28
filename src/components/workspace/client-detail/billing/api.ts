@@ -84,6 +84,11 @@ export const saveFeeTerms = (clientId: string, engagementId: string, prices: Fee
 export const loadCharges = (clientId: string) => call<{ charges: Charge[] }>(`/api/workspace/clients/${clientId}/deletion-charges`);
 export const detectDeletions = (clientId: string, engagementId: string, reportId: string) =>
   call<{ created: number }>(`/api/workspace/clients/${clientId}/deletion-charges/detect`, json('POST', { engagementId, reportId }));
+export const backfillDeletions = (clientId: string, engagementId: string) =>
+  call<{ created: number; skipped: Array<{ disputeId: string; reason: string }> }>(
+    `/api/workspace/clients/${clientId}/deletion-charges/backfill`,
+    json('POST', { engagementId }),
+  );
 export const reviewCharge = (chargeId: string, body: { clientId: string; action: 'verify' | 'reject'; reason?: string; acknowledgedFlag?: boolean }) =>
   call<{ status: string; draft_invoice_id: string | null; draft_error?: string }>(`/api/workspace/deletion-charges/${chargeId}`, json('PATCH', body));
 export const resolveReinsertion = (chargeId: string, body: { clientId: string; action: 'confirm' | 'dismiss' | 'settle_by_refund'; reason?: string; refundPaymentId?: string }) =>
@@ -152,6 +157,8 @@ const MESSAGES: Record<string, string> = {
   CHARGES_CONFIRMED: 'This report cannot be rejected yet: charges that cite it are verified or invoiced. Reject the verified charges, and void or reverse the invoiced ones, first.',
   PARSE_NOT_COMPLETED: 'This report has not finished parsing yet.',
   PROOF_REPORT_NOT_APPROVED: 'The report behind this deletion has not been approved in parser review yet. Approve the report first.',
+  PROOF_REQUIRED: 'This deletion has no proof on file. Reject it, then upload the bureau letter that shows the item was removed.',
+  ENGAGEMENT_NOT_FOUND: 'Engagement not found for this client.',
   STATUS_CHANGED: 'This charge changed while you were looking at it. The list has been refreshed; review it again.',
   NOT_PAY_PER_DELETE: 'This client is not billed per deletion.',
   ACKNOWLEDGEMENT_REQUIRED: 'Confirm you checked the flagged signal before verifying.',

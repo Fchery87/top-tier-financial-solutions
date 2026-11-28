@@ -145,6 +145,9 @@ export async function reviewCharge(input: {
         }
         const proof = await assertProofReportApproved(tx, charge.id);
         if (!proof.ok) {
+          if (proof.reason === 'proof_required') {
+            throw new Refused(refuse(409, 'PROOF_REQUIRED', 'This deletion has no proof on file. Reject it, then record the bureau letter that shows the item was removed'));
+          }
           throw new Refused(refuse(409, proof.reason === 'charge_not_found' ? 'CHARGE_NOT_FOUND' : 'PROOF_REPORT_NOT_APPROVED', 'The report that proves this deletion is no longer approved'));
         }
         const flagged = parseSignals(charge.matchSignals)?.proofReportRejected === true;

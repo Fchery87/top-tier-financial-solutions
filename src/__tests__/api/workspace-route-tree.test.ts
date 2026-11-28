@@ -28,6 +28,7 @@ clients/[id]/audit-report/route.ts
 clients/[id]/audit-reports/route.ts
 clients/[id]/billing/route.ts
 clients/[id]/compare-reports/route.ts
+clients/[id]/deletion-charges/backfill/route.ts
 clients/[id]/deletion-charges/detect/route.ts
 clients/[id]/deletion-charges/letter/route.ts
 clients/[id]/deletion-charges/route.ts

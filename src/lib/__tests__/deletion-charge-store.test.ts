@@ -98,6 +98,14 @@ describe('reviewCharge', () => {
     expect(result).toEqual({ result: 'updated', status: 'rejected', engagementId: 'e1', round: 1 });
   });
 
+  it('refuses with 409 PROOF_REQUIRED when the charge has no proof on file', async () => {
+    arrange(charge());
+    detectionMock.assertProofReportApproved.mockResolvedValue({ ok: false, reason: 'proof_required' });
+    const { reviewCharge } = await import('@/lib/deletion-charge-store');
+    await expect(reviewCharge(input())).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'PROOF_REQUIRED' });
+    expect(dbMock.update).not.toHaveBeenCalled();
+  });
+
   it('refuses with 409 when the proof report is no longer approved', async () => {
     arrange(charge());
     detectionMock.assertProofReportApproved.mockResolvedValue({ ok: false, reason: 'proof_report_not_approved' });

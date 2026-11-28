@@ -67,10 +67,16 @@ describe('proof report approval guard', () => {
     dbMock.select
       .mockReturnValueOnce(queryChain([{ proofKind: 'report_absence', proofReportId: 'r2' }]))
       .mockReturnValueOnce(queryChain([{ parseStatus: 'completed', parserReviewStatus: 'approved' }]))
-      .mockReturnValueOnce(queryChain([{ proofKind: 'bureau_letter', proofReportId: null }]));
+      .mockReturnValueOnce(queryChain([{ proofKind: 'bureau_letter', proofReportId: null, proofDocumentUrl: 'deletion-proof/c1/letter.pdf' }]));
     const { assertProofReportApproved } = await import('@/lib/deletion-detection');
     await expect(assertProofReportApproved(dbMock as never, 'dc1')).resolves.toEqual({ ok: true });
     await expect(assertProofReportApproved(dbMock as never, 'dc2')).resolves.toEqual({ ok: true });
+  });
+
+  it('assertProofReportApproved refuses a bureau-letter charge that has no document (backfill without a report)', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ proofKind: 'bureau_letter', proofReportId: null, proofDocumentUrl: null }]));
+    const { assertProofReportApproved } = await import('@/lib/deletion-detection');
+    await expect(assertProofReportApproved(dbMock as never, 'dc9')).resolves.toEqual({ ok: false, reason: 'proof_required' });
   });
 
   it('assertProofReportApproved refuses a missing charge or a missing proof report', async () => {
@@ -78,5 +84,50 @@ describe('proof report approval guard', () => {
     const { assertProofReportApproved } = await import('@/lib/deletion-detection');
     await expect(assertProofReportApproved(dbMock as never, 'nope')).resolves.toEqual({ ok: false, reason: 'charge_not_found' });
     await expect(assertProofReportApproved(dbMock as never, 'dc3')).resolves.toEqual({ ok: false, reason: 'proof_report_not_approved' });
+  });
+});
+
+describe('persistBackfillCharges', () => {
+  const withReport = () => ({ ...plan().charges[0], status: 'needs_review' as const, proofReportId: 'r2' });
+  const noReport = () => ({ ...plan().charges[0], disputeId: 'd2', negativeItemId: 'n2', tradelineIdentity: 'experian|n2', status: 'needs_review' as const, proofReportId: null });
+  const args = (charges: unknown[]) => ({ clientId: 'c1', engagementId: 'e1', charges: charges as never, actorUserId: 'u1', ipAddress: '9.9.9.9', now });
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
+  });
+
+  it('locks each proof report, creates needs_review charges and audits with actor and ip', async () => {
+    const reportChain = queryChain([{ parseStatus: 'completed', parserReviewStatus: 'approved' }]);
+    dbMock.select.mockReturnValueOnce(reportChain);
+    const insert = queryChain([{ id: 'x' }]);
+    dbMock.insert.mockReturnValue(insert);
+    const { persistBackfillCharges } = await import('@/lib/deletion-detection');
+    const outcome = await persistBackfillCharges(args([withReport(), noReport()]));
+    expect(reportChain.for).toHaveBeenCalledWith('update');
+    expect(dbMock.select).toHaveBeenCalledTimes(1);
+    expect(outcome).toEqual({ created: 2, skipped: [] });
+    const writes = insert.values.mock.calls.map((call) => call[0]);
+    expect(writes[0]).toMatchObject({ status: 'needs_review', proofKind: 'report_absence', proofReportId: 'r2' });
+    expect(writes[1]).toMatchObject({ action: 'deletion_charge_detected', performedById: 'u1', ipAddress: '9.9.9.9' });
+    expect(writes[2]).toMatchObject({ status: 'needs_review', proofKind: 'bureau_letter', proofReportId: null, matchConfidence: null });
+    expect(writes[3]).toMatchObject({ performedById: 'u1', ipAddress: '9.9.9.9' });
+  });
+
+  it('skips charges whose proof report lost approval but still writes the report-less ones', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ parseStatus: 'completed', parserReviewStatus: 'rejected' }]));
+    const insert = queryChain([{ id: 'x' }]);
+    dbMock.insert.mockReturnValue(insert);
+    const { persistBackfillCharges } = await import('@/lib/deletion-detection');
+    const outcome = await persistBackfillCharges(args([withReport(), noReport()]));
+    expect(outcome).toEqual({ created: 1, skipped: [{ disputeId: 'd1', reason: 'proof_report_not_approved' }] });
+  });
+
+  it('reports a conflicting live charge as already_charged and writes no audit row for it', async () => {
+    dbMock.insert.mockReturnValue(queryChain([]));
+    const { persistBackfillCharges } = await import('@/lib/deletion-detection');
+    const outcome = await persistBackfillCharges(args([noReport()]));
+    expect(outcome).toEqual({ created: 0, skipped: [{ disputeId: 'd2', reason: 'already_charged' }] });
+    expect(dbMock.insert).toHaveBeenCalledTimes(1);
   });
 });
