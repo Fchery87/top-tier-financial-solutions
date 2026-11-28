@@ -40,6 +40,32 @@ export function reviewReasonOf(charge: Charge): string | null {
   return typeof reason === 'string' ? reason : null;
 }
 
+/** Why a backfilled charge needs a closer look, beyond the fact that it is a past deletion. */
+export function specificReasonOf(charge: Charge): string | null {
+  const signals = charge.matchSignals;
+  if (!signals || signals.source !== 'backfill') return null;
+  const prior = signals.priorReviewReason ?? signals.reason;
+  return typeof prior === 'string' && prior !== 'backfill_without_report' ? prior : null;
+}
+
+export function legacyInvoiceNumbersOf(charge: Charge): string[] {
+  const numbers = charge.matchSignals?.legacyInvoiceNumbers;
+  return Array.isArray(numbers) ? numbers.filter((value): value is string => typeof value === 'string') : [];
+}
+
+export const LEGACY_INVOICE_NOTICE = 'Engagement also has legacy invoices: check before billing';
+
+/** A bureau-letter charge with no document on file cannot be verified. */
+export function lacksProof(charge: Charge): boolean {
+  return charge.proofKind === 'bureau_letter' && !charge.proofDocumentName;
+}
+
+export const BACKFILL_SPECIFIC_TEXT: Record<string, string> = {
+  possible_transfer: 'Debt may have been transferred to another collector, not deleted',
+  no_tradeline_identity: 'Could not identify this account',
+  weak_candidate: 'Something similar is still on the report',
+};
+
 export function isProofReportRejected(charge: Charge): boolean {
   return charge.matchSignals?.proofReportRejected === true;
 }
@@ -158,6 +184,15 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
       {charge.status === 'needs_review' && reasonKey && reasonKey !== 'proof_report_rejected' && REVIEW_REASON_TEXT[reasonKey] && (
         <Warning>{REVIEW_REASON_TEXT[reasonKey]}</Warning>
       )}
+      {charge.status === 'needs_review' && specificReasonOf(charge) && BACKFILL_SPECIFIC_TEXT[specificReasonOf(charge)!] && (
+        <Warning>{BACKFILL_SPECIFIC_TEXT[specificReasonOf(charge)!]}</Warning>
+      )}
+      {legacyInvoiceNumbersOf(charge).length > 0 && (
+        <Warning>{LEGACY_INVOICE_NOTICE} ({legacyInvoiceNumbersOf(charge).join(', ')}).</Warning>
+      )}
+      {reviewable && lacksProof(charge) && (
+        <Warning>No proof on file — reject this and upload the bureau letter.</Warning>
+      )}
       {flagged && (
         <Warning>This item is back on {bureauName(charge.bureau)} (report {reportDate(charge.reinsertionReportId ?? null)}). Confirm it to reverse the charge, or dismiss the flag if the report is wrong.</Warning>
       )}
@@ -173,7 +208,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
         <section aria-label="After" className="rounded-md bg-muted/40 p-3 space-y-1 text-sm">
           <h3 className="font-semibold">After</h3>
           {charge.proofKind === 'bureau_letter' ? (
-            <p>Bureau letter: {charge.proofDocumentName ?? 'uploaded file'}</p>
+            <p>{charge.proofDocumentName ? `Bureau letter: ${charge.proofDocumentName}` : 'No proof on file'}</p>
           ) : (
             <>
               <p className="text-muted-foreground">Report dated {reportDate(charge.proofReportId)}</p>
@@ -233,7 +268,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
         {reviewable && !rejecting && (
           <>
             <Button variant="outline" className="text-destructive" onClick={() => { setRejecting(true); setError(null); }}>Reject</Button>
-            <Button onClick={verify} disabled={busy || !acknowledged}>
+            <Button onClick={verify} disabled={busy || !acknowledged || lacksProof(charge)}>
               {busy && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
               Verify deletion
             </Button>

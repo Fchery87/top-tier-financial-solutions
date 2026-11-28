@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { and, asc, desc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { creditAccounts, creditReports, deletionCharges, disputes, negativeItems, paymentAuditLog, serviceEngagements } from '@/db/schema';
+import { creditAccounts, creditReports, deletionCharges, disputes, invoiceLineItems, invoices, negativeItems, paymentAuditLog, serviceEngagements } from '@/db/schema';
 import type { NegativeItemType } from '@/db/schema';
 import { loadFeePlan } from '@/lib/billing-facts';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
@@ -476,7 +476,7 @@ export async function runDeletionDetection(input: { engagementId: string; proofR
 }
 
 
-export type BackfillSkipReason = SkipReason | 'no_response_date' | 'not_a_checkable_item' | 'fee_terms_not_locked';
+export type BackfillSkipReason = SkipReason | 'covered_by_legacy_invoice' | 'no_response_date' | 'not_a_checkable_item' | 'fee_terms_not_locked';
 export type BackfillSkip = { disputeId: string; reason: BackfillSkipReason };
 
 /** A charge created from a past deletion: always needs_review, with or without a proof report. */
@@ -624,6 +624,40 @@ export async function persistBackfillCharges(input: {
   });
 }
 
+function withLegacyNumbers(raw: string, numbers: string[]): string {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return JSON.stringify({ ...parsed, legacyInvoiceNumbers: numbers });
+  } catch {
+    // fall through
+  }
+  return JSON.stringify({ legacyInvoiceNumbers: numbers });
+}
+
+/** Non-void legacy invoices (a legacy line, or no dispute round): the latest one dates what the flat fee already billed. */
+async function loadLegacyInvoices(engagementId: string): Promise<{ cutoff: Date | null; numbers: string[] }> {
+  const rows = await db
+    .select({ id: invoices.id, invoiceNumber: invoices.invoiceNumber, disputeRound: invoices.disputeRound, issuedAt: invoices.issuedAt, createdAt: invoices.createdAt })
+    .from(invoices)
+    .where(and(eq(invoices.serviceEngagementId, engagementId), ne(invoices.status, 'void')));
+  if (rows.length === 0) return { cutoff: null, numbers: [] };
+  const roundIds = rows.filter((row) => row.disputeRound !== null).map((row) => row.id);
+  const lines = roundIds.length === 0
+    ? []
+    : await db
+      .select({ invoiceId: invoiceLineItems.invoiceId })
+      .from(invoiceLineItems)
+      .where(and(inArray(invoiceLineItems.invoiceId, roundIds), eq(invoiceLineItems.kind, 'legacy')));
+  const withLegacyLine = new Set(lines.map((line) => line.invoiceId));
+  const legacy = rows.filter((row) => row.disputeRound === null || withLegacyLine.has(row.id));
+  let cutoff: Date | null = null;
+  for (const row of legacy) {
+    const at = row.issuedAt ?? row.createdAt;
+    if (at && (!cutoff || at.getTime() > cutoff.getTime())) cutoff = at;
+  }
+  return { cutoff, numbers: legacy.map((row) => row.invoiceNumber).sort() };
+}
+
 export type RunBackfillResult =
   | { result: 'ran'; created: number; skipped: BackfillSkip[] }
   | { result: 'skipped'; reason: 'not_pay_per_delete' | 'engagement_not_found' };
@@ -652,11 +686,14 @@ export async function runBackfillDetection(input: {
     .orderBy(asc(disputes.round), asc(disputes.createdAt));
 
   const prices = await loadLockedPrices(input.engagementId);
+  // Every charge counts, rejected included: backfill must never resurrect a charge staff rejected.
+  // Staff re-add a rejected item through a bureau letter upload.
   const existing = await db
     .select({ identity: deletionCharges.tradelineIdentity })
     .from(deletionCharges)
-    .where(and(eq(deletionCharges.serviceEngagementId, input.engagementId), ne(deletionCharges.status, 'rejected')));
+    .where(eq(deletionCharges.serviceEngagementId, input.engagementId));
   const seen = new Set(existing.map((row) => row.identity));
+  const legacy = await loadLegacyInvoices(input.engagementId);
 
   const skipped: BackfillSkip[] = [];
   const charges: BackfillCharge[] = [];
@@ -666,6 +703,8 @@ export async function runBackfillDetection(input: {
   for (const dispute of deleted) {
     const skip = (reason: BackfillSkipReason) => skipped.push({ disputeId: dispute.id, reason });
     if (!dispute.responseReceivedAt) { skip('no_response_date'); continue; }
+    // Answered before the latest legacy invoice: already billed under the flat-fee model.
+    if (legacy.cutoff && dispute.responseReceivedAt.getTime() <= legacy.cutoff.getTime()) { skip('covered_by_legacy_invoice'); continue; }
     const candidate = await loadDetectionCandidate(dispute.id, input.engagementId);
     if (!candidate) { skip('not_a_checkable_item'); continue; }
 
@@ -697,6 +736,7 @@ export async function runBackfillDetection(input: {
     }
   }
 
-  const persisted = await persistBackfillCharges({ clientId, engagementId: input.engagementId, charges, actorUserId: input.actorUserId, ipAddress: input.ipAddress, now: input.now });
+  const marked = legacy.numbers.length === 0 ? charges : charges.map((charge) => ({ ...charge, matchSignals: withLegacyNumbers(charge.matchSignals, legacy.numbers) }));
+  const persisted = await persistBackfillCharges({ clientId, engagementId: input.engagementId, charges: marked, actorUserId: input.actorUserId, ipAddress: input.ipAddress, now: input.now });
   return { result: 'ran', created: persisted.created, skipped: [...skipped, ...persisted.skipped] };
 }

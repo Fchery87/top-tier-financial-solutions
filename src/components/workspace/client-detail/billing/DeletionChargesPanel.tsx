@@ -11,7 +11,7 @@ import { ITEM_TYPE_LABEL } from '@/lib/fee-terms';
 import { bureauName } from '@/lib/item-timeline';
 import { cn } from '@/lib/utils';
 import { BureauLetterUploadDialog } from './BureauLetterUploadDialog';
-import { DeletionEvidenceDialog, isProofReportRejected, reviewReasonOf, type InvoiceRef, type RefundRef, type ReportRef } from './DeletionEvidenceDialog';
+import { BACKFILL_SPECIFIC_TEXT, DeletionEvidenceDialog, isProofReportRejected, LEGACY_INVOICE_NOTICE, legacyInvoiceNumbersOf, reviewReasonOf, specificReasonOf, type InvoiceRef, type RefundRef, type ReportRef } from './DeletionEvidenceDialog';
 import { hasOpenCredit, isOpenReinsertionFlag } from './flags';
 import { backfillDeletions, describeError, detectDeletions, type Charge } from './api';
 
@@ -35,6 +35,7 @@ const REVIEW_REASON_LABEL: Record<string, string> = {
 
 const BACKFILL_SKIP_LABEL: Record<string, string> = {
   no_response_date: 'no response date recorded',
+  covered_by_legacy_invoice: 'already billed on a legacy invoice',
   not_a_checkable_item: 'not a checkable disputed item',
   fee_terms_not_locked: 'fee terms not locked',
   still_present: 'still on the newer report',
@@ -236,6 +237,10 @@ function ChargeRow({ charge, onReview }: { charge: Charge; onReview: () => void 
         <div className="flex flex-wrap gap-1">
           {rejectedProof && <Badge variant="danger">Proof report rejected</Badge>}
           {!rejectedProof && charge.status === 'needs_review' && reason && REVIEW_REASON_LABEL[reason] && <Badge variant="warning">{REVIEW_REASON_LABEL[reason]}</Badge>}
+          {!rejectedProof && charge.status === 'needs_review' && specificReasonOf(charge) && BACKFILL_SPECIFIC_TEXT[specificReasonOf(charge)!] && (
+            <Badge variant="warning">{BACKFILL_SPECIFIC_TEXT[specificReasonOf(charge)!]}</Badge>
+          )}
+          {legacyInvoiceNumbersOf(charge).length > 0 && <Badge variant="warning">{LEGACY_INVOICE_NOTICE}</Badge>}
           {isOpenReinsertionFlag(charge) && <Badge variant="danger">Reinsertion flagged {formatDate(charge.reinsertionFlaggedAt)}</Badge>}
         </div>
       </div>

@@ -4,6 +4,11 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
 const feePlanMock = vi.hoisted(() => vi.fn());
 const pricesMock = vi.hoisted(() => vi.fn());
+const neSpy = vi.hoisted(() => vi.fn());
+vi.mock('drizzle-orm', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('drizzle-orm')>();
+  return { ...actual, ne: (...args: Parameters<typeof actual.ne>) => { neSpy(...args); return actual.ne(...args); } };
+});
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/billing-facts', () => ({ loadFeePlan: feePlanMock }));
 vi.mock('@/lib/client-fee-terms-store', () => ({ loadLockedPrices: pricesMock }));
@@ -17,12 +22,13 @@ const account = {
 const engagement = [{ id: 'e1', clientId: 'c1', serviceType: 'credit_restoration' }];
 const candidateRows = [{ disputeId: 'd1', round: 1, bureau: 'experian', negativeItemId: 'n1', itemType: 'collection', creditAccountId: 'a1', sentAt: new Date('2024-01-15'), baselineReportId: 'r1' }];
 
-/** Selects in call order: engagement, disputes, existing identities, then the candidate loader. */
-function arrange(disputeRows: unknown[], extra: unknown[][] = []) {
+/** Selects in call order: engagement, disputes, existing identities (any status), legacy invoices, then the candidate loader. */
+function arrange(disputeRows: unknown[], extra: unknown[][] = [], existing: unknown[] = [], invoiceRows: unknown[] = []) {
   dbMock.select
     .mockReturnValueOnce(queryChain(engagement))
     .mockReturnValueOnce(queryChain(disputeRows))
-    .mockReturnValueOnce(queryChain([]));
+    .mockReturnValueOnce(queryChain(existing))
+    .mockReturnValueOnce(queryChain(invoiceRows));
   for (const rows of extra) dbMock.select.mockReturnValueOnce(queryChain(rows));
 }
 
@@ -93,5 +99,68 @@ describe('runBackfillDetection', () => {
     arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], []]);
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
     await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 0, skipped: [{ disputeId: 'd1', reason: 'fee_terms_not_locked' }] });
+  });
+
+  it('never recreates a charge staff rejected: any existing identity, rejected included, is already_charged', async () => {
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], []], [{ identity: 'experian|digits:1234|2021-03' }]);
+    const { runBackfillDetection } = await import('@/lib/deletion-detection');
+    await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 0, skipped: [{ disputeId: 'd1', reason: 'already_charged' }] });
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('does not exclude rejected charges from the existing-identity lookup', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain(engagement)).mockReturnValueOnce(queryChain([])).mockReturnValueOnce(queryChain([])).mockReturnValueOnce(queryChain([]));
+    neSpy.mockClear();
+    const { runBackfillDetection } = await import('@/lib/deletion-detection');
+    await runBackfillDetection(input);
+    expect(neSpy.mock.calls.filter((call) => call[1] === 'rejected')).toEqual([]);
+  });
+
+  describe('legacy invoices', () => {
+    const legacyInvoice = { id: 'i1', invoiceNumber: 'INV-1', disputeRound: null, status: 'paid', issuedAt: new Date('2024-02-20'), createdAt: new Date('2024-02-01') };
+
+    it('skips a dispute answered on or before the latest legacy invoice', async () => {
+      arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-20') }], [], [], [legacyInvoice]);
+      const { runBackfillDetection } = await import('@/lib/deletion-detection');
+      await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 0, skipped: [{ disputeId: 'd1', reason: 'covered_by_legacy_invoice' }] });
+      expect(dbMock.insert).not.toHaveBeenCalled();
+    });
+
+    it('falls back to createdAt when the legacy invoice was never issued', async () => {
+      arrange([{ id: 'd1', responseReceivedAt: new Date('2024-01-25') }], [], [], [{ ...legacyInvoice, issuedAt: null }]);
+      const { runBackfillDetection } = await import('@/lib/deletion-detection');
+      await expect(runBackfillDetection(input)).resolves.toMatchObject({ skipped: [{ disputeId: 'd1', reason: 'covered_by_legacy_invoice' }] });
+    });
+
+    it('treats an invoice with a legacy line as legacy even when it has a round', async () => {
+      arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-05') }], [[{ invoiceId: 'i1' }]], [], [{ ...legacyInvoice, disputeRound: 1 }]);
+      const { runBackfillDetection } = await import('@/lib/deletion-detection');
+      await expect(runBackfillDetection(input)).resolves.toMatchObject({ skipped: [{ disputeId: 'd1', reason: 'covered_by_legacy_invoice' }] });
+    });
+
+    it('ignores void and non-legacy round invoices', async () => {
+      const round = { ...legacyInvoice, id: 'i2', invoiceNumber: 'INV-2', disputeRound: 1 };
+      arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [[], candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], []], [], [round]);
+      dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
+      const { runBackfillDetection } = await import('@/lib/deletion-detection');
+      const result = await runBackfillDetection(input);
+      expect(result).toMatchObject({ created: 1 });
+      expect(JSON.parse(dbMock.insert.mock.results[0].value.values.mock.calls[0][0].matchSignals).legacyInvoiceNumbers).toBeUndefined();
+    });
+
+    it('proceeds for a later response and records only invoice numbers on the charge', async () => {
+      arrange(
+        [{ id: 'd1', responseReceivedAt: new Date('2024-03-10') }],
+        [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], []],
+        [],
+        [legacyInvoice],
+      );
+      dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
+      const { runBackfillDetection } = await import('@/lib/deletion-detection');
+      await expect(runBackfillDetection(input)).resolves.toMatchObject({ created: 1, skipped: [] });
+      const signals = JSON.parse(dbMock.insert.mock.results[0].value.values.mock.calls[0][0].matchSignals);
+      expect(signals.legacyInvoiceNumbers).toEqual(['INV-1']);
+      expect(JSON.stringify(signals)).not.toContain('i1');
+    });
   });
 });

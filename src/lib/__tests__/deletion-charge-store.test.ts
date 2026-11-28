@@ -300,3 +300,12 @@ describe('listCharges', () => {
     expect(charge.matchSignals).toEqual({ reviewReason: 'proof_report_rejected', proofReportRejected: true });
   });
 });
+
+describe('publicMatchSignals', () => {
+  it('passes the backfill context through but never the raw account number', async () => {
+    const { publicMatchSignals } = await import('@/lib/deletion-charge-store');
+    expect(publicMatchSignals({
+      reviewReason: 'backfill', priorReviewReason: 'no_tradeline_identity', legacyInvoiceNumbers: ['INV-1'], source: 'backfill', accountNumberCompared: '5555111122221234',
+    })).toEqual({ reviewReason: 'backfill', priorReviewReason: 'no_tradeline_identity', legacyInvoiceNumbers: ['INV-1'], source: 'backfill' });
+  });
+});

@@ -221,4 +221,43 @@ describe('DeletionChargesPanel', () => {
       expect(screen.queryByRole('button', { name: 'Review past deletions' })).not.toBeInTheDocument();
     });
   });
+
+  describe('backfilled charges', () => {
+    const backfilled = {
+      ...base, id: 'c-5', bureau: 'experian', creditorName: 'Old Collector', accountNumberMasked: '****5', itemType: 'collection', amountCents: 8000,
+      status: 'needs_review', proofKind: 'report_absence',
+      matchSignals: { kind: 'uncertain', reason: 'possible_transfer', reviewReason: 'backfill', priorReviewReason: undefined, source: 'backfill', legacyInvoiceNumbers: ['INV-1'] },
+    };
+    const noProof = {
+      ...base, id: 'c-6', bureau: 'equifax', creditorName: 'No Proof Co', accountNumberMasked: null, itemType: 'collection', amountCents: 8000,
+      status: 'needs_review', proofKind: 'bureau_letter', proofReportId: null, proofDocumentName: null, matchConfidence: null,
+      matchSignals: { reason: 'backfill_without_report', reviewReason: 'backfill_without_report', source: 'backfill' },
+    };
+
+    it('shows the specific reason and the legacy invoice notice next to the past-deletion label', async () => {
+      render(<DeletionChargesPanel {...props} charges={[backfilled] as never} />);
+      await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));
+      expect(screen.getByText('Past deletion, check before billing')).toBeInTheDocument();
+      expect(screen.getByText('Debt may have been transferred to another collector, not deleted')).toBeInTheDocument();
+      expect(screen.getByText('Engagement also has legacy invoices: check before billing')).toBeInTheDocument();
+    });
+
+    it('maps a missing tradeline identity to plain language', async () => {
+      const item = { ...backfilled, matchSignals: { ...backfilled.matchSignals, reason: undefined, priorReviewReason: 'no_tradeline_identity' } };
+      render(<DeletionChargesPanel {...props} charges={[item] as never} />);
+      await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));
+      expect(screen.getByText('Could not identify this account')).toBeInTheDocument();
+    });
+
+    it('blocks verifying a charge with no proof on file and points to rejecting it', async () => {
+      render(<DeletionChargesPanel {...props} charges={[noProof] as never} />);
+      await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));
+      await userEvent.click(screen.getByRole('button', { name: /Review No Proof Co/ }));
+      const dialog = screen.getByRole('dialog');
+      expect(within(dialog).getAllByText(/No proof on file — reject this and upload the bureau letter/).length).toBeGreaterThan(0);
+      await userEvent.click(within(dialog).getByRole('checkbox', { name: /I checked/ }));
+      expect(within(dialog).getByRole('button', { name: 'Verify deletion' })).toBeDisabled();
+      expect(within(dialog).getByRole('button', { name: 'Reject' })).toBeEnabled();
+    });
+  });
 });

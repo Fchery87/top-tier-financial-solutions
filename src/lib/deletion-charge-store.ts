@@ -197,7 +197,7 @@ export async function reviewCharge(input: {
 }
 
 const SIGNAL_DETAIL_KEYS = ['digits', 'creditor', 'dateOpened', 'balanceWithin10Percent', 'score'] as const;
-const SIGNAL_TOP_KEYS = ['kind', 'reason', 'reviewReason', 'source', 'confidence', 'proofReportId', 'contradictingReportId', 'proofReportRejected'] as const;
+const SIGNAL_TOP_KEYS = ['kind', 'reason', 'reviewReason', 'priorReviewReason', 'legacyInvoiceNumbers', 'source', 'confidence', 'proofReportId', 'contradictingReportId', 'proofReportRejected'] as const;
 
 function pick(source: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
   return Object.fromEntries(keys.filter((key) => key in source).map((key) => [key, source[key]]));
