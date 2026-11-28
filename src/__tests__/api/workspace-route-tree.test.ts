@@ -14,6 +14,7 @@ automation/dispute-escalations/run/route.ts
 automation/route.ts
 billing/fee-schedules/[id]/route.ts
 billing/fee-schedules/route.ts
+billing/invoices/[id]/issue/route.ts
 billing/invoices/[id]/payments/route.ts
 billing/invoices/[id]/void/route.ts
 billing/route.ts
@@ -31,6 +32,7 @@ clients/[id]/deletion-charges/route.ts
 clients/[id]/fee-terms/route.ts
 clients/[id]/held-findings/route.ts
 clients/[id]/nudge/route.ts
+clients/[id]/round-invoices/route.ts
 clients/[id]/route.ts
 clients/documents/route.ts
 clients/route.ts

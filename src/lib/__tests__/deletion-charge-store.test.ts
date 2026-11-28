@@ -95,7 +95,7 @@ describe('reviewCharge', () => {
     arrange(charge(), [{ id: 'dc1' }], false);
     const { reviewCharge } = await import('@/lib/deletion-charge-store');
     const result = await reviewCharge(input({ action: 'reject', reason: 'x' }));
-    expect(result).toEqual({ result: 'updated', status: 'rejected' });
+    expect(result).toEqual({ result: 'updated', status: 'rejected', engagementId: 'e1', round: 1 });
   });
 
   it('refuses with 409 when the proof report is no longer approved', async () => {

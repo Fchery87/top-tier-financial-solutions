@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import { and, asc, eq, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
@@ -22,14 +22,10 @@ import {
 } from '@/lib/invoice-ledger';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
+import { generateInvoiceNumber, INVOICE_NUMBER_ATTEMPTS } from '@/lib/invoice-number';
+import { releaseChargesForVoidedInvoice } from '@/lib/round-invoice-store';
 
-function generateInvoiceNumber(now: Date): string {
-  const year = now.getUTCFullYear().toString().slice(-2);
-  const month = (now.getUTCMonth() + 1).toString().padStart(2, '0');
-  return `INV-${year}${month}-${randomBytes(5).toString('hex').toUpperCase()}`;
-}
-
-const INVOICE_NUMBER_ATTEMPTS = 5;
+export { generateInvoiceNumber, uniqueViolationConstraint };
 
 export type CreateInvoiceInput = {
   clientId: string;
@@ -322,6 +318,11 @@ export async function applyLedgerCommand(input: {
       ipAddress: input.ipAddress,
       createdAt: input.now,
     });
+
+    // A voided invoice gives its deletions back to the next round and reopens its credits.
+    if (input.command.type === 'void') {
+      await releaseChargesForVoidedInvoice(tx, locked.id, input.now, { actorUserId: input.actorUserId, ipAddress: input.ipAddress });
+    }
 
     return { result: 'applied' as const, summary: next, entryId };
   });

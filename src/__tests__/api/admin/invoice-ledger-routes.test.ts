@@ -57,7 +57,7 @@ function payableFacts(salesChannel: 'online' | null): LoadedPayableFacts {
   };
 }
 
-function setupLedger(options: { invoice?: Record<string, unknown>; entries?: unknown[] } = {}) {
+function setupLedger(options: { invoice?: Record<string, unknown>; entries?: unknown[]; voidSelects?: unknown[][] } = {}) {
   const invoice = { ...storedInvoice, ...options.invoice };
   dbMock.select.mockReturnValueOnce(queryChain([{ id: invoice.id, serviceEngagementId: 'engagement-1' }]));
   const ledgerInsert = queryChain(undefined);
@@ -66,10 +66,13 @@ function setupLedger(options: { invoice?: Record<string, unknown>; entries?: unk
   const tx = {
     select: vi.fn()
       .mockReturnValueOnce(queryChain([invoice]))
-      .mockReturnValueOnce(queryChain(options.entries ?? [])),
+      .mockReturnValueOnce(queryChain(options.entries ?? []))
+      // A void then reads the invoice lines (and each line's charge) to release them.
+      .mockImplementation(() => queryChain([])),
     insert: vi.fn(),
     update: vi.fn().mockReturnValue(invoiceUpdate),
   };
+  for (const rows of options.voidSelects ?? []) tx.select.mockReturnValueOnce(queryChain(rows));
   dbMock.transaction.mockImplementationOnce(async (callback: (executor: typeof tx) => Promise<unknown>) => callback(tx));
   return { tx, ledgerInsert, auditInsert, invoiceUpdate };
 }
@@ -282,6 +285,26 @@ describe('POST /api/workspace/billing/invoices/[id]/void', () => {
     const audit = auditInsert.values.mock.calls[0][0] as { action: string; details: string };
     expect(audit.action).toBe('invoice_voided');
     expect(JSON.parse(audit.details).void_reason).toBe('Wrong amount');
+  });
+
+  it('releases the voided invoice deletion charges in the same transaction', async () => {
+    const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/void/route');
+    const { tx, auditInsert, invoiceUpdate } = setupLedger({
+      voidSelects: [
+        [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' }],
+        [{ id: 'dc-1', clientId: 'client-1', status: 'invoiced', invoiceLineItemId: 'line-1', creditLineItemId: null }],
+      ],
+    });
+    const releaseAudit = queryChain(undefined);
+    tx.insert.mockReturnValueOnce(auditInsert).mockReturnValueOnce(releaseAudit);
+
+    const response = await POST(postVoid('Wrong amount'), context);
+
+    expect(response.status).toBe(200);
+    expect(invoiceUpdate.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'void' }));
+    expect(invoiceUpdate.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'verified', invoiceLineItemId: null }));
+    const audit = releaseAudit.values.mock.calls[0][0] as { action: string; invoiceId: string };
+    expect(audit).toMatchObject({ action: 'deletion_charge_released', invoiceId: 'invoice-1' });
   });
 
   it('refuses to void while money is still held', async () => {

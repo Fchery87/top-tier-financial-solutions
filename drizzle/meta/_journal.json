@@ -400,6 +400,13 @@
       "when": 1795836083170,
       "tag": "0056_per_deletion_billing",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1795849491656,
+      "tag": "0057_invoice_issued_trigger",
+      "breakpoints": true
     }
   ]
 }

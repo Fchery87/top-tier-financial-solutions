@@ -6,6 +6,8 @@ const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const storeMock = vi.hoisted(() => ({ listCharges: vi.fn(), reviewCharge: vi.fn(), recordLetterProof: vi.fn() }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/deletion-charge-store', () => storeMock);
+const roundStoreMock = vi.hoisted(() => ({ createRoundDraft: vi.fn() }));
+vi.mock('@/lib/round-invoice-store', () => roundStoreMock);
 
 const clientContext = { params: Promise.resolve({ id: 'client-1' }) };
 const chargeContext = { params: Promise.resolve({ id: 'dc1' }) };
@@ -50,13 +52,14 @@ describe('deletion charge routes', () => {
   });
 
   it('PATCH passes the actor and ip and returns the new status', async () => {
-    storeMock.reviewCharge.mockResolvedValue({ result: 'updated', status: 'verified', roundReady: true });
+    storeMock.reviewCharge.mockResolvedValue({ result: 'updated', status: 'verified', roundReady: true, engagementId: 'e1', round: 1 });
+    roundStoreMock.createRoundDraft.mockResolvedValue({ result: 'created', invoiceId: 'inv-1', totalCents: 100 });
     const { PATCH } = await import('@/app/api/workspace/deletion-charges/[id]/route');
     const response = await PATCH(json('PATCH', { clientId: 'client-1', action: 'verify', acknowledgedFlag: true }), chargeContext);
     expect(storeMock.reviewCharge).toHaveBeenCalledWith(expect.objectContaining({
       chargeId: 'dc1', clientId: 'client-1', action: 'verify', acknowledgedFlag: true, actorUserId: adminUser.id, ipAddress: '9.9.9.9',
     }));
-    await expect(response.json()).resolves.toEqual({ status: 'verified', roundReady: true });
+    await expect(response.json()).resolves.toEqual({ status: 'verified', draft_invoice_id: 'inv-1' });
   });
 
   it.each([

@@ -1,0 +1,515 @@
+import { randomUUID } from 'crypto';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne } from 'drizzle-orm';
+import { db } from '@/db/client';
+import { deletionCharges, invoiceLineItems, invoices, paymentAuditLog, serviceEngagements } from '@/db/schema';
+import type { DeletionChargeStatus, InvoiceLineKind } from '@/db/schema';
+import { decideInvoicePayable, type Blocker } from '@/lib/billing-readiness';
+import { loadFeePlan, loadPayableFacts } from '@/lib/billing-facts';
+import { canTransition } from '@/lib/deletion-charge-status';
+import { triggerAutomation } from '@/lib/email-service';
+import { generateInvoiceNumber, INVOICE_NUMBER_ATTEMPTS } from '@/lib/invoice-number';
+import { composeRoundLines } from '@/lib/round-invoice';
+import { logServerEvent } from '@/lib/server-logger';
+import { uniqueViolationConstraint } from '@/lib/unique-violation';
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Actor = { actorUserId: string | null; ipAddress: string | null };
+
+export type CreateRoundDraftResult =
+  | { result: 'created'; invoiceId: string; totalCents: number }
+  | { result: 'rejected'; status: 404 | 409; code: 'ENGAGEMENT_NOT_FOUND' | 'NOTHING_TO_BILL' | 'ROUND_ALREADY_INVOICED'; error: string };
+
+export type IssueRoundInvoiceResult =
+  | { result: 'issued' }
+  | { result: 'rejected'; status: 404 | 409; code: 'NOT_FOUND' | 'NOT_DRAFT' | 'INVOICE_NOT_PAYABLE' | 'TOTAL_MISMATCH'; error: string; blockers?: Blocker[] };
+
+type DraftRefusal = Extract<CreateRoundDraftResult, { result: 'rejected' }>;
+type IssueRefusal = Extract<IssueRoundInvoiceResult, { result: 'rejected' }>;
+
+/** Thrown inside a transaction to roll it back and hand a typed refusal to the caller. */
+class Refused<T> extends Error {
+  constructor(readonly refusal: T) {
+    super('refused');
+  }
+}
+
+const ROUND_ALREADY_INVOICED: DraftRefusal = {
+  result: 'rejected',
+  status: 409,
+  code: 'ROUND_ALREADY_INVOICED',
+  error: 'This round already has an invoice. Void it before billing the round again',
+};
+
+const sumCents = (rows: Array<{ amountCents: number }>) => rows.reduce((sum, row) => sum + row.amountCents, 0);
+
+/**
+ * Drafts the round's invoice from its verified, unbilled charges at their frozen prices, applying open
+ * reinsertion credits while the total stays above zero. Charges keep `verified` and point at their line.
+ */
+export async function createRoundDraft(input: {
+  clientId: string;
+  engagementId: string;
+  round: number;
+  actorUserId: string;
+  ipAddress: string | null;
+  now: Date;
+}): Promise<CreateRoundDraftResult> {
+  const feePlan = await loadFeePlan(input.clientId);
+
+  for (let attempt = 0; attempt < INVOICE_NUMBER_ATTEMPTS; attempt += 1) {
+    const invoiceNumber = generateInvoiceNumber(input.now);
+    try {
+      return await db.transaction(async (tx) => {
+        // Serialises drafts for one engagement, so the live-invoice check and the charge reads below are stable.
+        const [engagement] = await tx
+          .select({ id: serviceEngagements.id })
+          .from(serviceEngagements)
+          .where(and(eq(serviceEngagements.id, input.engagementId), eq(serviceEngagements.clientId, input.clientId)))
+          .limit(1)
+          .for('update');
+        if (!engagement) {
+          throw new Refused<DraftRefusal>({ result: 'rejected', status: 404, code: 'ENGAGEMENT_NOT_FOUND', error: 'Service engagement not found for client' });
+        }
+
+        const [live] = await tx
+          .select({ id: invoices.id })
+          .from(invoices)
+          .where(and(eq(invoices.serviceEngagementId, input.engagementId), eq(invoices.disputeRound, input.round), ne(invoices.status, 'void')))
+          .limit(1);
+        if (live) throw new Refused(ROUND_ALREADY_INVOICED);
+
+        const charges = await tx
+          .select({
+            id: deletionCharges.id,
+            creditorName: deletionCharges.creditorName,
+            itemType: deletionCharges.itemType,
+            bureau: deletionCharges.bureau,
+            amountCents: deletionCharges.amountCents,
+          })
+          .from(deletionCharges)
+          .where(and(
+            eq(deletionCharges.serviceEngagementId, input.engagementId),
+            eq(deletionCharges.clientId, input.clientId),
+            eq(deletionCharges.disputeRound, input.round),
+            eq(deletionCharges.status, 'verified'),
+            isNull(deletionCharges.invoiceLineItemId),
+          ))
+          .orderBy(asc(deletionCharges.detectedAt), asc(deletionCharges.id))
+          .for('update');
+
+        const credits = await tx
+          .select({
+            chargeId: deletionCharges.id,
+            creditorName: deletionCharges.creditorName,
+            bureau: deletionCharges.bureau,
+            amountCents: deletionCharges.amountCents,
+          })
+          .from(deletionCharges)
+          .where(and(
+            eq(deletionCharges.serviceEngagementId, input.engagementId),
+            eq(deletionCharges.clientId, input.clientId),
+            eq(deletionCharges.status, 'reversed'),
+            isNull(deletionCharges.creditLineItemId),
+            isNull(deletionCharges.refundPaymentId),
+          ))
+          .orderBy(asc(deletionCharges.reversedAt), asc(deletionCharges.id))
+          .for('update');
+
+        const composed = composeRoundLines(charges, credits);
+        if (!composed.lines.some((line) => line.kind === 'deletion')) {
+          throw new Refused<DraftRefusal>({ result: 'rejected', status: 409, code: 'NOTHING_TO_BILL', error: 'This round has no verified deletions to bill' });
+        }
+
+        const invoiceId = randomUUID();
+        const deletionChargeIds = charges.map((charge) => charge.id);
+        await tx.insert(invoices).values({
+          id: invoiceId,
+          clientId: input.clientId,
+          billingProfileId: feePlan?.billingProfileId ?? null,
+          serviceEngagementId: input.engagementId,
+          servicesRenderedEventId: null,
+          invoiceNumber,
+          amount: composed.totalCents,
+          status: 'draft',
+          disputeRound: input.round,
+          servicesRendered: JSON.stringify({ round: input.round, deletion_charge_ids: deletionChargeIds }),
+          description: `Dispute round ${input.round}`,
+          createdAt: input.now,
+          updatedAt: input.now,
+        });
+
+        const lineRows = composed.lines.map((line) => ({
+          id: randomUUID(),
+          invoiceId,
+          kind: line.kind as InvoiceLineKind,
+          description: line.description,
+          amountCents: line.amountCents,
+          deletionChargeId: line.deletionChargeId,
+          createdAt: input.now,
+        }));
+        await tx.insert(invoiceLineItems).values(lineRows);
+
+        for (const line of lineRows) {
+          const bound = line.kind === 'deletion'
+            ? await tx
+              .update(deletionCharges)
+              .set({ invoiceLineItemId: line.id, updatedAt: input.now })
+              .where(and(
+                eq(deletionCharges.id, line.deletionChargeId),
+                eq(deletionCharges.serviceEngagementId, input.engagementId),
+                eq(deletionCharges.status, 'verified'),
+                isNull(deletionCharges.invoiceLineItemId),
+              ))
+              .returning({ id: deletionCharges.id })
+            : await tx
+              .update(deletionCharges)
+              .set({ creditLineItemId: line.id, updatedAt: input.now })
+              .where(and(
+                eq(deletionCharges.id, line.deletionChargeId),
+                eq(deletionCharges.serviceEngagementId, input.engagementId),
+                eq(deletionCharges.status, 'reversed'),
+                isNull(deletionCharges.creditLineItemId),
+                isNull(deletionCharges.refundPaymentId),
+              ))
+              .returning({ id: deletionCharges.id });
+          // The rows are locked above, so a miss is a programming error: roll the draft back.
+          if (bound.length !== 1) throw new Error(`Round draft could not bind charge ${line.deletionChargeId} to its line`);
+        }
+
+        const written = await tx
+          .select({ amountCents: invoiceLineItems.amountCents })
+          .from(invoiceLineItems)
+          .where(eq(invoiceLineItems.invoiceId, invoiceId));
+        if (sumCents(written) !== composed.totalCents) {
+          throw new Error('Round draft lines do not add up to the invoice amount');
+        }
+
+        await tx.insert(paymentAuditLog).values({
+          id: randomUUID(),
+          clientId: input.clientId,
+          invoiceId,
+          action: 'round_invoice_drafted',
+          details: JSON.stringify({
+            invoice_number: invoiceNumber,
+            service_engagement_id: input.engagementId,
+            dispute_round: input.round,
+            amount: composed.totalCents,
+            deletion_charge_ids: deletionChargeIds,
+            applied_credit_charge_ids: composed.appliedCreditChargeIds,
+            line_item_ids: lineRows.map((line) => line.id),
+          }),
+          performedById: input.actorUserId,
+          ipAddress: input.ipAddress,
+          createdAt: input.now,
+        });
+
+        return { result: 'created' as const, invoiceId, totalCents: composed.totalCents };
+      });
+    } catch (error) {
+      if (error instanceof Refused) return error.refusal as DraftRefusal;
+      const constraint = uniqueViolationConstraint(error);
+      if (constraint === 'invoices_one_live_per_round') return ROUND_ALREADY_INVOICED;
+      if (constraint !== 'invoices_invoice_number_unique') throw error;
+    }
+  }
+
+  throw new Error('Could not allocate a unique invoice number');
+}
+
+function money(amountCents: number): string {
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amountCents / 100);
+}
+
+/**
+ * Issues a round draft: re-checks the payable rule and the line total under the invoice lock, then
+ * moves each deletion line's charge `verified -> invoiced`. The client email goes out after commit.
+ */
+export async function issueRoundInvoice(input: {
+  invoiceId: string;
+  actorUserId: string;
+  ipAddress: string | null;
+  now: Date;
+}): Promise<IssueRoundInvoiceResult> {
+  const notFound: IssueRefusal = { result: 'rejected', status: 404, code: 'NOT_FOUND', error: 'Invoice not found' };
+  const notDraft: IssueRefusal = { result: 'rejected', status: 409, code: 'NOT_DRAFT', error: 'Only a draft round invoice can be issued' };
+
+  const [invoice] = await db
+    .select({ id: invoices.id, status: invoices.status, disputeRound: invoices.disputeRound, serviceEngagementId: invoices.serviceEngagementId })
+    .from(invoices)
+    .where(eq(invoices.id, input.invoiceId))
+    .limit(1);
+  if (!invoice) return notFound;
+  if (invoice.status !== 'draft' || invoice.disputeRound === null || !invoice.serviceEngagementId) return notDraft;
+
+  const loaded = await loadPayableFacts(invoice.serviceEngagementId, input.now, invoice.id);
+  if (!loaded) return notFound;
+  const notPayable = (blockers: Blocker[]): IssueRefusal => ({
+    result: 'rejected',
+    status: 409,
+    code: 'INVOICE_NOT_PAYABLE',
+    error: 'This invoice cannot be issued yet',
+    blockers,
+  });
+  const initial = decideInvoicePayable(loaded.facts);
+  if (!initial.payable) return notPayable(initial.blockers);
+
+  let issued: { clientId: string; invoiceNumber: string; amountCents: number };
+  try {
+    issued = await db.transaction(async (tx) => {
+      const [locked] = await tx
+        .select({
+          id: invoices.id,
+          clientId: invoices.clientId,
+          status: invoices.status,
+          amount: invoices.amount,
+          invoiceNumber: invoices.invoiceNumber,
+          disputeRound: invoices.disputeRound,
+          serviceEngagementId: invoices.serviceEngagementId,
+        })
+        .from(invoices)
+        .where(eq(invoices.id, invoice.id))
+        .limit(1)
+        .for('update');
+      if (!locked) throw new Refused(notFound);
+      if (locked.status !== 'draft' || locked.disputeRound === null || locked.serviceEngagementId !== invoice.serviceEngagementId) {
+        throw new Refused(notDraft);
+      }
+
+      const lines = await tx
+        .select({ id: invoiceLineItems.id, kind: invoiceLineItems.kind, amountCents: invoiceLineItems.amountCents, deletionChargeId: invoiceLineItems.deletionChargeId })
+        .from(invoiceLineItems)
+        .where(eq(invoiceLineItems.invoiceId, locked.id))
+        .orderBy(asc(invoiceLineItems.createdAt), asc(invoiceLineItems.id));
+      if (lines.length === 0 || sumCents(lines) !== locked.amount) {
+        throw new Refused<IssueRefusal>({ result: 'rejected', status: 409, code: 'TOTAL_MISMATCH', error: 'The invoice total does not equal the sum of its lines' });
+      }
+
+      const chargeIds = lines.map((line) => line.deletionChargeId).filter((id): id is string => id !== null);
+      const charges = chargeIds.length === 0 ? [] : await tx
+        .select({
+          id: deletionCharges.id,
+          status: deletionCharges.status,
+          invoiceLineItemId: deletionCharges.invoiceLineItemId,
+          serviceEngagementId: deletionCharges.serviceEngagementId,
+        })
+        .from(deletionCharges)
+        .where(inArray(deletionCharges.id, chargeIds))
+        .orderBy(asc(deletionCharges.id))
+        .for('update');
+      const chargeById = new Map(charges.map((charge) => [charge.id, charge]));
+
+      // Re-decide with the line facts read under lock, so a charge changed since the first read cannot be issued.
+      const lockedDecision = decideInvoicePayable({
+        ...loaded.facts,
+        invoiceLines: lines.map((line) => {
+          const charge = line.deletionChargeId ? chargeById.get(line.deletionChargeId) : undefined;
+          return {
+            lineId: line.id,
+            kind: line.kind,
+            chargeStatus: charge?.status ?? null,
+            chargeInvoiceLineItemId: charge?.invoiceLineItemId ?? null,
+            chargeEngagementId: charge?.serviceEngagementId ?? null,
+          };
+        }),
+      });
+      if (!lockedDecision.payable) throw new Refused(notPayable(lockedDecision.blockers));
+
+      const deletionLines = lines.filter((line) => line.kind === 'deletion');
+      for (const line of deletionLines) {
+        const charge = line.deletionChargeId ? chargeById.get(line.deletionChargeId) : undefined;
+        // An issued line must bill a verified charge bound to this very line on this engagement.
+        if (!charge || charge.status !== 'verified' || charge.invoiceLineItemId !== line.id
+          || charge.serviceEngagementId !== locked.serviceEngagementId || !canTransition(charge.status, 'invoiced')) {
+          throw new Refused(notPayable([{ kind: 'pay_per_delete_line_unverified' }]));
+        }
+      }
+
+      const updatedInvoice = await tx
+        .update(invoices)
+        .set({ status: 'pending', issuedAt: input.now, updatedAt: input.now })
+        .where(and(eq(invoices.id, locked.id), eq(invoices.status, 'draft')))
+        .returning({ id: invoices.id });
+      if (updatedInvoice.length !== 1) throw new Refused(notDraft);
+
+      for (const line of deletionLines) {
+        const chargeId = line.deletionChargeId!;
+        const moved = await tx
+          .update(deletionCharges)
+          .set({ status: 'invoiced', updatedAt: input.now })
+          .where(and(eq(deletionCharges.id, chargeId), eq(deletionCharges.status, 'verified'), eq(deletionCharges.invoiceLineItemId, line.id)))
+          .returning({ id: deletionCharges.id });
+        if (moved.length !== 1) throw new Refused(notPayable([{ kind: 'pay_per_delete_line_unverified' }]));
+
+        await tx.insert(paymentAuditLog).values({
+          id: randomUUID(),
+          clientId: locked.clientId,
+          invoiceId: locked.id,
+          action: 'deletion_charge_invoiced',
+          details: JSON.stringify({ deletion_charge_id: chargeId, from: 'verified', to: 'invoiced', invoice_line_item_id: line.id }),
+          performedById: input.actorUserId,
+          ipAddress: input.ipAddress,
+          createdAt: input.now,
+        });
+      }
+
+      await tx.insert(paymentAuditLog).values({
+        id: randomUUID(),
+        clientId: locked.clientId,
+        invoiceId: locked.id,
+        action: 'round_invoice_issued',
+        details: JSON.stringify({
+          invoice_number: locked.invoiceNumber,
+          service_engagement_id: locked.serviceEngagementId,
+          dispute_round: locked.disputeRound,
+          amount: locked.amount,
+          previous_status: locked.status,
+          status: 'pending',
+          readiness_reason: 'payable_decision',
+          line_item_ids: lines.map((line) => line.id),
+        }),
+        performedById: input.actorUserId,
+        ipAddress: input.ipAddress,
+        createdAt: input.now,
+      });
+
+      return { clientId: locked.clientId, invoiceNumber: locked.invoiceNumber, amountCents: locked.amount };
+    });
+  } catch (error) {
+    if (error instanceof Refused) return error.refusal as IssueRefusal;
+    throw error;
+  }
+
+  // The invoice is issued; a failed email must not undo or fail that.
+  try {
+    await triggerAutomation('invoice_issued', issued.clientId, {
+      invoice_number: issued.invoiceNumber,
+      amount: money(issued.amountCents),
+    }, { invoice_id: input.invoiceId });
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'server.lib.round_invoice.issue_email_failed', error });
+  }
+
+  return { result: 'issued' };
+}
+
+const RELEASABLE: readonly DeletionChargeStatus[] = ['verified', 'invoiced'];
+
+/**
+ * Runs inside the void transaction. Deletion charges billed by the voided invoice return to `verified`
+ * with no line, so the next round can bill them; credits it applied reopen for a later invoice.
+ * Charges since bound elsewhere, or no longer billable (reversed, rejected, waived), are left alone.
+ */
+export async function releaseChargesForVoidedInvoice(
+  tx: Tx,
+  invoiceId: string,
+  now: Date,
+  actor: Actor = { actorUserId: null, ipAddress: null },
+): Promise<void> {
+  const lines = await tx
+    .select({ id: invoiceLineItems.id, kind: invoiceLineItems.kind, deletionChargeId: invoiceLineItems.deletionChargeId })
+    .from(invoiceLineItems)
+    .where(and(eq(invoiceLineItems.invoiceId, invoiceId), isNotNull(invoiceLineItems.deletionChargeId)))
+    .orderBy(asc(invoiceLineItems.id));
+
+  for (const line of lines) {
+    if (!line.deletionChargeId || (line.kind !== 'deletion' && line.kind !== 'reinsertion_credit')) continue;
+    const [charge] = await tx
+      .select({
+        id: deletionCharges.id,
+        clientId: deletionCharges.clientId,
+        status: deletionCharges.status,
+        invoiceLineItemId: deletionCharges.invoiceLineItemId,
+        creditLineItemId: deletionCharges.creditLineItemId,
+      })
+      .from(deletionCharges)
+      .where(eq(deletionCharges.id, line.deletionChargeId))
+      .limit(1)
+      .for('update');
+    if (!charge) continue;
+
+    if (line.kind === 'deletion') {
+      if (charge.invoiceLineItemId !== line.id || !RELEASABLE.includes(charge.status)) continue;
+      if (charge.status !== 'verified' && !canTransition(charge.status, 'verified')) continue;
+      await tx
+        .update(deletionCharges)
+        .set({ status: 'verified', invoiceLineItemId: null, updatedAt: now })
+        .where(and(eq(deletionCharges.id, charge.id), eq(deletionCharges.status, charge.status), eq(deletionCharges.invoiceLineItemId, line.id)));
+      await tx.insert(paymentAuditLog).values({
+        id: randomUUID(),
+        clientId: charge.clientId,
+        invoiceId,
+        action: 'deletion_charge_released',
+        details: JSON.stringify({ deletion_charge_id: charge.id, from: charge.status, to: 'verified', invoice_line_item_id: line.id, reason: 'invoice_voided' }),
+        performedById: actor.actorUserId,
+        ipAddress: actor.ipAddress,
+        createdAt: now,
+      });
+      continue;
+    }
+
+    if (charge.creditLineItemId !== line.id) continue;
+    await tx
+      .update(deletionCharges)
+      .set({ creditLineItemId: null, updatedAt: now })
+      .where(and(eq(deletionCharges.id, charge.id), eq(deletionCharges.creditLineItemId, line.id)));
+    await tx.insert(paymentAuditLog).values({
+      id: randomUUID(),
+      clientId: charge.clientId,
+      invoiceId,
+      action: 'reinsertion_credit_released',
+      details: JSON.stringify({ deletion_charge_id: charge.id, credit_line_item_id: line.id, reason: 'invoice_voided' }),
+      performedById: actor.actorUserId,
+      ipAddress: actor.ipAddress,
+      createdAt: now,
+    });
+  }
+}
+
+export interface RoundInvoiceView {
+  id: string;
+  invoiceNumber: string;
+  serviceEngagementId: string | null;
+  disputeRound: number | null;
+  status: string | null;
+  amountCents: number;
+  issuedAt: Date | null;
+  createdAt: Date | null;
+  lines: Array<{ id: string; kind: InvoiceLineKind; description: string; amountCents: number; deletionChargeId: string | null }>;
+}
+
+/** The client's live round invoices (drafts and issued), newest first, with their lines. */
+export async function listRoundInvoices(clientId: string): Promise<RoundInvoiceView[]> {
+  const rows = await db
+    .select({
+      id: invoices.id,
+      invoiceNumber: invoices.invoiceNumber,
+      serviceEngagementId: invoices.serviceEngagementId,
+      disputeRound: invoices.disputeRound,
+      status: invoices.status,
+      amountCents: invoices.amount,
+      issuedAt: invoices.issuedAt,
+      createdAt: invoices.createdAt,
+    })
+    .from(invoices)
+    .where(and(eq(invoices.clientId, clientId), isNotNull(invoices.disputeRound), ne(invoices.status, 'void')))
+    .orderBy(desc(invoices.createdAt));
+  if (rows.length === 0) return [];
+
+  const lines = await db
+    .select({
+      id: invoiceLineItems.id,
+      invoiceId: invoiceLineItems.invoiceId,
+      kind: invoiceLineItems.kind,
+      description: invoiceLineItems.description,
+      amountCents: invoiceLineItems.amountCents,
+      deletionChargeId: invoiceLineItems.deletionChargeId,
+    })
+    .from(invoiceLineItems)
+    .where(inArray(invoiceLineItems.invoiceId, rows.map((row) => row.id)))
+    .orderBy(asc(invoiceLineItems.createdAt), asc(invoiceLineItems.id));
+
+  return rows.map((row) => ({
+    ...row,
+    lines: lines.filter((line) => line.invoiceId === row.id).map(({ invoiceId: _invoiceId, ...line }) => line),
+  }));
+}

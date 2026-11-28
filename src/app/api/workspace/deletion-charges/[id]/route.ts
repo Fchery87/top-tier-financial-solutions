@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { reviewCharge } from '@/lib/deletion-charge-store';
+import { createRoundDraft } from '@/lib/round-invoice-store';
+import { logServerEvent } from '@/lib/server-logger';
 import { requestIp } from '@/app/api/workspace/billing/invoices/ledger-response';
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -14,6 +16,9 @@ const bodySchema = z.object({
   acknowledgedFlag: z.boolean().optional(),
 });
 
+/** Refusals that just mean someone else already billed the round, or nothing is left to bill. */
+const EXPECTED_DRAFT_REFUSALS = new Set(['NOTHING_TO_BILL', 'ROUND_ALREADY_INVOICED']);
+
 export async function PATCH(request: NextRequest, context: RouteContext) {
   const user = await requireCapability('billing:client');
   if (!user) return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
@@ -22,6 +27,8 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   if (!parsed.success) return NextResponse.json({ error: 'clientId and a valid action are required' }, { status: 400 });
 
   const { id: chargeId } = await context.params;
+  const ipAddress = requestIp(request.headers);
+  const now = new Date();
   const outcome = await reviewCharge({
     chargeId,
     clientId: parsed.data.clientId,
@@ -29,9 +36,32 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     reason: parsed.data.reason ?? null,
     acknowledgedFlag: parsed.data.acknowledgedFlag === true,
     actorUserId: user.id,
-    ipAddress: requestIp(request.headers),
-    now: new Date(),
+    ipAddress,
+    now,
   });
   if (outcome.result === 'rejected') return NextResponse.json({ code: outcome.code, error: outcome.error }, { status: outcome.status });
-  return NextResponse.json({ status: outcome.status, roundReady: outcome.roundReady });
+  if (!outcome.roundReady) return NextResponse.json({ status: outcome.status, draft_invoice_id: null });
+
+  // roundReady is a hint; createRoundDraft re-reads the round under lock. The verify is already
+  // committed, so a drafting problem never fails this request.
+  try {
+    const draft = await createRoundDraft({
+      clientId: parsed.data.clientId,
+      engagementId: outcome.engagementId,
+      round: outcome.round,
+      actorUserId: user.id,
+      ipAddress,
+      now,
+    });
+    if (draft.result === 'created') return NextResponse.json({ status: outcome.status, draft_invoice_id: draft.invoiceId });
+    if (EXPECTED_DRAFT_REFUSALS.has(draft.code)) {
+      logServerEvent({ level: 'info', event: 'server.app.api.workspace.deletion_charges.auto_draft_skipped', metadata: { code: draft.code, engagement_id: outcome.engagementId, round: outcome.round } });
+      return NextResponse.json({ status: outcome.status, draft_invoice_id: null });
+    }
+    logServerEvent({ level: 'warn', event: 'server.app.api.workspace.deletion_charges.auto_draft_refused', metadata: { code: draft.code, engagement_id: outcome.engagementId, round: outcome.round } });
+    return NextResponse.json({ status: outcome.status, draft_invoice_id: null, draft_error: draft.code });
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'server.app.api.workspace.deletion_charges.auto_draft_failed', error });
+    return NextResponse.json({ status: outcome.status, draft_invoice_id: null, draft_error: 'DRAFT_FAILED' });
+  }
 }

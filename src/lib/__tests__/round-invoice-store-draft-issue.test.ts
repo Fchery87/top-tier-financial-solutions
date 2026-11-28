@@ -1,0 +1,198 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), transaction: vi.fn() }));
+const factsMock = vi.hoisted(() => ({ loadFeePlan: vi.fn(), loadPayableFacts: vi.fn() }));
+const readinessMock = vi.hoisted(() => ({ decideInvoicePayable: vi.fn() }));
+const emailMock = vi.hoisted(() => ({ triggerAutomation: vi.fn() }));
+const logMock = vi.hoisted(() => vi.fn());
+vi.mock('@/db/client', () => ({ db: dbMock }));
+vi.mock('@/lib/billing-facts', () => factsMock);
+vi.mock('@/lib/billing-readiness', () => readinessMock);
+vi.mock('@/lib/email-service', () => emailMock);
+vi.mock('@/lib/server-logger', () => ({ logServerEvent: logMock }));
+
+import { createRoundDraft, issueRoundInvoice } from '@/lib/round-invoice-store';
+
+const NOW = new Date('2027-02-01T00:00:00.000Z');
+
+/** A tx stand-in: selects answer in order; updates return `updateRows`; set/values payloads are recorded. */
+function recordingTx(selects: unknown[][], updateRows: unknown[] = [{ id: 'row' }]) {
+  const sets: Array<Record<string, unknown>> = [];
+  const inserts: unknown[] = [];
+  const select = vi.fn();
+  for (const rows of selects) select.mockReturnValueOnce(queryChain(rows));
+  const tx = {
+    select,
+    update: vi.fn(() => {
+      const chain = queryChain(updateRows);
+      chain.set.mockImplementation((values: Record<string, unknown>) => {
+        sets.push(values);
+        return chain;
+      });
+      return chain;
+    }),
+    insert: vi.fn(() => {
+      const chain = queryChain(undefined);
+      chain.values.mockImplementation((values: unknown) => {
+        inserts.push(values);
+        return chain;
+      });
+      return chain;
+    }),
+  };
+  dbMock.transaction.mockImplementation(async (work: (t: typeof tx) => unknown) => work(tx));
+  return { tx, sets, inserts };
+}
+
+const draftInput = { clientId: 'client-1', engagementId: 'e1', round: 2, actorUserId: 'staff-1', ipAddress: '1.2.3.4', now: NOW };
+const verifiedCharge = (id: string, amountCents: number) => ({ id, creditorName: 'Midland Credit', itemType: 'collection', bureau: 'experian', amountCents });
+
+describe('createRoundDraft', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    factsMock.loadFeePlan.mockResolvedValue({ billingProfileId: 'bp-1' });
+  });
+
+  it('refuses NOTHING_TO_BILL when the round has no verified charges, even with open credits', async () => {
+    const { inserts } = recordingTx([[{ id: 'e1' }], [], [], [{ chargeId: 'r1', creditorName: 'LVNV', bureau: 'equifax', amountCents: 100 }]]);
+    await expect(createRoundDraft(draftInput)).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'NOTHING_TO_BILL' });
+    expect(inserts).toEqual([]);
+  });
+
+  it('refuses ENGAGEMENT_NOT_FOUND for another client engagement', async () => {
+    recordingTx([[]]);
+    await expect(createRoundDraft(draftInput)).resolves.toMatchObject({ status: 404, code: 'ENGAGEMENT_NOT_FOUND' });
+  });
+
+  it('refuses ROUND_ALREADY_INVOICED when a live invoice exists for the round', async () => {
+    const { inserts } = recordingTx([[{ id: 'e1' }], [{ id: 'inv-live' }]]);
+    await expect(createRoundDraft(draftInput)).resolves.toMatchObject({ status: 409, code: 'ROUND_ALREADY_INVOICED' });
+    expect(inserts).toEqual([]);
+  });
+
+  it('maps the invoices_one_live_per_round violation to ROUND_ALREADY_INVOICED', async () => {
+    dbMock.transaction.mockRejectedValue(Object.assign(new Error('dup'), { code: '23505', constraint: 'invoices_one_live_per_round' }));
+    await expect(createRoundDraft(draftInput)).resolves.toMatchObject({ status: 409, code: 'ROUND_ALREADY_INVOICED' });
+  });
+
+  it('drafts at the frozen prices, binds each charge to its line, applies a credit, and audits', async () => {
+    const { sets, inserts } = recordingTx([
+      [{ id: 'e1' }],
+      [],
+      [verifiedCharge('c1', 15000), verifiedCharge('c2', 20000)],
+      [{ chargeId: 'r1', creditorName: 'LVNV Funding', bureau: 'equifax', amountCents: 5000 }],
+      [{ amountCents: 15000 }, { amountCents: 20000 }, { amountCents: -5000 }],
+    ]);
+    const result = await createRoundDraft(draftInput);
+    expect(result).toMatchObject({ result: 'created', totalCents: 30000 });
+
+    const [invoice, lines, audit] = inserts as [Record<string, unknown>, Array<Record<string, unknown>>, Record<string, unknown>];
+    expect(invoice).toMatchObject({ status: 'draft', disputeRound: 2, amount: 30000, serviceEngagementId: 'e1', servicesRenderedEventId: null, billingProfileId: 'bp-1' });
+    expect(JSON.parse(invoice.servicesRendered as string)).toEqual({ round: 2, deletion_charge_ids: ['c1', 'c2'] });
+    expect(lines.map((line) => [line.kind, line.amountCents, line.deletionChargeId])).toEqual([
+      ['deletion', 15000, 'c1'],
+      ['deletion', 20000, 'c2'],
+      ['reinsertion_credit', -5000, 'r1'],
+    ]);
+    expect(lines.every((line) => line.invoiceId === invoice.id)).toBe(true);
+    // Charges stay verified on a draft; only the line binding changes.
+    expect(sets).toEqual([
+      { invoiceLineItemId: lines[0].id, updatedAt: NOW },
+      { invoiceLineItemId: lines[1].id, updatedAt: NOW },
+      { creditLineItemId: lines[2].id, updatedAt: NOW },
+    ]);
+    expect(audit).toMatchObject({ action: 'round_invoice_drafted', invoiceId: invoice.id, performedById: 'staff-1', ipAddress: '1.2.3.4' });
+  });
+
+  it('rolls back when a charge cannot be bound to its line', async () => {
+    recordingTx([[{ id: 'e1' }], [], [verifiedCharge('c1', 15000)], []], []);
+    await expect(createRoundDraft(draftInput)).rejects.toThrow(/could not bind/);
+  });
+
+  it('rolls back when the written lines do not add up to the amount', async () => {
+    recordingTx([[{ id: 'e1' }], [], [verifiedCharge('c1', 15000)], [], [{ amountCents: 14000 }]]);
+    await expect(createRoundDraft(draftInput)).rejects.toThrow(/do not add up/);
+  });
+});
+
+describe('issueRoundInvoice', () => {
+  const issueInput = { invoiceId: 'inv-1', actorUserId: 'staff-1', ipAddress: '1.2.3.4', now: NOW };
+  const draft = { id: 'inv-1', status: 'draft', disputeRound: 2, serviceEngagementId: 'e1' };
+  const locked = { ...draft, clientId: 'client-1', amount: 15000, invoiceNumber: 'INV-2702-AAAA' };
+  const line = { id: 'line-1', kind: 'deletion', amountCents: 15000, deletionChargeId: 'c1' };
+  const boundCharge = { id: 'c1', status: 'verified', invoiceLineItemId: 'line-1', serviceEngagementId: 'e1' };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    dbMock.select.mockReturnValue(queryChain([draft]));
+    factsMock.loadPayableFacts.mockResolvedValue({ facts: { engagementId: 'e1' } });
+    readinessMock.decideInvoicePayable.mockReturnValue({ payable: true });
+  });
+
+  it('refuses NOT_DRAFT for an issued or non-round invoice', async () => {
+    dbMock.select.mockReturnValue(queryChain([{ ...draft, status: 'pending' }]));
+    await expect(issueRoundInvoice(issueInput)).resolves.toMatchObject({ status: 409, code: 'NOT_DRAFT' });
+    dbMock.select.mockReturnValue(queryChain([{ ...draft, disputeRound: null }]));
+    await expect(issueRoundInvoice(issueInput)).resolves.toMatchObject({ code: 'NOT_DRAFT' });
+    expect(dbMock.transaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses NOT_FOUND', async () => {
+    dbMock.select.mockReturnValue(queryChain([]));
+    await expect(issueRoundInvoice(issueInput)).resolves.toMatchObject({ status: 404, code: 'NOT_FOUND' });
+  });
+
+  it('loads facts for this invoice and refuses INVOICE_NOT_PAYABLE with blockers', async () => {
+    readinessMock.decideInvoicePayable.mockReturnValue({ payable: false, blockers: [{ kind: 'no_services_rendered' }] });
+    await expect(issueRoundInvoice(issueInput)).resolves.toEqual(expect.objectContaining({
+      status: 409, code: 'INVOICE_NOT_PAYABLE', blockers: [{ kind: 'no_services_rendered' }],
+    }));
+    expect(factsMock.loadPayableFacts).toHaveBeenCalledWith('e1', NOW, 'inv-1');
+    expect(dbMock.transaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses TOTAL_MISMATCH when the lines do not add up under lock', async () => {
+    const { sets } = recordingTx([[locked], [{ ...line, amountCents: 14000 }]]);
+    await expect(issueRoundInvoice(issueInput)).resolves.toMatchObject({ status: 409, code: 'TOTAL_MISMATCH' });
+    expect(sets).toEqual([]);
+  });
+
+  it('refuses when the charge under lock is bound to another line', async () => {
+    const { sets } = recordingTx([[locked], [line], [{ ...boundCharge, invoiceLineItemId: 'other' }]]);
+    await expect(issueRoundInvoice(issueInput)).resolves.toMatchObject({ code: 'INVOICE_NOT_PAYABLE', blockers: [{ kind: 'pay_per_delete_line_unverified' }] });
+    expect(sets).toEqual([]);
+  });
+
+  it('re-decides with the locked line facts', async () => {
+    recordingTx([[locked], [line], [boundCharge]]);
+    readinessMock.decideInvoicePayable
+      .mockReturnValueOnce({ payable: true })
+      .mockReturnValueOnce({ payable: false, blockers: [{ kind: 'pay_per_delete_line_unverified' }] });
+    await expect(issueRoundInvoice(issueInput)).resolves.toMatchObject({ code: 'INVOICE_NOT_PAYABLE' });
+    expect(readinessMock.decideInvoicePayable).toHaveBeenLastCalledWith(expect.objectContaining({
+      invoiceLines: [{ lineId: 'line-1', kind: 'deletion', chargeStatus: 'verified', chargeInvoiceLineItemId: 'line-1', chargeEngagementId: 'e1' }],
+    }));
+  });
+
+  it('issues: sets pending and issuedAt, moves charges to invoiced, audits, then emails', async () => {
+    const { sets, inserts } = recordingTx([[locked], [line], [boundCharge]]);
+    await expect(issueRoundInvoice(issueInput)).resolves.toEqual({ result: 'issued' });
+    expect(sets).toEqual([
+      { status: 'pending', issuedAt: NOW, updatedAt: NOW },
+      { status: 'invoiced', updatedAt: NOW },
+    ]);
+    expect(inserts).toEqual([
+      expect.objectContaining({ action: 'deletion_charge_invoiced', performedById: 'staff-1', ipAddress: '1.2.3.4' }),
+      expect.objectContaining({ action: 'round_invoice_issued', performedById: 'staff-1', ipAddress: '1.2.3.4' }),
+    ]);
+    expect(emailMock.triggerAutomation).toHaveBeenCalledWith('invoice_issued', 'client-1', { invoice_number: 'INV-2702-AAAA', amount: '$150.00' }, { invoice_id: 'inv-1' });
+  });
+
+  it('still reports issued when the email fails', async () => {
+    recordingTx([[locked], [line], [boundCharge]]);
+    emailMock.triggerAutomation.mockRejectedValue(new Error('smtp down'));
+    await expect(issueRoundInvoice(issueInput)).resolves.toEqual({ result: 'issued' });
+    expect(logMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'error' }));
+  });
+});

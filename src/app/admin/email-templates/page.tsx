@@ -40,7 +40,8 @@ const TRANSACTIONAL_TRIGGERS = [
   'response_received',
   'item_deleted',
   'progress_report',
-  'payment_received'
+  'payment_received',
+  'invoice_issued'
 ];
 
 export default function EmailTemplatesPage() {

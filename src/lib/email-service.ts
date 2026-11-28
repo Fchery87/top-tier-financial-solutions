@@ -32,6 +32,7 @@ export type EmailTriggerType =
   | 'agreement_sent'
   | 'agreement_signed'
   | 'payment_received'
+  | 'invoice_issued'
   | 'custom';
 
 export interface EmailVariables {
@@ -57,6 +58,9 @@ export interface EmailVariables {
   total_disputes_sent?: number;
   total_items_removed?: number;
   negative_items_remaining?: number;
+  // Billing
+  invoice_number?: string;
+  amount?: string;
   // Custom
   [key: string]: string | number | undefined;
 }
@@ -1009,6 +1013,63 @@ We appreciate your business!
 
 {{company_name}}`,
     variables: JSON.stringify(['first_name', 'amount', 'date', 'invoice_number', 'next_billing_date', 'company_name', 'company_phone']),
+  },
+  {
+    name: 'Invoice Issued',
+    triggerType: 'invoice_issued' as const,
+    subject: 'Your invoice {{invoice_number}} is ready',
+    htmlContent: `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+    .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+    .header { background: #1a1a2e; color: #d4af37; padding: 20px; text-align: center; }
+    .content { padding: 20px; }
+    .invoice-box { background: white; border: 1px solid #ddd; padding: 20px; border-radius: 5px; margin: 20px 0; }
+    .button { display: inline-block; padding: 12px 24px; background: #d4af37; color: #1a1a2e; text-decoration: none; border-radius: 5px; font-weight: bold; }
+    .footer { padding: 20px; text-align: center; font-size: 12px; color: #666; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>Your Invoice Is Ready</h1>
+    </div>
+    <div class="content">
+      <p>Hi {{client_first_name}},</p>
+      <p>Your invoice for the verified deletions from your latest dispute round is ready.</p>
+      <div class="invoice-box">
+        <p><strong>Invoice:</strong> {{invoice_number}}</p>
+        <p><strong>Amount:</strong> {{amount}}</p>
+      </div>
+      <p>Each line shows the item, the bureau, and the report or letter that proves it was removed.</p>
+      <p style="text-align: center; margin: 30px 0;">
+        <a href="{{portal_url}}/portal" class="button">View Your Invoice</a>
+      </p>
+    </div>
+    <div class="footer">
+      <p>{{company_name}}<br>{{company_phone}}</p>
+    </div>
+  </div>
+</body>
+</html>
+    `.trim(),
+    textContent: `Hi {{client_first_name}},
+
+Your invoice for the verified deletions from your latest dispute round is ready.
+
+- Invoice: {{invoice_number}}
+- Amount: {{amount}}
+
+Each line shows the item, the bureau, and the report or letter that proves it was removed.
+
+View your invoice: {{portal_url}}/portal
+
+{{company_name}}`,
+    variables: JSON.stringify(['client_first_name', 'invoice_number', 'amount', 'portal_url', 'company_name', 'company_phone']),
   },
   {
     name: 'Credit Repair Reminder - Re-engagement',

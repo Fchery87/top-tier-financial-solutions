@@ -61,7 +61,7 @@ const REVIEW_STATUS: Record<'INVALID_TRANSITION' | 'REASON_REQUIRED' | 'ACKNOWLE
 };
 
 export type ReviewChargeResult =
-  | { result: 'updated'; status: DeletionChargeStatus; roundReady?: boolean }
+  | { result: 'updated'; status: DeletionChargeStatus; roundReady?: boolean; engagementId: string; round: number }
   | Refusal;
 
 /** True when the round has nothing left to review, something to bill, and every dispute has a response. */
@@ -180,8 +180,9 @@ export async function reviewCharge(input: {
     if (error instanceof Refused) return error.refusal;
     throw error;
   }
-  if (input.action !== 'verify') return { result: 'updated', status: finalStatus };
-  return { result: 'updated', status: finalStatus, roundReady: await isRoundReady(engagementId, round) };
+  if (input.action !== 'verify') return { result: 'updated', status: finalStatus, engagementId, round };
+  // A hint only: createRoundDraft re-reads the round under lock before billing anything.
+  return { result: 'updated', status: finalStatus, roundReady: await isRoundReady(engagementId, round), engagementId, round };
 }
 
 export interface ChargeView {
