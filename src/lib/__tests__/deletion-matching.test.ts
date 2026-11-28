@@ -1,0 +1,121 @@
+import { describe, expect, it } from 'vitest';
+import { MATCH_THRESHOLDS, classifyDeletion, compareMaskedDigits, scoreCandidate, tradelineIdentity, type MatchRow } from '@/lib/deletion-matching';
+
+const base: MatchRow = {
+  id: 'old-1', bureau: 'experian', creditorName: 'MIDLAND CREDIT MGMT', originalCreditor: 'CAPITAL ONE',
+  accountNumber: '517805XXXXXX1234', accountType: 'collection', accountStatus: 'collection',
+  dateOpened: new Date('2021-03-15'), balance: 120000, isNegative: true,
+};
+const row = (overrides: Partial<MatchRow>): MatchRow => ({ ...base, id: 'new-1', ...overrides });
+
+describe('compareMaskedDigits', () => {
+  it('compares only positions both masks reveal, aligned from the right', () => {
+    expect(compareMaskedDigits('****1234', 'XXXXXXXX1234')).toBe('agree');
+    expect(compareMaskedDigits('****1234', '****9234')).toBe('disagree');
+  });
+  it('is unavailable when no revealed position overlaps', () => {
+    expect(compareMaskedDigits('517805XXXXXX', '******1234')).toBe('unavailable');
+    expect(compareMaskedDigits(null, '1234')).toBe('unavailable');
+  });
+  it('needs at least 4 overlapping digits to agree', () => {
+    expect(compareMaskedDigits('**34', '**34')).toBe('unavailable');
+  });
+});
+
+describe('classifyDeletion', () => {
+  it('is gone when nothing on the new report resembles the item', () => {
+    const result = classifyDeletion({ baseline: base, bureau: 'experian', newRows: [row({ creditorName: 'CHASE', accountNumber: '****9999', dateOpened: new Date('2015-01-01'), originalCreditor: null, accountType: 'credit_card', isNegative: false })] });
+    expect(result.kind).toBe('gone');
+  });
+
+  it('is gone when the new report has no rows at all', () => {
+    expect(classifyDeletion({ baseline: base, bureau: 'experian', newRows: [] })).toMatchObject({ kind: 'gone', reason: 'no_candidate' });
+  });
+
+  it('gives gone for a row with nothing in common', () => {
+    const result = classifyDeletion({ baseline: base, bureau: 'experian', newRows: [row({ creditorName: 'ACME BANK', originalCreditor: null, accountNumber: null, dateOpened: null, accountType: 'credit_card', accountStatus: 'open', balance: null, isNegative: false })] });
+    expect(result.kind).toBe('gone');
+  });
+
+  it('is present when digits, creditor and month opened agree', () => {
+    const result = classifyDeletion({ baseline: base, bureau: 'experian', newRows: [row({ accountNumber: '****1234' })] });
+    expect(result).toMatchObject({ kind: 'present', candidateId: 'new-1', stillNegative: true });
+  });
+
+  it('reports an update, not a deletion, when the account remains but is no longer negative', () => {
+    const result = classifyDeletion({ baseline: base, bureau: 'experian', newRows: [row({ accountNumber: '****1234', isNegative: false, accountStatus: 'paid' })] });
+    expect(result).toMatchObject({ kind: 'present', stillNegative: false });
+  });
+
+  it('never matches a row with disagreeing digits as the same account', () => {
+    const result = classifyDeletion({ baseline: base, bureau: 'experian', newRows: [row({ accountNumber: '****5678' })] });
+    expect(result.kind).not.toBe('present');
+  });
+
+  it('flags a possible transfer when a new collection shares the original creditor', () => {
+    const result = classifyDeletion({ baseline: base, bureau: 'experian', newRows: [row({ id: 'new-2', creditorName: 'LVNV FUNDING', accountNumber: '****8888', dateOpened: new Date('2023-06-01') })] });
+    expect(result).toMatchObject({ kind: 'uncertain', reason: 'possible_transfer', candidateId: 'new-2' });
+  });
+
+  it('flags a possible transfer when a new collection balance is within 10%', () => {
+    const result = classifyDeletion({ baseline: base, bureau: 'experian', newRows: [row({ id: 'new-3', creditorName: 'LVNV FUNDING', originalCreditor: null, accountNumber: null, dateOpened: new Date('2023-06-01'), balance: 125000 })] });
+    expect(result).toMatchObject({ kind: 'uncertain', reason: 'possible_transfer' });
+  });
+
+  it('is uncertain when a candidate matches the creditor but key signals are unavailable', () => {
+    const result = classifyDeletion({ baseline: base, bureau: 'experian', newRows: [row({ accountNumber: null, dateOpened: null, originalCreditor: null, accountType: 'credit_card', balance: null })] });
+    expect(result).toMatchObject({ kind: 'uncertain', reason: 'weak_candidate' });
+  });
+
+  it('ignores rows from other bureaus', () => {
+    const result = classifyDeletion({ baseline: base, bureau: 'experian', newRows: [row({ bureau: 'equifax', accountNumber: '****1234' })] });
+    expect(result.kind).toBe('gone');
+  });
+
+  it('is uncertain when the baseline has no tradeline identity', () => {
+    const result = classifyDeletion({ baseline: { ...base, dateOpened: null }, bureau: 'experian', newRows: [] });
+    expect(result).toMatchObject({ kind: 'uncertain', reason: 'no_tradeline_identity' });
+  });
+});
+
+describe('tradelineIdentity', () => {
+  it('uses the bureau plus tradelineMatchKey', () => {
+    expect(tradelineIdentity({ bureau: 'experian', row: base, negativeItemId: 'n-1' })).toEqual({ identity: 'experian|digits:1234|2021-03', computed: true });
+  });
+  it('falls back to the negative item id without a date opened', () => {
+    expect(tradelineIdentity({ bureau: 'experian', row: { ...base, dateOpened: null }, negativeItemId: 'n-1' })).toEqual({ identity: 'experian|item:n-1', computed: false });
+  });
+});
+
+describe('scoreCandidate', () => {
+  it('scores digits highest and records each signal', () => {
+    const signals = scoreCandidate(base, row({ accountNumber: '****1234' }));
+    expect(signals).toMatchObject({ digits: 'agree', creditor: 'agree', dateOpened: 'agree', balanceWithin10Percent: true });
+    expect(signals.score).toBeGreaterThanOrEqual(80);
+  });
+});
+
+describe('thresholds and boundaries', () => {
+  it('exposes the documented thresholds', () => {
+    expect(MATCH_THRESHOLDS).toEqual({ present: 70, review: 25 });
+  });
+  it('zeroes the score when digits disagree even if everything else matches', () => {
+    expect(scoreCandidate(base, row({ accountNumber: '****5678' })).score).toBe(0);
+  });
+  it('scores a creditor-only match at exactly the review threshold', () => {
+    const signals = scoreCandidate(base, row({ accountNumber: null, dateOpened: null, balance: null }));
+    expect(signals.score).toBe(MATCH_THRESHOLDS.review);
+  });
+  it('does not call a different-month, no-digit creditor match present', () => {
+    const result = classifyDeletion({ baseline: base, bureau: 'experian', newRows: [row({ accountNumber: null, dateOpened: new Date('2022-01-01'), balance: null })] });
+    expect(result.kind).not.toBe('present');
+  });
+  it('does not treat a non-collection with the same balance as a transfer', () => {
+    const result = classifyDeletion({ baseline: base, bureau: 'experian', newRows: [row({ creditorName: 'CHASE', originalCreditor: null, accountNumber: '****9999', dateOpened: new Date('2015-01-01'), accountType: 'credit_card', accountStatus: 'open', isNegative: false })] });
+    expect(result.kind).toBe('gone');
+  });
+  it('does not flag a transfer for a non-collection baseline', () => {
+    const result = classifyDeletion({ baseline: { ...base, accountType: 'charge_off', accountStatus: 'charge_off' }, bureau: 'experian', newRows: [row({ id: 'new-4', creditorName: 'LVNV FUNDING', accountNumber: '****8888', dateOpened: new Date('2023-06-01') })] });
+    expect(result.kind).not.toBe('uncertain');
+  });
+});
