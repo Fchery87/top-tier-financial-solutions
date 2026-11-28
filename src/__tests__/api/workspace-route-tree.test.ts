@@ -12,6 +12,8 @@ const expectedRoutePaths = `agreements/[id]/route.ts
 agreements/route.ts
 automation/dispute-escalations/run/route.ts
 automation/route.ts
+billing/fee-schedules/[id]/route.ts
+billing/fee-schedules/route.ts
 billing/invoices/[id]/payments/route.ts
 billing/invoices/[id]/void/route.ts
 billing/route.ts
@@ -23,6 +25,7 @@ client-outcome-analytics/route.ts
 clients/[id]/audit-report/route.ts
 clients/[id]/billing/route.ts
 clients/[id]/compare-reports/route.ts
+clients/[id]/fee-terms/route.ts
 clients/[id]/held-findings/route.ts
 clients/[id]/nudge/route.ts
 clients/[id]/route.ts
