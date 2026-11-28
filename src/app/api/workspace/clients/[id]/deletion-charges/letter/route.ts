@@ -51,5 +51,5 @@ export async function POST(request: NextRequest, context: RouteContext) {
     now: new Date(),
   });
   if (outcome.result === 'rejected') return NextResponse.json({ code: outcome.code, error: outcome.error }, { status: outcome.status });
-  return NextResponse.json({ created: outcome.created, needsReview: outcome.needsReview }, { status: 201 });
+  return NextResponse.json({ created: outcome.created, needsReview: outcome.needsReview, skipped: outcome.skipped }, { status: 201 });
 }

@@ -1,11 +1,12 @@
 import { randomUUID } from 'crypto';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull, or } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditReports, deletionCharges, disputes, paymentAuditLog } from '@/db/schema';
 import type { DeletionChargeStatus, NegativeItemType } from '@/db/schema';
-import { engagementBelongsToClient, loadLockedPrices } from '@/lib/client-fee-terms-store';
+import { loadLockedPrices } from '@/lib/client-fee-terms-store';
 import { canTransition } from '@/lib/deletion-charge-status';
 import {
+  assertPayPerDeleteEngagement,
   assertProofReportApproved,
   loadDetectionCandidate,
   loadNewestCoveringReport,
@@ -14,7 +15,7 @@ import {
 import { classifyDeletion, tradelineIdentity } from '@/lib/deletion-matching';
 import { validateProofFile } from '@/lib/deletion-proof-file';
 import { deletionPriceFor } from '@/lib/fee-terms';
-import { uploadToR2 } from '@/lib/r2-storage';
+import { deleteFromR2, uploadToR2 } from '@/lib/r2-storage';
 import type { SpecificBureau } from '@/lib/tradeline-matching';
 
 type Refusal = { result: 'rejected'; status: 400 | 404 | 409; code: string; error: string };
@@ -60,7 +61,7 @@ const REVIEW_STATUS: Record<'INVALID_TRANSITION' | 'REASON_REQUIRED' | 'ACKNOWLE
 };
 
 export type ReviewChargeResult =
-  | { result: 'updated'; status: DeletionChargeStatus; roundReady: boolean }
+  | { result: 'updated'; status: DeletionChargeStatus; roundReady?: boolean }
   | Refusal;
 
 /** True when the round has nothing left to review, something to bill, and every dispute has a response. */
@@ -74,7 +75,7 @@ async function isRoundReady(engagementId: string, round: number): Promise<boolea
   const roundDisputes = await db
     .select({ responseReceivedAt: disputes.responseReceivedAt })
     .from(disputes)
-    .where(and(eq(disputes.serviceEngagementId, engagementId), eq(disputes.round, round)));
+    .where(and(eq(disputes.serviceEngagementId, engagementId), round === 1 ? or(eq(disputes.round, 1), isNull(disputes.round)) : eq(disputes.round, round)));
   return roundDisputes.every((dispute) => dispute.responseReceivedAt !== null);
 }
 
@@ -126,20 +127,23 @@ export async function reviewCharge(input: {
         .limit(1);
       if (!charge || charge.clientId !== input.clientId) throw new Refused(notFound());
 
+      const decision = decideReview({ status: charge.status, action: input.action, reason: input.reason, acknowledgedFlag: input.acknowledgedFlag });
+      if (!decision.ok) throw new Refused(refuse(REVIEW_STATUS[decision.code], decision.code, decision.error));
+
       if (input.action === 'verify') {
+        const eligible = await assertPayPerDeleteEngagement(charge.serviceEngagementId, charge.clientId);
+        if (!eligible.ok) {
+          throw new Refused(refuse(409, eligible.reason === 'engagement_not_found' ? 'ENGAGEMENT_NOT_FOUND' : 'NOT_PAY_PER_DELETE', 'This client is not billed per deletion, so the charge cannot be verified'));
+        }
         const proof = await assertProofReportApproved(tx, charge.id);
         if (!proof.ok) {
           throw new Refused(refuse(409, proof.reason === 'charge_not_found' ? 'CHARGE_NOT_FOUND' : 'PROOF_REPORT_NOT_APPROVED', 'The report that proves this deletion is no longer approved'));
         }
+        const flagged = parseSignals(charge.matchSignals)?.proofReportRejected === true;
+        if (flagged && !input.acknowledgedFlag) {
+          throw new Refused(refuse(400, 'ACKNOWLEDGEMENT_REQUIRED', 'The proof report was rejected; confirm you checked the flagged signal before verifying'));
+        }
       }
-
-      const flagged = parseSignals(charge.matchSignals)?.proofReportRejected === true;
-      if (input.action === 'verify' && flagged && !input.acknowledgedFlag) {
-        throw new Refused(refuse(400, 'ACKNOWLEDGEMENT_REQUIRED', 'The proof report was rejected; confirm you checked the flagged signal before verifying'));
-      }
-
-      const decision = decideReview({ status: charge.status, action: input.action, reason: input.reason, acknowledgedFlag: input.acknowledgedFlag });
-      if (!decision.ok) throw new Refused(refuse(REVIEW_STATUS[decision.code], decision.code, decision.error));
 
       const verify = decision.next === 'verified';
       const updated = await tx
@@ -176,6 +180,7 @@ export async function reviewCharge(input: {
     if (error instanceof Refused) return error.refusal;
     throw error;
   }
+  if (input.action !== 'verify') return { result: 'updated', status: finalStatus };
   return { result: 'updated', status: finalStatus, roundReady: await isRoundReady(engagementId, round) };
 }
 
@@ -232,7 +237,8 @@ type LetterPlan = {
   matchSignals: string;
 };
 
-export type RecordLetterProofResult = { result: 'created'; created: number; needsReview: number } | Refusal;
+export type LetterSkip = { disputeId: string; reason: 'duplicate_tradeline' | 'already_charged' };
+export type RecordLetterProofResult = { result: 'created'; created: number; needsReview: number; skipped: LetterSkip[] } | Refusal;
 
 export async function recordLetterProof(input: {
   clientId: string;
@@ -248,15 +254,18 @@ export async function recordLetterProof(input: {
   const disputeIds = [...new Set(input.items.map((item) => item.disputeId))];
   if (disputeIds.length === 0) return refuse(400, 'ITEMS_REQUIRED', 'Pick at least one item the letter covers');
 
-  if (!(await engagementBelongsToClient(input.engagementId, input.clientId))) {
-    return refuse(404, 'ENGAGEMENT_NOT_FOUND', 'Engagement not found for this client');
+  const eligible = await assertPayPerDeleteEngagement(input.engagementId, input.clientId);
+  if (!eligible.ok) {
+    return eligible.reason === 'engagement_not_found'
+      ? refuse(404, 'ENGAGEMENT_NOT_FOUND', 'Engagement not found for this client')
+      : refuse(409, 'NOT_PAY_PER_DELETE', 'This client is not billed per deletion, so bureau letter proof cannot create charges');
   }
   const prices = await loadLockedPrices(input.engagementId);
   if (!prices) return refuse(409, 'FEE_TERMS_NOT_LOCKED', 'Fee terms are not locked for this engagement');
 
-  const plans: LetterPlan[] = [];
+  const plans = new Map<string, LetterPlan>();
+  const skipped: LetterSkip[] = [];
   const coverCache = new Map<SpecificBureau, Awaited<ReturnType<typeof loadNewestCoveringReport>>>();
-  const seen = new Set<string>();
   for (const disputeId of disputeIds) {
     const candidate = await loadDetectionCandidate(disputeId, input.engagementId);
     if (!candidate) return refuse(404, 'DISPUTE_NOT_FOUND', 'A selected item is not a disputed item in this client\'s engagement');
@@ -264,8 +273,6 @@ export async function recordLetterProof(input: {
     if (!Number.isInteger(amountCents) || amountCents <= 0) return refuse(409, 'FEE_TERMS_NOT_LOCKED', 'Fee terms have no price for a selected item');
 
     const { identity, computed } = tradelineIdentity({ bureau: candidate.bureau, row: candidate.baseline, negativeItemId: candidate.negativeItemId });
-    if (seen.has(identity)) continue;
-    seen.add(identity);
 
     if (!coverCache.has(candidate.bureau)) coverCache.set(candidate.bureau, await loadNewestCoveringReport(input.clientId, candidate.bureau));
     const report = coverCache.get(candidate.bureau) ?? null;
@@ -290,15 +297,24 @@ export async function recordLetterProof(input: {
       status = 'needs_review';
       signals.reviewReason = 'no_tradeline_identity';
     }
-    plans.push({ candidate, identity, status, amountCents, matchSignals: JSON.stringify(signals) });
+    const plan: LetterPlan = { candidate, identity, status, amountCents, matchSignals: JSON.stringify(signals) };
+    // Two disputes on one tradeline are one charge; the earliest round wins.
+    const existing = plans.get(identity);
+    if (existing && existing.candidate.disputeRound <= candidate.disputeRound) {
+      skipped.push({ disputeId, reason: 'duplicate_tradeline' });
+    } else {
+      if (existing) skipped.push({ disputeId: existing.candidate.disputeId, reason: 'duplicate_tradeline' });
+      plans.set(identity, plan);
+    }
   }
 
   const uploaded = await uploadToR2(input.file.buffer, input.file.name, input.file.type, `deletion-proof/${input.clientId}`);
 
-  return db.transaction(async (tx) => {
+  try {
+    const outcome = await db.transaction(async (tx) => {
     let created = 0;
     let needsReview = 0;
-    for (const plan of plans) {
+    for (const plan of plans.values()) {
       const id = randomUUID();
       const rows = await tx
         .insert(deletionCharges)
@@ -328,7 +344,10 @@ export async function recordLetterProof(input: {
         })
         .onConflictDoNothing()
         .returning({ id: deletionCharges.id });
-      if (rows.length === 0) continue;
+      if (rows.length === 0) {
+        skipped.push({ disputeId: plan.candidate.disputeId, reason: 'already_charged' });
+        continue;
+      }
       created += 1;
       if (plan.status === 'needs_review') needsReview += 1;
       await tx.insert(paymentAuditLog).values({
@@ -348,6 +367,21 @@ export async function recordLetterProof(input: {
         createdAt: input.now,
       });
     }
-    return { result: 'created' as const, created, needsReview };
-  });
+    return { result: 'created' as const, created, needsReview, skipped };
+    });
+    if (outcome.created === 0) await discardUpload(uploaded.key);
+    return outcome;
+  } catch (error) {
+    await discardUpload(uploaded.key);
+    throw error;
+  }
+}
+
+/** Best effort: an upload nothing references is removed; a failure here must not mask the real result. */
+async function discardUpload(key: string): Promise<void> {
+  try {
+    await deleteFromR2(key);
+  } catch {
+    // The orphaned object is harmless; it is never linked from a charge.
+  }
 }

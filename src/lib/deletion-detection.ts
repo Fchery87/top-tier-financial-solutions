@@ -393,18 +393,31 @@ export type RunDeletionDetectionResult =
   | { result: 'ran'; created: number; plan: DetectionPlan }
   | { result: 'skipped'; reason: 'not_pay_per_delete' | 'engagement_not_found' | 'report_not_found' };
 
-export async function runDeletionDetection(input: { engagementId: string; proofReportId: string; now: Date }): Promise<RunDeletionDetectionResult> {
+/**
+ * Deletion charges exist only for a Credit Restoration engagement on the pay-per-delete fee model.
+ * Pass clientId to also require that the engagement belongs to that client.
+ */
+export async function assertPayPerDeleteEngagement(
+  engagementId: string,
+  clientId?: string,
+): Promise<{ ok: true; clientId: string } | { ok: false; reason: 'engagement_not_found' | 'not_pay_per_delete' }> {
   const [engagement] = await db
     .select({ id: serviceEngagements.id, clientId: serviceEngagements.clientId, serviceType: serviceEngagements.serviceType })
     .from(serviceEngagements)
-    .where(eq(serviceEngagements.id, input.engagementId))
+    .where(eq(serviceEngagements.id, engagementId))
     .limit(1);
-  if (!engagement) return { result: 'skipped', reason: 'engagement_not_found' };
-
+  if (!engagement || (clientId !== undefined && engagement.clientId !== clientId)) return { ok: false, reason: 'engagement_not_found' };
   const feePlan = await loadFeePlan(engagement.clientId);
   if (feePlan?.feeModel !== 'pay_per_delete' || engagement.serviceType !== 'credit_restoration') {
-    return { result: 'skipped', reason: 'not_pay_per_delete' };
+    return { ok: false, reason: 'not_pay_per_delete' };
   }
+  return { ok: true, clientId: engagement.clientId };
+}
+
+export async function runDeletionDetection(input: { engagementId: string; proofReportId: string; now: Date }): Promise<RunDeletionDetectionResult> {
+  const eligible = await assertPayPerDeleteEngagement(input.engagementId);
+  if (!eligible.ok) return { result: 'skipped', reason: eligible.reason };
+  const engagement = { clientId: eligible.clientId };
 
   const [report] = await db
     .select({

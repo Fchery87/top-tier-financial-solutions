@@ -96,7 +96,7 @@ describe('deletion charge routes', () => {
   });
 
   it('letter POST records proof and maps store refusals', async () => {
-    storeMock.recordLetterProof.mockResolvedValue({ result: 'created', created: 2, needsReview: 1 });
+    storeMock.recordLetterProof.mockResolvedValue({ result: 'created', created: 2, needsReview: 1, skipped: [] });
     const { POST } = await import('@/app/api/workspace/clients/[id]/deletion-charges/letter/route');
     const response = await POST(letterRequest({ items: '[{"disputeId":"d1"},{"disputeId":"d2"}]' }), clientContext);
     expect(response.status).toBe(201);

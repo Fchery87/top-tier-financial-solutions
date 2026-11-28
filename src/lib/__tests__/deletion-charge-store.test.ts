@@ -3,15 +3,15 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
 const detectionMock = vi.hoisted(() => ({
-  assertProofReportApproved: vi.fn(), loadDetectionCandidate: vi.fn(), loadNewestCoveringReport: vi.fn(),
+  assertProofReportApproved: vi.fn(), assertPayPerDeleteEngagement: vi.fn(), loadDetectionCandidate: vi.fn(), loadNewestCoveringReport: vi.fn(),
 }));
 const uploadMock = vi.hoisted(() => vi.fn());
+const deleteMock = vi.hoisted(() => vi.fn());
 const pricesMock = vi.hoisted(() => vi.fn());
-const belongsMock = vi.hoisted(() => vi.fn());
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/deletion-detection', () => detectionMock);
-vi.mock('@/lib/r2-storage', () => ({ uploadToR2: uploadMock }));
-vi.mock('@/lib/client-fee-terms-store', () => ({ loadLockedPrices: pricesMock, engagementBelongsToClient: belongsMock }));
+vi.mock('@/lib/r2-storage', () => ({ uploadToR2: uploadMock, deleteFromR2: deleteMock }));
+vi.mock('@/lib/client-fee-terms-store', () => ({ loadLockedPrices: pricesMock }));
 
 import { decideReview } from '@/lib/deletion-charge-store';
 
@@ -47,6 +47,7 @@ describe('reviewCharge', () => {
     vi.resetAllMocks();
     dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
     detectionMock.assertProofReportApproved.mockResolvedValue({ ok: true });
+    detectionMock.assertPayPerDeleteEngagement.mockResolvedValue({ ok: true, clientId: 'c1' });
   });
 
   function arrange(row: object, update: unknown[] = [{ id: 'dc1' }], locksReport = true) {
@@ -73,6 +74,28 @@ describe('reviewCharge', () => {
     expect(upd.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'verified', verifiedById: 'u1', verifiedAt: now }));
     const audit = ins.values.mock.calls[0][0];
     expect(audit).toMatchObject({ clientId: 'c1', action: 'deletion_charge_verified', performedById: 'u1', ipAddress: '1.2.3.4' });
+  });
+
+  it('refuses to verify when the engagement is not pay-per-delete', async () => {
+    arrange(charge());
+    detectionMock.assertPayPerDeleteEngagement.mockResolvedValue({ ok: false, reason: 'not_pay_per_delete' });
+    const { reviewCharge } = await import('@/lib/deletion-charge-store');
+    await expect(reviewCharge(input())).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'NOT_PAY_PER_DELETE' });
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('returns INVALID_TRANSITION for an invoiced charge even when flagged', async () => {
+    arrange(charge({ status: 'invoiced', matchSignals: JSON.stringify({ proofReportRejected: true }) }));
+    const { reviewCharge } = await import('@/lib/deletion-charge-store');
+    await expect(reviewCharge(input())).resolves.toMatchObject({ status: 409, code: 'INVALID_TRANSITION' });
+  });
+
+  it('omits roundReady when rejecting', async () => {
+    arrange(charge(), [{ id: 'dc1' }], false);
+    const { reviewCharge } = await import('@/lib/deletion-charge-store');
+    const result = await reviewCharge(input({ action: 'reject', reason: 'x' }));
+    expect(result).toEqual({ result: 'updated', status: 'rejected' });
   });
 
   it('refuses with 409 when the proof report is no longer approved', async () => {
@@ -144,7 +167,7 @@ describe('recordLetterProof', () => {
     dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
     pricesMock.mockResolvedValue({ deletion: { other: 1000, collection: 5000 } });
     uploadMock.mockResolvedValue({ key: 'deletion-proof/c1/1-letter.pdf', url: 'u', size: 1 });
-    belongsMock.mockResolvedValue(true);
+    detectionMock.assertPayPerDeleteEngagement.mockResolvedValue({ ok: true, clientId: 'c1' });
     detectionMock.loadDetectionCandidate.mockResolvedValue(candidate());
     detectionMock.loadNewestCoveringReport.mockResolvedValue(null);
   });
@@ -164,10 +187,39 @@ describe('recordLetterProof', () => {
   });
 
   it('rejects an engagement that is not the client\'s', async () => {
-    belongsMock.mockResolvedValue(false);
+    detectionMock.assertPayPerDeleteEngagement.mockResolvedValue({ ok: false, reason: 'engagement_not_found' });
     const { recordLetterProof } = await import('@/lib/deletion-charge-store');
     await expect(recordLetterProof(base())).resolves.toMatchObject({ status: 404, code: 'ENGAGEMENT_NOT_FOUND' });
     expect(uploadMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a client that is not on pay-per-delete even with locked terms', async () => {
+    detectionMock.assertPayPerDeleteEngagement.mockResolvedValue({ ok: false, reason: 'not_pay_per_delete' });
+    const { recordLetterProof } = await import('@/lib/deletion-charge-store');
+    await expect(recordLetterProof(base())).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'NOT_PAY_PER_DELETE' });
+    expect(uploadMock).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('keeps the earliest round when two disputes share a tradeline and reports the skip', async () => {
+    detectionMock.loadDetectionCandidate
+      .mockResolvedValueOnce(candidate({ disputeId: 'd2', disputeRound: 2 }))
+      .mockResolvedValueOnce(candidate({ disputeId: 'd1', disputeRound: 1 }));
+    const ins = queryChain([{ id: 'x' }]);
+    dbMock.insert.mockReturnValue(ins);
+    const { recordLetterProof } = await import('@/lib/deletion-charge-store');
+    const result = await recordLetterProof(base({ items: [{ disputeId: 'd2' }, { disputeId: 'd1' }] }));
+    expect(result).toMatchObject({ created: 1, skipped: [{ disputeId: 'd2', reason: 'duplicate_tradeline' }] });
+    const rows = ins.values.mock.calls.map((c) => c[0]).filter((v) => v.proofKind === 'bureau_letter');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ disputeId: 'd1', disputeRound: 1 });
+  });
+
+  it('reports an item skipped on conflict and deletes the upload when nothing was created', async () => {
+    dbMock.insert.mockReturnValue(queryChain([]));
+    const { recordLetterProof } = await import('@/lib/deletion-charge-store');
+    await expect(recordLetterProof(base())).resolves.toMatchObject({ created: 0, skipped: [{ disputeId: 'd1', reason: 'already_charged' }] });
+    expect(deleteMock).toHaveBeenCalledWith('deletion-proof/c1/1-letter.pdf');
   });
 
   it('rejects when fee terms are not locked', async () => {
@@ -181,7 +233,7 @@ describe('recordLetterProof', () => {
     const ins = queryChain([{ id: 'x' }]);
     dbMock.insert.mockReturnValue(ins);
     const { recordLetterProof } = await import('@/lib/deletion-charge-store');
-    await expect(recordLetterProof(base())).resolves.toEqual({ result: 'created', created: 1, needsReview: 0 });
+    await expect(recordLetterProof(base())).resolves.toEqual({ result: 'created', created: 1, needsReview: 0, skipped: [] });
     expect(uploadMock).toHaveBeenCalledWith(file.buffer, 'letter.pdf', 'application/pdf', 'deletion-proof/c1');
     const values = ins.values.mock.calls.map((call) => call[0]).find((v) => v.proofKind === 'bureau_letter');
     expect(values).toMatchObject({ status: 'detected', amountCents: 5000, bureau: 'experian', proofDocumentName: 'letter.pdf', proofReportId: null, baselineReportId: 'b1' });
@@ -194,7 +246,7 @@ describe('recordLetterProof', () => {
     const ins = queryChain([{ id: 'x' }]);
     dbMock.insert.mockReturnValue(ins);
     const { recordLetterProof } = await import('@/lib/deletion-charge-store');
-    await expect(recordLetterProof(base())).resolves.toEqual({ result: 'created', created: 1, needsReview: 1 });
+    await expect(recordLetterProof(base())).resolves.toEqual({ result: 'created', created: 1, needsReview: 1, skipped: [] });
     const values = ins.values.mock.calls.map((call) => call[0]).find((v) => v.proofKind === 'bureau_letter');
     expect(values.status).toBe('needs_review');
     expect(JSON.parse(values.matchSignals)).toMatchObject({ reason: 'letter_contradicted_by_report', reviewReason: 'letter_contradicted_by_report', contradictingReportId: 'r9' });
