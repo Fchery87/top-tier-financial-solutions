@@ -1,0 +1,57 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { RoundInvoicesPanel } from '@/components/workspace/client-detail/billing/RoundInvoicesPanel';
+
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
+
+const verified = (id: string, round: number, amountCents: number) => ({ id, status: 'verified', disputeRound: round, amountCents, invoiceLineItemId: null, reinsertionFlaggedAt: null });
+const draft = {
+  id: 'inv-1', invoiceNumber: 'INV-1', serviceEngagementId: 'eng-1', disputeRound: 2, status: 'draft', amountCents: 10000,
+  lines: [
+    { id: 'l1', kind: 'deletion', description: 'Midland Credit, Collection, Experian', amountCents: 15000, deletionChargeId: 'c1' },
+    { id: 'l2', kind: 'reinsertion_credit', description: 'Credit: Cavalry, Collection, Equifax', amountCents: -5000, deletionChargeId: 'c2' },
+  ],
+};
+const props = { clientId: 'client-1', engagementId: 'eng-1', onChanged: vi.fn() };
+
+describe('RoundInvoicesPanel', () => {
+  beforeEach(() => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ status: 'pending' }), { status: 200 })) as never;
+    props.onChanged = vi.fn();
+  });
+
+  it('offers one Bill round button per round with verified unbilled charges', () => {
+    const charges = [verified('a', 1, 15000), verified('b', 1, 5000), verified('c', 3, 7000), { ...verified('d', 2, 1000), invoiceLineItemId: 'x' }];
+    render(<RoundInvoicesPanel {...props} charges={charges as never} invoices={[]} />);
+    expect(screen.getByRole('button', { name: 'Bill round 1' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Bill round 3' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Bill round 2' })).not.toBeInTheDocument();
+    expect(screen.getByText(/2 deletions/)).toBeInTheDocument();
+    expect(screen.getByText('$200.00')).toBeInTheDocument();
+  });
+
+  it('shows a draft with its lines, credit as a minus, total and an Issue button', () => {
+    render(<RoundInvoicesPanel {...props} charges={[]} invoices={[draft] as never} />);
+    expect(screen.getByText('Midland Credit, Collection, Experian')).toBeInTheDocument();
+    expect(screen.getByText('−$50.00')).toBeInTheDocument();
+    expect(screen.getByText('$100.00')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Issue invoice' })).toBeInTheDocument();
+  });
+
+  it('lists each blocker message when issuing is refused', async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ code: 'INVOICE_NOT_PAYABLE', error: 'x', messages: ['Sales channel is not recorded.', 'Compliance gate incomplete.'] }), { status: 409 })) as never;
+    render(<RoundInvoicesPanel {...props} charges={[]} invoices={[draft] as never} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Issue invoice' }));
+    expect(await screen.findByText('Sales channel is not recorded.')).toBeInTheDocument();
+    expect(screen.getByText('Compliance gate incomplete.')).toBeInTheDocument();
+    expect(props.onChanged).not.toHaveBeenCalled();
+  });
+
+  it('bills a round and reloads', async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ invoice_id: 'i', total_cents: 100 }), { status: 201 })) as never;
+    render(<RoundInvoicesPanel {...props} charges={[verified('a', 1, 15000)] as never} invoices={[]} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Bill round 1' }));
+    await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
+  });
+});

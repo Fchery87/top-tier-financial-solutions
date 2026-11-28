@@ -1,0 +1,135 @@
+import type { NegativeItemType } from '@/db/schema';
+import type { SpecificBureau } from '@/lib/tradeline-matching';
+import type { FeePrices } from '@/lib/fee-terms';
+
+export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; body: ApiErrorBody };
+
+export interface ApiErrorBody {
+  code?: string;
+  error?: string;
+  messages?: string[];
+  invoice_id?: string;
+  draft_error?: string;
+}
+
+async function call<T>(url: string, init?: RequestInit): Promise<ApiResult<T>> {
+  try {
+    const response = await fetch(url, init);
+    const body = await response.json().catch(() => ({}));
+    if (response.ok) return { ok: true, data: body as T };
+    return { ok: false, status: response.status, body: body as ApiErrorBody };
+  } catch {
+    return { ok: false, status: 0, body: { error: 'Network error. Check your connection and try again.' } };
+  }
+}
+
+const json = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+export type ChargeStatus = 'detected' | 'needs_review' | 'verified' | 'invoiced' | 'reversed' | 'rejected' | string;
+
+export interface Charge {
+  id: string;
+  bureau: SpecificBureau;
+  creditorName: string;
+  accountNumberMasked: string | null;
+  itemType: NegativeItemType;
+  amountCents: number;
+  status: ChargeStatus;
+  disputeRound: number;
+  proofKind: 'report_absence' | 'bureau_letter';
+  matchConfidence: number | null;
+  matchSignals: Record<string, unknown> | null;
+  baselineReportId: string | null;
+  proofReportId: string | null;
+  proofDocumentName: string | null;
+  reinsertionFlaggedAt: string | null;
+  reinsertionReportId?: string | null;
+  invoiceLineItemId: string | null;
+}
+
+export interface FeeTermsDto {
+  id: string;
+  status: 'draft' | 'locked';
+  prices: FeePrices;
+  clientAgreementId: string | null;
+}
+
+export interface RoundInvoice {
+  id: string;
+  invoiceNumber: string;
+  serviceEngagementId: string | null;
+  disputeRound: number | null;
+  status: string | null;
+  amountCents: number;
+  lines: Array<{ id: string; kind: string; description: string; amountCents: number; deletionChargeId: string | null }>;
+}
+
+export const loadFeeTerms = (clientId: string, engagementId: string) =>
+  call<{ terms: FeeTermsDto | null }>(`/api/workspace/clients/${clientId}/fee-terms?engagementId=${encodeURIComponent(engagementId)}`);
+export const createFeeTerms = (clientId: string, engagementId: string) =>
+  call<{ id: string }>(`/api/workspace/clients/${clientId}/fee-terms`, json('POST', { engagementId }));
+export const reviseFeeTerms = (clientId: string, engagementId: string) =>
+  call<{ id: string }>(`/api/workspace/clients/${clientId}/fee-terms`, json('POST', { engagementId, action: 'revise' }));
+export const saveFeeTerms = (clientId: string, engagementId: string, prices: FeePrices) =>
+  call<{ ok: true }>(`/api/workspace/clients/${clientId}/fee-terms`, json('PUT', { engagementId, prices }));
+
+export const loadCharges = (clientId: string) => call<{ charges: Charge[] }>(`/api/workspace/clients/${clientId}/deletion-charges`);
+export const detectDeletions = (clientId: string, engagementId: string, reportId: string) =>
+  call<{ created: number }>(`/api/workspace/clients/${clientId}/deletion-charges/detect`, json('POST', { engagementId, reportId }));
+export const reviewCharge = (chargeId: string, body: { clientId: string; action: 'verify' | 'reject'; reason?: string; acknowledgedFlag?: boolean }) =>
+  call<{ status: string; draft_invoice_id: string | null; draft_error?: string }>(`/api/workspace/deletion-charges/${chargeId}`, json('PATCH', body));
+export const resolveReinsertion = (chargeId: string, body: { clientId: string; action: 'confirm' | 'dismiss' | 'settle_by_refund'; reason?: string; refundPaymentId?: string }) =>
+  call<{ status: string }>(`/api/workspace/deletion-charges/${chargeId}/reinsertion`, json('POST', body));
+export const uploadLetter = (clientId: string, engagementId: string, file: File, disputeIds: string[]) => {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('engagementId', engagementId);
+  form.append('items', JSON.stringify(disputeIds.map((disputeId) => ({ disputeId }))));
+  return call<{ created: number; needsReview: number; skipped: Array<{ disputeId: string; reason: string }> }>(
+    `/api/workspace/clients/${clientId}/deletion-charges/letter`,
+    { method: 'POST', body: form },
+  );
+};
+
+export const loadRoundInvoices = (clientId: string) => call<{ invoices: RoundInvoice[] }>(`/api/workspace/clients/${clientId}/round-invoices`);
+export const createRoundInvoice = (clientId: string, engagementId: string, round: number) =>
+  call<{ invoice_id: string; total_cents: number }>(`/api/workspace/clients/${clientId}/round-invoices`, json('POST', { engagementId, round }));
+export const issueRoundInvoice = (invoiceId: string) =>
+  call<{ status: string }>(`/api/workspace/billing/invoices/${invoiceId}/issue`, json('POST', {}));
+export const loadClientDisputes = (clientId: string) =>
+  call<{ disputes?: Array<{ id: string; bureau: string; round: number | null; status: string; creditor_name: string | null }> }>(`/api/workspace/clients/${clientId}`);
+
+const MESSAGES: Record<string, string> = {
+  PROOF_REPORT_NOT_APPROVED: 'The report behind this deletion has not been approved in parser review yet. Approve the report first.',
+  STATUS_CHANGED: 'This charge changed while you were looking at it. The list has been refreshed; review it again.',
+  NOT_PAY_PER_DELETE: 'This client is not billed per deletion.',
+  ACKNOWLEDGEMENT_REQUIRED: 'Confirm you checked the flagged signal before verifying.',
+  INVALID_TRANSITION: 'This charge can no longer be changed that way. The list has been refreshed.',
+  NOTHING_TO_BILL: 'This round has no verified deletions left to bill.',
+  ROUND_ALREADY_INVOICED: 'This round already has an invoice.',
+  INVOICE_NOT_PAYABLE: 'This invoice cannot be issued yet.',
+  TOTAL_MISMATCH: 'The invoice total does not match its lines. Void the draft and bill the round again.',
+  REINSERTION_FLAGGED: 'A deletion on this invoice is flagged as reinserted. Resolve the flag before issuing.',
+  CREDIT_NOT_OPEN: 'A credit on this invoice was already applied elsewhere. Void the draft and bill the round again.',
+  REFUND_NOT_FOUND: 'Choose a recorded refund for this client.',
+  REFUND_INSUFFICIENT: 'That refund is too small to cover this credit and the credits it already settles.',
+  REFUND_NOT_ELIGIBLE: 'That refund cannot settle this credit. It may belong to a voided invoice or predate the reversal.',
+  NOT_REVERSED: 'Only a reversed charge with an open credit can be settled by refund.',
+  NOT_FLAGGED: 'This charge no longer has a reinsertion flag. The list has been refreshed.',
+  REFUND_EXCEEDS_UNCREDITED: 'Part of this payment is owed back as a credit for a reinserted item. Refund no more than the uncredited amount, then settle the credit with that refund.',
+  FEE_TERMS_NOT_LOCKED: "Fee terms are not locked for this engagement. Deletions can't be priced until the agreement is signed.",
+};
+
+/** Plain-language text for a refused request. Never shows an internal code. */
+export function describeError(body: ApiErrorBody, invoiceLabel?: string): string {
+  if (body.code === 'INVOICE_UNPAID_VOID_FIRST') {
+    const first = invoiceLabel ? `Void invoice ${invoiceLabel} first, then confirm again.` : 'Void the invoice first, then confirm again.';
+    return `${first} If a credit from this charge was applied on another invoice, release that credit first.`;
+  }
+  if (body.messages?.length) return body.messages.join(' ');
+  return (body.code && MESSAGES[body.code]) || body.error || 'Something went wrong. Try again.';
+}

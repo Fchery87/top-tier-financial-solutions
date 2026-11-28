@@ -1,0 +1,267 @@
+'use client';
+
+import * as React from 'react';
+import { AlertTriangle, Loader2 } from 'lucide-react';
+import { toast } from 'sonner';
+import { Button } from '@/components/ui/Button';
+import { Textarea } from '@/components/ui/Textarea';
+import { formatCurrency, formatDate } from '@/lib/format';
+import { ITEM_TYPE_LABEL } from '@/lib/fee-terms';
+import { bureauName } from '@/lib/item-timeline';
+import { Dialog } from './Dialog';
+import { describeError, resolveReinsertion, reviewCharge, type Charge } from './api';
+
+export interface ReportRef { id: string; report_date: string | null }
+export interface InvoiceRef { id: string; invoice_number: string }
+export interface RefundRef { id: string; invoice_id: string; amount_cents: number; received_at: string | null }
+
+const REVIEW_REASON_TEXT: Record<string, string> = {
+  possible_transfer: 'A new collection on this bureau may be this debt sold or transferred. Check before verifying.',
+  weak_candidate: 'Something similar is still on the report.',
+  no_tradeline_identity: "This item has no date opened, so it can't be matched automatically.",
+  letter_contradicted_by_report: 'A newer report still shows this item.',
+  proof_report_rejected: "The report this deletion was based on was rejected in parser review. Check the item against a current report before verifying.",
+};
+
+const SIGNAL_TEXT = {
+  digits: { agree: 'Account digits match', disagree: 'Account digits differ', unavailable: 'Account digits unavailable', insufficient: 'Account digits unavailable' } as Record<string, string>,
+  creditor: { agree: 'Creditor name matches', disagree: 'Creditor name differs' } as Record<string, string>,
+  dateOpened: { agree: 'Date opened matches', disagree: 'Date opened differs', unavailable: 'Date opened unavailable' } as Record<string, string>,
+};
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+export function reviewReasonOf(charge: Charge): string | null {
+  const signals = charge.matchSignals;
+  const reason = signals?.reviewReason ?? signals?.reason;
+  return typeof reason === 'string' ? reason : null;
+}
+
+export function isProofReportRejected(charge: Charge): boolean {
+  return charge.matchSignals?.proofReportRejected === true;
+}
+
+/** The match signals shown to staff. Account numbers are never part of this. */
+export function signalLines(charge: Charge): string[] {
+  const top = charge.matchSignals;
+  const detail = asRecord(top?.signals) ?? asRecord(asRecord(top?.classification)?.signals);
+  if (!detail) return [];
+  const lines: string[] = [];
+  const pick = (map: Record<string, string>, value: unknown) => (typeof value === 'string' ? map[value] : undefined);
+  const digits = detail.digits;
+  const digitText = typeof digits === 'string' ? SIGNAL_TEXT.digits[digits] : undefined;
+  if (digitText) lines.push(digitText);
+  const creditor = pick(SIGNAL_TEXT.creditor, detail.creditor);
+  if (creditor) lines.push(creditor);
+  const opened = pick(SIGNAL_TEXT.dateOpened, detail.dateOpened);
+  if (opened) lines.push(opened);
+  if (detail.balanceWithin10Percent === true) lines.push('Balance within 10%');
+  if (detail.balanceWithin10Percent === false) lines.push('Balance differs by more than 10%');
+  return lines;
+}
+
+export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, refunds, onClose, onChanged }: {
+  clientId: string;
+  charge: Charge;
+  reports: ReportRef[];
+  invoices: InvoiceRef[];
+  refunds: RefundRef[];
+  onClose: () => void;
+  onChanged: () => void | Promise<void>;
+}) {
+  const [acknowledged, setAcknowledged] = React.useState(false);
+  const [rejecting, setRejecting] = React.useState(false);
+  const [dismissing, setDismissing] = React.useState(false);
+  const [reason, setReason] = React.useState('');
+  const [refundId, setRefundId] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  const reportDate = (id: string | null) => {
+    const found = id ? reports.find((report) => report.id === id) : undefined;
+    return found?.report_date ? formatDate(found.report_date) : 'date unknown';
+  };
+  const reviewable = charge.status === 'detected' || charge.status === 'needs_review';
+  const reasonKey = reviewReasonOf(charge);
+  const rejectedProof = isProofReportRejected(charge);
+  const flagged = charge.reinsertionFlaggedAt !== null;
+  const signals = signalLines(charge);
+
+  const submit = async (request: () => Promise<{ ok: true; message: string } | { ok: false; message: string; refresh: boolean }>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const outcome = await request();
+      if (!outcome.ok) {
+        setError(outcome.message);
+        if (outcome.refresh) await onChanged();
+        return;
+      }
+      toast.success(outcome.message);
+      await onChanged();
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const verify = () => submit(async () => {
+    const result = await reviewCharge(charge.id, { clientId, action: 'verify', acknowledgedFlag: acknowledged });
+    if (!result.ok) return { ok: false, message: describeError(result.body), refresh: ['STATUS_CHANGED', 'INVALID_TRANSITION'].includes(result.body.code ?? '') };
+    if (result.data.draft_error) toast.warning('Deletion verified, but the round invoice could not be drafted automatically. Use "Bill round" to try again.');
+    return { ok: true, message: result.data.draft_invoice_id ? 'Deletion verified and the round invoice draft is ready' : 'Deletion verified' };
+  });
+
+  const reject = () => submit(async () => {
+    const result = await reviewCharge(charge.id, { clientId, action: 'reject', reason: reason.trim() });
+    if (!result.ok) return { ok: false, message: describeError(result.body), refresh: ['STATUS_CHANGED', 'INVALID_TRANSITION'].includes(result.body.code ?? '') };
+    return { ok: true, message: 'Deletion rejected' };
+  });
+
+  const resolve = (action: 'confirm' | 'dismiss' | 'settle_by_refund') => submit(async () => {
+    const result = await resolveReinsertion(charge.id, {
+      clientId,
+      action,
+      ...(action === 'dismiss' ? { reason: reason.trim() } : {}),
+      ...(action === 'settle_by_refund' ? { refundPaymentId: refundId } : {}),
+    });
+    if (!result.ok) {
+      const invoice = invoices.find((candidate) => candidate.id === result.body.invoice_id);
+      return { ok: false, message: describeError(result.body, invoice?.invoice_number), refresh: result.body.code === 'NOT_FLAGGED' };
+    }
+    return { ok: true, message: action === 'confirm' ? 'Reinsertion confirmed' : action === 'dismiss' ? 'Reinsertion flag dismissed' : 'Credit settled by refund' };
+  });
+
+  const voidInvoice = error && flagged ? invoices.find((candidate) => error.includes(candidate.invoice_number)) : undefined;
+  const canSettle = charge.status === 'reversed';
+
+  return (
+    <Dialog
+      size="lg"
+      title={`${charge.creditorName}, ${ITEM_TYPE_LABEL[charge.itemType]}, ${bureauName(charge.bureau)}`}
+      description={`Round ${charge.disputeRound} · ${formatCurrency(charge.amountCents)} · ${charge.accountNumberMasked ?? 'No account number'}`}
+      onClose={onClose}
+    >
+      {rejectedProof && (
+        <Warning>Proof report rejected. The report this deletion was based on was rejected in parser review, so the deletion may not be real.</Warning>
+      )}
+      {charge.status === 'needs_review' && reasonKey && reasonKey !== 'proof_report_rejected' && REVIEW_REASON_TEXT[reasonKey] && (
+        <Warning>{REVIEW_REASON_TEXT[reasonKey]}</Warning>
+      )}
+      {flagged && (
+        <Warning>This item is back on {bureauName(charge.bureau)} (report {reportDate(charge.reinsertionReportId ?? null)}). Confirm it to reverse the charge, or dismiss the flag if the report is wrong.</Warning>
+      )}
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <section aria-label="Before" className="rounded-md bg-muted/40 p-3 space-y-1 text-sm">
+          <h3 className="font-semibold">Before</h3>
+          <p className="text-muted-foreground">Report dated {reportDate(charge.baselineReportId)}</p>
+          <p>{charge.creditorName}</p>
+          <p>{charge.accountNumberMasked ?? 'No account number'}</p>
+          <p>{ITEM_TYPE_LABEL[charge.itemType]} on {bureauName(charge.bureau)}</p>
+        </section>
+        <section aria-label="After" className="rounded-md bg-muted/40 p-3 space-y-1 text-sm">
+          <h3 className="font-semibold">After</h3>
+          {charge.proofKind === 'bureau_letter' ? (
+            <p>Bureau letter: {charge.proofDocumentName ?? 'uploaded file'}</p>
+          ) : (
+            <>
+              <p className="text-muted-foreground">Report dated {reportDate(charge.proofReportId)}</p>
+              {charge.matchSignals?.kind === 'gone' ? <p>Not found on this report</p> : <p>A possible match was found on this report</p>}
+            </>
+          )}
+          {signals.length > 0 && (
+            <ul className="list-disc pl-5 text-muted-foreground" aria-label="Match signals">
+              {signals.map((line) => <li key={line}>{line}</li>)}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      {reviewable && !rejecting && (
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-1" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
+          <span>I checked this and the item is deleted</span>
+        </label>
+      )}
+
+      {(rejecting || dismissing) && (
+        <div className="space-y-1">
+          <label htmlFor="evidence-reason" className="text-sm font-medium">{rejecting ? 'Why is this not a deletion?' : 'Why is the report wrong?'}</label>
+          <Textarea id="evidence-reason" value={reason} onChange={(event) => setReason(event.target.value)} />
+        </div>
+      )}
+
+      {canSettle && (
+        <div className="space-y-1">
+          <label htmlFor="settle-refund" className="text-sm font-medium">Settle this credit with a recorded refund</label>
+          <select id="settle-refund" className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm" value={refundId} onChange={(event) => setRefundId(event.target.value)}>
+            <option value="">Choose a refund</option>
+            {refunds.map((refund) => {
+              const invoice = invoices.find((candidate) => candidate.id === refund.invoice_id);
+              return <option key={refund.id} value={refund.id}>{formatCurrency(refund.amount_cents)} · {invoice?.invoice_number ?? 'invoice'} · {formatDate(refund.received_at)}</option>;
+            })}
+          </select>
+        </div>
+      )}
+
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+          {voidInvoice && <> <a className="underline" href={`#invoice-${voidInvoice.id}`} onClick={onClose}>Go to invoice {voidInvoice.invoice_number}</a></>}
+        </p>
+      )}
+
+      <div className="flex flex-wrap gap-2 pt-2">
+        <Button variant="outline" onClick={onClose}>Close</Button>
+        {reviewable && !rejecting && (
+          <>
+            <Button variant="outline" className="text-destructive" onClick={() => { setRejecting(true); setError(null); }}>Reject</Button>
+            <Button onClick={verify} disabled={busy || !acknowledged}>
+              {busy && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
+              Verify deletion
+            </Button>
+          </>
+        )}
+        {reviewable && rejecting && (
+          <Button variant="destructive" onClick={reject} disabled={busy || !reason.trim()}>
+            {busy && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
+            Confirm rejection
+          </Button>
+        )}
+        {flagged && !dismissing && (
+          <>
+            <Button onClick={() => resolve('confirm')} disabled={busy}>
+              {busy && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
+              Confirm reinsertion
+            </Button>
+            <Button variant="outline" onClick={() => { setDismissing(true); setError(null); }}>Dismiss</Button>
+          </>
+        )}
+        {flagged && dismissing && (
+          <Button variant="destructive" onClick={() => resolve('dismiss')} disabled={busy || !reason.trim()}>
+            {busy && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
+            Confirm dismissal
+          </Button>
+        )}
+        {canSettle && (
+          <Button onClick={() => resolve('settle_by_refund')} disabled={busy || !refundId}>
+            {busy && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
+            Settle by refund
+          </Button>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+function Warning({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex gap-2 rounded-md border border-warning/30 bg-warning/10 p-3 text-sm text-warning">
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      <p>{children}</p>
+    </div>
+  );
+}

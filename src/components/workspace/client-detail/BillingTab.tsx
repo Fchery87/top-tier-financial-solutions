@@ -11,6 +11,8 @@ import { Textarea } from '@/components/ui/Textarea';
 import { Badge, type BadgeVariant } from '@/components/ui/Badge';
 import { formatCurrency } from '@/lib/format';
 import type { ClientBillingView } from '@/lib/client-billing';
+import { Dialog as Modal, Field } from './billing/Dialog';
+import { EngagementBillingPanels } from './billing/EngagementBillingPanels';
 
 type Engagement = ClientBillingView['engagements'][number];
 type Invoice = ClientBillingView['invoices'][number];
@@ -62,39 +64,13 @@ async function send(url: string, method: string, body: unknown): Promise<boolean
   });
   if (response.ok) return true;
   const data = await response.json().catch(() => ({}));
+  if (data.code === 'REFUND_EXCEEDS_UNCREDITED') {
+    toast.error('Part of this payment is owed back as a credit for a reinserted item. Refund no more than the uncredited amount, then settle the credit with that refund.');
+    return false;
+  }
   const blockers = Array.isArray(data.blockers) ? data.blockers.map((b: { message: string }) => b.message).join(' ') : '';
   toast.error([data.error || 'Request failed', blockers].filter(Boolean).join(' '));
   return false;
-}
-
-function Modal({ title, description, onClose, children }: {
-  title: string;
-  description?: string;
-  onClose: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm" onClick={onClose}>
-      <div className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>
-        <Card className="bg-card border-border shadow-2xl">
-          <CardHeader>
-            <CardTitle>{title}</CardTitle>
-            {description && <CardDescription>{description}</CardDescription>}
-          </CardHeader>
-          <CardContent className="space-y-4">{children}</CardContent>
-        </Card>
-      </div>
-    </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="space-y-1">
-      <label className="text-sm font-medium">{label}</label>
-      {children}
-    </div>
-  );
 }
 
 export function BillingTab({ clientId }: { clientId: string }) {
@@ -163,6 +139,19 @@ export function BillingTab({ clientId }: { clientId: string }) {
         ))
       )}
 
+      {data.engagements.map((engagement) => (
+        <EngagementBillingPanels
+          key={`panels-${engagement.id}`}
+          clientId={clientId}
+          engagement={engagement}
+          feeModel={data.fee_plan?.fee_model ?? null}
+          reports={data.credit_reports}
+          invoices={data.invoices}
+          ledger={data.ledger}
+          onChanged={load}
+        />
+      ))}
+
       <Card className="bg-card border border-border">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-sm font-semibold">
@@ -219,7 +208,7 @@ export function BillingTab({ clientId }: { clientId: string }) {
                     const engagement = invoice.service_engagement_id ? engagementById.get(invoice.service_engagement_id) : undefined;
                     const payable = engagement?.payable === true;
                     return (
-                      <tr key={invoice.id} className="border-b border-border/50 align-top">
+                      <tr key={invoice.id} id={`invoice-${invoice.id}`} className="border-b border-border/50 align-top">
                         <td className="py-2 pr-3 font-mono text-xs">{invoice.invoice_number}</td>
                         <td className="py-2 pr-3 text-right">{formatCurrency(invoice.amount_cents)}</td>
                         <td className="py-2 pr-3 text-right">{formatCurrency(invoice.net_paid_cents)}</td>

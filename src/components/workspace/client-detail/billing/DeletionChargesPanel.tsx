@@ -1,0 +1,200 @@
+'use client';
+
+import * as React from 'react';
+import { AlertTriangle, FileUp, Loader2, RefreshCw, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
+import { Button } from '@/components/ui/Button';
+import { Badge } from '@/components/ui/Badge';
+import { formatCurrency, formatDate } from '@/lib/format';
+import { ITEM_TYPE_LABEL } from '@/lib/fee-terms';
+import { bureauName } from '@/lib/item-timeline';
+import { cn } from '@/lib/utils';
+import { BureauLetterUploadDialog } from './BureauLetterUploadDialog';
+import { DeletionEvidenceDialog, isProofReportRejected, reviewReasonOf, type InvoiceRef, type RefundRef, type ReportRef } from './DeletionEvidenceDialog';
+import { describeError, detectDeletions, type Charge } from './api';
+
+const TABS = [
+  { id: 'needs_review', label: 'Needs review' },
+  { id: 'detected', label: 'Detected' },
+  { id: 'verified', label: 'Verified' },
+  { id: 'invoiced', label: 'Invoiced' },
+  { id: 'reversed', label: 'Reversed' },
+] as const;
+type TabId = (typeof TABS)[number]['id'];
+
+const REVIEW_REASON_LABEL: Record<string, string> = {
+  possible_transfer: 'May be sold or transferred',
+  weak_candidate: 'Something similar is still on the report',
+  no_tradeline_identity: 'No date opened',
+  letter_contradicted_by_report: 'A newer report still shows it',
+};
+
+export function DeletionChargesPanel({ clientId, engagementId, charges, reports = [], invoices = [], refunds = [], feeTermsLocked = true, onChanged }: {
+  clientId: string;
+  engagementId?: string;
+  charges: Charge[];
+  reports?: ReportRef[];
+  invoices?: InvoiceRef[];
+  refunds?: RefundRef[];
+  feeTermsLocked?: boolean;
+  onChanged: () => void | Promise<void>;
+}) {
+  const [tab, setTab] = React.useState<TabId>('detected');
+  const [reviewing, setReviewing] = React.useState<string | null>(null);
+  const [uploading, setUploading] = React.useState(false);
+  const [rechecking, setRechecking] = React.useState(false);
+
+  const byTab = (id: TabId) => charges.filter((charge) => charge.status === id);
+  const flagged = charges.filter((charge) => charge.reinsertionFlaggedAt !== null);
+  const rows = byTab(tab);
+  const reviewCount = byTab('needs_review').length;
+  const active = charges.find((charge) => charge.id === reviewing) ?? null;
+
+  const newestReport = [...reports]
+    .filter((report) => report.report_date)
+    .sort((a, b) => (b.report_date ?? '').localeCompare(a.report_date ?? ''))[0];
+
+  const recheck = async () => {
+    if (!engagementId || !newestReport) return;
+    setRechecking(true);
+    try {
+      const result = await detectDeletions(clientId, engagementId, newestReport.id);
+      if (!result.ok) return void toast.error(describeError(result.body));
+      toast.success(result.data.created > 0 ? `${result.data.created} new ${result.data.created === 1 ? 'deletion' : 'deletions'} found` : 'No new deletions found');
+      await onChanged();
+    } finally {
+      setRechecking(false);
+    }
+  };
+
+  return (
+    <Card className="bg-card border border-border">
+      <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
+        <div>
+          <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+            <Trash2 className="h-4 w-4 text-secondary" />
+            Deletions
+          </CardTitle>
+          <CardDescription>Items removed from a bureau report. Verify each one before it is billed.</CardDescription>
+        </div>
+        {engagementId && (
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" onClick={() => setUploading(true)}>
+              <FileUp className="w-4 h-4 mr-2" />
+              Upload bureau letter
+            </Button>
+            <Button size="sm" variant="outline" onClick={recheck} disabled={rechecking || !newestReport}>
+              {rechecking ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <RefreshCw className="w-4 h-4 mr-2" />}
+              Re-check latest report
+            </Button>
+          </div>
+        )}
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {!feeTermsLocked && (
+          <Notice>Fee terms are not locked for this engagement. Deletions can&apos;t be priced until the agreement is signed.</Notice>
+        )}
+
+        {flagged.length > 0 && (
+          <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 space-y-2" aria-label="Reinsertion flags">
+            <p className="text-sm font-medium text-destructive">
+              {flagged.length} {flagged.length === 1 ? 'item is' : 'items are'} back on a bureau report. Confirm or dismiss each one.
+            </p>
+            <ul className="space-y-1">
+              {flagged.map((charge) => (
+                <li key={charge.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                  <span>{charge.creditorName}, {bureauName(charge.bureau)} <Badge variant="danger">Reinsertion flagged</Badge></span>
+                  <Button size="sm" variant="outline" onClick={() => setReviewing(charge.id)} aria-label={`Review ${charge.creditorName}`}>Review</Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {reviewCount > 0 && tab !== 'needs_review' && (
+          <Notice>
+            {reviewCount} {reviewCount === 1 ? 'deletion needs' : 'deletions need'} a closer look before billing.{' '}
+            <button type="button" className="underline" onClick={() => setTab('needs_review')}>Show {reviewCount === 1 ? 'it' : 'them'}</button>
+          </Notice>
+        )}
+
+        <div role="tablist" aria-label="Deletion status" className="flex gap-4 overflow-x-auto border-b border-border">
+          {TABS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              onClick={() => setTab(item.id)}
+              className={cn('whitespace-nowrap pb-2 text-[13px] font-medium border-b-2', tab === item.id ? 'border-secondary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}
+            >
+              {item.label} ({byTab(item.id).length})
+            </button>
+          ))}
+        </div>
+
+        {rows.length === 0 ? (
+          <p className="text-sm text-muted-foreground text-center py-4">Nothing here.</p>
+        ) : (
+          <ul className="divide-y divide-border" role="tabpanel">
+            {rows.map((charge) => (
+              <ChargeRow key={charge.id} charge={charge} onReview={() => setReviewing(charge.id)} />
+            ))}
+          </ul>
+        )}
+      </CardContent>
+
+      {active && (
+        <DeletionEvidenceDialog
+          clientId={clientId}
+          charge={active}
+          reports={reports}
+          invoices={invoices}
+          refunds={refunds}
+          onClose={() => setReviewing(null)}
+          onChanged={onChanged}
+        />
+      )}
+      {uploading && engagementId && (
+        <BureauLetterUploadDialog clientId={clientId} engagementId={engagementId} charges={charges} onClose={() => setUploading(false)} onChanged={onChanged} />
+      )}
+    </Card>
+  );
+}
+
+function ChargeRow({ charge, onReview }: { charge: Charge; onReview: () => void }) {
+  const reviewable = charge.status === 'detected' || charge.status === 'needs_review';
+  const reason = reviewReasonOf(charge);
+  const rejectedProof = isProofReportRejected(charge);
+  return (
+    <li className="flex flex-wrap items-start justify-between gap-2 py-3 text-sm">
+      <div className="min-w-0 space-y-1">
+        <p className="font-medium break-words">
+          {charge.creditorName}
+          {charge.accountNumberMasked && <span className="ml-2 font-mono text-xs text-muted-foreground">{charge.accountNumberMasked}</span>}
+        </p>
+        <p className="text-muted-foreground">
+          {ITEM_TYPE_LABEL[charge.itemType]} · {bureauName(charge.bureau)} · Round {charge.disputeRound} · {formatCurrency(charge.amountCents)}
+        </p>
+        <div className="flex flex-wrap gap-1">
+          {rejectedProof && <Badge variant="danger">Proof report rejected</Badge>}
+          {!rejectedProof && charge.status === 'needs_review' && reason && REVIEW_REASON_LABEL[reason] && <Badge variant="warning">{REVIEW_REASON_LABEL[reason]}</Badge>}
+          {charge.reinsertionFlaggedAt && <Badge variant="danger">Reinsertion flagged {formatDate(charge.reinsertionFlaggedAt)}</Badge>}
+        </div>
+      </div>
+      {reviewable && (
+        <Button size="sm" variant="outline" onClick={onReview} aria-label={`Review ${charge.creditorName}`}>Review</Button>
+      )}
+    </li>
+  );
+}
+
+function Notice({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex gap-2 rounded-md border border-warning/30 bg-warning/10 p-3 text-sm text-warning">
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      <p>{children}</p>
+    </div>
+  );
+}

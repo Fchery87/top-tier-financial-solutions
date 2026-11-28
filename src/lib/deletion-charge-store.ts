@@ -208,6 +208,7 @@ export interface ChargeView {
   proofReportId: string | null;
   proofDocumentName: string | null;
   reinsertionFlaggedAt: Date | null;
+  reinsertionReportId: string | null;
   invoiceLineItemId: string | null;
 }
 
@@ -229,6 +230,7 @@ export async function listCharges(clientId: string): Promise<ChargeView[]> {
       proofReportId: deletionCharges.proofReportId,
       proofDocumentName: deletionCharges.proofDocumentName,
       reinsertionFlaggedAt: deletionCharges.reinsertionFlaggedAt,
+      reinsertionReportId: deletionCharges.reinsertionReportId,
       invoiceLineItemId: deletionCharges.invoiceLineItemId,
     })
     .from(deletionCharges)
