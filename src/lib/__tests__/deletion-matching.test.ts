@@ -161,3 +161,40 @@ describe('review fixes', () => {
     expect(scoreCandidate({ ...base, balance: Number.POSITIVE_INFINITY }, row({})).balanceWithin10Percent).toBeNull();
   });
 });
+
+describe('N1 transfers without lineage or balance carry-over', () => {
+  const chargeOff: MatchRow = { ...base, creditorName: 'CAPITAL ONE', originalCreditor: null, accountType: 'charge_off', accountStatus: 'charge_off', balance: 0, dateOpened: new Date('2019-03-15') };
+  const midland = (overrides: Partial<MatchRow> = {}) => row({ id: 'new-7', creditorName: 'MIDLAND CREDIT MGMT', originalCreditor: null, accountNumber: '8123456789', accountType: 'collection', accountStatus: 'collection', dateOpened: new Date('2023-05-01'), balance: 2600, ...overrides });
+  it('flags a collection with no lineage and a changed balance', () => {
+    expect(classifyDeletion({ baseline: chargeOff, bureau: 'experian', newRows: [midland()] })).toMatchObject({ kind: 'uncertain', reason: 'possible_transfer', candidateId: 'new-7' });
+  });
+  it('flags a collection whose original creditor is only an abbreviation', () => {
+    const result = classifyDeletion({ baseline: { ...chargeOff, balance: 2000 }, bureau: 'experian', newRows: [midland({ originalCreditor: 'CAP ONE' })] });
+    expect(result).toMatchObject({ kind: 'uncertain', reason: 'possible_transfer' });
+  });
+  it('flags a transfer when the baseline balance is zero or negative', () => {
+    expect(classifyDeletion({ baseline: { ...chargeOff, balance: -5 }, bureau: 'experian', newRows: [midland({ balance: 100 })] }).kind).toBe('uncertain');
+  });
+  it('flags a null-bureau collection too', () => {
+    expect(classifyDeletion({ baseline: chargeOff, bureau: 'experian', newRows: [midland({ bureau: null })] })).toMatchObject({ kind: 'uncertain', reason: 'possible_transfer' });
+  });
+  it('negative control: no collection rows on the new report is still gone', () => {
+    const card = midland({ accountType: 'credit_card', accountStatus: 'open', isNegative: false, balance: 5 });
+    expect(classifyDeletion({ baseline: chargeOff, bureau: 'experian', newRows: [card] }).kind).toBe('gone');
+  });
+  it('N3: a one-month drift with one digit off still goes to review', () => {
+    const result = classifyDeletion({ baseline: base, bureau: 'experian', newRows: [row({ accountNumber: '****1235', dateOpened: new Date('2021-04-10') })] });
+    expect(result).toMatchObject({ kind: 'uncertain', reason: 'weak_candidate' });
+  });
+  it('N4: collection is detected by substring', () => {
+    const result = classifyDeletion({ baseline: base, bureau: 'experian', newRows: [row({ id: 'new-8', creditorName: 'LVNV', accountNumber: '8123456789', accountType: 'Collection Account', accountStatus: 'open', originalCreditor: null, balance: 1 })] });
+    expect(result).toMatchObject({ reason: 'possible_transfer' });
+  });
+  it('N4: an unrecognized bureau label is uncertain, never present', () => {
+    for (const label of ['EXP', 'Trans Union']) {
+      const result = classifyDeletion({ baseline: base, bureau: 'experian', newRows: [row({ bureau: label, accountNumber: '****1234' })] });
+      expect(result).toMatchObject({ kind: 'uncertain', reason: 'weak_candidate' });
+    }
+  });
+});
+

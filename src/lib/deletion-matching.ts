@@ -74,8 +74,12 @@ function names(row: MatchRow): string[] {
   return [row.creditorName, row.originalCreditor].filter((name): name is string => Boolean(name)).map(matchName).filter(Boolean);
 }
 
+const KNOWN_BUREAUS: readonly string[] = ['transunion', 'experian', 'equifax'];
+
+/** Canonical bureau, or null when missing or not exactly one of the three (e.g. 'EXP', 'Trans Union'). */
 function bureauOf(row: MatchRow): string | null {
-  return row.bureau?.trim().toLowerCase() || null;
+  const value = row.bureau?.trim().toLowerCase() ?? '';
+  return KNOWN_BUREAUS.includes(value) ? value : null;
 }
 
 function creditorAgrees(a: MatchRow, b: MatchRow): boolean {
@@ -122,7 +126,7 @@ export type DeletionClassification =
   | { kind: 'present'; confidence: number; candidateId: string; signals: MatchSignals; stillNegative: boolean };
 
 function isCollection(row: MatchRow): boolean {
-  return [row.accountType, row.accountStatus].some((value) => value?.trim().toLowerCase() === 'collection');
+  return [row.accountType, row.accountStatus].some((value) => value?.trim().toLowerCase().includes('collection'));
 }
 
 /** A date-only match is too weak to call present, but on a negative row it must not read as gone. */
@@ -138,19 +142,24 @@ function needsReview(candidate: Scored): boolean {
     || (row.isNegative && signals.score >= NEGATIVE_REVIEW_FLOOR);
 }
 
-/** A collection that took over the debt: same original creditor lineage or a near balance, under a different name. */
+/**
+ * Any collection under a collector the baseline does not name could be the debt sold on, whether or
+ * not lineage or balance carry over, so it always goes to review.
+ */
 function looksLikeTransfer(baseline: MatchRow, row: MatchRow): boolean {
   if (!isCollection(row)) return false;
   if (compareMaskedDigits(baseline.accountNumber, row.accountNumber) === 'agree') return false;
-  if (matchName(baseline.creditorName) === matchName(row.creditorName)) return false;
-  return creditorAgrees(baseline, row) || balanceClose(baseline.balance, row.balance) === true;
+  return !names(baseline).includes(matchName(row.creditorName));
 }
 
-/** One differing digit, but creditor, month opened and balance all agree: probably a typo, never gone. */
-function digitTypoLookalike(candidate: Scored): boolean {
+/** One differing digit, but creditor, month opened (within a month) and balance agree: probably a typo, never gone. */
+function digitTypoLookalike(baseline: MatchRow, candidate: Scored): boolean {
   const { signals } = candidate;
+  const a = monthIndex(baseline.dateOpened);
+  const b = monthIndex(candidate.row.dateOpened);
   return signals.digits === 'disagree' && signals.creditor === 'agree'
-    && signals.dateOpened === 'agree' && signals.balanceWithin10Percent === true;
+    && a !== null && b !== null && Math.abs(a - b) <= 1
+    && signals.balanceWithin10Percent === true;
 }
 
 export function classifyDeletion(input: { baseline: MatchRow; bureau: SpecificBureau; newRows: MatchRow[] }): DeletionClassification {
@@ -175,12 +184,12 @@ export function classifyDeletion(input: { baseline: MatchRow; bureau: SpecificBu
     return { kind: 'uncertain', confidence: 50, reason: 'possible_transfer', candidateId: transfer.id, signals: scoreCandidate(input.baseline, transfer) };
   }
 
-  const review = scored.find((candidate) => needsReview(candidate) || digitTypoLookalike(candidate));
+  const review = scored.find((candidate) => needsReview(candidate) || digitTypoLookalike(input.baseline, candidate));
   if (review) {
     return { kind: 'uncertain', confidence: 100 - review.signals.score, reason: 'weak_candidate', candidateId: review.row.id, signals: review.signals };
   }
 
-  const unknownReview = unknownBureau.map(score).sort(byScore).find((candidate) => needsReview(candidate) || digitTypoLookalike(candidate)
+  const unknownReview = unknownBureau.map(score).sort(byScore).find((candidate) => needsReview(candidate) || digitTypoLookalike(input.baseline, candidate)
     || (candidate.signals.digits === 'agree' && candidate.signals.score >= MATCH_THRESHOLDS.review));
   if (unknownReview) {
     return { kind: 'uncertain', confidence: 100 - unknownReview.signals.score, reason: 'weak_candidate', candidateId: unknownReview.row.id, signals: unknownReview.signals };
