@@ -1,9 +1,35 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
-vi.mock('@/db/client', () => ({ db: {} }));
-vi.mock('@/lib/compliance-gate-sync', () => ({ syncComplianceGate: vi.fn() }));
+const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
+const syncMock = vi.hoisted(() => vi.fn());
 
-import { qualifyingEventFor } from '@/lib/billing-facts';
+vi.mock('drizzle-orm', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('drizzle-orm')>()),
+  eq: (column: unknown, value: unknown) => ({ op: 'eq', column, value }),
+  and: (...parts: unknown[]) => ({ op: 'and', parts }),
+}));
+vi.mock('@/db/client', () => ({ db: dbMock }));
+vi.mock('@/lib/compliance-gate-sync', () => ({ syncComplianceGate: syncMock }));
+
+import { loadPayableFacts, qualifyingEventFor } from '@/lib/billing-facts';
+
+const now = new Date('2027-01-01T00:00:00.000Z');
+const engagementRow = {
+  clientId: 'client-1',
+  serviceType: 'credit_restoration',
+  status: 'active',
+  salesChannel: 'online',
+  servicePeriodEndsAt: null,
+  resultsAchievedAt: null,
+  resultsVerificationReportDate: null,
+  resultsVerifiedAt: null,
+};
+
+function eventTypesQueried(eventChain: { where?: unknown }): unknown[] {
+  const clause = (eventChain.where as ReturnType<typeof vi.fn>).mock.calls[0][0] as { parts: Array<{ value: unknown }> };
+  return clause.parts.map((part) => part.value);
+}
 
 describe('qualifyingEventFor', () => {
   it('bills a credit audit on delivery', () => {
@@ -12,5 +38,42 @@ describe('qualifyingEventFor', () => {
 
   it('bills credit restoration on the first dispute package', () => {
     expect(qualifyingEventFor('credit_restoration')).toBe('first_dispute_package_submitted');
+  });
+});
+
+describe('loadPayableFacts', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    syncMock.mockResolvedValue([]);
+  });
+
+  function queue(serviceType: string, withInvoice: boolean, lines: unknown[] = []) {
+    const eventChain = queryChain([{ id: 'event-1' }]);
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ ...engagementRow, serviceType }]))
+      .mockReturnValueOnce(eventChain)
+      .mockReturnValueOnce(queryChain([]));
+    if (withInvoice) dbMock.select.mockReturnValueOnce(queryChain(lines));
+    return eventChain;
+  }
+
+  it.each([
+    ['credit_audit', 'credit_audit_delivered'],
+    ['credit_restoration', 'first_dispute_package_submitted'],
+  ])('looks up the %s qualifying event', async (serviceType, eventType) => {
+    const eventChain = queue(serviceType, false);
+    const loaded = await loadPayableFacts('engagement-1', now);
+
+    expect(eventTypesQueried(eventChain)).toContain(eventType);
+    expect(loaded?.facts).toMatchObject({ serviceType, hasServicesRenderedEvent: true, invoiceLines: null });
+  });
+
+  it('fills invoiceLines only when an invoice id is given', async () => {
+    const lines = [{ lineId: 'line-1', kind: 'deletion', chargeStatus: 'invoiced', chargeInvoiceLineItemId: 'line-1' }];
+    queue('credit_restoration', true, lines);
+    const loaded = await loadPayableFacts('engagement-1', now, 'invoice-1');
+
+    expect(loaded?.facts.invoiceLines).toEqual(lines);
+    expect(dbMock.select).toHaveBeenCalledTimes(4);
   });
 });

@@ -41,6 +41,7 @@ function payableFacts(salesChannel: 'online' | null): LoadedPayableFacts {
       blockingGateChecks: [],
       hasServicesRenderedEvent: true,
       invoiceLines: null,
+      serviceType: 'credit_restoration',
       feeModel: 'flat_fee',
       engagement: {
         status: 'active',
@@ -112,6 +113,7 @@ describe('POST /api/workspace/billing/invoices/[id]/payments', () => {
 
     expect(response.status).toBe(200);
     expect(requireCapabilityMock).toHaveBeenCalledWith('billing:client');
+    expect(loadPayableFactsMock).toHaveBeenCalledWith(expect.any(String), now, storedInvoice.id);
     expect(body).toEqual({
       entry_id: expect.any(String),
       status: 'paid',

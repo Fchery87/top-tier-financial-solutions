@@ -127,10 +127,12 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
 
   const amountDefaulted = input.amountCents === undefined || input.amountCents === null;
   // A credit audit prices from the locked terms; legacy audit engagements without terms use the fee plan.
-  const defaultAmount = engagement.serviceType === 'credit_audit'
-    ? (await loadLockedPrices(input.serviceEngagementId))?.credit_audit ?? loaded.feePlan?.amountCents
-    : loaded.feePlan?.amountCents;
+  const termsAmount = amountDefaulted && engagement.serviceType === 'credit_audit'
+    ? (await loadLockedPrices(input.serviceEngagementId))?.credit_audit
+    : undefined;
+  const defaultAmount = termsAmount ?? loaded.feePlan?.amountCents;
   const amountCents = amountDefaulted ? defaultAmount : input.amountCents;
+  const amountSource = !amountDefaulted ? 'staff' : termsAmount !== undefined ? 'fee_terms' : 'fee_plan';
 
   if (amountCents === undefined) {
     return { result: 'rejected', status: 400, code: 'AMOUNT_REQUIRED', error: 'Set a fee plan or enter an amount' };
@@ -169,7 +171,7 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
           details: JSON.stringify({
             invoice_number: invoiceNumber,
             amount: amountCents,
-            amount_source: amountDefaulted ? 'fee_plan' : 'staff',
+            amount_source: amountSource,
             fee_config_id: loaded.feePlan?.feeConfigId ?? null,
             readiness_reason: 'payable_decision',
             service_engagement_id: input.serviceEngagementId,

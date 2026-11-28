@@ -53,6 +53,7 @@ function loaded(options: {
       hasServicesRenderedEvent: true,
       feeModel: feePlan?.feeModel ?? null,
       invoiceLines: null,
+      serviceType: 'credit_restoration',
       engagement: {
         status: 'active',
         salesChannel: 'online',
@@ -253,13 +254,14 @@ describe('POST /api/workspace/billing invoice creation', () => {
     queueLookups({ serviceType: 'credit_audit', events: [auditEvent] });
     loadPayableFactsMock.mockResolvedValue(loaded());
     loadLockedPricesMock.mockResolvedValue({ deletion: { other: 1000 }, credit_audit: 12500 });
-    const { lineInsert } = captureTransaction();
+    const { lineInsert, auditInsert } = captureTransaction();
 
     const response = await POST(createRequest({ invoiceServiceType: 'credit_audit' }));
     const body = await response.json();
 
     expect(response.status).toBe(200);
     expect(body.amount).toBe(12500);
+    expect(JSON.parse((auditInsert.values.mock.calls[0][0] as { details: string }).details).amount_source).toBe('fee_terms');
     expect(lineInsert.values).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'credit_audit',
       amountCents: 12500,
@@ -272,13 +274,14 @@ describe('POST /api/workspace/billing invoice creation', () => {
     queueLookups({ serviceType: 'credit_audit', events: [{ ...event, eventType: 'credit_audit_delivered' }] });
     loadPayableFactsMock.mockResolvedValue(loaded());
     loadLockedPricesMock.mockResolvedValue(null);
-    captureTransaction();
+    const { auditInsert } = captureTransaction();
 
     const response = await POST(createRequest({ invoiceServiceType: 'credit_audit' }));
     const body = await response.json();
 
     expect(response.status).toBe(200);
     expect(body.amount).toBe(9900);
+    expect(JSON.parse((auditInsert.values.mock.calls[0][0] as { details: string }).details).amount_source).toBe('fee_plan');
   });
 
   it('rejects a non-positive or fractional amount', async () => {

@@ -15,6 +15,7 @@ function facts(overrides: Partial<Omit<PayableFacts, 'engagement'>> & { engageme
     hasServicesRenderedEvent: true,
     feeModel: 'flat_fee',
     invoiceLines: null,
+    serviceType: 'credit_restoration',
     now,
     ...rest,
     engagement: {
@@ -162,55 +163,78 @@ describe('describeBlocker', () => {
 });
 
 describe('pay-per-delete with invoice lines', () => {
-  const ppd = (invoiceLines: PayableFacts['invoiceLines']): PayableFacts =>
-    facts({ feeModel: 'pay_per_delete', invoiceLines });
+  type Line = NonNullable<PayableFacts['invoiceLines']>[number];
+  const del = (lineId: string, chargeStatus: Line['chargeStatus'], chargeInvoiceLineItemId: string | null = lineId): Line =>
+    ({ lineId, kind: 'deletion', chargeStatus, chargeInvoiceLineItemId });
+  const other = (kind: Line['kind'], chargeStatus: Line['chargeStatus'] = null): Line =>
+    ({ lineId: `${kind}-line`, kind, chargeStatus, chargeInvoiceLineItemId: null });
+  const ppd = (invoiceLines: PayableFacts['invoiceLines'], extra: Partial<PayableFacts> = {}): PayableFacts =>
+    facts({ feeModel: 'pay_per_delete', invoiceLines, ...extra });
+  const lineBlocked = { payable: false, blockers: [{ kind: 'pay_per_delete_line_unverified' }] };
+  const resultsBlocked = { payable: false, blockers: [{ kind: 'pay_per_delete_results_unverified' }] };
 
-  it('is payable when every deletion line is verified or invoiced, without the engagement-level date', () => {
-    expect(decideInvoicePayable(ppd([{ kind: 'deletion', chargeStatus: 'verified' }, { kind: 'deletion', chargeStatus: 'invoiced' }]))).toEqual({ payable: true });
+  it('is payable when every deletion line is verified or invoiced by its own line, without the engagement-level date', () => {
+    expect(decideInvoicePayable(ppd([del('a', 'verified', null), del('b', 'invoiced', 'b')]))).toEqual({ payable: true });
   });
 
   it('blocks when any deletion line points to an unverified charge', () => {
-    expect(decideInvoicePayable(ppd([{ kind: 'deletion', chargeStatus: 'verified' }, { kind: 'deletion', chargeStatus: 'detected' }])))
-      .toEqual({ payable: false, blockers: [{ kind: 'pay_per_delete_line_unverified' }] });
+    expect(decideInvoicePayable(ppd([del('a', 'verified'), del('b', 'detected')]))).toEqual(lineBlocked);
+  });
+
+  it('blocks a charge invoiced through a different line', () => {
+    expect(decideInvoicePayable(ppd([del('a', 'invoiced', 'someone-elses-line')]))).toEqual(lineBlocked);
+    expect(decideInvoicePayable(ppd([del('a', 'invoiced', null)]))).toEqual(lineBlocked);
   });
 
   it('blocks a deletion line with no charge', () => {
-    expect(decideInvoicePayable(ppd([{ kind: 'deletion', chargeStatus: null }])))
-      .toEqual({ payable: false, blockers: [{ kind: 'pay_per_delete_line_unverified' }] });
+    expect(decideInvoicePayable(ppd([del('a', null, null)]))).toEqual(lineBlocked);
   });
 
   it('blocks a line invoice with no deletion line', () => {
-    expect(decideInvoicePayable(ppd([{ kind: 'reinsertion_credit', chargeStatus: 'reversed' }])))
-      .toMatchObject({ payable: false, blockers: [{ kind: 'pay_per_delete_line_unverified' }] });
+    expect(decideInvoicePayable(ppd([other('reinsertion_credit', 'reversed')]))).toEqual(lineBlocked);
   });
 
   it('keeps the engagement-level check for legacy-only invoices', () => {
-    expect(decideInvoicePayable(ppd([{ kind: 'legacy', chargeStatus: null }])))
-      .toMatchObject({ payable: false, blockers: [{ kind: 'pay_per_delete_results_unverified' }] });
+    expect(decideInvoicePayable(ppd([other('legacy')]))).toEqual(resultsBlocked);
+  });
+
+  it('keeps the engagement-level check when a legacy line is mixed with line-based lines', () => {
+    expect(decideInvoicePayable(ppd([other('legacy'), del('a', 'verified')]))).toEqual(resultsBlocked);
   });
 
   it('keeps the engagement-level check when no invoice is given', () => {
-    expect(decideInvoicePayable(ppd(null))).toMatchObject({ payable: false, blockers: [{ kind: 'pay_per_delete_results_unverified' }] });
+    expect(decideInvoicePayable(ppd(null))).toEqual(resultsBlocked);
   });
 
   it('still blocks line-based pay-per-delete on the gate, services-rendered and telemarketing checks', () => {
-    const decision = decideInvoicePayable(facts({
-      feeModel: 'pay_per_delete',
-      invoiceLines: [{ kind: 'deletion', chargeStatus: 'verified' }],
+    const decision = decideInvoicePayable(ppd([del('a', 'verified')], {
       blockingGateChecks: ['fee_terms_disclosed'],
       hasServicesRenderedEvent: false,
-      engagement: { salesChannel: 'telemarketing' },
+      engagement: { ...facts().engagement, salesChannel: 'telemarketing' },
     }));
-    expect(decision).toMatchObject({ payable: false });
-    if (decision.payable) throw new Error('unreachable');
+    if (decision.payable) throw new Error('expected blocked');
     expect(decision.blockers.map((b) => b.kind)).toEqual(['compliance_gate', 'no_services_rendered', 'telemarketing_results_unverified']);
   });
 
   it('does not apply the line rule to other fee models', () => {
-    expect(decideInvoicePayable(facts({ feeModel: 'flat_fee', invoiceLines: [{ kind: 'deletion', chargeStatus: 'detected' }] }))).toEqual({ payable: true });
+    expect(decideInvoicePayable(facts({ feeModel: 'flat_fee', invoiceLines: [del('a', 'detected')] }))).toEqual({ payable: true });
   });
 
   it('describes the line blocker', () => {
     expect(describeBlocker({ kind: 'pay_per_delete_line_unverified' })).toMatch(/verified by staff/);
+  });
+
+  describe('credit audit engagements', () => {
+    const audit = (extra: Partial<PayableFacts> = {}) =>
+      ppd([other('credit_audit')], { serviceType: 'credit_audit', ...extra });
+
+    it('is payable on the audit-delivered event even when the fee model is pay-per-delete', () => {
+      expect(decideInvoicePayable(audit())).toEqual({ payable: true });
+    });
+
+    it('is blocked by the engagement-level blocker, not the line blocker, when the event is missing', () => {
+      expect(decideInvoicePayable(audit({ hasServicesRenderedEvent: false })))
+        .toEqual({ payable: false, blockers: [{ kind: 'no_services_rendered' }] });
+    });
   });
 });

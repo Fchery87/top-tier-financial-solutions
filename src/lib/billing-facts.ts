@@ -88,11 +88,16 @@ export async function loadPayableFacts(engagementId: string, now: Date, invoiceI
     .limit(1);
 
   const feePlan = await loadFeePlan(engagement.clientId);
-  const { clientId, serviceType: _serviceType, ...engagementFacts } = engagement;
+  const { clientId, serviceType, ...engagementFacts } = engagement;
 
   const invoiceLines = invoiceId
     ? await db
-      .select({ kind: invoiceLineItems.kind, chargeStatus: deletionCharges.status })
+      .select({
+        lineId: invoiceLineItems.id,
+        kind: invoiceLineItems.kind,
+        chargeStatus: deletionCharges.status,
+        chargeInvoiceLineItemId: deletionCharges.invoiceLineItemId,
+      })
       .from(invoiceLineItems)
       .leftJoin(deletionCharges, eq(invoiceLineItems.deletionChargeId, deletionCharges.id))
       .where(eq(invoiceLineItems.invoiceId, invoiceId))
@@ -107,6 +112,7 @@ export async function loadPayableFacts(engagementId: string, now: Date, invoiceI
       hasServicesRenderedEvent: Boolean(event),
       feeModel: feePlan?.feeModel ?? null,
       invoiceLines,
+      serviceType,
       engagement: engagementFacts,
       now,
     },

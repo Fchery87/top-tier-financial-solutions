@@ -25,13 +25,23 @@ export type Blocker =
 
 export type PayableDecision = { payable: true } | { payable: false; blockers: Blocker[] };
 
+export type InvoiceLineFact = {
+  lineId: string;
+  kind: InvoiceLineKind;
+  chargeStatus: DeletionChargeStatus | null;
+  /** The invoice line the linked charge currently points at; null when there is no charge or it is unlinked. */
+  chargeInvoiceLineItemId: string | null;
+};
+
 /** Loaded from the database for one engagement. Never built from a request body. */
 export type PayableFacts = {
   blockingGateChecks: ComplianceGateCheckKey[];
   hasServicesRenderedEvent: boolean;
   feeModel: FeeModel | null;
   /** Lines of the invoice being decided; null when deciding without a specific invoice. */
-  invoiceLines: Array<{ kind: InvoiceLineKind; chargeStatus: DeletionChargeStatus | null }> | null;
+  invoiceLines: InvoiceLineFact[] | null;
+  /** Credit audits bill on the audit-delivered event; the line rule below applies to restoration only. */
+  serviceType: 'credit_audit' | 'credit_restoration';
   engagement: {
     status: 'active' | 'closed' | 'superseded';
     salesChannel: SalesChannel | null;
@@ -108,12 +118,18 @@ export function decideInvoicePayable(facts: PayableFacts): PayableDecision {
     if (lock) blockers.push(lock);
   }
 
-  if (facts.feeModel === 'pay_per_delete') {
+  // Audit invoices are collectable on the audit-delivered event alone (checked above), whatever the fee model.
+  if (facts.feeModel === 'pay_per_delete' && facts.serviceType === 'credit_restoration') {
     const lines = facts.invoiceLines;
-    if (lines !== null && lines.some((line) => line.kind !== 'legacy')) {
+    // A legacy line anywhere keeps the engagement-level check, so a mixed invoice cannot bypass it.
+    const lineBased = lines !== null
+      && lines.some((line) => line.kind !== 'legacy')
+      && !lines.some((line) => line.kind === 'legacy');
+    if (lineBased) {
       const deletionLines = lines.filter((line) => line.kind === 'deletion');
-      const allBillable = deletionLines.length > 0
-        && deletionLines.every((line) => line.chargeStatus === 'verified' || line.chargeStatus === 'invoiced');
+      const allBillable = deletionLines.length > 0 && deletionLines.every((line) =>
+        line.chargeStatus === 'verified'
+        || (line.chargeStatus === 'invoiced' && line.chargeInvoiceLineItemId === line.lineId));
       if (!allBillable) blockers.push({ kind: 'pay_per_delete_line_unverified' });
     } else if (!facts.engagement.resultsVerifiedAt || !facts.engagement.resultsVerificationReportDate) {
       blockers.push({ kind: 'pay_per_delete_results_unverified' });
