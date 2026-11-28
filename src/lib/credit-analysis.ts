@@ -40,6 +40,7 @@ import { loadComparableTradelines } from './cross-bureau-loader';
 import { normalizeCreditReport } from './credit-report-normalization/normalize-report';
 import { requiresNormalizationReview } from './credit-report-normalization/review-gate';
 import { logServerEvent } from '@/lib/server-logger';
+import { toNegativeItemType } from '@/lib/enum-precheck';
 
 function determineParserReviewStatus(params: {
   sourceConfidence?: string;
@@ -395,7 +396,7 @@ export async function analyzeCreditReport(reportId: string): Promise<void> {
         creditReportId: reportId,
         clientId: report.clientId,
         creditAccountId: matchedAccountId, // CRITICAL: Link to credit account for Metro 2 data
-        itemType: item.itemType,
+        itemType: toNegativeItemType(item.itemType),
         creditorName: item.creditorName,
         originalCreditor: item.originalCreditor,
         amount: item.amount,

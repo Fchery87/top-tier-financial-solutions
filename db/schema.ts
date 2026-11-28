@@ -2,6 +2,13 @@ import { pgTable, pgEnum, serial, text, timestamp, boolean, integer, index, uniq
 import { relations, sql } from "drizzle-orm";
 
 // Enums
+export const negativeItemTypeEnum = pgEnum('negative_item_type', [
+  'late_payment', 'collection', 'charge_off', 'repossession', 'foreclosure',
+  'bankruptcy', 'judgment', 'tax_lien', 'inquiry', 'other',
+]);
+export type NegativeItemType = (typeof negativeItemTypeEnum.enumValues)[number];
+export const disputeOutcomeEnum = pgEnum('dispute_outcome', ['deleted', 'verified', 'updated', 'no_response', 'frivolous']);
+export const billingStatusEnum = pgEnum('billing_status', ['active', 'paused', 'cancelled']);
 export const consultationStatusEnum = pgEnum('consultationstatus', ['new', 'contacted', 'qualified', 'archived']);
 
 // Better Auth - User table
@@ -616,7 +623,7 @@ export const negativeItems = pgTable('negative_items', {
   creditReportId: text('credit_report_id').notNull().references(() => creditReports.id, { onDelete: 'cascade' }),
   clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
   creditAccountId: text('credit_account_id').references(() => creditAccounts.id, { onDelete: 'set null' }),
-  itemType: text('item_type').notNull(), // 'late_payment' | 'collection' | 'charge_off' | 'repossession' | 'foreclosure' | 'bankruptcy' | 'judgment' | 'tax_lien' | 'inquiry'
+  itemType: negativeItemTypeEnum('item_type').notNull(),
   creditorName: text('creditor_name').notNull(),
   originalCreditor: text('original_creditor'),
   amount: integer('amount'),
@@ -932,7 +939,7 @@ export const disputeOutcomes = pgTable('dispute_outcomes', {
   clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
   bureau: text('bureau'),
   round: integer('round'),
-  outcome: text('outcome').notNull(), // 'deleted' | 'verified' | 'updated' | 'no_response' | 'frivolous'
+  outcome: disputeOutcomeEnum('outcome').notNull(),
   responseType: text('response_type'), // Bureau result type (e.g., updated, verified, deleted, frivolous)
   responseChannel: text('response_channel'), // mail | online | phone | email
   responseDate: timestamp('response_date'),
@@ -1495,7 +1502,7 @@ export const clientBillingProfiles = pgTable('client_billing_profiles', {
   paymentProcessor: text('payment_processor'), // 'nmi' | 'authorize_net' | 'other'
   paymentMethodLast4: text('payment_method_last4'),
   paymentMethodType: text('payment_method_type'), // 'card' | 'ach'
-  billingStatus: text('billing_status').default('active'), // 'active' | 'paused' | 'cancelled'
+  billingStatus: billingStatusEnum('billing_status').default('active'),
   nextBillingDate: timestamp('next_billing_date'),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
