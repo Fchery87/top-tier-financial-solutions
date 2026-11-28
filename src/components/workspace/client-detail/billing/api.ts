@@ -107,7 +107,50 @@ export const issueRoundInvoice = (invoiceId: string) =>
 export const loadClientDisputes = (clientId: string) =>
   call<{ disputes?: Array<{ id: string; bureau: string; round: number | null; status: string; creditor_name: string | null }> }>(`/api/workspace/clients/${clientId}`);
 
+export interface FeeScheduleDto {
+  id: string;
+  name: string;
+  version: number;
+  status: 'draft' | 'active' | 'retired' | string;
+  activatedAt: string | null;
+  prices: FeePrices;
+}
+
+export const loadFeeSchedules = () => call<{ schedules: FeeScheduleDto[] }>('/api/workspace/billing/fee-schedules');
+export const createFeeSchedule = (name: string, prices: FeePrices) =>
+  call<{ id: string; version: number }>('/api/workspace/billing/fee-schedules', json('POST', { name, prices }));
+export const updateFeeSchedule = (id: string, prices: FeePrices) =>
+  call<{ ok: true }>(`/api/workspace/billing/fee-schedules/${id}`, json('PUT', { prices }));
+export const activateFeeSchedule = (id: string) =>
+  call<{ ok: true }>(`/api/workspace/billing/fee-schedules/${id}`, json('POST', { action: 'activate' }));
+
+export const reviewParse = (reportId: string, decision: 'approve' | 'reject') =>
+  call<{ parser_review_status: string }>(`/api/workspace/credit-reports/${reportId}/parser-review`, json('POST', { decision }));
+
+export interface SavedAuditReport {
+  id: string;
+  generated_at: string | null;
+  release_status: 'draft' | 'released';
+  released_at: string | null;
+  service_engagement_id: string | null;
+  negative_items_count: number | null;
+}
+export interface CreditAuditEngagementOption { id: string; opened_at: string | null; status: string | null }
+
+export const loadAuditReports = (clientId: string) =>
+  call<{ reports: SavedAuditReport[]; credit_audit_engagements: CreditAuditEngagementOption[] }>(`/api/workspace/clients/${clientId}/audit-reports`);
+export const saveAuditDraft = (clientId: string, serviceEngagementId: string | null) =>
+  call<{ id: string }>(`/api/workspace/clients/${clientId}/audit-report`, json('POST', serviceEngagementId ? { service_engagement_id: serviceEngagementId } : {}));
+export const releaseAuditReport = (reportId: string) =>
+  call<{ status: string; services_rendered_event_id: string | null }>(`/api/workspace/audit-reports/${reportId}/release`, json('POST', {}));
+
 const MESSAGES: Record<string, string> = {
+  VERSION_CONFLICT: 'Another price list version was being created at the same time. Try again.',
+  ACTIVATION_CONFLICT: 'Another price list was activated at the same time. The list has been refreshed; review it and try again.',
+  NOT_DRAFT: 'Only a draft price list can be edited or activated. The list has been refreshed.',
+  ALREADY_RELEASED: 'This report was already released to the client.',
+  CHARGES_CONFIRMED: 'This report cannot be rejected yet: charges that cite it are verified or invoiced. Reject the verified charges, and void or reverse the invoiced ones, first.',
+  PARSE_NOT_COMPLETED: 'This report has not finished parsing yet.',
   PROOF_REPORT_NOT_APPROVED: 'The report behind this deletion has not been approved in parser review yet. Approve the report first.',
   STATUS_CHANGED: 'This charge changed while you were looking at it. The list has been refreshed; review it again.',
   NOT_PAY_PER_DELETE: 'This client is not billed per deletion.',

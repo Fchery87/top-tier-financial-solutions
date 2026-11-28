@@ -25,6 +25,7 @@ import { DisputesTab } from '@/components/workspace/client-detail/DisputesTab';
 import { TasksTab } from '@/components/workspace/client-detail/TasksTab';
 import { NotesTab } from '@/components/workspace/client-detail/NotesTab';
 import { useClientRecord } from '@/components/workspace/client-detail/hooks/useClientRecord';
+import { SaveAuditDraftDialog } from '@/components/workspace/client-detail/SaveAuditDraftDialog';
 import { BillingTab } from '@/components/workspace/client-detail/BillingTab';
 
 import type {
@@ -62,6 +63,8 @@ export default function ClientDetailPage() {
   const [showUploadModal, setShowUploadModal] = React.useState(false);
   const [showReportModal, setShowReportModal] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
+  const [showSaveDraft, setShowSaveDraft] = React.useState(false);
+  const [auditReportsVersion, setAuditReportsVersion] = React.useState(0);
   const [generatingReport, setGeneratingReport] = React.useState(false);
   const [sendingNudge, setSendingNudge] = React.useState(false);
 
@@ -112,15 +115,10 @@ export default function ClientDetailPage() {
     }
   };
 
-  const handleGenerateReport = async (openInNewTab: boolean = true) => {
+  const handleGenerateReport = () => {
     setGeneratingReport(true);
     try {
-      if (openInNewTab) {
-        window.open(`/workspace/clients/${clientId}/audit-report`, '_blank');
-      } else {
-        const response = await fetch(`/api/workspace/clients/${clientId}/audit-report`, { method: 'POST' });
-        if (response.ok) toast.success('Audit report saved successfully!');
-      }
+      window.open(`/workspace/clients/${clientId}/audit-report`, '_blank');
     } catch (error) {
       console.error('Error generating report:', error);
       toast.error('Failed to generate report');
@@ -249,6 +247,7 @@ export default function ClientDetailPage() {
               creditAccounts={creditAccounts}
               onDataChanged={refresh}
               onOpenUploadModal={() => setShowUploadModal(true)}
+              auditReportsVersion={auditReportsVersion}
             />
           )}
 
@@ -332,6 +331,14 @@ export default function ClientDetailPage() {
         </div>
       )}
 
+      {showSaveDraft && (
+        <SaveAuditDraftDialog
+          clientId={clientId}
+          onClose={() => setShowSaveDraft(false)}
+          onSaved={() => setAuditReportsVersion((version) => version + 1)}
+        />
+      )}
+
       {showReportModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm" onClick={() => setShowReportModal(false)}>
           <div className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>
@@ -355,17 +362,17 @@ export default function ClientDetailPage() {
                   </div>
                 </div>
                 <div className="space-y-2">
-                  <Button className="w-full" onClick={() => handleGenerateReport(true)} disabled={generatingReport}>
+                  <Button className="w-full" onClick={() => handleGenerateReport()} disabled={generatingReport}>
                     {generatingReport ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <ExternalLink className="w-4 h-4 mr-2" />}
                     View Report in New Tab
                   </Button>
-                  <Button variant="outline" className="w-full" onClick={() => handleGenerateReport(true)} disabled={generatingReport}>
+                  <Button variant="outline" className="w-full" onClick={() => handleGenerateReport()} disabled={generatingReport}>
                     <Printer className="w-4 h-4 mr-2" />
                     Open for Printing / PDF
                   </Button>
-                  <Button variant="outline" className="w-full" onClick={() => handleGenerateReport(false)} disabled={generatingReport}>
+                  <Button variant="outline" className="w-full" onClick={() => { setShowReportModal(false); setShowSaveDraft(true); }} disabled={generatingReport}>
                     <Save className="w-4 h-4 mr-2" />
-                    Save Report to History
+                    Save Report as Draft
                   </Button>
                 </div>
                 <div className="pt-2">

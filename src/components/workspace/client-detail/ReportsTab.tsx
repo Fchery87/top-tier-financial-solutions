@@ -17,6 +17,9 @@ import { toast } from 'sonner';
 import type { CreditReport, CreditAccount } from './types';
 import { appearsOnBureau } from './types';
 import { formatCurrency } from '@/lib/format';
+import { Dialog } from './billing/Dialog';
+import { describeError, reviewParse } from './billing/api';
+import { AuditReportsPanel } from './AuditReportsPanel';
 
 interface ReportsTabProps {
   clientId: string;
@@ -24,14 +27,43 @@ interface ReportsTabProps {
   creditAccounts: CreditAccount[];
   onDataChanged: () => void;
   onOpenUploadModal: () => void;
+  /** Bumped by the parent after it saves an audit report so the saved-reports list reloads. */
+  auditReportsVersion?: number;
 }
 
 export function ReportsTab({
+  clientId,
   creditReports,
   creditAccounts,
   onDataChanged,
   onOpenUploadModal,
+  auditReportsVersion = 0,
 }: ReportsTabProps) {
+  const [reviewing, setReviewing] = React.useState<string | null>(null);
+  const [pendingRejectReportId, setPendingRejectReportId] = React.useState<string | null>(null);
+  const [rejectError, setRejectError] = React.useState<string | null>(null);
+
+  const handleReview = async (reportId: string, decision: 'approve' | 'reject') => {
+    setReviewing(reportId);
+    setRejectError(null);
+    try {
+      const result = await reviewParse(reportId, decision);
+      if (!result.ok) {
+        const message = describeError(result.body);
+        if (decision === 'reject') setRejectError(message);
+        else toast.error(message);
+        return;
+      }
+      setPendingRejectReportId(null);
+      toast.success(decision === 'approve'
+        ? 'Report approved. Deletions were checked.'
+        : 'Report rejected. Charges that cite it were moved to review.');
+      onDataChanged();
+    } finally {
+      setReviewing(null);
+    }
+  };
+
   const [analyzing, setAnalyzing] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState<string | null>(null);
   const [pendingDeleteReportId, setPendingDeleteReportId] = React.useState<string | null>(null);
@@ -123,6 +155,17 @@ export function ReportsTab({
                           Re-analyze
                         </Button>
                       )}
+                      {report.parser_review_status === 'needs_review' && (
+                        <>
+                          <Button size="sm" onClick={() => void handleReview(report.id, 'approve')} disabled={reviewing === report.id}>
+                            {reviewing === report.id && <Loader2 className="w-3 h-3 animate-spin mr-1" />}
+                            Approve parse
+                          </Button>
+                          <Button variant="outline" size="sm" onClick={() => { setRejectError(null); setPendingRejectReportId(report.id); }} disabled={reviewing === report.id}>
+                            Reject parse
+                          </Button>
+                        </>
+                      )}
                       <Button variant="outline" size="sm" onClick={() => setPendingDeleteReportId(report.id)} disabled={deleting === report.id || analyzing === report.id} className="text-destructive hover:text-destructive hover:bg-destructive/10 border-destructive/30">
                         {deleting === report.id ? <Loader2 className="w-3 h-3 animate-spin mr-1" /> : <Trash2 className="w-3 h-3 mr-1" />}
                         Delete
@@ -134,6 +177,8 @@ export function ReportsTab({
             )}
           </CardContent>
         </Card>
+
+        <AuditReportsPanel clientId={clientId} reloadToken={auditReportsVersion} />
 
         {creditAccounts.length > 0 && (
           <Card className="bg-card border border-border">
@@ -215,6 +260,23 @@ export function ReportsTab({
           </Card>
         )}
       </div>
+
+      {pendingRejectReportId && (
+        <Dialog
+          title="Reject this parse?"
+          description="Any deletion charges that cite this report as proof go to review. Nothing is billed from it until staff verify those charges again."
+          onClose={() => setPendingRejectReportId(null)}
+        >
+          {rejectError && <p role="alert" className="text-sm text-destructive">{rejectError}</p>}
+          <div className="flex gap-2 pt-2">
+            <Button variant="outline" className="flex-1" onClick={() => setPendingRejectReportId(null)}>Cancel</Button>
+            <Button className="flex-1" disabled={reviewing === pendingRejectReportId} onClick={() => void handleReview(pendingRejectReportId, 'reject')}>
+              {reviewing === pendingRejectReportId && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
+              Reject parse
+            </Button>
+          </div>
+        </Dialog>
+      )}
 
       <ConfirmDialog
         open={pendingDeleteReportId !== null}

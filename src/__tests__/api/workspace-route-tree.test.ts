@@ -25,6 +25,7 @@ blog-posts/route.ts
 cases/route.ts
 client-outcome-analytics/route.ts
 clients/[id]/audit-report/route.ts
+clients/[id]/audit-reports/route.ts
 clients/[id]/billing/route.ts
 clients/[id]/compare-reports/route.ts
 clients/[id]/deletion-charges/detect/route.ts

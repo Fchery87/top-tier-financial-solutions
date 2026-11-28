@@ -2,7 +2,8 @@
 
 import { useEffect, useState, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { ArrowLeft, Download, Printer, FileText, Loader2, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Download, Printer, FileText, Loader2, RefreshCw, Save } from 'lucide-react';
+import { SaveAuditDraftDialog } from '@/components/workspace/client-detail/SaveAuditDraftDialog';
 
 export default function AuditReportPage() {
   const params = useParams();
@@ -13,6 +14,7 @@ export default function AuditReportPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [clientName, setClientName] = useState('');
+  const [showSaveDraft, setShowSaveDraft] = useState(false);
   const [reportType, setReportType] = useState<'comprehensive' | 'simple'>('simple');
 
   useEffect(() => {
@@ -129,6 +131,15 @@ export default function AuditReportPage() {
               </button>
               
               <button
+                onClick={() => setShowSaveDraft(true)}
+                disabled={loading}
+                className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-muted rounded-lg transition-colors disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                Save as draft
+              </button>
+
+              <button
                 onClick={handlePrint}
                 disabled={loading}
                 className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-muted rounded-lg transition-colors disabled:opacity-50"
@@ -149,6 +160,8 @@ export default function AuditReportPage() {
           </div>
         </div>
       </div>
+
+      {showSaveDraft && <SaveAuditDraftDialog clientId={clientId} onClose={() => setShowSaveDraft(false)} onSaved={() => undefined} />}
 
       {/* Report Content */}
       <div className="max-w-[1600px] mx-auto px-6 py-6">

@@ -17,6 +17,7 @@ import { AdminPageHeader } from '@/components/workspace/AdminPageHeader';
 import { StatGrid } from '@/components/workspace/StatGrid';
 import { LLMConfigSection } from '@/components/workspace/settings/LLMConfigSection';
 import { DashboardPrefsSection } from '@/components/workspace/settings/DashboardPrefsSection';
+import { FeeScheduleEditor } from '@/components/admin/FeeScheduleEditor';
 import { SystemSettingsSection } from '@/components/workspace/settings/SystemSettingsSection';
 
 interface LLMConfig {
@@ -301,6 +302,8 @@ export default function SettingsPage() {
 
       <LLMConfigSection config={llmConfig ? { ...llmConfig, ...editedConfig } : null} onConfigChange={handleConfigChange} onSave={handleSaveAll} onTest={handleTestConnection} saving={saving} testing={testing} hasChanges={hasChanges} />
       <DashboardPrefsSection preferences={dashboardPrefs} onChange={(prefs) => { setDashboardPrefs(prefs); setDashboardHasChanges(true); setTestResult(null); }} />
+
+      <FeeScheduleEditor />
 
       <SystemSettingsSection settings={allSettings} />
     </div>
