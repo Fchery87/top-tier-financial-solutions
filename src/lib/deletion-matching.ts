@@ -1,3 +1,15 @@
+/**
+ * Pure deletion matcher: no database access. Wrong charges are the main risk, so
+ * every ambiguous case resolves to `uncertain` (staff review), never `gone`.
+ *
+ * Caller contract:
+ * - `baseline` is the row from the report the dispute was filed against, for `bureau`.
+ * - `newRows` is every tradeline parsed from the newer report. Rows are compared
+ *   only when their bureau (trimmed, case-insensitive) equals `bureau`. Rows with a
+ *   null or blank bureau cannot be ruled out, so a plausible one yields `uncertain`,
+ *   never `present` and never an ignored `gone`.
+ * - `isNegative` must reflect whether the new row still carries a negative mark.
+ */
 import { normalizeCreditor, tradelineMatchKey, type SpecificBureau } from '@/lib/tradeline-matching';
 
 export interface MatchRow {
@@ -21,8 +33,16 @@ const MIN_OVERLAP = 4;
 /** Aligns both masked numbers from the right and compares only positions where both show a digit. */
 export function compareMaskedDigits(a: string | null, b: string | null): DigitComparison {
   if (!a || !b) return 'unavailable';
-  const left = a.replace(/\s|-/g, '');
-  const right = b.replace(/\s|-/g, '');
+  const rawLeft = a.replace(/\s/g, '');
+  const rawRight = b.replace(/\s/g, '');
+  // Different dash layouts mean the masks are structured differently, so positions are unknown.
+  const segments = (value: string) => value.split('-').map((part) => part.length).join(',');
+  if (rawLeft.includes('-') !== rawRight.includes('-')) return 'unavailable';
+  if (rawLeft.includes('-') && segments(rawLeft) !== segments(rawRight)) return 'unavailable';
+  const left = rawLeft.replace(/-/g, '');
+  const right = rawRight.replace(/-/g, '');
+  // Right alignment is only meaningful for equal lengths or when both end in a revealed digit.
+  if (left.length !== right.length && !(/\d$/.test(left) && /\d$/.test(right))) return 'unavailable';
   let overlap = 0;
   for (let offset = 1; offset <= Math.min(left.length, right.length); offset += 1) {
     const x = left[left.length - offset];
@@ -38,8 +58,24 @@ function monthIndex(date: Date | null): number | null {
   return date && !Number.isNaN(date.getTime()) ? date.getUTCFullYear() * 12 + date.getUTCMonth() : null;
 }
 
+const NOISE_WORDS = new Set([
+  'inc', 'llc', 'corp', 'corporation', 'co', 'company', 'ltd', 'na', 'n', 'a', 'the', 'usa',
+  'bank', 'credit', 'mgmt', 'management', 'services', 'service', 'group',
+]);
+
+/** Creditor name for matching only: drops legal suffixes and generic words so abbreviations line up. */
+function matchName(name: string): string {
+  const full = normalizeCreditor(name);
+  const kept = full.split(' ').filter((word) => word && !NOISE_WORDS.has(word)).join(' ');
+  return kept || full;
+}
+
 function names(row: MatchRow): string[] {
-  return [row.creditorName, row.originalCreditor].filter((name): name is string => Boolean(name)).map(normalizeCreditor).filter(Boolean);
+  return [row.creditorName, row.originalCreditor].filter((name): name is string => Boolean(name)).map(matchName).filter(Boolean);
+}
+
+function bureauOf(row: MatchRow): string | null {
+  return row.bureau?.trim().toLowerCase() || null;
 }
 
 function creditorAgrees(a: MatchRow, b: MatchRow): boolean {
@@ -48,7 +84,7 @@ function creditorAgrees(a: MatchRow, b: MatchRow): boolean {
 }
 
 function balanceClose(a: number | null, b: number | null): boolean | null {
-  if (a === null || b === null || a <= 0) return null;
+  if (a === null || b === null || !Number.isFinite(a) || !Number.isFinite(b) || a <= 0) return null;
   return Math.abs(a - b) / a <= 0.1;
 }
 
@@ -86,8 +122,35 @@ export type DeletionClassification =
   | { kind: 'present'; confidence: number; candidateId: string; signals: MatchSignals; stillNegative: boolean };
 
 function isCollection(row: MatchRow): boolean {
-  // A stated account type wins over status; status is only a fallback when the type is unknown.
-  return row.accountType ? row.accountType === 'collection' : row.accountStatus === 'collection';
+  return [row.accountType, row.accountStatus].some((value) => value?.trim().toLowerCase() === 'collection');
+}
+
+/** A date-only match is too weak to call present, but on a negative row it must not read as gone. */
+export const NEGATIVE_REVIEW_FLOOR = 20;
+
+type Scored = { row: MatchRow; signals: MatchSignals };
+
+function needsReview(candidate: Scored): boolean {
+  const { signals, row } = candidate;
+  if (signals.digits === 'disagree') return false;
+  return signals.score >= MATCH_THRESHOLDS.review
+    || signals.creditor === 'agree'
+    || (row.isNegative && signals.score >= NEGATIVE_REVIEW_FLOOR);
+}
+
+/** A collection that took over the debt: same original creditor lineage or a near balance, under a different name. */
+function looksLikeTransfer(baseline: MatchRow, row: MatchRow): boolean {
+  if (!isCollection(row)) return false;
+  if (compareMaskedDigits(baseline.accountNumber, row.accountNumber) === 'agree') return false;
+  if (matchName(baseline.creditorName) === matchName(row.creditorName)) return false;
+  return creditorAgrees(baseline, row) || balanceClose(baseline.balance, row.balance) === true;
+}
+
+/** One differing digit, but creditor, month opened and balance all agree: probably a typo, never gone. */
+function digitTypoLookalike(candidate: Scored): boolean {
+  const { signals } = candidate;
+  return signals.digits === 'disagree' && signals.creditor === 'agree'
+    && signals.dateOpened === 'agree' && signals.balanceWithin10Percent === true;
 }
 
 export function classifyDeletion(input: { baseline: MatchRow; bureau: SpecificBureau; newRows: MatchRow[] }): DeletionClassification {
@@ -95,29 +158,32 @@ export function classifyDeletion(input: { baseline: MatchRow; bureau: SpecificBu
     return { kind: 'uncertain', confidence: 0, reason: 'no_tradeline_identity', candidateId: null, signals: null };
   }
 
-  const sameBureau = input.newRows.filter((row) => row.bureau === input.bureau);
-  const scored = sameBureau
-    .map((row) => ({ row, signals: scoreCandidate(input.baseline, row) }))
-    .sort((x, y) => y.signals.score - x.signals.score);
+  const target = input.bureau.trim().toLowerCase();
+  const score = (row: MatchRow): Scored => ({ row, signals: scoreCandidate(input.baseline, row) });
+  const byScore = (x: Scored, y: Scored) => y.signals.score - x.signals.score;
+  const sameBureau = input.newRows.filter((row) => bureauOf(row) === target);
+  const unknownBureau = input.newRows.filter((row) => bureauOf(row) === null);
+  const scored = sameBureau.map(score).sort(byScore);
   const best = scored[0];
 
   if (best && best.signals.score >= MATCH_THRESHOLDS.present && best.signals.digits !== 'disagree') {
     return { kind: 'present', confidence: best.signals.score, candidateId: best.row.id, signals: best.signals, stillNegative: best.row.isNegative };
   }
 
-  const transfer = sameBureau.find((row) => isCollection(row)
-    && (
-      (input.baseline.originalCreditor && row.originalCreditor && normalizeCreditor(row.originalCreditor) === normalizeCreditor(input.baseline.originalCreditor))
-      || (input.baseline.originalCreditor && normalizeCreditor(row.creditorName) === normalizeCreditor(input.baseline.originalCreditor))
-      || balanceClose(input.baseline.balance, row.balance) === true
-    ));
-  const transferCandidate = transfer ?? (best && isCollection(best.row) && best.signals.creditor === 'disagree' && best.signals.balanceWithin10Percent ? best.row : undefined);
-  if (transferCandidate && isCollection(input.baseline)) {
-    return { kind: 'uncertain', confidence: 50, reason: 'possible_transfer', candidateId: transferCandidate.id, signals: scoreCandidate(input.baseline, transferCandidate) };
+  const transfer = [...sameBureau, ...unknownBureau].find((row) => looksLikeTransfer(input.baseline, row));
+  if (transfer) {
+    return { kind: 'uncertain', confidence: 50, reason: 'possible_transfer', candidateId: transfer.id, signals: scoreCandidate(input.baseline, transfer) };
   }
 
-  if (best && best.signals.score >= MATCH_THRESHOLDS.review) {
-    return { kind: 'uncertain', confidence: 100 - best.signals.score, reason: 'weak_candidate', candidateId: best.row.id, signals: best.signals };
+  const review = scored.find((candidate) => needsReview(candidate) || digitTypoLookalike(candidate));
+  if (review) {
+    return { kind: 'uncertain', confidence: 100 - review.signals.score, reason: 'weak_candidate', candidateId: review.row.id, signals: review.signals };
+  }
+
+  const unknownReview = unknownBureau.map(score).sort(byScore).find((candidate) => needsReview(candidate) || digitTypoLookalike(candidate)
+    || (candidate.signals.digits === 'agree' && candidate.signals.score >= MATCH_THRESHOLDS.review));
+  if (unknownReview) {
+    return { kind: 'uncertain', confidence: 100 - unknownReview.signals.score, reason: 'weak_candidate', candidateId: unknownReview.row.id, signals: unknownReview.signals };
   }
 
   return { kind: 'gone', confidence: best ? 100 - best.signals.score : 100, reason: 'no_candidate' };
