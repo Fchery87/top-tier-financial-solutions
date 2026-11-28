@@ -26,5 +26,8 @@ export async function POST(request: NextRequest) {
     actorUserId: user.id,
     now: new Date(),
   });
+  if (created.result === 'rejected') {
+    return NextResponse.json({ code: created.code, error: created.error }, { status: created.status });
+  }
   return NextResponse.json({ id: created.id, version: created.version }, { status: 201 });
 }

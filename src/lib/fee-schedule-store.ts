@@ -10,9 +10,21 @@ type ItemRow = { chargeKind: 'deletion' | 'credit_audit'; itemType: NegativeItem
 export type FeeScheduleRejection = {
   result: 'rejected';
   status: 404 | 409;
-  code: 'NOT_FOUND' | 'NOT_DRAFT';
+  code: 'NOT_FOUND' | 'NOT_DRAFT' | 'ACTIVATION_CONFLICT' | 'VERSION_CONFLICT';
   error: string;
 };
+
+function uniqueViolationConstraint(error: unknown): string | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 3 && current && typeof current === 'object'; depth += 1) {
+    const candidate = current as { code?: string; constraint?: string; cause?: unknown };
+    if (candidate.code === '23505') return candidate.constraint ?? '';
+    current = candidate.cause;
+  }
+  return null;
+}
+
+const VERSION_ATTEMPTS = 3;
 
 export function pricesToItems(prices: FeePrices): ItemRow[] {
   const rows: ItemRow[] = Object.entries(prices.deletion).map(([itemType, amountCents]) => ({
@@ -80,43 +92,56 @@ export async function createDraftSchedule(input: {
   prices: FeePrices;
   actorUserId: string;
   now: Date;
-}): Promise<{ result: 'created'; id: string; version: number }> {
-  return db.transaction(async (tx) => {
-    const [{ value }] = await tx.select({ value: max(feeSchedules.version) }).from(feeSchedules);
-    const version = (value ?? 0) + 1;
-    const id = randomUUID();
-    await tx.insert(feeSchedules).values({
-      id,
-      name: input.name,
-      version,
-      status: 'draft',
-      createdById: input.actorUserId,
-      createdAt: input.now,
-      updatedAt: input.now,
-    });
-    await tx.insert(feeScheduleItems).values(
-      pricesToItems(input.prices).map((item) => ({
-        id: randomUUID(),
-        feeScheduleId: id,
-        ...item,
-        createdAt: input.now,
-        updatedAt: input.now,
-      })),
-    );
-    await tx.insert(paymentAuditLog).values({
-      id: randomUUID(),
-      action: 'fee_schedule_created',
-      details: JSON.stringify({ fee_schedule_id: id, version, prices: input.prices }),
-      performedById: input.actorUserId,
-    });
-    return { result: 'created' as const, id, version };
-  });
+}): Promise<{ result: 'created'; id: string; version: number } | FeeScheduleRejection> {
+  for (let attempt = 0; attempt < VERSION_ATTEMPTS; attempt += 1) {
+    try {
+      return await db.transaction(async (tx) => {
+        const [{ value }] = await tx.select({ value: max(feeSchedules.version) }).from(feeSchedules);
+        const version = (value ?? 0) + 1;
+        const id = randomUUID();
+        await tx.insert(feeSchedules).values({
+          id,
+          name: input.name,
+          version,
+          status: 'draft',
+          createdById: input.actorUserId,
+          createdAt: input.now,
+          updatedAt: input.now,
+        });
+        await tx.insert(feeScheduleItems).values(
+          pricesToItems(input.prices).map((item) => ({
+            id: randomUUID(),
+            feeScheduleId: id,
+            ...item,
+            createdAt: input.now,
+            updatedAt: input.now,
+          })),
+        );
+        await tx.insert(paymentAuditLog).values({
+          id: randomUUID(),
+          action: 'fee_schedule_created',
+          details: JSON.stringify({ fee_schedule_id: id, version, prices: input.prices }),
+          performedById: input.actorUserId,
+          createdAt: input.now,
+        });
+        return { result: 'created' as const, id, version };
+      });
+    } catch (error) {
+      if (uniqueViolationConstraint(error) !== 'fee_schedules_version_unique') throw error;
+    }
+  }
+  return {
+    result: 'rejected',
+    status: 409,
+    code: 'VERSION_CONFLICT',
+    error: 'Could not allocate a fee schedule version, please retry',
+  };
 }
 
 export async function updateDraftPrices(input: {
   id: string;
   prices: FeePrices;
-  actorUserId?: string | null;
+  actorUserId: string;
   now: Date;
 }): Promise<{ result: 'updated' } | FeeScheduleRejection> {
   return db.transaction(async (tx) => {
@@ -138,7 +163,8 @@ export async function updateDraftPrices(input: {
       id: randomUUID(),
       action: 'fee_schedule_updated',
       details: JSON.stringify({ fee_schedule_id: input.id, version: schedule.version, prices: input.prices }),
-      performedById: input.actorUserId ?? null,
+      performedById: input.actorUserId,
+      createdAt: input.now,
     });
     return { result: 'updated' as const };
   });
@@ -149,7 +175,8 @@ export async function activateSchedule(input: {
   actorUserId: string;
   now: Date;
 }): Promise<{ result: 'activated' } | FeeScheduleRejection> {
-  return db.transaction(async (tx) => {
+  try {
+  return await db.transaction(async (tx) => {
     const [schedule] = await tx.select().from(feeSchedules).where(eq(feeSchedules.id, input.id)).limit(1).for('update');
     if (!schedule) return notFound();
     if (schedule.status !== 'draft') return notDraft('Only a draft fee schedule can be activated');
@@ -171,6 +198,7 @@ export async function activateSchedule(input: {
         retired_fee_schedule_ids: retired.map((row) => row.id),
       }),
       performedById: input.actorUserId,
+      createdAt: input.now,
     });
     await recordAdminActivity(tx, {
       actorUserId: input.actorUserId,
@@ -181,4 +209,15 @@ export async function activateSchedule(input: {
     });
     return { result: 'activated' as const };
   });
+  } catch (error) {
+    if (uniqueViolationConstraint(error) === 'fee_schedules_one_active') {
+      return {
+        result: 'rejected',
+        status: 409,
+        code: 'ACTIVATION_CONFLICT',
+        error: 'Another fee schedule was activated at the same time, please retry',
+      };
+    }
+    throw error;
+  }
 }
