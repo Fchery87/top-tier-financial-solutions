@@ -192,6 +192,39 @@ export async function reviewCharge(input: {
   return { result: 'updated', status: finalStatus, roundReady: await isRoundReady(engagementId, round), engagementId, round };
 }
 
+const SIGNAL_DETAIL_KEYS = ['digits', 'creditor', 'dateOpened', 'balanceWithin10Percent', 'score'] as const;
+const SIGNAL_TOP_KEYS = ['kind', 'reason', 'reviewReason', 'source', 'confidence', 'proofReportId', 'contradictingReportId', 'proofReportRejected'] as const;
+
+function pick(source: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+  return Object.fromEntries(keys.filter((key) => key in source).map((key) => [key, source[key]]));
+}
+
+/** The match signals the staff UI uses. Allowlisted so a raw account number stored with the signals never leaves the server. */
+export function publicMatchSignals(raw: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!raw) return null;
+  const out = pick(raw, SIGNAL_TOP_KEYS);
+  const detail = (value: unknown) => (value && typeof value === 'object' && !Array.isArray(value) ? pick(value as Record<string, unknown>, SIGNAL_DETAIL_KEYS) : null);
+  const signals = detail(raw.signals);
+  if (signals) out.signals = signals;
+  const classification = raw.classification && typeof raw.classification === 'object' && !Array.isArray(raw.classification)
+    ? (raw.classification as Record<string, unknown>)
+    : null;
+  if (classification) {
+    const safe = pick(classification, ['kind', 'reason', 'confidence']);
+    const nested = detail(classification.signals);
+    if (nested) safe.signals = nested;
+    out.classification = safe;
+  }
+  return out;
+}
+
+/** Already-masked values pass through; anything else is reduced to its last four characters. */
+export function maskAccountNumber(value: string | null): string | null {
+  if (!value) return null;
+  if (/[*xX•]/.test(value)) return value;
+  return value.length <= 4 ? '****' : `****${value.slice(-4)}`;
+}
+
 export interface ChargeView {
   id: string;
   bureau: SpecificBureau;
@@ -210,6 +243,10 @@ export interface ChargeView {
   reinsertionFlaggedAt: Date | null;
   reinsertionReportId: string | null;
   invoiceLineItemId: string | null;
+  creditLineItemId: string | null;
+  refundPaymentId: string | null;
+  disputeId: string | null;
+  serviceEngagementId: string;
 }
 
 export async function listCharges(clientId: string): Promise<ChargeView[]> {
@@ -232,11 +269,19 @@ export async function listCharges(clientId: string): Promise<ChargeView[]> {
       reinsertionFlaggedAt: deletionCharges.reinsertionFlaggedAt,
       reinsertionReportId: deletionCharges.reinsertionReportId,
       invoiceLineItemId: deletionCharges.invoiceLineItemId,
+      creditLineItemId: deletionCharges.creditLineItemId,
+      refundPaymentId: deletionCharges.refundPaymentId,
+      disputeId: deletionCharges.disputeId,
+      serviceEngagementId: deletionCharges.serviceEngagementId,
     })
     .from(deletionCharges)
     .where(eq(deletionCharges.clientId, clientId))
     .orderBy(asc(deletionCharges.disputeRound), asc(deletionCharges.createdAt));
-  return rows.map((row) => ({ ...row, matchSignals: parseSignals(row.matchSignals) }));
+  return rows.map((row) => ({
+    ...row,
+    accountNumberMasked: maskAccountNumber(row.accountNumberMasked),
+    matchSignals: publicMatchSignals(parseSignals(row.matchSignals)),
+  }));
 }
 
 type LetterPlan = {

@@ -261,3 +261,34 @@ describe('recordLetterProof', () => {
     await expect(recordLetterProof(base())).resolves.toMatchObject({ created: 1, needsReview: 0 });
   });
 });
+
+describe('listCharges', () => {
+  const RAW = '5555111122221234';
+
+  it('never returns a raw account number', async () => {
+    const row = {
+      id: 'dc1', accountNumberMasked: RAW, disputeId: 'd1', serviceEngagementId: 'e1', creditLineItemId: null, refundPaymentId: null,
+      matchSignals: JSON.stringify({
+        kind: 'uncertain', reason: 'weak_candidate', proofReportId: 'r2', accountNumberCompared: RAW,
+        signals: { digits: 'agree', creditor: 'agree', dateOpened: 'agree', balanceWithin10Percent: true, score: 90, accountNumber: RAW },
+        classification: { kind: 'present', accountNumber: RAW, signals: { digits: 'agree', accountNumber: RAW } },
+      }),
+    };
+    dbMock.select.mockReturnValue(queryChain([row]));
+    const { listCharges } = await import('@/lib/deletion-charge-store');
+    const [charge] = await listCharges('c1');
+    expect(JSON.stringify(charge)).not.toContain(RAW);
+    expect(charge.accountNumberMasked).toBe('****1234');
+    expect(charge.matchSignals).toMatchObject({ kind: 'uncertain', reason: 'weak_candidate', signals: { digits: 'agree', score: 90 } });
+    expect(charge).toMatchObject({ disputeId: 'd1', serviceEngagementId: 'e1' });
+  });
+
+  it('keeps already-masked numbers and the review flags the UI reads', async () => {
+    const row = { id: 'dc2', accountNumberMasked: '****9', matchSignals: JSON.stringify({ reviewReason: 'proof_report_rejected', proofReportRejected: true, accountNumberCompared: RAW }) };
+    dbMock.select.mockReturnValue(queryChain([row]));
+    const { listCharges } = await import('@/lib/deletion-charge-store');
+    const [charge] = await listCharges('c1');
+    expect(charge.accountNumberMasked).toBe('****9');
+    expect(charge.matchSignals).toEqual({ reviewReason: 'proof_report_rejected', proofReportRejected: true });
+  });
+});

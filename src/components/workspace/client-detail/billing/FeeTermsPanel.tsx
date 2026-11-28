@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/Badge';
 import { formatCurrency } from '@/lib/format';
 import { ITEM_TYPE_LABEL, type FeePrices } from '@/lib/fee-terms';
 import type { NegativeItemType } from '@/db/schema';
+import { Dialog } from './Dialog';
 import { createFeeTerms, describeError, reviseFeeTerms, saveFeeTerms, type FeeTermsDto } from './api';
 
 const TYPES = Object.keys(ITEM_TYPE_LABEL).filter((type) => type !== 'other') as NegativeItemType[];
@@ -46,6 +47,7 @@ export function FeeTermsPanel({ clientId, engagementId, terms, onChanged }: {
   const [values, setValues] = React.useState<Record<string, string>>(() => (terms ? initialValues(terms.prices) : {}));
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [confirmingRevise, setConfirmingRevise] = React.useState(false);
 
   React.useEffect(() => {
     if (terms) setValues(initialValues(terms.prices));
@@ -128,7 +130,7 @@ export function FeeTermsPanel({ clientId, engagementId, terms, onChanged }: {
               ))}
             </dl>
             <div className="flex justify-end">
-              <Button variant="outline" disabled={busy} onClick={() => void run(() => call(() => reviseFeeTerms(clientId, engagementId)), 'A new draft was started. It needs a new agreement.')}>
+              <Button variant="outline" disabled={busy} onClick={() => setConfirmingRevise(true)}>
                 {busy && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
                 Revise prices (new agreement)
               </Button>
@@ -159,6 +161,27 @@ export function FeeTermsPanel({ clientId, engagementId, terms, onChanged }: {
         )}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </CardContent>
+      {confirmingRevise && (
+        <Dialog
+          title="Revise prices?"
+          description="The locked prices are superseded by a new draft. New detections and bureau letter charges are blocked until the client signs the new agreement."
+          onClose={() => setConfirmingRevise(false)}
+        >
+          <div className="flex gap-2 pt-2">
+            <Button variant="outline" className="flex-1" onClick={() => setConfirmingRevise(false)}>Cancel</Button>
+            <Button
+              className="flex-1"
+              disabled={busy}
+              onClick={() => {
+                setConfirmingRevise(false);
+                void run(() => call(() => reviseFeeTerms(clientId, engagementId)), 'A new draft was started. It needs a new agreement.');
+              }}
+            >
+              Supersede locked prices
+            </Button>
+          </div>
+        </Dialog>
+      )}
     </Card>
   );
 }

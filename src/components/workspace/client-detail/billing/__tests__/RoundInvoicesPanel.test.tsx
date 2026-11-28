@@ -5,7 +5,7 @@ import { RoundInvoicesPanel } from '@/components/workspace/client-detail/billing
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 
-const verified = (id: string, round: number, amountCents: number) => ({ id, status: 'verified', disputeRound: round, amountCents, invoiceLineItemId: null, reinsertionFlaggedAt: null });
+const verified = (id: string, round: number, amountCents: number, serviceEngagementId = 'eng-1') => ({ id, status: 'verified', serviceEngagementId, disputeRound: round, amountCents, invoiceLineItemId: null, reinsertionFlaggedAt: null });
 const draft = {
   id: 'inv-1', invoiceNumber: 'INV-1', serviceEngagementId: 'eng-1', disputeRound: 2, status: 'draft', amountCents: 10000,
   lines: [
@@ -46,6 +46,14 @@ describe('RoundInvoicesPanel', () => {
     expect(await screen.findByText('Sales channel is not recorded.')).toBeInTheDocument();
     expect(screen.getByText('Compliance gate incomplete.')).toBeInTheDocument();
     expect(props.onChanged).not.toHaveBeenCalled();
+  });
+
+  it('only counts and bills charges from its own engagement', () => {
+    const charges = [verified('a', 1, 15000), verified('b', 1, 99000, 'eng-2'), verified('c', 4, 5000, 'eng-2')];
+    render(<RoundInvoicesPanel {...props} charges={charges as never} invoices={[]} />);
+    expect(screen.getByText(/1 deletion verified/)).toBeInTheDocument();
+    expect(screen.getByText('$150.00')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Bill round 4' })).not.toBeInTheDocument();
   });
 
   it('bills a round and reloads', async () => {

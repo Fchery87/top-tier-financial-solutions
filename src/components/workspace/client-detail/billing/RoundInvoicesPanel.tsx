@@ -26,6 +26,7 @@ export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, 
   const invoicedRounds = new Set(mine.map((invoice) => invoice.disputeRound));
   const unbilled = new Map<number, { count: number; totalCents: number }>();
   for (const charge of charges) {
+    if (charge.serviceEngagementId !== engagementId) continue;
     if (charge.status !== 'verified' || charge.invoiceLineItemId || charge.reinsertionFlaggedAt) continue;
     const entry = unbilled.get(charge.disputeRound) ?? { count: 0, totalCents: 0 };
     unbilled.set(charge.disputeRound, { count: entry.count + 1, totalCents: entry.totalCents + charge.amountCents });

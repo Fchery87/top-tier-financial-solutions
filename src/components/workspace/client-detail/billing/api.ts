@@ -49,6 +49,10 @@ export interface Charge {
   reinsertionFlaggedAt: string | null;
   reinsertionReportId?: string | null;
   invoiceLineItemId: string | null;
+  creditLineItemId?: string | null;
+  refundPaymentId?: string | null;
+  disputeId?: string | null;
+  serviceEngagementId?: string;
 }
 
 export interface FeeTermsDto {
@@ -125,11 +129,10 @@ const MESSAGES: Record<string, string> = {
 };
 
 /** Plain-language text for a refused request. Never shows an internal code. */
-export function describeError(body: ApiErrorBody, invoiceLabel?: string): string {
-  if (body.code === 'INVOICE_UNPAID_VOID_FIRST') {
-    const first = invoiceLabel ? `Void invoice ${invoiceLabel} first, then confirm again.` : 'Void the invoice first, then confirm again.';
-    return `${first} If a credit from this charge was applied on another invoice, release that credit first.`;
-  }
+export function describeError(body: ApiErrorBody): string {
   if (body.messages?.length) return body.messages.join(' ');
+  if (body.code === 'INVOICE_UNPAID_VOID_FIRST') {
+    return `${body.error ?? 'This charge is on an unpaid invoice.'} If a credit from this charge was applied on another invoice, release that credit first.`;
+  }
   return (body.code && MESSAGES[body.code]) || body.error || 'Something went wrong. Try again.';
 }

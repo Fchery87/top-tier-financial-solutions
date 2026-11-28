@@ -90,15 +90,95 @@ describe('DeletionChargesPanel', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/not been approved/i);
   });
 
-  it('flags reinserted charges and tells staff to void an unpaid invoice first', async () => {
-    global.fetch = respond(409, { code: 'INVOICE_UNPAID_VOID_FIRST', error: 'x', invoice_id: 'inv-1' }) as never;
+  it('flags reinserted charges and links the void-first invoice by id, with the server message', async () => {
+    global.fetch = respond(409, { code: 'INVOICE_UNPAID_VOID_FIRST', error: 'This invoice is unpaid.', invoice_id: 'inv-1' }) as never;
     render(<DeletionChargesPanel {...props} charges={[flagged] as never} invoices={[{ id: 'inv-1', invoice_number: 'INV-77' }]} />);
     expect(screen.getByText(/Reinsertion flagged/i)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /Review Cavalry/ }));
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Confirm reinsertion' }));
-    expect(await within(dialog).findByText(/Void invoice INV-77 first, then confirm again/)).toBeInTheDocument();
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert).toHaveTextContent('This invoice is unpaid.');
+    expect(within(alert).getByRole('link', { name: /Void invoice INV-77/ })).toHaveAttribute('href', '#invoice-inv-1');
+    expect(alert).toHaveTextContent(/first, then confirm again/);
+  });
+
+  it.each(['reversed', 'rejected'])('does not treat a flag on a %s charge as open', async (status) => {
+    const stale = { ...flagged, status, refundPaymentId: 'p-1' };
+    render(<DeletionChargesPanel {...props} charges={[stale] as never} />);
+    expect(screen.queryByLabelText('Reinsertion flags')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('tab', { name: new RegExp(status === 'reversed' ? 'Reversed' : 'Detected') }));
+    expect(screen.queryByText(/Reinsertion flagged/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Review Cavalry/ })).not.toBeInTheDocument();
+  });
+
+  it('offers Settle credit for a reversed charge with an open credit and settles by refund', async () => {
+    const reversed = { ...flagged, id: 'c-5', status: 'reversed', reinsertionFlaggedAt: null, refundPaymentId: null, creditLineItemId: null };
+    render(<DeletionChargesPanel {...props} charges={[reversed] as never} refunds={[{ id: 'pay-1', invoice_id: 'inv-1', amount_cents: 12000, received_at: '2026-11-10T00:00:00.000Z' }]} invoices={[{ id: 'inv-1', invoice_number: 'INV-77' }]} />);
+    await userEvent.click(screen.getByRole('tab', { name: /Reversed/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Settle credit for Cavalry' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('button', { name: 'Settle by refund' })).toBeDisabled();
+    await userEvent.selectOptions(within(dialog).getByLabelText(/Settle this credit/), 'pay-1');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Settle by refund' }));
+    await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
+    const [url, init] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/api/workspace/deletion-charges/c-5/reinsertion');
+    expect(JSON.parse(init.body as string)).toMatchObject({ action: 'settle_by_refund', refundPaymentId: 'pay-1' });
+  });
+
+  it('offers no Settle credit once the credit is settled', async () => {
+    const settled = { ...flagged, status: 'reversed', reinsertionFlaggedAt: null, refundPaymentId: 'pay-1' };
+    render(<DeletionChargesPanel {...props} charges={[settled] as never} />);
+    await userEvent.click(screen.getByRole('tab', { name: /Reversed/ }));
+    expect(screen.queryByRole('button', { name: /Settle credit/ })).not.toBeInTheDocument();
+  });
+
+  it('requires a reason to dismiss a reinsertion flag', async () => {
+    render(<DeletionChargesPanel {...props} charges={[flagged] as never} />);
+    await userEvent.click(screen.getByRole('button', { name: /Review Cavalry/ }));
+    const dialog = screen.getByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Dismiss' }));
+    expect(within(dialog).getByRole('button', { name: 'Confirm dismissal' })).toBeDisabled();
+    await userEvent.type(within(dialog).getByRole('textbox'), 'Report was wrong');
+    expect(within(dialog).getByRole('button', { name: 'Confirm dismissal' })).toBeEnabled();
+  });
+
+  it('refreshes the list when the charge changed under the reviewer', async () => {
+    global.fetch = respond(409, { code: 'STATUS_CHANGED', error: 'x' }) as never;
+    render(<DeletionChargesPanel {...props} charges={charges as never} />);
+    await userEvent.click(screen.getByRole('button', { name: /Review Midland Credit/ }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('checkbox', { name: /I checked/ }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Verify deletion' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/changed while you were looking/i);
+    expect(props.onChanged).toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('shows the acknowledgement message when the server asks for it', async () => {
+    global.fetch = respond(400, { code: 'ACKNOWLEDGEMENT_REQUIRED', error: 'x' }) as never;
+    render(<DeletionChargesPanel {...props} charges={charges as never} />);
+    await userEvent.click(screen.getByRole('button', { name: /Review Midland Credit/ }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('checkbox', { name: /I checked/ }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Verify deletion' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Confirm you checked the flagged signal/);
+  });
+
+  it('sends only one request when Verify is clicked twice', async () => {
+    let release: (response: Response) => void = () => {};
+    global.fetch = vi.fn(() => new Promise<Response>((resolve) => { release = resolve; })) as never;
+    render(<DeletionChargesPanel {...props} charges={charges as never} />);
+    await userEvent.click(screen.getByRole('button', { name: /Review Midland Credit/ }));
+    const dialog = screen.getByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: /I checked/ }));
+    const verify = within(dialog).getByRole('button', { name: 'Verify deletion' });
+    await userEvent.click(verify);
+    await userEvent.click(verify);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(verify).toBeDisabled();
+    release(new Response(JSON.stringify({ status: 'verified', draft_invoice_id: null }), { status: 200 }));
+    await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
   });
 
   it('warns at the top when fee terms are not locked', () => {

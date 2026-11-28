@@ -9,6 +9,7 @@ import { formatCurrency, formatDate } from '@/lib/format';
 import { ITEM_TYPE_LABEL } from '@/lib/fee-terms';
 import { bureauName } from '@/lib/item-timeline';
 import { Dialog } from './Dialog';
+import { hasOpenCredit, isOpenReinsertionFlag } from './flags';
 import { describeError, resolveReinsertion, reviewCharge, type Charge } from './api';
 
 export interface ReportRef { id: string; report_date: string | null }
@@ -78,6 +79,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
   const [refundId, setRefundId] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [voidInvoiceId, setVoidInvoiceId] = React.useState<string | null>(null);
 
   const reportDate = (id: string | null) => {
     const found = id ? reports.find((report) => report.id === id) : undefined;
@@ -86,16 +88,18 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
   const reviewable = charge.status === 'detected' || charge.status === 'needs_review';
   const reasonKey = reviewReasonOf(charge);
   const rejectedProof = isProofReportRejected(charge);
-  const flagged = charge.reinsertionFlaggedAt !== null;
+  const flagged = isOpenReinsertionFlag(charge);
   const signals = signalLines(charge);
 
-  const submit = async (request: () => Promise<{ ok: true; message: string } | { ok: false; message: string; refresh: boolean }>) => {
+  const submit = async (request: () => Promise<{ ok: true; message: string } | { ok: false; message: string; refresh: boolean; voidInvoiceId?: string }>) => {
     setBusy(true);
     setError(null);
+    setVoidInvoiceId(null);
     try {
       const outcome = await request();
       if (!outcome.ok) {
         setError(outcome.message);
+        setVoidInvoiceId(outcome.voidInvoiceId ?? null);
         if (outcome.refresh) await onChanged();
         return;
       }
@@ -128,14 +132,18 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
       ...(action === 'settle_by_refund' ? { refundPaymentId: refundId } : {}),
     });
     if (!result.ok) {
-      const invoice = invoices.find((candidate) => candidate.id === result.body.invoice_id);
-      return { ok: false, message: describeError(result.body, invoice?.invoice_number), refresh: result.body.code === 'NOT_FLAGGED' };
+      return {
+        ok: false,
+        message: describeError(result.body),
+        refresh: result.body.code === 'NOT_FLAGGED',
+        voidInvoiceId: result.body.code === 'INVOICE_UNPAID_VOID_FIRST' ? result.body.invoice_id : undefined,
+      };
     }
     return { ok: true, message: action === 'confirm' ? 'Reinsertion confirmed' : action === 'dismiss' ? 'Reinsertion flag dismissed' : 'Credit settled by refund' };
   });
 
-  const voidInvoice = error && flagged ? invoices.find((candidate) => error.includes(candidate.invoice_number)) : undefined;
-  const canSettle = charge.status === 'reversed';
+  const voidInvoice = voidInvoiceId ? invoices.find((candidate) => candidate.id === voidInvoiceId) : undefined;
+  const canSettle = hasOpenCredit(charge);
 
   return (
     <Dialog
@@ -208,10 +216,16 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
       )}
 
       {error && (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-          {voidInvoice && <> <a className="underline" href={`#invoice-${voidInvoice.id}`} onClick={onClose}>Go to invoice {voidInvoice.invoice_number}</a></>}
-        </p>
+        <div role="alert" className="text-sm text-destructive space-y-1">
+          <p>{error}</p>
+          {voidInvoiceId && (
+            <p>
+              <a className="underline" href={`#invoice-${voidInvoiceId}`} onClick={onClose}>
+                Void invoice {voidInvoice?.invoice_number ?? 'first'}
+              </a>{' '}first, then confirm again.
+            </p>
+          )}
+        </div>
       )}
 
       <div className="flex flex-wrap gap-2 pt-2">

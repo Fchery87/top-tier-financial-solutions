@@ -47,6 +47,7 @@ export function EngagementBillingPanels({ clientId, engagement, feeModel, report
 
   if (!isAudit && !isPerDeletion) return null;
 
+  const engagementCharges = charges.filter((charge) => charge.serviceEngagementId === engagement.id);
   const changed = async () => {
     await Promise.all([reload(), onChanged()]);
   };
@@ -63,14 +64,14 @@ export function EngagementBillingPanels({ clientId, engagement, feeModel, report
           <DeletionChargesPanel
             clientId={clientId}
             engagementId={engagement.id}
-            charges={charges}
+            charges={engagementCharges}
             reports={reports}
             invoices={invoices.map((invoice) => ({ id: invoice.id, invoice_number: invoice.invoice_number }))}
             refunds={refunds}
             feeTermsLocked={terms?.status === 'locked'}
             onChanged={changed}
           />
-          <RoundInvoicesPanel clientId={clientId} engagementId={engagement.id} charges={charges} invoices={roundInvoices} onChanged={changed} />
+          <RoundInvoicesPanel clientId={clientId} engagementId={engagement.id} charges={engagementCharges} invoices={roundInvoices} onChanged={changed} />
         </>
       )}
     </div>

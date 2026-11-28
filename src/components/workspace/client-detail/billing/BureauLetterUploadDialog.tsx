@@ -14,6 +14,7 @@ const ACCEPT = 'application/pdf,image/png,image/jpeg';
 
 type DisputeRow = { id: string; bureau: string; round: number | null; creditor_name: string | null };
 
+
 const SKIP_TEXT: Record<string, string> = {
   duplicate_tradeline: 'covered by another selected item',
   already_charged: 'already has a charge',
@@ -43,12 +44,11 @@ export function BureauLetterUploadDialog({ clientId, engagementId, charges, onCl
     return () => { active = false; };
   }, [clientId]);
 
-  // A dispute already has a live charge when a non-rejected charge exists for the same creditor on that bureau.
-  const liveKeys = new Set(
-    charges.filter((charge) => charge.status !== 'rejected').map((charge) => `${charge.bureau}|${charge.creditorName.trim().toLowerCase()}`),
+  // A dispute is already charged when a non-rejected charge points at it.
+  const chargedDisputeIds = new Set(
+    charges.filter((charge) => charge.status !== 'rejected' && charge.disputeId).map((charge) => charge.disputeId as string),
   );
-  const open = (disputes ?? []).filter((dispute) => BUREAUS.has(dispute.bureau)
-    && !liveKeys.has(`${dispute.bureau}|${(dispute.creditor_name ?? '').trim().toLowerCase()}`));
+  const open = (disputes ?? []).filter((dispute) => BUREAUS.has(dispute.bureau) && !chargedDisputeIds.has(dispute.id));
   const rounds = [...new Set(open.map((dispute) => dispute.round ?? 1))].sort((a, b) => a - b);
 
   const toggle = (id: string) => {

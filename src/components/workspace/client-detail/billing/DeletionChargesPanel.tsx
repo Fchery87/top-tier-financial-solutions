@@ -12,6 +12,7 @@ import { bureauName } from '@/lib/item-timeline';
 import { cn } from '@/lib/utils';
 import { BureauLetterUploadDialog } from './BureauLetterUploadDialog';
 import { DeletionEvidenceDialog, isProofReportRejected, reviewReasonOf, type InvoiceRef, type RefundRef, type ReportRef } from './DeletionEvidenceDialog';
+import { hasOpenCredit, isOpenReinsertionFlag } from './flags';
 import { describeError, detectDeletions, type Charge } from './api';
 
 const TABS = [
@@ -46,7 +47,7 @@ export function DeletionChargesPanel({ clientId, engagementId, charges, reports 
   const [rechecking, setRechecking] = React.useState(false);
 
   const byTab = (id: TabId) => charges.filter((charge) => charge.status === id);
-  const flagged = charges.filter((charge) => charge.reinsertionFlaggedAt !== null);
+  const flagged = charges.filter(isOpenReinsertionFlag);
   const rows = byTab(tab);
   const reviewCount = byTab('needs_review').length;
   const active = charges.find((charge) => charge.id === reviewing) ?? null;
@@ -180,11 +181,14 @@ function ChargeRow({ charge, onReview }: { charge: Charge; onReview: () => void 
         <div className="flex flex-wrap gap-1">
           {rejectedProof && <Badge variant="danger">Proof report rejected</Badge>}
           {!rejectedProof && charge.status === 'needs_review' && reason && REVIEW_REASON_LABEL[reason] && <Badge variant="warning">{REVIEW_REASON_LABEL[reason]}</Badge>}
-          {charge.reinsertionFlaggedAt && <Badge variant="danger">Reinsertion flagged {formatDate(charge.reinsertionFlaggedAt)}</Badge>}
+          {isOpenReinsertionFlag(charge) && <Badge variant="danger">Reinsertion flagged {formatDate(charge.reinsertionFlaggedAt)}</Badge>}
         </div>
       </div>
       {reviewable && (
         <Button size="sm" variant="outline" onClick={onReview} aria-label={`Review ${charge.creditorName}`}>Review</Button>
+      )}
+      {hasOpenCredit(charge) && (
+        <Button size="sm" variant="outline" onClick={onReview} aria-label={`Settle credit for ${charge.creditorName}`}>Settle credit</Button>
       )}
     </li>
   );

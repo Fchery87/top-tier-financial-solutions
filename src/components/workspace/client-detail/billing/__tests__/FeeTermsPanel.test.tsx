@@ -44,7 +44,22 @@ describe('FeeTermsPanel', () => {
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     expect(screen.getByText('$150.00')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Revise prices (new agreement)' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent(/superseded/);
+    expect(dialog).toHaveTextContent(/blocked until the client signs the new agreement/);
+    expect(global.fetch).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Supersede locked prices' }));
     await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
+    const [, init] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toMatchObject({ action: 'revise' });
+  });
+
+  it('does not revise when the confirmation is cancelled', async () => {
+    render(<FeeTermsPanel {...props} terms={lockedTerms as never} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Revise prices (new agreement)' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it('offers to create terms from the standard price list when none exist', async () => {
