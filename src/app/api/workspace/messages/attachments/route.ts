@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { messageAttachments, messages } from '@/db/schema';
 import { eq } from 'drizzle-orm';
-import { auth } from '@/lib/auth';
-import { headers } from 'next/headers';
+import { requireCapability } from '@/lib/admin-session';
+import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { uploadToR2, getSignedDownloadUrl, deleteFromR2 } from '@/lib/r2-storage';
 import { uploadLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
@@ -12,9 +12,9 @@ import { logServerEvent } from '@/lib/server-logger';
 // POST - Upload attachment to a message
 async function postHandler(request: NextRequest) {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session || (session.user.role !== 'admin' && session.user.role !== 'super_admin')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const adminUser = await requireCapability('messages:write');
+    if (!adminUser) {
+      return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 401 }));
     }
 
     const formData = await request.formData();
@@ -84,9 +84,9 @@ export const POST = rateLimited(uploadLimiter)(postHandler);
 // GET - Get signed download URL for attachment
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session || (session.user.role !== 'admin' && session.user.role !== 'super_admin')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const adminUser = await requireCapability('messages:read');
+    if (!adminUser) {
+      return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 401 }));
     }
 
     const { searchParams } = new URL(request.url);
@@ -126,9 +126,9 @@ export async function GET(request: NextRequest) {
 // DELETE - Delete attachment
 export async function DELETE(request: NextRequest) {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session || (session.user.role !== 'admin' && session.user.role !== 'super_admin')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const adminUser = await requireCapability('messages:write');
+    if (!adminUser) {
+      return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 401 }));
     }
 
     const { searchParams } = new URL(request.url);

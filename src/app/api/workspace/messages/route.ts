@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { messageThreads, messages, clients, user } from '@/db/schema';
 import { eq, desc, sql, and } from 'drizzle-orm';
-import { auth } from '@/lib/auth';
+import { requireCapability } from '@/lib/admin-session';
+import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { headers } from 'next/headers';
 import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
@@ -10,9 +11,9 @@ import { decryptClientName } from '@/lib/client-display-identity';
 // GET - List message threads or messages in a thread
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session || (session.user.role !== 'admin' && session.user.role !== 'super_admin')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const adminUser = await requireCapability('messages:read');
+    if (!adminUser) {
+      return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 401 }));
     }
 
     const { searchParams } = new URL(request.url);
@@ -123,9 +124,9 @@ export async function GET(request: NextRequest) {
 // POST - Create new thread or send message
 export async function POST(request: NextRequest) {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session || (session.user.role !== 'admin' && session.user.role !== 'super_admin')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const adminUser = await requireCapability('messages:write');
+    if (!adminUser) {
+      return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 401 }));
     }
 
     const body = await request.json();
@@ -150,7 +151,7 @@ export async function POST(request: NextRequest) {
       await db.insert(messages).values({
         id: messageId,
         threadId,
-        senderId: session.user.id,
+        senderId: adminUser.id,
         senderType: 'admin',
         content,
         isRead: false,
@@ -201,7 +202,7 @@ export async function POST(request: NextRequest) {
       await db.insert(messages).values({
         id: messageId,
         threadId: newThreadId,
-        senderId: session.user.id,
+        senderId: adminUser.id,
         senderType: 'admin',
         content,
         isRead: false,
