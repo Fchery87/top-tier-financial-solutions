@@ -1,6 +1,8 @@
 'use client';
 
 import * as React from 'react';
+import { useRouter } from 'next/navigation';
+import { toast } from 'sonner';
 import {
   Mail,
   Phone,
@@ -44,9 +46,6 @@ interface OverviewTabProps {
   creditReports: CreditReport[];
   clientNotes: ClientNote[];
   clientTasks: Task[];
-  onClientUpdated: () => void;
-  onSendNudge: () => void;
-  sendingNudge: boolean;
 }
 
 type TimelineEvent = {
@@ -126,10 +125,9 @@ export function OverviewTab({
   creditReports,
   clientNotes,
   clientTasks,
-  onClientUpdated,
-  onSendNudge,
-  sendingNudge,
 }: OverviewTabProps) {
+  const router = useRouter();
+  const [sendingNudge, setSendingNudge] = React.useState(false);
   const [editMode, setEditMode] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [editedClient, setEditedClient] = React.useState<Partial<ClientDetail>>(client);
@@ -141,6 +139,26 @@ export function OverviewTab({
 
   const completedTasks = clientTasks.filter((t) => t.status === 'done').length;
 
+  const onSendNudge = async () => {
+    setSendingNudge(true);
+    try {
+      const response = await fetch(`/api/workspace/clients/${clientId}/nudge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'waiting_on_client' }),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        toast.error(data.error || 'Failed to send reminder');
+      }
+    } catch (error) {
+      console.error('Error sending reminder:', error);
+      toast.error('Failed to send reminder');
+    } finally {
+      setSendingNudge(false);
+    }
+  };
+
   const handleSave = async () => {
     setSaving(true);
     try {
@@ -150,7 +168,7 @@ export function OverviewTab({
         body: JSON.stringify(editedClient),
       });
       if (response.ok) {
-        onClientUpdated();
+        router.refresh();
         setEditMode(false);
       }
     } catch (error) {

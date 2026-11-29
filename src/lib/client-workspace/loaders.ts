@@ -1,13 +1,14 @@
 import { cache } from 'react';
 import { headers } from 'next/headers';
-import { and, asc, desc, eq, inArray, isNotNull } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   clients, creditReports, creditAnalyses, creditAccounts, negativeItems, disputes, creditScoreHistory, user,
   personalInfoDisputes, inquiryDisputes, clientAgreements, tasks, clientCases, serviceEngagements, deletionCharges,
-  invoices, invoicePayments,
+  invoices, invoicePayments, clientNotes,
 } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
+import { decryptClientName } from '@/lib/client-display-identity';
 import { decryptClientData, decryptCreditAccountData, decryptNegativeItemData, decryptDisputeData } from '@/lib/db-encryption';
 import { wasMfaEnrollmentDenied } from '@/lib/capability-denial';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
@@ -595,4 +596,125 @@ export const loadClientSummary = cache(async (clientId: string): Promise<ClientS
     nextAction,
     openRequestCount: openDocumentRequests,
   };
+});
+
+/** Columns the tasks list needs; shared with GET /api/workspace/tasks so both return the same shape. */
+export const taskListSelection = {
+  id: tasks.id,
+  clientId: tasks.clientId,
+  assigneeId: tasks.assigneeId,
+  createdById: tasks.createdById,
+  title: tasks.title,
+  description: tasks.description,
+  status: tasks.status,
+  priority: tasks.priority,
+  dueDate: tasks.dueDate,
+  completedAt: tasks.completedAt,
+  createdAt: tasks.createdAt,
+  updatedAt: tasks.updatedAt,
+  visibleToClient: tasks.visibleToClient,
+  isBlocking: tasks.isBlocking,
+  clientFirstName: clients.firstName,
+  clientLastName: clients.lastName,
+  assigneeName: user.name,
+};
+
+type TaskListRow = {
+  id: string; clientId: string | null; assigneeId: string | null; createdById: string | null; title: string;
+  description: string | null; status: 'todo' | 'in_progress' | 'review' | 'done' | null; priority: 'low' | 'medium' | 'high' | 'urgent' | null;
+  dueDate: Date | null; completedAt: Date | null; createdAt: Date | null; updatedAt: Date | null;
+  visibleToClient: boolean | null; isBlocking: boolean | null;
+  clientFirstName: string | null; clientLastName: string | null; assigneeName: string | null;
+};
+
+export function toTaskListItem(t: TaskListRow) {
+  return {
+    id: t.id,
+    client_id: t.clientId,
+    assignee_id: t.assigneeId,
+    created_by_id: t.createdById,
+    title: t.title,
+    description: t.description,
+    status: t.status ?? 'todo',
+    priority: t.priority ?? 'medium',
+    due_date: t.dueDate?.toISOString() || null,
+    completed_at: t.completedAt?.toISOString() || null,
+    created_at: t.createdAt?.toISOString() ?? '',
+    updated_at: t.updatedAt?.toISOString() ?? '',
+    visible_to_client: t.visibleToClient,
+    is_blocking: t.isBlocking,
+    client_name: t.clientFirstName && t.clientLastName
+      ? decryptClientName(t.clientFirstName, t.clientLastName).fullName
+      : null,
+    assignee_name: t.assigneeName,
+  };
+}
+
+/** One client's notes, newest first, with the total. Shared with GET /api/workspace/notes. */
+export async function loadClientNotesFor(clientId: string, options: { limit?: number; offset?: number } = {}) {
+  const { limit = 50, offset = 0 } = options;
+  const whereClause = eq(clientNotes.clientId, clientId);
+  const [items, totalResult] = await Promise.all([
+    db
+      .select({
+        id: clientNotes.id,
+        clientId: clientNotes.clientId,
+        authorId: clientNotes.authorId,
+        content: clientNotes.content,
+        createdAt: clientNotes.createdAt,
+        updatedAt: clientNotes.updatedAt,
+        clientFirstName: clients.firstName,
+        clientLastName: clients.lastName,
+        authorName: user.name,
+      })
+      .from(clientNotes)
+      .leftJoin(clients, eq(clientNotes.clientId, clients.id))
+      .leftJoin(user, eq(clientNotes.authorId, user.id))
+      .where(whereClause)
+      .orderBy(desc(clientNotes.createdAt))
+      .limit(limit)
+      .offset(offset),
+    db.select({ count: count() }).from(clientNotes).where(whereClause),
+  ]);
+  return {
+    items: items.map((n) => ({
+      id: n.id,
+      client_id: n.clientId,
+      author_id: n.authorId,
+      content: n.content,
+      created_at: n.createdAt?.toISOString() ?? '',
+      updated_at: n.updatedAt?.toISOString() ?? '',
+      client_name: n.clientFirstName && n.clientLastName
+        ? decryptClientName(n.clientFirstName, n.clientLastName).fullName
+        : null,
+      author_name: n.authorName,
+    })),
+    total: totalResult[0].count,
+  };
+}
+
+/** One client's tasks, newest first. */
+export async function loadClientTasksFor(clientId: string, options: { limit?: number; offset?: number } = {}) {
+  const { limit = 50, offset = 0 } = options;
+  const items = await db
+    .select(taskListSelection)
+    .from(tasks)
+    .leftJoin(clients, eq(tasks.clientId, clients.id))
+    .leftJoin(user, eq(tasks.assigneeId, user.id))
+    .where(eq(tasks.clientId, clientId))
+    .orderBy(desc(tasks.createdAt))
+    .limit(limit)
+    .offset(offset);
+  return items.map(toTaskListItem);
+}
+
+export const loadClientTasks = cache(async (clientId: string) => {
+  const staff = await requireCapability('tasks:read');
+  if (!staff) throw new WorkspaceAccessError({ mfaEnrollmentRequired: await wasMfaEnrollmentDenied() });
+  return loadClientTasksFor(clientId);
+});
+
+export const loadClientNotes = cache(async (clientId: string) => {
+  await actorContext(`/workspace/clients/${clientId}`);
+  return (await loadClientNotesFor(clientId)).items;
 });

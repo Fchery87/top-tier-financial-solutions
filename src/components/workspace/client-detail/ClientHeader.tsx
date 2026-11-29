@@ -9,6 +9,7 @@ import { Dialog } from '@/components/ui/Dialog';
 import { Input } from '@/components/ui/Input';
 import { SaveAuditDraftDialog } from './SaveAuditDraftDialog';
 import { bureauOptions } from './types';
+import { AUDIT_REPORT_SAVED_EVENT, OPEN_REPORT_UPLOAD_EVENT } from './events';
 
 export function formatClientSince(convertedAt: string | null): string {
   if (!convertedAt) return 'Client since unavailable';
@@ -36,6 +37,12 @@ export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
   const [file, setFile] = React.useState<File | null>(null);
   const [reportDate, setReportDate] = React.useState('');
   const fileInput = React.useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    const open = () => setShowUpload(true);
+    window.addEventListener(OPEN_REPORT_UPLOAD_EVENT, open);
+    return () => window.removeEventListener(OPEN_REPORT_UPLOAD_EVENT, open);
+  }, []);
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const picked = e.target.files?.[0];
@@ -187,7 +194,7 @@ export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
       </Dialog>
 
       {showSaveDraft && (
-        <SaveAuditDraftDialog clientId={clientId} onClose={() => setShowSaveDraft(false)} onSaved={() => router.refresh()} />
+        <SaveAuditDraftDialog clientId={clientId} onClose={() => setShowSaveDraft(false)} onSaved={() => { window.dispatchEvent(new Event(AUDIT_REPORT_SAVED_EVENT)); router.refresh(); }} />
       )}
     </div>
   );

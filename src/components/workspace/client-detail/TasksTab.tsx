@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { useRouter } from 'next/navigation';
 import {
   CheckSquare,
   Plus,
@@ -19,10 +20,10 @@ import { getPriorityColor } from '@/lib/dispute-utils';
 interface TasksTabProps {
   clientId: string;
   tasks: Task[];
-  onTasksChanged: () => void;
 }
 
-export function TasksTab({ clientId, tasks, onTasksChanged }: TasksTabProps) {
+export function TasksTab({ clientId, tasks }: TasksTabProps) {
+  const router = useRouter();
   const [showAddTaskModal, setShowAddTaskModal] = React.useState(false);
   const [newTask, setNewTask] = React.useState({
     title: '',
@@ -51,7 +52,7 @@ export function TasksTab({ clientId, tasks, onTasksChanged }: TasksTabProps) {
       if (response.ok) {
         setNewTask({ title: '', description: '', priority: 'medium', due_date: '' });
         setShowAddTaskModal(false);
-        onTasksChanged();
+        router.refresh();
       }
     } catch (error) {
       console.error('Error adding task:', error);
@@ -67,7 +68,7 @@ export function TasksTab({ clientId, tasks, onTasksChanged }: TasksTabProps) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: newStatus }),
       });
-      onTasksChanged();
+      router.refresh();
     } catch (error) {
       console.error('Error updating task:', error);
     }
@@ -77,7 +78,7 @@ export function TasksTab({ clientId, tasks, onTasksChanged }: TasksTabProps) {
     if (!pendingDeleteTaskId) return;
     try {
       await fetch(`/api/workspace/tasks/${pendingDeleteTaskId}`, { method: 'DELETE' });
-      onTasksChanged();
+      router.refresh();
     } catch (error) {
       console.error('Error deleting task:', error);
     } finally {

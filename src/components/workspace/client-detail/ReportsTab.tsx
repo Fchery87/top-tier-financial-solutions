@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { useRouter } from 'next/navigation';
 import {
   FileText,
   Upload,
@@ -20,25 +21,28 @@ import { formatCurrency } from '@/lib/format';
 import { Dialog } from './billing/Dialog';
 import { describeError, reviewParse } from './billing/api';
 import { AuditReportsPanel } from './AuditReportsPanel';
+import { AUDIT_REPORT_SAVED_EVENT, OPEN_REPORT_UPLOAD_EVENT } from './events';
 
 interface ReportsTabProps {
   clientId: string;
   creditReports: CreditReport[];
   creditAccounts: CreditAccount[];
-  onDataChanged: () => void;
-  onOpenUploadModal: () => void;
-  /** Bumped by the parent after it saves an audit report so the saved-reports list reloads. */
-  auditReportsVersion?: number;
 }
 
 export function ReportsTab({
   clientId,
   creditReports,
   creditAccounts,
-  onDataChanged,
-  onOpenUploadModal,
-  auditReportsVersion = 0,
 }: ReportsTabProps) {
+  const router = useRouter();
+  // The header saves audit drafts; it announces that so the saved-reports list reloads.
+  const [auditReportsVersion, setAuditReportsVersion] = React.useState(0);
+  React.useEffect(() => {
+    const bump = () => setAuditReportsVersion((version) => version + 1);
+    window.addEventListener(AUDIT_REPORT_SAVED_EVENT, bump);
+    return () => window.removeEventListener(AUDIT_REPORT_SAVED_EVENT, bump);
+  }, []);
+  const onOpenUploadModal = () => window.dispatchEvent(new Event(OPEN_REPORT_UPLOAD_EVENT));
   const [reviewing, setReviewing] = React.useState<string | null>(null);
   const [pendingRejectReportId, setPendingRejectReportId] = React.useState<string | null>(null);
   const [rejectError, setRejectError] = React.useState<string | null>(null);
@@ -58,7 +62,7 @@ export function ReportsTab({
       toast.success(decision === 'approve'
         ? 'Report approved. Deletions were checked.'
         : 'Report rejected. Charges that cite it were moved to review.');
-      onDataChanged();
+      router.refresh();
     } finally {
       setReviewing(null);
     }
@@ -73,7 +77,7 @@ export function ReportsTab({
     try {
       const response = await fetch(`/api/workspace/credit-reports/${reportId}/parse`, { method: 'POST' });
       if (response.ok) {
-        onDataChanged();
+        router.refresh();
       } else {
         const error = await response.json();
         toast.error(error.error || 'Analysis failed');
@@ -91,7 +95,7 @@ export function ReportsTab({
     setDeleting(pendingDeleteReportId);
     try {
       const response = await fetch(`/api/workspace/credit-reports/${pendingDeleteReportId}`, { method: 'DELETE' });
-      if (response.ok) onDataChanged();
+      if (response.ok) router.refresh();
     } catch (error) {
       console.error('Error deleting report:', error);
     } finally {

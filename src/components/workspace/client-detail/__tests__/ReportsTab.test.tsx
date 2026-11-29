@@ -6,6 +6,8 @@ import { ReportsTab } from '@/components/workspace/client-detail/ReportsTab';
 import type { CreditReport } from '@/components/workspace/client-detail/types';
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+const refresh = vi.hoisted(() => vi.fn());
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh }) }));
 
 const report = (id: string, review: string | null): CreditReport => ({
   id, file_name: `${id}.html`, file_type: 'html', file_url: 'x', file_size: 1, bureau: null, report_date: null,
@@ -23,9 +25,8 @@ function setup(reports: CreditReport[], respond?: (url: string) => Response | un
         ? new Response(JSON.stringify({ reports: [], credit_audit_engagements: [] }), { status: 200 })
         : new Response(JSON.stringify({ parser_review_status: 'approved' }), { status: 200 }));
   }) as never;
-  const onDataChanged = vi.fn();
-  render(<ReportsTab clientId="c1" creditReports={reports} creditAccounts={[]} onDataChanged={onDataChanged} onOpenUploadModal={vi.fn()} />);
-  return { onDataChanged };
+  render(<ReportsTab clientId="c1" creditReports={reports} creditAccounts={[]} />);
+  return { onDataChanged: refresh };
 }
 
 describe('ReportsTab parser review', () => {

@@ -22,14 +22,12 @@ interface DisputesTabProps {
   clientId: string;
   negativeItems: NegativeItem[];
   disputes: Dispute[];
-  onDataChanged: () => void;
 }
 
 export function DisputesTab({
   clientId,
   negativeItems,
   disputes,
-  onDataChanged,
 }: DisputesTabProps) {
   const router = useRouter();
   const [showDisputeModal, setShowDisputeModal] = React.useState(false);
@@ -69,7 +67,7 @@ export function DisputesTab({
         setShowDisputeModal(false);
         setSelectedNegativeItem(null);
         setDisputeReason('');
-        onDataChanged();
+        router.refresh();
       } else {
         const error = await response.json();
         const violations: string[] = Array.isArray(error.violations) ? error.violations : [];

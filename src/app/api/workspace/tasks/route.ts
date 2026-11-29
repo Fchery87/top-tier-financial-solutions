@@ -8,7 +8,7 @@ import { desc, asc, count, eq, or, ilike, and, gte, lte, isNull } from 'drizzle-
 import { randomUUID } from 'crypto';
 import { triggerAutomation } from '@/lib/email-service';
 import { logServerEvent } from '@/lib/server-logger';
-import { decryptClientName } from '@/lib/client-display-identity';
+import { taskListSelection, toTaskListItem } from '@/lib/client-workspace/loaders';
 
 async function validateAdmin(capability: Capability) {
   const sessionUser = await requireCapability(capability);
@@ -89,25 +89,7 @@ export async function GET(request: NextRequest) {
 
     const [items, totalResult] = await Promise.all([
       db
-        .select({
-          id: tasks.id,
-          clientId: tasks.clientId,
-          assigneeId: tasks.assigneeId,
-          createdById: tasks.createdById,
-          title: tasks.title,
-          description: tasks.description,
-          status: tasks.status,
-          priority: tasks.priority,
-          dueDate: tasks.dueDate,
-          completedAt: tasks.completedAt,
-          createdAt: tasks.createdAt,
-          updatedAt: tasks.updatedAt,
-          visibleToClient: tasks.visibleToClient,
-          isBlocking: tasks.isBlocking,
-          clientFirstName: clients.firstName,
-          clientLastName: clients.lastName,
-          assigneeName: user.name,
-        })
+        .select(taskListSelection)
         .from(tasks)
         .leftJoin(clients, eq(tasks.clientId, clients.id))
         .leftJoin(user, eq(tasks.assigneeId, user.id))
@@ -119,26 +101,7 @@ export async function GET(request: NextRequest) {
     ]);
 
     return NextResponse.json({
-      items: items.map((t) => ({
-        id: t.id,
-        client_id: t.clientId,
-        assignee_id: t.assigneeId,
-        created_by_id: t.createdById,
-        title: t.title,
-        description: t.description,
-        status: t.status,
-        priority: t.priority,
-        due_date: t.dueDate?.toISOString() || null,
-        completed_at: t.completedAt?.toISOString() || null,
-        created_at: t.createdAt?.toISOString(),
-        updated_at: t.updatedAt?.toISOString(),
-        visible_to_client: t.visibleToClient,
-        is_blocking: t.isBlocking,
-        client_name: t.clientFirstName && t.clientLastName 
-          ? decryptClientName(t.clientFirstName, t.clientLastName).fullName 
-          : null,
-        assignee_name: t.assigneeName,
-      })),
+      items: items.map(toTaskListItem),
       total: totalResult[0].count,
       page,
       limit,
