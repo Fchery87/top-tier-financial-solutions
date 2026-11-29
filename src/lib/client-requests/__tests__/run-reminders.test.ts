@@ -73,7 +73,7 @@ beforeEach(() => {
   store.hasPendingAgreement.mockResolvedValue(true);
   store.listAcceptedDocumentTypes.mockResolvedValue([]);
   store.hasCreditReportSince.mockResolvedValue(false);
-  store.listReimportCandidates.mockResolvedValue({ candidates: [], engagementsRead: 0, lastEngagementId: null });
+  store.listReimportCandidates.mockResolvedValue({ candidates: [], engagementsRead: 0, lastEngagementId: null, ambiguousClientIds: [] });
   store.openRequest.mockResolvedValue({ result: 'opened', id: 'new-1' });
   email.sendAutomatedEmail.mockResolvedValue({ success: true, logId: 'log-1' });
   email.getTemplateByTrigger.mockResolvedValue({ id: 't-1', subject: 'Reminder: {{request_label}}', htmlContent: '<p>{{request_label}}</p>' });
@@ -84,7 +84,7 @@ describe('runClientReminders', () => {
     batches([candidate()]);
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 1, escalated: 0, opened: 0, failed: 0, deferred: 0 });
+    expect(result).toEqual({ reminded: 1, escalated: 0, opened: 0, failed: 0, deferred: 0, skippedAmbiguous: 0 });
     expect(store.claimReminder).toHaveBeenCalledWith({ requestId: 'req-1', reminderNumber: 1, now });
     expect(email.sendAutomatedEmail).toHaveBeenCalledWith(
       'client-1',
@@ -101,7 +101,7 @@ describe('runClientReminders', () => {
     store.claimReminder.mockResolvedValue(false);
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0 });
+    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0, skippedAmbiguous: 0 });
     expect(email.sendAutomatedEmail).not.toHaveBeenCalled();
   });
 
@@ -110,7 +110,7 @@ describe('runClientReminders', () => {
     email.sendAutomatedEmail.mockResolvedValue({ success: false, logId: 'log-1', error: 'provider said no' });
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 1, deferred: 0 });
+    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 1, deferred: 0, skippedAmbiguous: 0 });
     expect(store.releaseReminderClaim).toHaveBeenCalledWith({ requestId: 'req-1', reminderNumber: 2, previousLastReminderAt: daysAgo(3) });
   });
 
@@ -125,7 +125,7 @@ describe('runClientReminders', () => {
     email.sendAutomatedEmail.mockRejectedValueOnce(new Error('provider down'));
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 1, escalated: 0, opened: 0, failed: 1, deferred: 0 });
+    expect(result).toEqual({ reminded: 1, escalated: 0, opened: 0, failed: 1, deferred: 0, skippedAmbiguous: 0 });
     expect(store.releaseReminderClaim).toHaveBeenCalledTimes(1);
     expect(store.releaseReminderClaim).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'req-1' }));
     expect(logger.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ level: 'error', resourceId: 'req-1' }));
@@ -135,7 +135,7 @@ describe('runClientReminders', () => {
     batches([candidate({ emailEnabled: false })]);
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 0, escalated: 1, opened: 0, failed: 0, deferred: 0 });
+    expect(result).toEqual({ reminded: 0, escalated: 1, opened: 0, failed: 0, deferred: 0, skippedAmbiguous: 0 });
     expect(email.sendAutomatedEmail).not.toHaveBeenCalled();
     expect(store.claimReminder).not.toHaveBeenCalled();
     expect(store.escalateRequest).toHaveBeenCalledWith({
@@ -160,14 +160,14 @@ describe('runClientReminders', () => {
     store.escalateRequest.mockResolvedValue(false);
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0 });
+    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0, skippedAmbiguous: 0 });
   });
 
   it('does nothing for a request that is not due yet', async () => {
     batches([candidate({ requestedAt: daysAgo(1) })]);
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0 });
+    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0, skippedAmbiguous: 0 });
     expect(store.claimReminder).not.toHaveBeenCalled();
     expect(store.escalateRequest).not.toHaveBeenCalled();
   });
@@ -181,7 +181,7 @@ describe('runClientReminders', () => {
     expect(store.cancelRequestById).toHaveBeenCalledWith({ requestId: 'req-1', reason: 'agreement_no_longer_pending', now });
     expect(email.sendAutomatedEmail).not.toHaveBeenCalled();
     expect(store.claimReminder).not.toHaveBeenCalled();
-    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0 });
+    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0, skippedAmbiguous: 0 });
   });
 
   it('reminds about a signature while the agreement is still pending', async () => {
@@ -210,7 +210,7 @@ describe('runClientReminders', () => {
       clientId: 'client-1', kind: 'upload_document', documentType: 'government_id', requestId: 'req-1', fulfilledByKind: 'system', now,
     });
     expect(email.sendAutomatedEmail).not.toHaveBeenCalled();
-    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0 });
+    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0, skippedAmbiguous: 0 });
   });
 
   it('fulfils a credit report request when a report was imported after it opened', async () => {
@@ -235,7 +235,7 @@ describe('runClientReminders', () => {
     store.hasPendingAgreement.mockRejectedValue(new Error('db blip'));
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 1, escalated: 0, opened: 0, failed: 1, deferred: 0 });
+    expect(result).toEqual({ reminded: 1, escalated: 0, opened: 0, failed: 1, deferred: 0, skippedAmbiguous: 0 });
   });
 
   it('pages through open requests in bounded batches by id', async () => {
@@ -261,7 +261,7 @@ describe('runClientReminders', () => {
     batches([candidate({ id: 'req-1', requestedAt: daysAgo(2) }), candidate({ id: 'req-2', requestedAt: daysAgo(1) })]);
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 0, escalated: 1, opened: 0, failed: 0, deferred: 0 });
+    expect(result).toEqual({ reminded: 0, escalated: 1, opened: 0, failed: 0, deferred: 0, skippedAmbiguous: 0 });
     expect(store.claimReminder).not.toHaveBeenCalled();
     expect(email.sendAutomatedEmail).not.toHaveBeenCalled();
     expect(store.escalateRequest).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'req-1' }));
@@ -301,7 +301,7 @@ describe('runClientReminders', () => {
     });
     const result = await runClientReminders(now, { clock: () => clock });
 
-    expect(result).toEqual({ reminded: 1, escalated: 0, opened: 0, failed: 0, deferred: 2 });
+    expect(result).toEqual({ reminded: 1, escalated: 0, opened: 0, failed: 0, deferred: 2, skippedAmbiguous: 0 });
     expect(store.claimReminder).toHaveBeenCalledTimes(1);
   });
 
@@ -337,14 +337,14 @@ describe('runClientReminders', () => {
       ...overrides,
     });
     const candidates = (...list: ReturnType<typeof due>[]) =>
-      store.listReimportCandidates.mockResolvedValueOnce({ candidates: list, engagementsRead: list.length, lastEngagementId: 'eng-x' });
+      store.listReimportCandidates.mockResolvedValueOnce({ candidates: list, engagementsRead: list.length, lastEngagementId: 'eng-x', ambiguousClientIds: [] });
 
     it('opens one credit report request for the due round, system-requested, without emailing', async () => {
       batches();
       candidates(due());
       const result = await runClientReminders(now);
 
-      expect(result).toEqual({ reminded: 0, escalated: 0, opened: 1, failed: 0, deferred: 0 });
+      expect(result).toEqual({ reminded: 0, escalated: 0, opened: 1, failed: 0, deferred: 0, skippedAmbiguous: 0 });
       expect(store.openRequest).toHaveBeenCalledTimes(1);
       expect(store.openRequest).toHaveBeenCalledWith({
         clientId: 'client-1', engagementId: 'eng-1', kind: 'upload_credit_report', disputeRound: 2, requestedById: null, now,
@@ -380,6 +380,14 @@ describe('runClientReminders', () => {
       store.openRequest.mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce({ result: 'opened', id: 'n' });
       const result = await runClientReminders(now);
       expect(result).toMatchObject({ opened: 1, failed: 1 });
+    });
+
+    it('reports clients whose legacy disputes could not be attributed, once per client across pages', async () => {
+      batches();
+      store.listReimportCandidates
+        .mockResolvedValueOnce({ candidates: [], engagementsRead: REMINDER_BATCH_SIZE, lastEngagementId: 'eng-a', ambiguousClientIds: ['c-1', 'c-2'] })
+        .mockResolvedValueOnce({ candidates: [], engagementsRead: 1, lastEngagementId: 'eng-b', ambiguousClientIds: ['c-2', 'c-3'] });
+      expect((await runClientReminders(now)).skippedAmbiguous).toBe(3);
     });
 
     it('keeps the reminder results when candidates cannot be loaded', async () => {

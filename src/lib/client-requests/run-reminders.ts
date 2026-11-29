@@ -24,7 +24,7 @@ export const MAX_REQUESTS_PER_RUN = 5000;
 export const RUN_TIME_BUDGET_MS = 50_000;
 
 /** `deferred` counts open requests seen after the time budget ran out; the next run picks them up. */
-export type ReminderRunResult = { reminded: number; escalated: number; opened: number; failed: number; deferred: number };
+export type ReminderRunResult = { reminded: number; escalated: number; opened: number; failed: number; deferred: number; skippedAmbiguous: number };
 
 type Outcome = 'reminded' | 'escalated' | 'failed' | 'none';
 
@@ -39,7 +39,7 @@ export async function runClientReminders(
 ): Promise<ReminderRunResult> {
   const clock = options.clock ?? Date.now;
   const deadline = clock() + RUN_TIME_BUDGET_MS;
-  const result: ReminderRunResult = { reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0 };
+  const result: ReminderRunResult = { reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0, skippedAmbiguous: 0 };
   // Without a usable template no email can go out, so every request is handled as if the client had email off:
   // nothing is claimed or sent, and due requests escalate to staff from day 2 instead of stalling.
   const canEmail = await reminderTemplateUsable();
@@ -74,6 +74,7 @@ export async function runClientReminders(
 async function openReimportRequests(now: Date, deadline: number, clock: () => number, result: ReminderRunResult): Promise<void> {
   let afterId: string | null = null;
   let seen = 0;
+  const ambiguousClients = new Set<string>();
   while (seen < MAX_REQUESTS_PER_RUN && clock() < deadline) {
     let page: Awaited<ReturnType<typeof listReimportCandidates>>;
     try {
@@ -83,6 +84,8 @@ async function openReimportRequests(now: Date, deadline: number, clock: () => nu
       result.failed += 1;
       return;
     }
+    for (const clientId of page.ambiguousClientIds) ambiguousClients.add(clientId);
+    result.skippedAmbiguous = ambiguousClients.size;
     for (const candidate of page.candidates) {
       if (clock() >= deadline) return;
       try {

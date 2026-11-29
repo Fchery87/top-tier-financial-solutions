@@ -166,7 +166,7 @@ describe('listReimportCandidates', () => {
       { engagementId: 'e-2', round: 1, firstSentAt: new Date('2026-11-05T00:00:00Z'), total: 2, responses: 0 },
     ]);
     const asked = queryChain([{ clientId: 'c-1', disputeRound: 1 }, { clientId: 'c-2', disputeRound: 1 }]);
-    dbMock.select.mockReturnValueOnce(engagements).mockReturnValueOnce(rounds).mockReturnValueOnce(asked);
+    dbMock.select.mockReturnValueOnce(engagements).mockReturnValueOnce(rounds).mockReturnValueOnce(queryChain([])).mockReturnValueOnce(asked);
 
     const result = await listReimportCandidates({ afterId: 'e-0', limit: 50 });
 
@@ -181,7 +181,7 @@ describe('listReimportCandidates', () => {
   it('limits to active credit restoration engagements and only sent, non-withdrawn disputes', async () => {
     const engagements = queryChain([{ id: 'e-1', clientId: 'c-1' }]);
     const rounds = queryChain([]);
-    dbMock.select.mockReturnValueOnce(engagements).mockReturnValueOnce(rounds);
+    dbMock.select.mockReturnValueOnce(engagements).mockReturnValueOnce(rounds).mockReturnValueOnce(queryChain([]));
     await listReimportCandidates({ afterId: null, limit: 10 });
 
     const engagementWhere = render(engagements.where.mock.calls[0][0]);
@@ -194,7 +194,54 @@ describe('listReimportCandidates', () => {
 
   it('returns nothing and reads no disputes when there are no engagements', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([]));
-    expect(await listReimportCandidates({ afterId: null, limit: 10 })).toEqual({ candidates: [], engagementsRead: 0, lastEngagementId: null });
+    expect(await listReimportCandidates({ afterId: null, limit: 10 })).toEqual({ candidates: [], engagementsRead: 0, lastEngagementId: null, ambiguousClientIds: [] });
     expect(dbMock.select).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('listReimportCandidates legacy disputes without an engagement', () => {
+  const at = (iso: string) => new Date(iso);
+
+  it("attributes them to the client's single active engagement and merges with linked disputes of the round", async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'e-1', clientId: 'c-1' }]))
+      .mockReturnValueOnce(queryChain([{ engagementId: 'e-1', round: 2, firstSentAt: at('2026-11-10T00:00:00Z'), total: 1, responses: 0 }]))
+      .mockReturnValueOnce(queryChain([
+        { clientId: 'c-1', round: 2, firstSentAt: at('2026-11-02T00:00:00Z'), total: 2, responses: 2 },
+        { clientId: 'c-1', round: 3, firstSentAt: at('2026-12-01T00:00:00Z'), total: 1, responses: 0 },
+      ]))
+      .mockReturnValueOnce(queryChain([{ clientId: 'c-1', total: 1 }]))
+      .mockReturnValueOnce(queryChain([]));
+
+    const result = await listReimportCandidates({ afterId: null, limit: 10 });
+
+    expect(result.ambiguousClientIds).toEqual([]);
+    expect(result.candidates).toEqual([
+      { engagementId: 'e-1', clientId: 'c-1', round: 3, firstSentAt: at('2026-12-01T00:00:00Z'), disputesInRound: 1, responsesInRound: 0, hasRequestForRound: false },
+    ]);
+  });
+
+  it('merges a legacy round into the linked round when it is the latest', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'e-1', clientId: 'c-1' }]))
+      .mockReturnValueOnce(queryChain([{ engagementId: 'e-1', round: 2, firstSentAt: at('2026-11-10T00:00:00Z'), total: 1, responses: 0 }]))
+      .mockReturnValueOnce(queryChain([{ clientId: 'c-1', round: 2, firstSentAt: at('2026-11-02T00:00:00Z'), total: 2, responses: 2 }]))
+      .mockReturnValueOnce(queryChain([{ clientId: 'c-1', total: 1 }]))
+      .mockReturnValueOnce(queryChain([]));
+    const result = await listReimportCandidates({ afterId: null, limit: 10 });
+    expect(result.candidates[0]).toMatchObject({ round: 2, firstSentAt: at('2026-11-02T00:00:00Z'), disputesInRound: 3, responsesInRound: 2 });
+  });
+
+  it('ignores them and reports the client when it has several active engagements', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'e-1', clientId: 'c-1' }, { id: 'e-2', clientId: 'c-1' }]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([{ clientId: 'c-1', round: 1, firstSentAt: at('2026-11-02T00:00:00Z'), total: 2, responses: 2 }]))
+      .mockReturnValueOnce(queryChain([{ clientId: 'c-1', total: 2 }]));
+
+    const result = await listReimportCandidates({ afterId: null, limit: 10 });
+
+    expect(result.candidates).toEqual([]);
+    expect(result.ambiguousClientIds).toEqual(['c-1']);
   });
 });

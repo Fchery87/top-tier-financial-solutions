@@ -436,16 +436,31 @@ export type ReimportCandidate = {
   firstSentAt: Date;
   disputesInRound: number;
   responsesInRound: number;
-  /** A credit report request exists for this round in any status, so it is never asked for twice. */
+  /**
+   * A credit report request exists for this round in any status, so it is never asked for twice.
+   * Deliberately includes cancelled requests: a cancelled one blocks reopening for the same round, which
+   * avoids reopening it every day after staff cancel it.
+   */
   hasRequestForRound: boolean;
 };
+
+type RoundStats = { round: number; firstSentAt: Date; total: number; responses: number };
+
+const asDate = (value: unknown) => new Date(value as string | Date);
 
 /**
  * One candidate per active credit restoration engagement that has a sent dispute, paged by engagement id.
  * Only disputes with a `sent_at` and a status outside draft, ready, withdrawn and cancelled count, so draft
- * rounds and taken-back disputes are ignored. Disputes without an engagement are not considered.
+ * rounds and taken-back disputes are ignored. Disputes with no engagement (legacy rows) are attributed to the
+ * client's one active credit restoration engagement, as post-import billing does; when a client has zero or
+ * several, they are ignored and the client is reported in `ambiguousClientIds`.
  */
-export async function listReimportCandidates(input: { afterId: string | null; limit: number }): Promise<{ candidates: ReimportCandidate[]; engagementsRead: number; lastEngagementId: string | null }> {
+export async function listReimportCandidates(input: { afterId: string | null; limit: number }): Promise<{
+  candidates: ReimportCandidate[];
+  engagementsRead: number;
+  lastEngagementId: string | null;
+  ambiguousClientIds: string[];
+}> {
   const engagements = await db
     .select({ id: serviceEngagements.id, clientId: serviceEngagements.clientId })
     .from(serviceEngagements)
@@ -456,29 +471,76 @@ export async function listReimportCandidates(input: { afterId: string | null; li
     ))
     .orderBy(asc(serviceEngagements.id))
     .limit(input.limit);
-  if (engagements.length === 0) return { candidates: [], engagementsRead: 0, lastEngagementId: null };
+  if (engagements.length === 0) return { candidates: [], engagementsRead: 0, lastEngagementId: null, ambiguousClientIds: [] };
 
-  const rounds = await db
-    .select({
-      engagementId: disputes.serviceEngagementId,
-      round: sql<number>`coalesce(${disputes.round}, 1)`.mapWith(Number),
-      firstSentAt: sql<Date>`min(${disputes.sentAt})`.mapWith((value: unknown) => new Date(value as string | Date)),
-      total: count(),
-      responses: sql<number>`count(${disputes.responseReceivedAt})`.mapWith(Number),
-    })
+  const sentDisputes = (extra: SQL | undefined) => and(
+    extra,
+    isNotNull(disputes.sentAt),
+    or(isNull(disputes.status), notInArray(disputes.status, NOT_SENT_STATUSES)),
+  );
+  const roundColumn = sql<number>`coalesce(${disputes.round}, 1)`.mapWith(Number);
+  const stats = {
+    firstSentAt: sql<Date>`min(${disputes.sentAt})`.mapWith(asDate),
+    total: count(),
+    responses: sql<number>`count(${disputes.responseReceivedAt})`.mapWith(Number),
+  };
+  const clientIdsOnPage = [...new Set(engagements.map((engagement) => engagement.clientId))];
+
+  const linked = await db
+    .select({ engagementId: disputes.serviceEngagementId, round: roundColumn, ...stats })
     .from(disputes)
-    .where(and(
-      inArray(disputes.serviceEngagementId, engagements.map((engagement) => engagement.id)),
-      isNotNull(disputes.sentAt),
-      or(isNull(disputes.status), notInArray(disputes.status, NOT_SENT_STATUSES)),
-    ))
+    .where(sentDisputes(inArray(disputes.serviceEngagementId, engagements.map((engagement) => engagement.id))))
     .groupBy(disputes.serviceEngagementId, sql`coalesce(${disputes.round}, 1)`);
 
-  const latest = new Map<string, (typeof rounds)[number]>();
-  for (const row of rounds) {
-    if (!row.engagementId) continue;
-    const current = latest.get(row.engagementId);
-    if (!current || row.round > current.round) latest.set(row.engagementId, row);
+  const unlinked = await db
+    .select({ clientId: disputes.clientId, round: roundColumn, ...stats })
+    .from(disputes)
+    .where(sentDisputes(and(inArray(disputes.clientId, clientIdsOnPage), isNull(disputes.serviceEngagementId))))
+    .groupBy(disputes.clientId, sql`coalesce(${disputes.round}, 1)`);
+
+  // Legacy disputes belong to the client's one active engagement. Count every active engagement, not just this page.
+  const unlinkedClientIds = [...new Set(unlinked.map((row) => row.clientId))];
+  const activeCounts = unlinkedClientIds.length
+    ? await db
+        .select({ clientId: serviceEngagements.clientId, total: count() })
+        .from(serviceEngagements)
+        .where(and(
+          inArray(serviceEngagements.clientId, unlinkedClientIds),
+          eq(serviceEngagements.serviceType, 'credit_restoration'),
+          eq(serviceEngagements.status, 'active'),
+        ))
+        .groupBy(serviceEngagements.clientId)
+    : [];
+  const activeCount = new Map(activeCounts.map((row) => [row.clientId, Number(row.total)]));
+  const ambiguousClientIds = unlinkedClientIds.filter((clientId) => activeCount.get(clientId) !== 1);
+  const engagementByClient = new Map(engagements.map((engagement) => [engagement.clientId, engagement.id]));
+
+  const perEngagement = new Map<string, Map<number, RoundStats>>();
+  const add = (engagementId: string, row: RoundStats) => {
+    const byRound = perEngagement.get(engagementId) ?? new Map<number, RoundStats>();
+    perEngagement.set(engagementId, byRound);
+    const current = byRound.get(row.round);
+    byRound.set(row.round, current
+      ? {
+          round: row.round,
+          firstSentAt: current.firstSentAt < row.firstSentAt ? current.firstSentAt : row.firstSentAt,
+          total: current.total + row.total,
+          responses: current.responses + row.responses,
+        }
+      : row);
+  };
+  for (const row of linked) if (row.engagementId) add(row.engagementId, row);
+  for (const row of unlinked) {
+    const engagementId = engagementByClient.get(row.clientId);
+    if (activeCount.get(row.clientId) === 1 && engagementId) add(engagementId, row);
+  }
+
+  const latest = new Map<string, RoundStats>();
+  for (const [engagementId, byRound] of perEngagement) {
+    for (const row of byRound.values()) {
+      const current = latest.get(engagementId);
+      if (!current || row.round > current.round) latest.set(engagementId, row);
+    }
   }
   const clientIds = [...new Set(engagements.filter((engagement) => latest.has(engagement.id)).map((engagement) => engagement.clientId))];
   const asked = clientIds.length
@@ -503,5 +565,5 @@ export async function listReimportCandidates(input: { afterId: string | null; li
       hasRequestForRound: askedKeys.has(`${engagement.clientId}:${row.round}`),
     });
   }
-  return { candidates, engagementsRead: engagements.length, lastEngagementId: engagements[engagements.length - 1].id };
+  return { candidates, engagementsRead: engagements.length, lastEngagementId: engagements[engagements.length - 1].id, ambiguousClientIds };
 }
