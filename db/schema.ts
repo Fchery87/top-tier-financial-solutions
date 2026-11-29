@@ -1932,7 +1932,8 @@ export const emailTriggerTypeEnum = pgEnum('email_trigger_type', [
   'agreement_signed',
   'payment_received',
   'custom',
-  'invoice_issued'
+  'invoice_issued',
+  'document_rejected'
 ]);
 
 // Email templates for automated communications

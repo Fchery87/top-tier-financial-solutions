@@ -33,6 +33,7 @@ export type EmailTriggerType =
   | 'agreement_signed'
   | 'payment_received'
   | 'invoice_issued'
+  | 'document_rejected'
   | 'custom';
 
 export interface EmailVariables {
@@ -61,6 +62,9 @@ export interface EmailVariables {
   // Billing
   invoice_number?: string;
   amount?: string;
+  // Document review
+  document_type_label?: string;
+  rejection_reason?: string;
   // Custom
   [key: string]: string | number | undefined;
 }
@@ -1342,5 +1346,59 @@ Questions? View terms: {{terms_url}}
 
 {{company_name}}`,
     variables: JSON.stringify(['first_name', 'reward_amount', 'referral_link', 'terms_url', 'company_name', 'company_phone']),
+  },
+  {
+    name: 'Document Rejected',
+    triggerType: 'document_rejected' as const,
+    subject: 'Please upload a new {{document_type_label}}',
+    htmlContent: `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+    .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+    .header { background: #1a1a2e; color: #d4af37; padding: 20px; text-align: center; }
+    .content { padding: 20px; }
+    .button { display: inline-block; padding: 12px 24px; background: #d4af37; color: #1a1a2e; text-decoration: none; border-radius: 5px; font-weight: bold; }
+    .notice { background: #fff3cd; border: 1px solid #ffc107; padding: 15px; border-radius: 5px; margin: 20px 0; }
+    .footer { padding: 20px; text-align: center; font-size: 12px; color: #666; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>New Document Needed</h1>
+    </div>
+    <div class="content">
+      <p>Hi {{client_first_name}},</p>
+      <p>We could not accept the {{document_type_label}} you uploaded.</p>
+      <div class="notice">
+        <strong>Reason:</strong> {{rejection_reason}}
+      </div>
+      <p>Please upload a new {{document_type_label}} in your portal.</p>
+      <p style="text-align: center; margin: 30px 0;">
+        <a href="{{portal_url}}/portal" class="button">Open Your Portal</a>
+      </p>
+    </div>
+    <div class="footer">
+      <p>{{company_name}}<br>{{company_phone}}</p>
+    </div>
+  </div>
+</body>
+</html>
+    `.trim(),
+    textContent: `Hi {{client_first_name}},
+
+We could not accept the {{document_type_label}} you uploaded.
+
+Reason: {{rejection_reason}}
+
+Please upload a new {{document_type_label}} in your portal: {{portal_url}}/portal
+
+{{company_name}}
+{{company_phone}}`,
+    variables: JSON.stringify(['client_first_name', 'document_type_label', 'rejection_reason', 'portal_url', 'company_name', 'company_phone']),
   },
 ];

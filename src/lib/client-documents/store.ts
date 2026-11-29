@@ -3,12 +3,24 @@ import { and, desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   clientIdentityDocuments,
+  serviceEngagements,
   type DocumentReviewStatus,
   type IdentityDocType,
   type UploaderKind,
 } from '@/db/schema';
 import { deleteFromR2, uploadToR2 } from '@/lib/r2-storage';
 import type { DocumentChecklistInput } from '@/lib/document-checklist';
+import { recordAdminActivity } from '@/lib/admin-activity';
+import { syncComplianceGate } from '@/lib/compliance-gate-sync';
+import { triggerAutomation } from '@/lib/email-service';
+import { logServerEvent } from '@/lib/server-logger';
+import {
+  decideDocumentReview,
+  documentTypeLabel,
+  type DocumentReviewDecision,
+} from '@/lib/client-documents/review-rules';
+
+export { decideDocumentReview } from '@/lib/client-documents/review-rules';
 
 /** What a client or staff screen may see about a document. The storage key is deliberately absent. */
 export type ClientDocumentView = {
@@ -150,5 +162,108 @@ async function discardUpload(key: string): Promise<void> {
     await deleteFromR2(key);
   } catch {
     // Orphaned object; nothing links to it.
+  }
+}
+
+export type ReviewClientDocumentResult =
+  | { result: 'updated'; reviewStatus: 'accepted' | 'rejected' }
+  | { result: 'rejected'; status: 400 | 404 | 409; code: 'NOT_FOUND' | 'ALREADY_REVIEWED' | 'REASON_REQUIRED'; error: string };
+
+/**
+ * Staff accept or reject of one document. The update only applies while the status is still the one
+ * the decision was made against, so two staff cannot both review the same document.
+ */
+export async function reviewClientDocument(input: {
+  clientId: string;
+  documentId: string;
+  decision: DocumentReviewDecision;
+  reason: string | null;
+  actorUserId: string;
+  now: Date;
+}): Promise<ReviewClientDocumentResult> {
+  const [document] = await db
+    .select({
+      id: clientIdentityDocuments.id,
+      documentType: clientIdentityDocuments.documentType,
+      reviewStatus: clientIdentityDocuments.reviewStatus,
+    })
+    .from(clientIdentityDocuments)
+    .where(and(
+      eq(clientIdentityDocuments.id, input.documentId),
+      eq(clientIdentityDocuments.clientId, input.clientId),
+    ))
+    .limit(1);
+  if (!document) {
+    return { result: 'rejected', status: 404, code: 'NOT_FOUND', error: 'Document not found' };
+  }
+
+  const reason = input.reason?.trim() || null;
+  const verdict = decideDocumentReview({ reviewStatus: document.reviewStatus, decision: input.decision, reason });
+  if (!verdict.ok) {
+    return { result: 'rejected', status: verdict.code === 'REASON_REQUIRED' ? 400 : 409, code: verdict.code, error: verdict.error };
+  }
+
+  const updated = await db.transaction(async (tx) => {
+    const rows = await tx
+      .update(clientIdentityDocuments)
+      .set({
+        reviewStatus: verdict.next,
+        reviewedById: input.actorUserId,
+        reviewedAt: input.now,
+        rejectionReason: verdict.next === 'rejected' ? reason : null,
+      })
+      .where(and(
+        eq(clientIdentityDocuments.id, input.documentId),
+        eq(clientIdentityDocuments.clientId, input.clientId),
+        // Only the status this decision was made against; a concurrent review makes this match nothing.
+        eq(clientIdentityDocuments.reviewStatus, document.reviewStatus),
+      ))
+      .returning({ id: clientIdentityDocuments.id });
+    if (rows.length === 0) return false;
+    await recordAdminActivity(tx, {
+      actorUserId: input.actorUserId,
+      action: verdict.next === 'accepted' ? 'client_document.accepted' : 'client_document.rejected',
+      subjectType: 'client_record',
+      subjectId: input.clientId,
+      metadata: {
+        documentId: input.documentId,
+        documentType: document.documentType,
+        previousStatus: document.reviewStatus,
+        ...(verdict.next === 'rejected' ? { reason } : {}),
+      },
+    });
+    return true;
+  });
+  if (!updated) {
+    return { result: 'rejected', status: 409, code: 'ALREADY_REVIEWED', error: 'This document was just reviewed by someone else' };
+  }
+
+  // After commit. A failure here must not undo or hide the review, so each step logs its own error.
+  await resyncGateForClient(input.clientId, input.now);
+  if (verdict.next === 'rejected') {
+    try {
+      await triggerAutomation('document_rejected', input.clientId, {
+        document_type_label: documentTypeLabel(document.documentType),
+        rejection_reason: reason ?? '',
+      });
+    } catch (error) {
+      logServerEvent({ level: 'error', event: 'client_documents.review.email_failed', error });
+    }
+  }
+  return { result: 'updated', reviewStatus: verdict.next };
+}
+
+/** Accepting or rejecting a document changes which gate checks pass, so refresh the client's active engagement. */
+async function resyncGateForClient(clientId: string, now: Date): Promise<void> {
+  try {
+    const engagements = await db
+      .select({ id: serviceEngagements.id })
+      .from(serviceEngagements)
+      .where(and(eq(serviceEngagements.clientId, clientId), eq(serviceEngagements.status, 'active')));
+    for (const engagement of engagements) {
+      await syncComplianceGate(engagement.id, now);
+    }
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'client_documents.review.gate_sync_failed', error });
   }
 }
