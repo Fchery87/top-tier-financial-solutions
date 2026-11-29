@@ -15,7 +15,8 @@ import { wasMfaEnrollmentDenied } from '@/lib/capability-denial';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { summarizeInvoice, type InvoiceStatus } from '@/lib/invoice-ledger';
 import { deriveNextAction } from '@/lib/client-workspace/next-action';
-import { loadRequestFacts } from '@/lib/client-requests/store';
+import { listClientRequests, loadRequestFacts, WAITING_STATUSES } from '@/lib/client-requests/store';
+import { listClientDocuments } from '@/lib/client-documents/store';
 import type { EngagementLifecycleStage } from '@/lib/client-workspace/stages';
 
 export class WorkspaceAccessError extends Error {
@@ -733,4 +734,24 @@ export const loadClientAccess = cache(async (clientId: string, capability: Capab
   }
   const [row] = await db.select({ id: clients.id }).from(clients).where(eq(clients.id, clientId)).limit(1);
   return !!row;
+});
+
+/** Documents of a client for the Documents tab. Contains no contact data, so it records no sensitive read. */
+export const loadClientDocuments = cache(async (clientId: string) => {
+  await actorContext(`/workspace/clients/${clientId}/documents`);
+  return listClientDocuments(clientId);
+});
+
+/** Staff-opened document requests that are still waiting on the client (open or escalated). */
+export const loadClientRequests = cache(async (clientId: string) => {
+  await actorContext(`/workspace/clients/${clientId}/documents`);
+  const requests = await listClientRequests(clientId);
+  return requests.filter(
+    (request) => request.kind === 'upload_document' && (WAITING_STATUSES as readonly string[]).includes(request.status),
+  );
+});
+
+/** Whether the signed-in staff member may write client data. Never throws; it only gates which controls render. */
+export const loadCanWriteClient = cache(async (): Promise<boolean> => {
+  return Boolean(await requireCapability('clients:write'));
 });

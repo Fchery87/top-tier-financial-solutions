@@ -168,3 +168,16 @@ async function discardUpload(key: string): Promise<void> {
     // Orphaned object; nothing links to it.
   }
 }
+
+/**
+ * The storage key of one document, only when it belongs to the given client (the IDOR guard for downloads).
+ * Server-side only: never return the key to a browser.
+ */
+export async function findClientDocumentStorageKey(clientId: string, documentId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ key: clientIdentityDocuments.fileUrl })
+    .from(clientIdentityDocuments)
+    .where(and(eq(clientIdentityDocuments.id, documentId), eq(clientIdentityDocuments.clientId, clientId)))
+    .limit(1);
+  return row?.key ?? null;
+}

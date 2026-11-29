@@ -32,6 +32,7 @@ clients/[id]/deletion-charges/backfill/route.ts
 clients/[id]/deletion-charges/detect/route.ts
 clients/[id]/deletion-charges/letter/route.ts
 clients/[id]/deletion-charges/route.ts
+clients/[id]/documents/[documentId]/download/route.ts
 clients/[id]/documents/[documentId]/review/route.ts
 clients/[id]/documents/route.ts
 clients/[id]/fee-terms/route.ts
