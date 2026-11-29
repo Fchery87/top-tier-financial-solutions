@@ -2,12 +2,16 @@ import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clients, serviceEngagements } from '@/db/schema';
+import { z } from 'zod';
+import { clients, engagementLifecycleStageEnum, serviceEngagements } from '@/db/schema';
+import { setEngagementStage } from '@/lib/client-workspace/stages';
 import { getBlockingComplianceGateChecks } from '@/lib/compliance-gate';
 import { syncComplianceGate } from '@/lib/compliance-gate-sync';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
+
+const lifecycleStageSchema = z.enum(engagementLifecycleStageEnum.enumValues);
 
 const allowedServiceTypes = new Set(['credit_audit', 'credit_restoration']);
 
@@ -69,6 +73,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid service type' }, { status: 400 });
     }
 
+    const parsedCreateStage = lifecycleStageSchema.safeParse(body.lifecycle_stage ?? 'lead');
+    if (!parsedCreateStage.success) {
+      return NextResponse.json({ error: 'Invalid lifecycle stage' }, { status: 400 });
+    }
+
     const [client] = await db
       .select({ id: clients.id })
       .from(clients)
@@ -102,7 +111,7 @@ export async function POST(request: NextRequest) {
       clientId,
       serviceType,
       status: 'active',
-      lifecycleStage: body.lifecycle_stage || 'lead',
+      lifecycleStage: parsedCreateStage.data,
       openedAt: now,
       createdAt: now,
       updatedAt: now,
@@ -124,11 +133,16 @@ export async function PATCH(request: NextRequest) {
   try {
     const body = await request.json();
     const id = body.id;
-    const lifecycleStage = body.lifecycle_stage;
 
-    if (!id || !lifecycleStage) {
+    if (!id || !body.lifecycle_stage) {
       return NextResponse.json({ error: 'Engagement ID and lifecycle stage are required' }, { status: 400 });
     }
+
+    const parsedStage = lifecycleStageSchema.safeParse(body.lifecycle_stage);
+    if (!parsedStage.success) {
+      return NextResponse.json({ error: 'Invalid lifecycle stage' }, { status: 400 });
+    }
+    const lifecycleStage = parsedStage.data;
 
     const [engagement] = await db
       .select({ id: serviceEngagements.id })
@@ -152,11 +166,16 @@ export async function PATCH(request: NextRequest) {
       }
     }
 
+    const outcome = await setEngagementStage({ engagementId: id, stage: lifecycleStage, now: new Date() });
+    if (outcome.result === 'not_found') {
+      return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
+    }
+
     const [updated] = await db
-      .update(serviceEngagements)
-      .set({ lifecycleStage, updatedAt: new Date() })
+      .select()
+      .from(serviceEngagements)
       .where(eq(serviceEngagements.id, id))
-      .returning();
+      .limit(1);
 
     return NextResponse.json(formatEngagement(updated));
   } catch (error) {

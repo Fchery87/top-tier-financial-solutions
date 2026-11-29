@@ -407,6 +407,13 @@
       "when": 1795849491656,
       "tag": "0057_invoice_issued_trigger",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1795914542061,
+      "tag": "0058_engagement_lifecycle_enum",
+      "breakpoints": true
     }
   ]
 }

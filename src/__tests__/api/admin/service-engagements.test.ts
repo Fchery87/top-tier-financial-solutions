@@ -8,11 +8,16 @@ const dbMock = vi.hoisted(() => ({
   update: vi.fn(),
 }));
 
+const setStageMock = vi.hoisted(() => vi.fn());
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const syncMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/compliance-gate-sync', () => ({
   syncComplianceGate: syncMock,
+}));
+
+vi.mock('@/lib/client-workspace/stages', () => ({
+  setEngagementStage: setStageMock,
 }));
 
 vi.mock('@/db/client', () => ({
@@ -167,12 +172,29 @@ describe('PATCH /api/workspace/service-engagements', () => {
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'engagement-1' }]) }) }) });
     syncMock.mockResolvedValue(gateRecordsFor());
-    dbMock.update.mockReturnValue({ set: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue(updated) }) }) });
+    dbMock.select
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue(updated) }) }) });
+    setStageMock.mockResolvedValue({ result: 'updated' });
 
     const response = await PATCH(createRequest({ id: 'engagement-1', lifecycle_stage: 'ready_for_first_work' }));
     const body = await response.json();
 
     expect(response.status).toBe(200);
+    expect(setStageMock).toHaveBeenCalledWith({
+      engagementId: 'engagement-1',
+      stage: 'ready_for_first_work',
+      now: expect.any(Date),
+    });
+    expect(dbMock.update).not.toHaveBeenCalled();
     expect(body.lifecycle_stage).toBe('ready_for_first_work');
+  }, 30000);
+
+  it('rejects a lifecycle stage outside the canonical enum', async () => {
+    const { PATCH } = await import('@/app/api/workspace/service-engagements/route');
+
+    const response = await PATCH(createRequest({ id: 'engagement-1', lifecycle_stage: 'not_a_stage' }));
+
+    expect(response.status).toBe(400);
+    expect(setStageMock).not.toHaveBeenCalled();
   }, 30000);
 });

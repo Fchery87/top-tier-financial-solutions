@@ -10,8 +10,10 @@ const CHECKS = [
   { table: 'negative_items', column: 'item_type', allowed: ['late_payment', 'collection', 'charge_off', 'repossession', 'foreclosure', 'bankruptcy', 'judgment', 'tax_lien', 'inquiry', 'other'] },
   { table: 'dispute_outcomes', column: 'outcome', allowed: ['deleted', 'verified', 'updated', 'no_response', 'frivolous'] },
   { table: 'client_billing_profiles', column: 'billing_status', allowed: ['active', 'paused', 'cancelled'] },
+  { table: 'service_engagements', column: 'lifecycle_stage', allowed: ['lead', 'consultation_scheduled', 'qualified', 'agreement_sent', 'agreement_signed', 'cancellation_window', 'onboarding_documents_required', 'ready_for_first_work', 'active_dispute_cycle', 'awaiting_response', 'results_review', 'next_round_or_completed', 'maintenance_monitoring', 'closed'] },
 ] as const;
 
+// Pre-migration check for text columns being converted to Postgres enums (billing and engagement lifecycle).
 // Read-only. Run against a local or development database only.
 async function main() {
   const { db } = await import('../db/client');

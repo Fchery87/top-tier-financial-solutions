@@ -442,6 +442,12 @@ export const clientStageEnum = pgEnum('client_stage', [
   'completed'
 ]);
 
+export const engagementLifecycleStageEnum = pgEnum('engagement_lifecycle_stage', [
+  'lead', 'consultation_scheduled', 'qualified', 'agreement_sent', 'agreement_signed', 'cancellation_window',
+  'onboarding_documents_required', 'ready_for_first_work', 'active_dispute_cycle', 'awaiting_response',
+  'results_review', 'next_round_or_completed', 'maintenance_monitoring', 'closed',
+]);
+
 export const serviceEngagementTypeEnum = pgEnum('service_engagement_type', [
   'credit_audit',
   'credit_restoration',
@@ -504,7 +510,7 @@ export const serviceEngagements = pgTable('service_engagements', {
   clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
   serviceType: serviceEngagementTypeEnum('service_type').notNull(),
   status: serviceEngagementStatusEnum('status').default('active').notNull(),
-  lifecycleStage: text('lifecycle_stage').default('lead').notNull(),
+  lifecycleStage: engagementLifecycleStageEnum('lifecycle_stage').default('lead').notNull(),
   openedAt: timestamp('opened_at').defaultNow().notNull(),
   closedAt: timestamp('closed_at'),
   closureReason: text('closure_reason'),
