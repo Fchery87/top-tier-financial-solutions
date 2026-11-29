@@ -1,0 +1,593 @@
+import { cache } from 'react';
+import { headers } from 'next/headers';
+import { and, asc, desc, eq, inArray, isNotNull } from 'drizzle-orm';
+import { db } from '@/db/client';
+import {
+  clients, creditReports, creditAnalyses, creditAccounts, negativeItems, disputes, creditScoreHistory, user,
+  personalInfoDisputes, inquiryDisputes, clientAgreements, tasks, clientCases, serviceEngagements, deletionCharges,
+  invoices, invoicePayments,
+} from '@/db/schema';
+import { requireCapability } from '@/lib/admin-session';
+import { decryptClientData, decryptCreditAccountData, decryptNegativeItemData, decryptDisputeData } from '@/lib/db-encryption';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
+import { summarizeInvoice, type InvoiceStatus } from '@/lib/invoice-ledger';
+import { deriveNextAction } from '@/lib/client-workspace/next-action';
+import type { EngagementLifecycleStage } from '@/lib/client-workspace/stages';
+
+export class WorkspaceAccessError extends Error {
+  constructor() {
+    super('Workspace access denied');
+    this.name = 'WorkspaceAccessError';
+  }
+}
+
+export interface LoaderContext {
+  clientId: string;
+  actorUserId: string;
+  route: string;
+  requestId: string;
+}
+
+export function toISOStringSafe(value: unknown): string | null {
+  if (!value) return null;
+  if (value instanceof Date) return value.toISOString();
+  const date = new Date(String(value));
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/** The client record, readiness, reports, latest analysis and score history. Records one sensitive read. */
+export async function loadClientCoreFor({ clientId: id, actorUserId, route, requestId }: LoaderContext) {
+  const [clientResult] = await db
+    .select({
+      id: clients.id,
+      userId: clients.userId,
+      leadId: clients.leadId,
+      firstName: clients.firstName,
+      lastName: clients.lastName,
+      email: clients.email,
+      phone: clients.phone,
+      status: clients.status,
+      notes: clients.notes,
+      convertedAt: clients.convertedAt,
+      createdAt: clients.createdAt,
+      updatedAt: clients.updatedAt,
+      userName: user.name,
+      userEmail: user.email,
+    })
+    .from(clients)
+    .leftJoin(user, eq(clients.userId, user.id))
+    .where(eq(clients.id, id))
+    .limit(1);
+
+  if (!clientResult) return null;
+
+  await recordSensitiveRead(db, {
+    kind: 'client_record',
+    actorUserId,
+    clientId: clientResult.id,
+    route,
+    requestId,
+  });
+
+  // Decrypt client data
+  const decryptedClient = decryptClientData({
+    firstName: clientResult.firstName,
+    lastName: clientResult.lastName,
+    phone: clientResult.phone,
+    streetAddress: undefined, // Not fetched in this query
+    city: undefined,
+    state: undefined,
+    zipCode: undefined,
+    dateOfBirth: undefined,
+    ssnLast4: undefined,
+  });
+
+  // Get credit reports
+  const reports = await db
+    .select()
+    .from(creditReports)
+    .where(eq(creditReports.clientId, id))
+    .orderBy(desc(creditReports.uploadedAt));
+
+  // Get latest analysis
+  const [latestAnalysis] = await db
+    .select()
+    .from(creditAnalyses)
+    .where(eq(creditAnalyses.clientId, id))
+    .orderBy(desc(creditAnalyses.createdAt))
+    .limit(1);
+
+
+  // Get score history for timeline
+  const scoreHistoryResult = await db
+    .select()
+    .from(creditScoreHistory)
+    .where(eq(creditScoreHistory.clientId, id))
+    .orderBy(asc(creditScoreHistory.recordedAt));
+
+  // Readiness only needs to know whether any dispute exists; the full list is in the credit data loader.
+  const [anyDispute] = await db
+    .select({ id: disputes.id })
+    .from(disputes)
+    .where(eq(disputes.clientId, id))
+    .limit(1);
+
+  // Readiness signals derived from existing data
+  const agreementsForClient = await db
+    .select({ status: clientAgreements.status })
+    .from(clientAgreements)
+    .where(eq(clientAgreements.clientId, id));
+
+  const tasksForClient = await db
+    .select({
+      status: tasks.status,
+      visibleToClient: tasks.visibleToClient,
+      isBlocking: tasks.isBlocking,
+      createdAt: tasks.createdAt,
+      dueDate: tasks.dueDate,
+    })
+    .from(tasks)
+    .where(eq(tasks.clientId, id));
+
+  const casesForClient = clientResult.userId
+    ? await db
+        .select({ id: clientCases.id })
+        .from(clientCases)
+        .where(eq(clientCases.userId, clientResult.userId))
+    : [];
+
+  // Parse recommendations from latest analysis
+  let recommendations: string[] = [];
+  if (latestAnalysis?.recommendations) {
+    try {
+      recommendations = JSON.parse(latestAnalysis.recommendations);
+    } catch {
+      recommendations = [];
+    }
+  }
+
+  const hasPortalUser = !!clientResult.userId;
+  const hasSignedAgreement = agreementsForClient.some(a => a.status === 'signed');
+  const hasCreditReport = reports.length > 0;
+  const hasAnalyzedReport = !!latestAnalysis;
+  const hasCase = casesForClient.length > 0;
+  const hasDisputes = !!anyDispute;
+
+  const unfinishedClientTasks = tasksForClient.filter(
+    (t) => t.visibleToClient && t.status !== 'done',
+  );
+  const blockingTasks = unfinishedClientTasks.filter((t) => t.isBlocking);
+
+  // Derive how long we've been waiting on the client based on the oldest blocking task
+  let waitingOnClientSince: Date | null = null;
+  for (const task of blockingTasks) {
+    const candidate = task.dueDate || task.createdAt;
+    if (!candidate) continue;
+    if (!waitingOnClientSince || candidate < waitingOnClientSince) {
+      waitingOnClientSince = candidate;
+    }
+  }
+
+  const now = new Date();
+  const waitingOnClientDays = waitingOnClientSince
+    ? Math.floor((now.getTime() - waitingOnClientSince.getTime()) / (1000 * 60 * 60 * 24))
+    : 0;
+
+  // Simple SLA-style at-risk flag: client has open blocking tasks for 7+ days
+  const atRisk = blockingTasks.length > 0 && waitingOnClientDays >= 7;
+
+  const readiness = {
+    has_portal_user: hasPortalUser,
+    has_signed_agreement: hasSignedAgreement,
+    has_credit_report: hasCreditReport,
+    has_analyzed_report: hasAnalyzedReport,
+    has_case: hasCase,
+    has_disputes: hasDisputes,
+    unfinished_client_tasks: unfinishedClientTasks.length,
+    blocking_tasks: blockingTasks.length,
+    waiting_on_client_since: toISOStringSafe(waitingOnClientSince),
+    waiting_on_client_days: waitingOnClientSince ? waitingOnClientDays : null,
+    at_risk: atRisk,
+    is_ready_for_round:
+      hasPortalUser && hasSignedAgreement && hasAnalyzedReport && blockingTasks.length === 0,
+  };
+
+  return {
+    client: {
+      id: clientResult.id,
+      user_id: clientResult.userId,
+      lead_id: clientResult.leadId,
+      first_name: decryptedClient.firstName,
+      last_name: decryptedClient.lastName,
+      email: clientResult.email,
+      phone: decryptedClient.phone,
+      status: clientResult.status,
+      notes: clientResult.notes,
+      converted_at: toISOStringSafe(clientResult.convertedAt),
+      created_at: toISOStringSafe(clientResult.createdAt),
+      updated_at: toISOStringSafe(clientResult.updatedAt),
+      user_name: clientResult.userName,
+      user_email: clientResult.userEmail,
+    },
+    readiness,
+    credit_reports: reports.map(r => ({
+      id: r.id,
+      file_name: r.fileName,
+      file_type: r.fileType,
+      file_url: r.fileUrl,
+      file_size: r.fileSize,
+      bureau: r.bureau,
+      report_date: toISOStringSafe(r.reportDate),
+      parse_status: r.parseStatus,
+      parser_review_status: r.parserReviewStatus,
+      uploaded_at: toISOStringSafe(r.uploadedAt),
+    })),
+    latest_analysis: latestAnalysis ? {
+      id: latestAnalysis.id,
+      score_transunion: latestAnalysis.scoreTransunion,
+      score_experian: latestAnalysis.scoreExperian,
+      score_equifax: latestAnalysis.scoreEquifax,
+      total_accounts: latestAnalysis.totalAccounts,
+      open_accounts: latestAnalysis.openAccounts,
+      closed_accounts: latestAnalysis.closedAccounts,
+      total_debt: latestAnalysis.totalDebt,
+      total_credit_limit: latestAnalysis.totalCreditLimit,
+      utilization_percent: latestAnalysis.utilizationPercent,
+      derogatory_count: latestAnalysis.derogatoryCount,
+      collections_count: latestAnalysis.collectionsCount,
+      late_payment_count: latestAnalysis.latePaymentCount,
+      inquiry_count: latestAnalysis.inquiryCount,
+      created_at: toISOStringSafe(latestAnalysis.createdAt),
+      recommendations,
+    } : null,
+    score_history: scoreHistoryResult.map(s => ({
+      id: s.id,
+      score_transunion: s.scoreTransunion,
+      score_experian: s.scoreExperian,
+      score_equifax: s.scoreEquifax,
+      average_score: s.averageScore,
+      source: s.source,
+      notes: s.notes,
+      recorded_at: toISOStringSafe(s.recordedAt),
+    })),
+  };
+}
+
+/** Accounts, negative items, disputes and the parser-derived dispute lists. Returns no contact data, so no sensitive read. */
+export async function loadClientCreditDataFor(clientId: string) {
+  const id = clientId;
+  // Get all credit accounts
+  const accountsResult = await db
+    .select()
+    .from(creditAccounts)
+    .where(eq(creditAccounts.clientId, id))
+    .orderBy(desc(creditAccounts.createdAt));
+
+  // Get negative items (full list)
+  const negativeItemsResult = await db
+    .select()
+    .from(negativeItems)
+    .where(eq(negativeItems.clientId, id))
+    .orderBy(desc(negativeItems.createdAt));
+
+  // Get disputes
+  const disputesResult = await db
+    .select()
+    .from(disputes)
+    .where(eq(disputes.clientId, id))
+    .orderBy(desc(disputes.createdAt));
+
+  // Get personal info and inquiry disputes (PII + inquiries from parser)
+  const personalInfoDisputesResult = await db
+    .select()
+    .from(personalInfoDisputes)
+    .where(eq(personalInfoDisputes.clientId, id))
+    .orderBy(desc(personalInfoDisputes.createdAt));
+
+  const inquiryDisputesResult = await db
+    .select()
+    .from(inquiryDisputes)
+    .where(eq(inquiryDisputes.clientId, id))
+    .orderBy(desc(inquiryDisputes.createdAt));
+  return {
+    credit_accounts: accountsResult.map(a => {
+      // Each stored account row is one bureau's view (ADR 0005); the per-bureau fields keep the response shape.
+      const onBureau = (bureau: string) => a.bureau === bureau;
+      const bureaus = ['transunion', 'experian', 'equifax'].filter(onBureau);
+
+      // Decrypt credit account data
+      const decrypted = decryptCreditAccountData({
+        creditorName: a.creditorName,
+      });
+
+      let paymentHistoryGrid: Record<string, Record<string, string>> | null = null;
+      if (a.paymentHistoryGrid) {
+        try {
+          paymentHistoryGrid = JSON.parse(a.paymentHistoryGrid) as Record<string, Record<string, string>>;
+        } catch {
+          paymentHistoryGrid = null;
+        }
+      }
+
+      return {
+        id: a.id,
+        creditor_name: decrypted.creditorName,
+        account_number: a.accountNumber,
+        account_type: a.accountType,
+        account_status: a.accountStatus,
+        balance: a.balance,
+        credit_limit: a.creditLimit,
+        high_credit: a.highCredit,
+        monthly_payment: a.monthlyPayment,
+        past_due_amount: a.pastDueAmount,
+        payment_status: a.paymentStatus,
+        payment_history_grid: paymentHistoryGrid,
+        date_opened: toISOStringSafe(a.dateOpened),
+        bureau: a.bureau,
+        bureaus,
+        on_transunion: onBureau('transunion'),
+        on_experian: onBureau('experian'),
+        on_equifax: onBureau('equifax'),
+        transunion_date: onBureau('transunion') ? toISOStringSafe(a.dateReported) : null,
+        experian_date: onBureau('experian') ? toISOStringSafe(a.dateReported) : null,
+        equifax_date: onBureau('equifax') ? toISOStringSafe(a.dateReported) : null,
+        transunion_balance: onBureau('transunion') ? a.balance : null,
+        experian_balance: onBureau('experian') ? a.balance : null,
+        equifax_balance: onBureau('equifax') ? a.balance : null,
+        is_negative: a.isNegative,
+        risk_level: a.riskLevel,
+      };
+    }),
+    negative_items: negativeItemsResult.map(n => {
+      // Compute bureaus array from per-bureau booleans
+      const bureaus: string[] = [];
+      if (n.onTransunion) bureaus.push('transunion');
+      if (n.onExperian) bureaus.push('experian');
+      if (n.onEquifax) bureaus.push('equifax');
+
+      // Decrypt negative item data
+      const decrypted = decryptNegativeItemData({
+        creditorName: n.creditorName,
+      });
+
+      let linkedPaymentHistoryGrid: Record<string, Record<string, string>> | null = null;
+      let linkedAccountType: string | null = null;
+      if (n.creditAccountId) {
+        const linkedAccount = accountsResult.find(account => account.id === n.creditAccountId);
+        linkedAccountType = linkedAccount?.accountType ?? null;
+        if (linkedAccount?.paymentHistoryGrid) {
+          try {
+            linkedPaymentHistoryGrid = JSON.parse(linkedAccount.paymentHistoryGrid) as Record<string, Record<string, string>>;
+          } catch {
+            linkedPaymentHistoryGrid = null;
+          }
+        }
+      }
+
+      return {
+        id: n.id,
+        item_type: n.itemType,
+        creditor_name: decrypted.creditorName,
+        original_creditor: n.originalCreditor,
+        account_number: null,
+        amount: n.amount,
+        date_reported: toISOStringSafe(n.dateReported),
+        date_of_first_delinquency: toISOStringSafe(n.dateOfFirstDelinquency),
+        bureau: n.bureau, // Legacy field
+        // Per-bureau presence data
+        bureaus, // Computed array of bureau names
+        on_transunion: n.onTransunion ?? false,
+        on_experian: n.onExperian ?? false,
+        on_equifax: n.onEquifax ?? false,
+        transunion_date: toISOStringSafe(n.transunionDate),
+        experian_date: toISOStringSafe(n.experianDate),
+        equifax_date: toISOStringSafe(n.equifaxDate),
+        transunion_status: n.transunionStatus,
+        experian_status: n.experianStatus,
+        equifax_status: n.equifaxStatus,
+        account_type: linkedAccountType,
+        payment_history_grid: linkedPaymentHistoryGrid,
+        risk_severity: n.riskSeverity,
+        recommended_action: n.recommendedAction,
+        dispute_reason: n.disputeReason,
+        notes: n.notes,
+      };
+    }),
+    negative_items_count: negativeItemsResult.length,
+    personal_info_disputes: personalInfoDisputesResult.map(p => ({
+      id: p.id,
+      bureau: p.bureau,
+      type: p.type,
+      value: p.value,
+      created_at: toISOStringSafe(p.createdAt),
+    })),
+    inquiry_disputes: inquiryDisputesResult.map(i => ({
+      id: i.id,
+      creditor_name: i.creditorName,
+      bureau: i.bureau,
+      inquiry_date: toISOStringSafe(i.inquiryDate),
+      inquiry_type: i.inquiryType,
+      is_past_fcra_limit: i.isPastFcraLimit,
+      days_since_inquiry: i.daysSinceInquiry,
+      created_at: toISOStringSafe(i.createdAt),
+    })),
+    disputes: disputesResult.map(d => {
+      // Decrypt dispute data
+      const decrypted = decryptDisputeData({
+        creditorName: d.creditorName,
+      });
+
+      return {
+        id: d.id,
+        bureau: d.bureau,
+        dispute_reason: d.disputeReason,
+        dispute_type: d.disputeType,
+        status: d.status,
+        round: d.round,
+        tracking_number: d.trackingNumber,
+        sent_at: toISOStringSafe(d.sentAt),
+        response_deadline: toISOStringSafe(d.responseDeadline),
+        response_received_at: toISOStringSafe(d.responseReceivedAt),
+        outcome: d.outcome,
+        response_notes: d.responseNotes,
+        response_document_url: d.responseDocumentUrl,
+        verification_method: d.verificationMethod,
+        escalation_reason: d.escalationReason,
+        creditor_name: decrypted.creditorName,
+        account_number: d.accountNumber,
+        created_at: toISOStringSafe(d.createdAt),
+      };
+    }),
+  };
+}
+
+async function actorContext(route: string) {
+  const user = await requireCapability('clients:read');
+  if (!user) throw new WorkspaceAccessError();
+  const requestId = (await headers()).get('x-request-id') ?? 'unavailable';
+  return { actorUserId: user.id, requestId, route };
+}
+
+export type ClientCore = NonNullable<Awaited<ReturnType<typeof loadClientCoreFor>>>;
+export type ClientCreditData = Awaited<ReturnType<typeof loadClientCreditDataFor>>;
+
+export const loadClientCore = cache(async (clientId: string): Promise<ClientCore | null> => {
+  const context = await actorContext(`/workspace/clients/${clientId}`);
+  return loadClientCoreFor({ clientId, ...context });
+});
+
+export const loadClientCreditData = cache(async (clientId: string): Promise<ClientCreditData> => {
+  await actorContext(`/workspace/clients/${clientId}`);
+  return loadClientCreditDataFor(clientId);
+});
+
+type BureauScores = { transunion: number | null; experian: number | null; equifax: number | null };
+
+export interface ClientSummary {
+  id: string;
+  name: string;
+  email: string;
+  phone: string | null;
+  assignedTo: { id: string; name: string } | null;
+  engagement: { id: string; serviceType: 'credit_audit' | 'credit_restoration'; stage: EngagementLifecycleStage; round: number | null } | null;
+  scores: BureauScores & { changeSinceFirst: BureauScores };
+  balanceDueCents: number;
+  nextAction: { label: string; href: string } | null;
+  openRequestCount: number;
+}
+
+type ScoreRow = { scoreTransunion: number | null; scoreExperian: number | null; scoreEquifax: number | null };
+
+function scoresFromHistory(history: ScoreRow[], fallback: BureauScores): BureauScores & { changeSinceFirst: BureauScores } {
+  const first = history[0];
+  const last = history[history.length - 1];
+  const delta = (now: number | null | undefined, then: number | null | undefined) =>
+    typeof now === 'number' && typeof then === 'number' ? now - then : null;
+  return {
+    transunion: last?.scoreTransunion ?? fallback.transunion,
+    experian: last?.scoreExperian ?? fallback.experian,
+    equifax: last?.scoreEquifax ?? fallback.equifax,
+    changeSinceFirst: history.length > 1 && first && last
+      ? {
+          transunion: delta(last.scoreTransunion, first.scoreTransunion),
+          experian: delta(last.scoreExperian, first.scoreExperian),
+          equifax: delta(last.scoreEquifax, first.scoreEquifax),
+        }
+      : { transunion: null, experian: null, equifax: null },
+  };
+}
+
+export const loadClientSummary = cache(async (clientId: string): Promise<ClientSummary | null> => {
+  const core = await loadClientCore(clientId);
+  if (!core) return null;
+
+  const [clientRow] = await db
+    .select({ assignedTo: clients.assignedTo, stage: clients.stage })
+    .from(clients)
+    .where(eq(clients.id, clientId))
+    .limit(1);
+
+  const [assignee] = clientRow?.assignedTo
+    ? await db.select({ id: user.id, name: user.name }).from(user).where(eq(user.id, clientRow.assignedTo)).limit(1)
+    : [];
+
+  const [engagement] = await db
+    .select({ id: serviceEngagements.id, serviceType: serviceEngagements.serviceType, lifecycleStage: serviceEngagements.lifecycleStage })
+    .from(serviceEngagements)
+    .where(and(eq(serviceEngagements.clientId, clientId), eq(serviceEngagements.status, 'active')))
+    .orderBy(desc(serviceEngagements.openedAt))
+    .limit(1);
+
+  const sentDisputes = await db
+    .select({ round: disputes.round })
+    .from(disputes)
+    .where(and(eq(disputes.clientId, clientId), isNotNull(disputes.sentAt)));
+  const round = sentDisputes.reduce<number | null>((max, d) => (d.round != null && (max === null || d.round > max) ? d.round : max), null);
+
+  const pendingInvoices = await db
+    .select({ id: invoices.id, amount: invoices.amount, status: invoices.status })
+    .from(invoices)
+    .where(and(eq(invoices.clientId, clientId), eq(invoices.status, 'pending')));
+  const payments = pendingInvoices.length
+    ? await db
+        .select({ invoiceId: invoicePayments.invoiceId, kind: invoicePayments.kind, amountCents: invoicePayments.amountCents, receivedAt: invoicePayments.receivedAt })
+        .from(invoicePayments)
+        .where(inArray(invoicePayments.invoiceId, pendingInvoices.map((invoice) => invoice.id)))
+    : [];
+  const balanceDueCents = pendingInvoices.reduce((sum, invoice) => sum + summarizeInvoice(
+    { amountCents: invoice.amount, status: (invoice.status ?? 'pending') as InvoiceStatus },
+    payments.filter((entry) => entry.invoiceId === invoice.id),
+  ).balanceCents, 0);
+
+  const reviewCharges = await db
+    .select({ id: deletionCharges.id })
+    .from(deletionCharges)
+    .where(and(eq(deletionCharges.clientId, clientId), eq(deletionCharges.status, 'needs_review')));
+  const draftRoundInvoices = await db
+    .select({ id: invoices.id })
+    .from(invoices)
+    .where(and(eq(invoices.clientId, clientId), eq(invoices.status, 'draft'), isNotNull(invoices.disputeRound)));
+
+  const history = await db
+    .select({ scoreTransunion: creditScoreHistory.scoreTransunion, scoreExperian: creditScoreHistory.scoreExperian, scoreEquifax: creditScoreHistory.scoreEquifax })
+    .from(creditScoreHistory)
+    .where(eq(creditScoreHistory.clientId, clientId))
+    .orderBy(asc(creditScoreHistory.recordedAt));
+
+  const analysis = core.latest_analysis;
+  // Open document requests come from client_requests (wired in Task 8); rejected documents from the review status (wired in Task 7). Both are 0 until those tables exist.
+  const openDocumentRequests = 0;
+  const rejectedDocuments = 0;
+
+  // core.client is already decrypted; it is never sent to the browser as ciphertext.
+  const name = [core.client.first_name, core.client.last_name].map((part) => String(part ?? '').trim()).filter(Boolean).join(' ');
+  const nextAction = deriveNextAction({
+    clientId,
+    agreementUnsigned: !core.readiness.has_signed_agreement,
+    openDocumentRequests,
+    rejectedDocuments,
+    // Re-import timing is wired by Task 10.
+    reimportDue: false,
+    deletionChargesNeedingReview: reviewCharges.length,
+    draftRoundInvoices: draftRoundInvoices.length,
+  });
+
+  return {
+    id: core.client.id,
+    name,
+    email: core.client.email,
+    phone: typeof core.client.phone === 'string' ? core.client.phone : null,
+    assignedTo: assignee ? { id: assignee.id, name: assignee.name } : null,
+    engagement: engagement
+      ? { id: engagement.id, serviceType: engagement.serviceType, stage: engagement.lifecycleStage, round }
+      : null,
+    scores: scoresFromHistory(history, {
+      transunion: analysis?.score_transunion ?? null,
+      experian: analysis?.score_experian ?? null,
+      equifax: analysis?.score_equifax ?? null,
+    }),
+    balanceDueCents,
+    nextAction,
+    openRequestCount: openDocumentRequests,
+  };
+});
