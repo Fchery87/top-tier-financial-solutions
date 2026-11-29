@@ -26,7 +26,7 @@ function setup(reports: CreditReport[], respond?: (url: string) => Response | un
         : new Response(JSON.stringify({ parser_review_status: 'approved' }), { status: 200 }));
   }) as never;
   render(<ReportsTab clientId="c1" creditReports={reports} creditAccounts={[]} />);
-  return { onDataChanged: refresh };
+  return { refresh };
 }
 
 describe('ReportsTab parser review', () => {
@@ -39,31 +39,31 @@ describe('ReportsTab parser review', () => {
   });
 
   it('approves, toasts and refreshes', async () => {
-    const { onDataChanged } = setup([report('a', 'needs_review')]);
+    const { refresh: refreshed } = setup([report('a', 'needs_review')]);
     await userEvent.click(screen.getByRole('button', { name: 'Approve parse' }));
-    await waitFor(() => expect(onDataChanged).toHaveBeenCalled());
+    await waitFor(() => expect(refreshed).toHaveBeenCalled());
     expect(reviewCalls()[0][0]).toBe('/api/workspace/credit-reports/a/parser-review');
     expect(JSON.parse(reviewCalls()[0][1]!.body as string)).toEqual({ decision: 'approve' });
     expect(toast.success).toHaveBeenCalledWith('Report approved. Deletions were checked.');
   });
 
   it('explains that charges citing the report go to review before rejecting', async () => {
-    const { onDataChanged } = setup([report('a', 'needs_review')]);
+    const { refresh: refreshed } = setup([report('a', 'needs_review')]);
     await userEvent.click(screen.getByRole('button', { name: 'Reject parse' }));
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveTextContent(/charges that cite this report .* go to review/i);
     expect(reviewCalls()).toHaveLength(0);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Reject parse' }));
-    await waitFor(() => expect(onDataChanged).toHaveBeenCalled());
+    await waitFor(() => expect(refreshed).toHaveBeenCalled());
     expect(JSON.parse(reviewCalls()[0][1]!.body as string)).toEqual({ decision: 'reject' });
   });
 
   it('shows the confirmed-charges refusal in the dialog', async () => {
-    const { onDataChanged } = setup([report('a', 'needs_review')], (url) =>
+    const { refresh: refreshed } = setup([report('a', 'needs_review')], (url) =>
       url.includes('/parser-review') ? new Response(JSON.stringify({ code: 'CHARGES_CONFIRMED', error: 'x' }), { status: 409 }) : undefined);
     await userEvent.click(screen.getByRole('button', { name: 'Reject parse' }));
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reject parse' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/verified or invoiced/i);
-    expect(onDataChanged).not.toHaveBeenCalled();
+    expect(refreshed).not.toHaveBeenCalled();
   });
 });

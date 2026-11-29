@@ -16,7 +16,7 @@ import { StatusBadge } from '@/components/workspace/StatusBadge';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { toast } from 'sonner';
 import type { CreditReport, CreditAccount } from './types';
-import { appearsOnBureau } from './types';
+import { appearsOnBureau, formatDate } from './types';
 import { formatCurrency } from '@/lib/format';
 import { Dialog } from './billing/Dialog';
 import { describeError, reviewParse } from './billing/api';
@@ -132,7 +132,7 @@ export function ReportsTab({
                         <div className="min-w-0">
                           <p className="text-sm font-medium truncate">{report.file_name}</p>
                           <p className="text-xs text-muted-foreground">
-                            {report.bureau?.toUpperCase() || 'Combined'} • {new Date(report.uploaded_at).toLocaleDateString()}
+                            {report.bureau?.toUpperCase() || 'Combined'} • {formatDate(report.uploaded_at)}
                           </p>
                         </div>
                       </div>
@@ -182,7 +182,7 @@ export function ReportsTab({
           </CardContent>
         </Card>
 
-        <AuditReportsPanel clientId={clientId} reloadToken={auditReportsVersion} />
+        <AuditReportsPanel clientId={clientId} reloadToken={`${auditReportsVersion}|${creditReports.map((report) => `${report.id}:${report.parse_status}:${report.parser_review_status ?? ''}`).join(',')}`} />
 
         {creditAccounts.length > 0 && (
           <Card className="bg-card border border-border">

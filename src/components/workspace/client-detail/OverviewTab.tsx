@@ -33,7 +33,7 @@ import type {
   ClientNote,
   Task,
 } from './types';
-import { statusOptions, getScoreColor } from './types';
+import { statusOptions, getScoreColor, formatDate } from './types';
 
 interface OverviewTabProps {
   client: ClientDetail;
@@ -71,7 +71,7 @@ function buildTimeline(
       type: 'report',
       icon: FileText,
       description: `Credit report uploaded (${r.bureau || 'combined'})`,
-      timestamp: r.uploaded_at,
+      timestamp: r.uploaded_at ?? '',
       color: 'text-muted-foreground',
     });
   }
@@ -82,7 +82,7 @@ function buildTimeline(
       type: 'dispute',
       icon: Scale,
       description: `Dispute created: ${d.dispute_reason?.slice(0, 60)}${d.dispute_reason?.length > 60 ? '...' : ''}`,
-      timestamp: d.created_at,
+      timestamp: d.created_at ?? '',
       color: 'text-secondary',
     });
   }
@@ -94,7 +94,7 @@ function buildTimeline(
       type: 'task',
       icon: CheckSquare,
       description: `Task ${verb}: ${t.title}`,
-      timestamp: t.created_at,
+      timestamp: t.created_at ?? '',
       color: 'text-muted-foreground',
     });
   }
@@ -105,13 +105,15 @@ function buildTimeline(
       type: 'note',
       icon: MessageSquare,
       description: `Note added by ${n.author_name || 'unknown'}`,
-      timestamp: n.created_at,
+      timestamp: n.created_at ?? '',
       color: 'text-muted-foreground',
     });
   }
 
-  events.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-  return events;
+  // Rows without a usable date cannot be placed on the timeline.
+  const dated = events.filter((event) => !Number.isNaN(new Date(event.timestamp).getTime()));
+  dated.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  return dated;
 }
 
 export function OverviewTab({
@@ -131,6 +133,11 @@ export function OverviewTab({
   const [editMode, setEditMode] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [editedClient, setEditedClient] = React.useState<Partial<ClientDetail>>(client);
+
+  // router.refresh() keeps this component mounted, so take new server data when it arrives (and drop an abandoned edit).
+  React.useEffect(() => {
+    if (!editMode) setEditedClient(client);
+  }, [client, editMode]);
 
   const timeline = React.useMemo(
     () => buildTimeline(creditReports, disputes, clientTasks, clientNotes),
@@ -332,7 +339,7 @@ export function OverviewTab({
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-semibold">Credit Scores</CardTitle>
             <CardDescription>
-              {latestAnalysis ? `Last updated ${new Date(latestAnalysis.created_at).toLocaleDateString()}` : 'No analysis available'}
+              {latestAnalysis ? `Last updated ${formatDate(latestAnalysis.created_at)}` : 'No analysis available'}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -470,10 +477,10 @@ export function OverviewTab({
                         <div
                           className={`w-full rounded-t transition-all ${isImprovement ? 'bg-success' : score < prevScore ? 'bg-destructive' : 'bg-secondary'}`}
                           style={{ height: `${heightPercent}%`, minHeight: '4px' }}
-                          title={`${score} - ${new Date(entry.recorded_at).toLocaleDateString()}`}
+                          title={`${score} - ${formatDate(entry.recorded_at)}`}
                         />
                         <span className="text-[10px] text-muted-foreground">
-                          {new Date(entry.recorded_at).toLocaleDateString('en-US', { month: 'short' })}
+                          {formatDate(entry.recorded_at, { month: 'short' })}
                         </span>
                       </div>
                     );

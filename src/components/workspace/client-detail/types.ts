@@ -23,7 +23,7 @@ export interface CreditReport {
   report_date: string | null;
   parse_status: string;
   parser_review_status?: string | null;
-  uploaded_at: string;
+  uploaded_at: string | null;
 }
 
 export interface CreditAnalysis {
@@ -41,7 +41,7 @@ export interface CreditAnalysis {
   collections_count: number;
   late_payment_count: number;
   inquiry_count: number;
-  created_at: string;
+  created_at: string | null;
   recommendations?: string[];
 }
 
@@ -54,7 +54,7 @@ export interface Dispute {
   round: number;
   sent_at: string | null;
   outcome: string | null;
-  created_at: string;
+  created_at: string | null;
 }
 
 export interface CreditAccount {
@@ -112,7 +112,7 @@ export interface ClientNote {
   author_id: string | null;
   author_name: string | null;
   content: string;
-  created_at: string;
+  created_at: string | null;
 }
 
 export interface Task {
@@ -123,7 +123,7 @@ export interface Task {
   status: 'todo' | 'in_progress' | 'review' | 'done';
   priority: 'low' | 'medium' | 'high' | 'urgent';
   due_date: string | null;
-  created_at: string;
+  created_at: string | null;
 }
 
 export interface ScoreHistory {
@@ -134,7 +134,7 @@ export interface ScoreHistory {
   average_score: number | null;
   source: string;
   notes: string | null;
-  recorded_at: string;
+  recorded_at: string | null;
 }
 
 export interface ClientReadiness {
@@ -226,3 +226,11 @@ export function isTaskOverdue(dueDate: string | null, status: string) {
 
 export const statusOptions = ['pending', 'active', 'paused', 'completed', 'cancelled'];
 export const bureauOptions = ['transunion', 'experian', 'equifax', 'combined'];
+
+/** Formats a possibly missing date; a null or unparseable value shows a dash rather than "Invalid Date". */
+export function formatDate(value: string | null | undefined, options?: Intl.DateTimeFormatOptions, withTime = false): string {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return withTime ? date.toLocaleString(undefined, options) : date.toLocaleDateString(undefined, options);
+}

@@ -1,11 +1,12 @@
 import type { ClientCore, ClientCreditData } from '@/lib/client-workspace/loaders';
 import type {
-  ClientDetail, CreditAccount, CreditAnalysis, CreditReport, Dispute, NegativeItem, ScoreHistory,
+  ClientDetail, ClientNote, Task, CreditAccount, CreditAnalysis, CreditReport, Dispute, NegativeItem, ScoreHistory,
 } from '@/components/workspace/client-detail/types';
 
 /**
  * Loader rows come straight from nullable database columns. The tab components expect the stricter shapes the
- * old client-side zod parse enforced, so nulls get the same neutral defaults here, once, on the server.
+ * old client-side zod parse enforced, so nulls get neutral defaults here, once, on the server. Dates stay null
+ * (components show a dash); never default them to an empty string.
  */
 const text = (value: unknown): string => (typeof value === 'string' ? value : value == null ? '' : String(value));
 
@@ -15,11 +16,11 @@ export const toClientDetail = (client: ClientCore['client']): ClientDetail => ({
   last_name: text(client.last_name),
   phone: typeof client.phone === 'string' ? client.phone : null,
   status: text(client.status),
-  created_at: text(client.created_at),
+  created_at: client.created_at ?? '',
 });
 
 export const toCreditReports = (reports: ClientCore['credit_reports']): CreditReport[] =>
-  reports.map((r) => ({ ...r, file_size: r.file_size ?? 0, parse_status: text(r.parse_status), uploaded_at: text(r.uploaded_at) }));
+  reports.map((r) => ({ ...r, file_size: r.file_size ?? 0, parse_status: text(r.parse_status) }));
 
 export const toCreditAnalysis = (analysis: ClientCore['latest_analysis']): CreditAnalysis | null =>
   analysis
@@ -34,12 +35,11 @@ export const toCreditAnalysis = (analysis: ClientCore['latest_analysis']): Credi
         collections_count: analysis.collections_count ?? 0,
         late_payment_count: analysis.late_payment_count ?? 0,
         inquiry_count: analysis.inquiry_count ?? 0,
-        created_at: text(analysis.created_at),
       }
     : null;
 
 export const toScoreHistory = (history: ClientCore['score_history']): ScoreHistory[] =>
-  history.map((s) => ({ ...s, source: text(s.source), recorded_at: text(s.recorded_at) }));
+  history.map((s) => ({ ...s, source: text(s.source) }));
 
 export const toDisputes = (disputes: ClientCreditData['disputes']): Dispute[] =>
   disputes.map((d) => ({
@@ -47,7 +47,6 @@ export const toDisputes = (disputes: ClientCreditData['disputes']): Dispute[] =>
     dispute_type: text(d.dispute_type),
     status: text(d.status),
     round: d.round ?? 1,
-    created_at: text(d.created_at),
   }));
 
 export const toNegativeItems = (items: ClientCreditData['negative_items']): NegativeItem[] =>
@@ -55,3 +54,12 @@ export const toNegativeItems = (items: ClientCreditData['negative_items']): Nega
 
 export const toCreditAccounts = (accounts: ClientCreditData['credit_accounts']): CreditAccount[] =>
   accounts.map((a) => ({ ...a, creditor_name: text(a.creditor_name), is_negative: a.is_negative ?? false }));
+
+type RawTask = Awaited<ReturnType<typeof import('@/lib/client-workspace/loaders').loadClientTasksFor>>[number];
+type RawNote = Awaited<ReturnType<typeof import('@/lib/client-workspace/loaders').loadClientNotesFor>>['items'][number];
+
+export const toTasks = (tasks: RawTask[]): Task[] =>
+  tasks.map((t) => ({ ...t, status: t.status ?? 'todo', priority: t.priority ?? 'medium', created_at: t.created_at ?? null }));
+
+export const toNotes = (notes: RawNote[]): ClientNote[] =>
+  notes.map((n) => ({ ...n, created_at: n.created_at ?? null }));

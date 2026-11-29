@@ -16,12 +16,13 @@ import {
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { formatCurrency, formatItemType } from '@/lib/format';
+import { formatDate } from '@/components/workspace/client-detail/types';
 
 interface CreditReport {
   id: string;
   file_name: string;
   bureau: string | null;
-  uploaded_at: string;
+  uploaded_at: string | null;
   report_date: string | null;
   parse_status: string;
 }
@@ -32,7 +33,7 @@ interface ScoreHistory {
   score_experian: number | null;
   score_equifax: number | null;
   average_score: number | null;
-  recorded_at: string;
+  recorded_at: string | null;
 }
 
 interface Dispute {
@@ -269,7 +270,7 @@ export function ProgressTab({ clientId, creditReports, scoreHistory, disputes }:
                       >
                         {creditReports.map((report) => (
                           <option key={report.id} value={report.id}>
-                            {new Date(report.uploaded_at).toLocaleDateString()} - {report.bureau || 'Combined'}
+                            {formatDate(report.uploaded_at)} - {report.bureau || 'Combined'}
                           </option>
                         ))}
                       </select>
@@ -288,7 +289,7 @@ export function ProgressTab({ clientId, creditReports, scoreHistory, disputes }:
                       >
                         {creditReports.map((report) => (
                           <option key={report.id} value={report.id}>
-                            {new Date(report.uploaded_at).toLocaleDateString()} - {report.bureau || 'Combined'}
+                            {formatDate(report.uploaded_at)} - {report.bureau || 'Combined'}
                           </option>
                         ))}
                       </select>
@@ -454,7 +455,7 @@ export function ProgressTab({ clientId, creditReports, scoreHistory, disputes }:
                     return (
                       <div key={entry.id} className="flex items-center gap-4 py-3 border-b border-border/50 last:border-0">
                         <div className="w-24 text-xs text-muted-foreground">
-                          {new Date(entry.recorded_at).toLocaleDateString()}
+                          {formatDate(entry.recorded_at)}
                         </div>
                         <div className="flex-1">
                           <div className="flex items-center gap-4">

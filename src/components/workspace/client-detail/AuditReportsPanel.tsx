@@ -13,7 +13,7 @@ import { SaveAuditDraftDialog } from './SaveAuditDraftDialog';
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString() : 'unknown date');
 
 /** Saved audit reports for a client: drafts are labeled as hidden from the client and can be released. */
-export function AuditReportsPanel({ clientId, reloadToken = 0 }: { clientId: string; reloadToken?: number }) {
+export function AuditReportsPanel({ clientId, reloadToken = 0 }: { clientId: string; reloadToken?: number | string }) {
   const [reports, setReports] = React.useState<SavedAuditReport[] | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [releasing, setReleasing] = React.useState<SavedAuditReport | null>(null);

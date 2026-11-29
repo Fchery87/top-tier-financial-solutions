@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 
 const loaders = vi.hoisted(() => ({
   loadClientCore: vi.fn(),
+  loadClientAccess: vi.fn(),
   loadClientCreditData: vi.fn(),
   loadClientTasks: vi.fn(),
   loadClientNotes: vi.fn(),
@@ -35,6 +36,7 @@ import DisputesPage from '@/app/workspace/clients/[id]/(tabs)/disputes/page';
 import TasksPage from '@/app/workspace/clients/[id]/(tabs)/tasks/page';
 import NotesPage from '@/app/workspace/clients/[id]/(tabs)/notes/page';
 import BillingPage from '@/app/workspace/clients/[id]/(tabs)/billing/page';
+import ClientIndex from '@/app/workspace/clients/[id]/(tabs)/page';
 import { WorkspaceAccessError } from '@/lib/client-workspace/loaders';
 
 const props = { params: Promise.resolve({ id: 'c-1' }) };
@@ -59,6 +61,7 @@ describe('client tab pages', () => {
     loaders.loadClientCreditData.mockResolvedValue(credit);
     loaders.loadClientTasks.mockResolvedValue([]);
     loaders.loadClientNotes.mockResolvedValue([]);
+    loaders.loadClientAccess.mockResolvedValue(true);
   });
 
   it('overview shows the fixture credit scores', async () => {
@@ -69,9 +72,11 @@ describe('client tab pages', () => {
     expect(screen.getByText('655')).toBeInTheDocument();
   });
 
-  it('billing renders without a server-side loader', async () => {
+  it('billing authorizes through the light access check, not the core loader', async () => {
     render(await BillingPage(props));
     expect(screen.getByText('billing-stub')).toBeInTheDocument();
+    expect(loaders.loadClientAccess).toHaveBeenCalledWith('c-1', 'billing:client');
+    expect(loaders.loadClientCore).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -94,5 +99,35 @@ describe('client tab pages', () => {
   it('sends a missing client back to the client list', async () => {
     loaders.loadClientCore.mockResolvedValue(null);
     await expect(OverviewPage(props)).rejects.toMatchObject({ url: '/workspace/clients' });
+  });
+});
+
+describe('client tab page resilience', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    loaders.loadClientCore.mockResolvedValue(core);
+    loaders.loadClientCreditData.mockResolvedValue(credit);
+  });
+
+  it('overview still renders with empty lists when tasks and notes fail to load', async () => {
+    loaders.loadClientTasks.mockRejectedValue(new WorkspaceAccessError());
+    loaders.loadClientNotes.mockRejectedValue(new Error('db down'));
+    render(await OverviewPage(props));
+    expect(screen.getByText('612')).toBeInTheDocument();
+  });
+
+  it('billing sends a missing client to the client list', async () => {
+    loaders.loadClientAccess.mockResolvedValue(false);
+    await expect(BillingPage(props)).rejects.toMatchObject({ url: '/workspace/clients' });
+  });
+});
+
+describe('legacy ?tab= redirects', () => {
+  it.each([
+    ['progress', '/workspace/clients/c-1/overview'],
+    ['billing', '/workspace/clients/c-1/billing'],
+    [undefined, '/workspace/clients/c-1/overview'],
+  ])('tab=%s goes to %s', async (tab, url) => {
+    await expect(ClientIndex({ params: Promise.resolve({ id: 'c-1' }), searchParams: Promise.resolve({ tab }) })).rejects.toMatchObject({ url });
   });
 });

@@ -12,6 +12,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import type { ClientNote } from './types';
+import { formatDate } from './types';
 
 interface NotesTabProps {
   clientId: string;
@@ -92,7 +93,7 @@ export function NotesTab({ clientId, notes }: NotesTabProps) {
                         <User className="w-3 h-3" />
                         <span>{note.author_name || 'Unknown'}</span>
                         <span>•</span>
-                        <span>{new Date(note.created_at).toLocaleString()}</span>
+                        <span>{formatDate(note.created_at, undefined, true)}</span>
                       </div>
                     </div>
                     <Button variant="ghost" size="icon" className="h-6 w-6 opacity-0 group-hover:opacity-100 text-destructive hover:text-destructive transition-opacity" onClick={() => setPendingDeleteNoteId(note.id)}>

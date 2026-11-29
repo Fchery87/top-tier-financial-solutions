@@ -8,6 +8,7 @@ import {
   invoices, invoicePayments, clientNotes,
 } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
+import type { Capability } from '@/lib/capabilities';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { decryptClientData, decryptCreditAccountData, decryptNegativeItemData, decryptDisputeData } from '@/lib/db-encryption';
 import { wasMfaEnrollmentDenied } from '@/lib/capability-denial';
@@ -635,12 +636,12 @@ export function toTaskListItem(t: TaskListRow) {
     created_by_id: t.createdById,
     title: t.title,
     description: t.description,
-    status: t.status ?? 'todo',
-    priority: t.priority ?? 'medium',
+    status: t.status,
+    priority: t.priority,
     due_date: t.dueDate?.toISOString() || null,
     completed_at: t.completedAt?.toISOString() || null,
-    created_at: t.createdAt?.toISOString() ?? '',
-    updated_at: t.updatedAt?.toISOString() ?? '',
+    created_at: t.createdAt?.toISOString(),
+    updated_at: t.updatedAt?.toISOString(),
     visible_to_client: t.visibleToClient,
     is_blocking: t.isBlocking,
     client_name: t.clientFirstName && t.clientLastName
@@ -682,8 +683,8 @@ export async function loadClientNotesFor(clientId: string, options: { limit?: nu
       client_id: n.clientId,
       author_id: n.authorId,
       content: n.content,
-      created_at: n.createdAt?.toISOString() ?? '',
-      updated_at: n.updatedAt?.toISOString() ?? '',
+      created_at: n.createdAt?.toISOString(),
+      updated_at: n.updatedAt?.toISOString(),
       client_name: n.clientFirstName && n.clientLastName
         ? decryptClientName(n.clientFirstName, n.clientLastName).fullName
         : null,
@@ -717,4 +718,19 @@ export const loadClientTasks = cache(async (clientId: string) => {
 export const loadClientNotes = cache(async (clientId: string) => {
   await actorContext(`/workspace/clients/${clientId}`);
   return (await loadClientNotesFor(clientId)).items;
+});
+
+/**
+ * Authorizes a tab page that loads its own data (Billing) and checks the client exists, without the core loader's
+ * queries. It returns no contact data, so it records no sensitive read: the billing page never shows the client's
+ * name or contact fields (the layout's summary load already audits those on a hard load).
+ */
+export const loadClientAccess = cache(async (clientId: string, capability: Capability = 'clients:read'): Promise<boolean> => {
+  await actorContext(`/workspace/clients/${clientId}`);
+  if (capability !== 'clients:read') {
+    const staff = await requireCapability(capability);
+    if (!staff) throw new WorkspaceAccessError({ mfaEnrollmentRequired: await wasMfaEnrollmentDenied() });
+  }
+  const [row] = await db.select({ id: clients.id }).from(clients).where(eq(clients.id, clientId)).limit(1);
+  return !!row;
 });

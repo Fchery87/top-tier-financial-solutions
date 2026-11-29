@@ -124,7 +124,10 @@ export function DisputesTab({
           </Card>
         )}
 
-        <HeldFindingsPanel clientId={clientId} />
+        <HeldFindingsPanel
+          clientId={clientId}
+          reloadToken={`${negativeItems.map((item) => item.id).join(',')}|${disputes.map((dispute) => `${dispute.id}:${dispute.status}`).join(',')}`}
+        />
 
         <Card className="bg-card border border-border">
           <CardHeader className="flex flex-row items-center justify-between">
