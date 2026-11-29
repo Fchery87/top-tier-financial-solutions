@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clientDocuments, clientCases } from '@/db/schema';
+import { clientCases, clients } from '@/db/schema';
 import { auth } from '@/lib/auth';
 import { headers } from 'next/headers';
-import { eq, desc } from 'drizzle-orm';
-import { randomUUID } from 'crypto';
+import { eq } from 'drizzle-orm';
+import { listClientDocuments, recordClientDocument } from '@/lib/client-documents/store';
+import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
 import { logServerEvent } from '@/lib/server-logger';
 import { readJsonBody } from '@/lib/request-validation';
 import { z } from 'zod';
@@ -41,53 +42,38 @@ async function getAuthenticatedUser() {
   return session.user;
 }
 
-export async function GET(request: NextRequest) {
+export async function GET(_request: NextRequest) {
   const user = await getAuthenticatedUser();
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const searchParams = request.nextUrl.searchParams;
-  const caseId = searchParams.get('case_id');
-
   try {
-    let documents;
-    if (caseId) {
-      // Verify user owns this case
-      const caseOwner = await db
-        .select({ userId: clientCases.userId })
-        .from(clientCases)
-        .where(eq(clientCases.id, caseId))
-        .limit(1);
-
-      if (caseOwner.length === 0 || caseOwner[0].userId !== user.id) {
-        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-      }
-
-      documents = await db
-        .select()
-        .from(clientDocuments)
-        .where(eq(clientDocuments.caseId, caseId))
-        .orderBy(desc(clientDocuments.createdAt));
-    } else {
-      documents = await db
-        .select()
-        .from(clientDocuments)
-        .where(eq(clientDocuments.userId, user.id))
-        .orderBy(desc(clientDocuments.createdAt));
+    // Documents belong to the client record (the legacy per-case table is read-only).
+    const [client] = await db
+      .select({ id: clients.id })
+      .from(clients)
+      .where(eq(clients.userId, user.id))
+      .limit(1);
+    if (!client) {
+      return NextResponse.json({ documents: [] });
     }
+
+    const documents = await listClientDocuments(client.id);
 
     return NextResponse.json({
       documents: documents.map((d) => ({
         id: d.id,
-        case_id: d.caseId,
         file_name: d.fileName,
-        file_type: d.fileType,
-        file_url: d.fileUrl,
+        file_type: d.documentType,
+        document_type: d.documentType,
+        mime_type: d.mimeType,
         file_size: d.fileSize,
-        uploaded_by: d.uploadedBy,
-        notes: d.notes,
-        created_at: d.createdAt?.toISOString(),
+        uploaded_by: d.uploadedByKind,
+        review_status: d.reviewStatus,
+        rejection_reason: d.rejectionReason,
+        created_at: d.createdAt?.toISOString() ?? null,
+        reviewed_at: d.reviewedAt?.toISOString() ?? null,
       })),
     });
   } catch (error) {
@@ -134,30 +120,40 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const id = randomUUID();
-    const now = new Date();
+    const [client] = await db
+      .select({ id: clients.id })
+      .from(clients)
+      .where(eq(clients.userId, user.id))
+      .limit(1);
+    if (!client) {
+      return NextResponse.json({ error: 'No active case found. Please contact support.' }, { status: 400 });
+    }
 
-    await db.insert(clientDocuments).values({
-      id,
-      caseId: case_id,
-      userId: user.id,
+    const now = new Date();
+    const documentType = mapLegacyFileType(file_type);
+    const created = await recordClientDocument({
+      clientId: client.id,
+      documentType,
       fileName: file_name,
-      fileType: file_type,
-      fileUrl: storage_key,
+      storageKey: storage_key,
       fileSize: file_size,
-      uploadedBy: 'client',
-      notes,
-      createdAt: now,
+      mimeType: null,
+      uploadedByKind: 'client',
+      uploadedById: user.id,
+      notes: notes ?? null,
+      now,
     });
 
     return NextResponse.json({
-      id,
+      id: created.id,
       case_id,
       file_name,
       file_type,
+      document_type: documentType,
       file_url: storage_key,
       file_size,
       uploaded_by: 'client',
+      review_status: created.reviewStatus,
       notes,
       created_at: now.toISOString(),
     }, { status: 201 });

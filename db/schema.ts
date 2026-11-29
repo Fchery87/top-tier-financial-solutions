@@ -471,8 +471,16 @@ export const identityDocTypeEnum = pgEnum('identity_doc_type', [
   'ssn_card',          // Social Security card
   'proof_of_address',  // Utility bill, bank statement
   'credit_report',     // Credit report document
+  'agreement_copy',    // Copy of a signed agreement
+  'bureau_letter',     // Letter received from a credit bureau
+  'correspondence',    // Other correspondence (includes legacy dispute letters)
   'other'              // Other supporting documents
 ]);
+export type IdentityDocType = (typeof identityDocTypeEnum.enumValues)[number];
+export const documentReviewStatusEnum = pgEnum('document_review_status', ['pending_review', 'accepted', 'rejected']);
+export type DocumentReviewStatus = (typeof documentReviewStatusEnum.enumValues)[number];
+export const uploaderKindEnum = pgEnum('uploader_kind', ['client', 'staff']);
+export type UploaderKind = (typeof uploaderKindEnum.enumValues)[number];
 
 // Clients table (central client management - converted from leads)
 export const clients = pgTable('clients', {
@@ -555,6 +563,13 @@ export const clientIdentityDocuments = pgTable('client_identity_documents', {
   fileSize: integer('file_size'),
   mimeType: text('mime_type'),
   uploadedById: text('uploaded_by_id').references(() => user.id, { onDelete: 'set null' }),
+  uploadedByKind: uploaderKindEnum('uploaded_by_kind').default('staff').notNull(),
+  reviewStatus: documentReviewStatusEnum('review_status').default('accepted').notNull(),
+  reviewedById: text('reviewed_by_id').references(() => user.id, { onDelete: 'set null' }),
+  reviewedAt: timestamp('reviewed_at'),
+  rejectionReason: text('rejection_reason'),
+  clientRequestId: text('client_request_id'), // FK added in Task 8 once client_requests exists
+  legacyClientDocumentId: text('legacy_client_document_id').unique(), // client_documents.id this row was copied from
   notes: text('notes'),
   createdAt: timestamp('created_at').defaultNow(),
 }, (table) => [

@@ -40,8 +40,8 @@ describe('GET /api/portal/progress-snapshot', () => {
         { status: 'done', visibleToClient: true, isBlocking: false },
       ]) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([
-        { fileType: 'identity_document' },
-        { fileType: 'proof_of_address' },
+        { fileType: 'government_id', reviewStatus: 'accepted' },
+        { fileType: 'proof_of_address', reviewStatus: 'accepted' },
       ]) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([
         { status: 'sent' },

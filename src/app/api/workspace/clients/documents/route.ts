@@ -1,22 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clientIdentityDocuments, clients } from '@/db/schema';
+import { clientIdentityDocuments, clients, identityDocTypeEnum } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { eq } from 'drizzle-orm';
-import { randomUUID } from 'crypto';
-import { uploadToR2 } from '@/lib/r2-storage';
+import { uploadClientDocument } from '@/lib/client-documents/store';
 import { logServerEvent } from '@/lib/server-logger';
 import { readFormData, requiredFile } from '@/lib/request-validation';
 import { z } from 'zod';
 
-const identityDocumentTypeSchema = z.enum([
-  'government_id',
-  'ssn_card',
-  'proof_of_address',
-  'credit_report',
-  'other',
-]);
+const identityDocumentTypeSchema = z.enum(identityDocTypeEnum.enumValues);
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
   'image/png',
@@ -117,37 +110,23 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'File too large. Maximum size is 5MB.' }, { status: 400 });
     }
 
-    // Upload to R2
-    const fileBuffer = Buffer.from(await file.arrayBuffer());
-    const uploadResult = await uploadToR2(
-      fileBuffer,
-      file.name,
-      file.type,
-      `client-documents/${clientId}/${documentType}`
-    );
-
-    // Create database record
-    const id = randomUUID();
     const now = new Date();
-
-    await db.insert(clientIdentityDocuments).values({
-      id,
+    const created = await uploadClientDocument({
       clientId,
       documentType: documentType.data,
-      fileName: file.name,
-      fileUrl: uploadResult.key,
-      fileSize: uploadResult.size,
-      mimeType: file.type,
+      file: { buffer: Buffer.from(await file.arrayBuffer()), name: file.name, type: file.type, size: file.size },
+      uploadedByKind: 'staff',
       uploadedById: adminUser.id,
       notes: notes || null,
-      createdAt: now,
+      now,
     });
 
     return NextResponse.json({
-      id,
+      id: created.id,
       file_name: file.name,
       document_type: documentType.data,
-      file_size: uploadResult.size,
+      file_size: file.size,
+      review_status: created.reviewStatus,
       created_at: now.toISOString(),
     }, { status: 201 });
   } catch (error) {
@@ -185,6 +164,10 @@ export async function GET(request: NextRequest) {
         file_url: doc.fileUrl,
         file_size: doc.fileSize,
         mime_type: doc.mimeType,
+        uploaded_by_kind: doc.uploadedByKind,
+        review_status: doc.reviewStatus,
+        rejection_reason: doc.rejectionReason,
+        reviewed_at: doc.reviewedAt?.toISOString() ?? null,
         notes: doc.notes,
         created_at: doc.createdAt?.toISOString(),
       })),

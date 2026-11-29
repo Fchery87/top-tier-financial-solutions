@@ -414,6 +414,13 @@
       "when": 1795914542061,
       "tag": "0058_engagement_lifecycle_enum",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1795918299253,
+      "tag": "0059_unify_client_documents",
+      "breakpoints": true
     }
   ]
 }

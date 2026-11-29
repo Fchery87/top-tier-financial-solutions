@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clientDocuments, clientCases, clients, tasks } from '@/db/schema';
+import { clients, tasks } from '@/db/schema';
 import { auth } from '@/lib/auth';
 import { headers } from 'next/headers';
 import { and, eq, ilike, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
-import { uploadToR2 } from '@/lib/r2-storage';
+import { uploadClientDocument } from '@/lib/client-documents/store';
+import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
 import { uploadLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { logServerEvent } from '@/lib/server-logger';
@@ -89,9 +90,9 @@ async function postHandler(request: NextRequest) {
       return NextResponse.json({ error: 'File too large. Maximum size is 10MB.' }, { status: 400 });
     }
 
-    // Find the user's client record and case (if exists)
+    // Find the user's client record; documents belong to the client, not to a legacy case.
     const [clientRecord] = await db
-      .select()
+      .select({ id: clients.id })
       .from(clients)
       .where(eq(clients.userId, user.id))
       .limit(1);
@@ -102,42 +103,16 @@ async function postHandler(request: NextRequest) {
       }, { status: 400 });
     }
 
-    const [clientCase] = await db
-      .select()
-      .from(clientCases)
-      .where(eq(clientCases.userId, user.id))
-      .limit(1);
-
-    if (!clientCase) {
-      return NextResponse.json({
-        error: 'No active case found. Please contact support.',
-      }, { status: 400 });
-    }
-
-    // Upload to R2
-    const fileBuffer = Buffer.from(await file.arrayBuffer());
-    const uploadResult = await uploadToR2(
-      fileBuffer,
-      file.name,
-      file.type,
-      `client-documents/${user.id}`
-    );
-
-    // Create database record
-    const id = randomUUID();
     const now = new Date();
-
-    await db.insert(clientDocuments).values({
-      id,
-      caseId: clientCase.id,
-      userId: user.id,
-      fileName: file.name,
-      fileType: fileType,
-      fileUrl: uploadResult.key,
-      fileSize: uploadResult.size,
-      uploadedBy: 'client',
+    const documentType = mapLegacyFileType(fileType);
+    const created = await uploadClientDocument({
+      clientId: clientRecord.id,
+      documentType,
+      file: { buffer: Buffer.from(await file.arrayBuffer()), name: file.name, type: file.type, size: file.size },
+      uploadedByKind: 'client',
+      uploadedById: user.id,
       notes: notes || null,
-      createdAt: now,
+      now,
     });
 
     // Automatically create an internal review task and complete any matching client-facing upload tasks
@@ -212,12 +187,13 @@ async function postHandler(request: NextRequest) {
     }
 
     return NextResponse.json({
-      id,
+      id: created.id,
       file_name: file.name,
       file_type: fileType,
-      file_url: uploadResult.key,
-      file_size: uploadResult.size,
+      document_type: documentType,
+      file_size: file.size,
       uploaded_by: 'client',
+      review_status: created.reviewStatus,
       notes,
       created_at: now.toISOString(),
     }, { status: 201 });

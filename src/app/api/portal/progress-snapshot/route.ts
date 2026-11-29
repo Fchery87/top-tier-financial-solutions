@@ -3,7 +3,6 @@ import { and, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { auth } from '@/lib/auth';
 import {
-  clientDocuments,
   clients,
   creditReports,
   disputeCycles,
@@ -13,6 +12,7 @@ import {
 } from '@/db/schema';
 import { headers } from 'next/headers';
 import { buildDocumentChecklist } from '@/lib/document-checklist';
+import { listChecklistDocuments } from '@/lib/client-documents/store';
 import { buildClientProgressSnapshot } from '@/lib/client-progress-snapshot';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -63,10 +63,7 @@ export async function GET(_request: NextRequest) {
       .from(tasks)
       .where(eq(tasks.clientId, client.id));
 
-    const documents = await db
-      .select({ fileType: clientDocuments.fileType })
-      .from(clientDocuments)
-      .where(eq(clientDocuments.userId, user.id));
+    const documents = await listChecklistDocuments(client.id);
 
     const cycles = await db
       .select({ status: disputeCycles.status })

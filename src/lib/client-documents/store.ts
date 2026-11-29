@@ -1,0 +1,141 @@
+import { randomUUID } from 'crypto';
+import { and, desc, eq } from 'drizzle-orm';
+import { db } from '@/db/client';
+import {
+  clientIdentityDocuments,
+  type DocumentReviewStatus,
+  type IdentityDocType,
+  type UploaderKind,
+} from '@/db/schema';
+import { deleteFromR2, uploadToR2 } from '@/lib/r2-storage';
+import type { DocumentChecklistInput } from '@/lib/document-checklist';
+
+/** What a client or staff screen may see about a document. The storage key is deliberately absent. */
+export type ClientDocumentView = {
+  id: string;
+  documentType: IdentityDocType;
+  fileName: string;
+  mimeType: string | null;
+  fileSize: number | null;
+  uploadedByKind: UploaderKind;
+  reviewStatus: DocumentReviewStatus;
+  rejectionReason: string | null;
+  createdAt: Date | null;
+  reviewedAt: Date | null;
+};
+
+type CreatedDocument = { result: 'created'; id: string; reviewStatus: 'pending_review' | 'accepted' };
+
+/** Staff uploads count at once; a client upload waits for staff review before it counts. */
+export function initialReviewStatus(kind: UploaderKind): 'pending_review' | 'accepted' {
+  return kind === 'staff' ? 'accepted' : 'pending_review';
+}
+
+type DocumentOwner = {
+  clientId: string;
+  documentType: IdentityDocType;
+  uploadedByKind: UploaderKind;
+  uploadedById: string | null;
+  clientRequestId?: string | null;
+  notes?: string | null;
+  now: Date;
+};
+
+async function insertDocument(input: DocumentOwner & {
+  fileName: string;
+  storageKey: string;
+  fileSize: number | null;
+  mimeType: string | null;
+}): Promise<CreatedDocument> {
+  const id = randomUUID();
+  const reviewStatus = initialReviewStatus(input.uploadedByKind);
+  await db.insert(clientIdentityDocuments).values({
+    id,
+    clientId: input.clientId,
+    documentType: input.documentType,
+    fileName: input.fileName,
+    fileUrl: input.storageKey,
+    fileSize: input.fileSize,
+    mimeType: input.mimeType,
+    uploadedById: input.uploadedById,
+    uploadedByKind: input.uploadedByKind,
+    reviewStatus,
+    clientRequestId: input.clientRequestId ?? null,
+    notes: input.notes ?? null,
+    createdAt: input.now,
+  });
+  return { result: 'created', id, reviewStatus };
+}
+
+/** The one write path for a new document file: stores it in R2, then records it. */
+export async function uploadClientDocument(input: DocumentOwner & {
+  file: { buffer: Buffer; name: string; type: string; size: number };
+}): Promise<CreatedDocument> {
+  const uploaded = await uploadToR2(
+    input.file.buffer,
+    input.file.name,
+    input.file.type,
+    `client-documents/${input.clientId}/${input.documentType}`,
+  );
+  try {
+    return await insertDocument({
+      ...input,
+      fileName: input.file.name,
+      storageKey: uploaded.key,
+      fileSize: uploaded.size,
+      mimeType: input.file.type,
+    });
+  } catch (error) {
+    await discardUpload(uploaded.key);
+    throw error;
+  }
+}
+
+/** Records a file the caller already stored under a key it controls (portal registration). */
+export async function recordClientDocument(input: DocumentOwner & {
+  fileName: string;
+  storageKey: string;
+  fileSize: number | null;
+  mimeType: string | null;
+}): Promise<CreatedDocument> {
+  return insertDocument(input);
+}
+
+export async function listClientDocuments(clientId: string): Promise<ClientDocumentView[]> {
+  return db
+    .select({
+      id: clientIdentityDocuments.id,
+      documentType: clientIdentityDocuments.documentType,
+      fileName: clientIdentityDocuments.fileName,
+      mimeType: clientIdentityDocuments.mimeType,
+      fileSize: clientIdentityDocuments.fileSize,
+      uploadedByKind: clientIdentityDocuments.uploadedByKind,
+      reviewStatus: clientIdentityDocuments.reviewStatus,
+      rejectionReason: clientIdentityDocuments.rejectionReason,
+      createdAt: clientIdentityDocuments.createdAt,
+      reviewedAt: clientIdentityDocuments.reviewedAt,
+    })
+    .from(clientIdentityDocuments)
+    .where(eq(clientIdentityDocuments.clientId, clientId))
+    .orderBy(desc(clientIdentityDocuments.createdAt));
+}
+
+/** Accepted documents of a client, shaped for buildDocumentChecklist (which also ignores anything not accepted). */
+export async function listChecklistDocuments(clientId: string): Promise<DocumentChecklistInput[]> {
+  return db
+    .select({ fileType: clientIdentityDocuments.documentType, reviewStatus: clientIdentityDocuments.reviewStatus })
+    .from(clientIdentityDocuments)
+    .where(and(
+      eq(clientIdentityDocuments.clientId, clientId),
+      eq(clientIdentityDocuments.reviewStatus, 'accepted'),
+    ));
+}
+
+/** Best effort: an object no row references is harmless, and a failure here must not mask the real error. */
+async function discardUpload(key: string): Promise<void> {
+  try {
+    await deleteFromR2(key);
+  } catch {
+    // Orphaned object; nothing links to it.
+  }
+}
