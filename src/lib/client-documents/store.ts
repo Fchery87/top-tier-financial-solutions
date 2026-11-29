@@ -170,14 +170,14 @@ async function discardUpload(key: string): Promise<void> {
 }
 
 /**
- * The storage key of one document, only when it belongs to the given client (the IDOR guard for downloads).
- * Server-side only: never return the key to a browser.
+ * The storage key and file name of one document, only when it belongs to the given client (the IDOR guard for
+ * downloads). Server-side only: never return the key to a browser.
  */
-export async function findClientDocumentStorageKey(clientId: string, documentId: string): Promise<string | null> {
+export async function findClientDocumentForDownload(clientId: string, documentId: string): Promise<{ key: string; fileName: string } | null> {
   const [row] = await db
-    .select({ key: clientIdentityDocuments.fileUrl })
+    .select({ key: clientIdentityDocuments.fileUrl, fileName: clientIdentityDocuments.fileName })
     .from(clientIdentityDocuments)
     .where(and(eq(clientIdentityDocuments.id, documentId), eq(clientIdentityDocuments.clientId, clientId)))
     .limit(1);
-  return row?.key ?? null;
+  return row ?? null;
 }

@@ -52,6 +52,8 @@ const TYPE_LABELS: Record<DocumentType, string> = {
 };
 const TYPE_OPTIONS = (Object.keys(TYPE_LABELS) as DocumentType[]).map((value) => ({ value, label: TYPE_LABELS[value] }));
 
+const DEFAULT_TYPE: DocumentType = 'government_id';
+
 const STATUS_BADGE = {
   pending_review: { label: 'Needs review', variant: 'warning' },
   accepted: { label: 'Accepted', variant: 'success' },
@@ -98,8 +100,8 @@ export function DocumentsTab({ clientId, canWrite, documents, requests }: Docume
   const [dialogError, setDialogError] = React.useState<string | null>(null);
   const [rejectTarget, setRejectTarget] = React.useState<DocumentRow | null>(null);
   const [reason, setReason] = React.useState('');
-  const [requestType, setRequestType] = React.useState<string>('government_id');
-  const [uploadType, setUploadType] = React.useState<string>('government_id');
+  const [requestType, setRequestType] = React.useState<string>(DEFAULT_TYPE);
+  const [uploadType, setUploadType] = React.useState<string>(DEFAULT_TYPE);
   const [file, setFile] = React.useState<File | null>(null);
 
   const needsReview = documents.filter((d) => d.reviewStatus === 'pending_review').sort(newestFirst);
@@ -111,40 +113,31 @@ export function DocumentsTab({ clientId, canWrite, documents, requests }: Docume
     setRejectTarget(null);
     setReason('');
     setFile(null);
+    setRequestType(DEFAULT_TYPE);
+    setUploadType(DEFAULT_TYPE);
   }
 
-  async function review(document: DocumentRow, body: { decision: 'accept' } | { decision: 'reject'; reason: string }): Promise<boolean> {
+  async function accept(document: DocumentRow) {
+    setRowError(null);
     setPendingKey(`review:${document.id}`);
     try {
       const response = await fetch(`${base}/documents/${document.id}/review`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ decision: 'accept' }),
       });
       if (response.ok) {
         router.refresh();
-        return true;
+        return;
       }
-      const message = await errorMessage(response, 'Could not review this document.');
-      if (response.status === 409) {
-        // Someone else reviewed it first; show the current state.
-        router.refresh();
-        return false;
-      }
-      setRowError(message);
-      return false;
+      // A 409 means someone else reviewed it first; refresh so the list shows the current state.
+      if (response.status === 409) router.refresh();
+      setRowError(await errorMessage(response, 'Could not review this document.'));
     } catch {
       setRowError('Could not review this document. Check your connection and try again.');
-      return false;
     } finally {
       setPendingKey(null);
     }
-  }
-
-  async function accept(document: DocumentRow) {
-    setRowError(null);
-    const ok = await review(document, { decision: 'accept' });
-    if (!ok) setRowError((current) => current ?? 'This document was already reviewed by someone else. The list has been refreshed.');
   }
 
   async function confirmReject() {
@@ -274,7 +267,7 @@ export function DocumentsTab({ clientId, canWrite, documents, requests }: Docume
             </a>
           </Button>
           <Button asChild variant="outline" size="sm">
-            <a href={href} download aria-label={`Download ${document.fileName}`}>
+            <a href={`${href}?disposition=attachment`} target="_blank" rel="noopener noreferrer" aria-label={`Download ${document.fileName}`}>
               <Download className="mr-1 h-4 w-4" aria-hidden="true" />Download
             </a>
           </Button>
@@ -323,7 +316,7 @@ export function DocumentsTab({ clientId, canWrite, documents, requests }: Docume
 
           {requests.length > 0 && (
             <section aria-labelledby="open-requests">
-              <h3 id="open-requests" className="text-sm font-semibold">Open requests</h3>
+              <h2 id="open-requests" className="text-sm font-semibold">Open requests</h2>
               <ul className="divide-y divide-border">
                 {requests.map((request) => (
                   <li key={request.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
@@ -356,13 +349,13 @@ export function DocumentsTab({ clientId, canWrite, documents, requests }: Docume
             <>
               {needsReview.length > 0 && (
                 <section aria-labelledby="needs-review">
-                  <h3 id="needs-review" className="text-sm font-semibold">Needs review</h3>
+                  <h2 id="needs-review" className="text-sm font-semibold">Needs review</h2>
                   <ul className="divide-y divide-border">{needsReview.map(renderRow)}</ul>
                 </section>
               )}
               {others.length > 0 && (
                 <section aria-labelledby="all-documents">
-                  <h3 id="all-documents" className="text-sm font-semibold">{needsReview.length > 0 ? 'All other documents' : 'All documents'}</h3>
+                  <h2 id="all-documents" className="text-sm font-semibold">{needsReview.length > 0 ? 'All other documents' : 'All documents'}</h2>
                   <ul className="divide-y divide-border">{others.map(renderRow)}</ul>
                 </section>
               )}

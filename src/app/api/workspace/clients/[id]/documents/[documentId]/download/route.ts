@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
-import { findClientDocumentStorageKey } from '@/lib/client-documents/store';
+import { findClientDocumentForDownload } from '@/lib/client-documents/store';
+import { isControlledEvidenceDocumentKey } from '@/lib/evidence-documents';
 import { getSignedDownloadUrl } from '@/lib/r2-storage';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { logServerEvent } from '@/lib/server-logger';
@@ -24,18 +25,21 @@ export async function GET(request: NextRequest, context: RouteContext) {
   const { id, documentId } = await context.params;
 
   try {
-    const key = await findClientDocumentStorageKey(id, documentId);
-    if (!key) {
+    const document = await findClientDocumentForDownload(id, documentId);
+    // A value that is not one of our storage keys (a legacy URL, say) cannot be signed; fail before auditing.
+    if (!document || !isControlledEvidenceDocumentKey(document.key)) {
       return NextResponse.json({ error: 'Document not found' }, { status: 404 });
     }
     await recordSensitiveRead(db, {
       kind: 'client_document',
       actorUserId: adminUser.id,
+      clientId: id,
       documentId,
       route: request.nextUrl.pathname,
       requestId: request.headers.get('x-request-id') ?? 'unavailable',
     });
-    const url = await getSignedDownloadUrl(key, SIGNED_URL_TTL_SECONDS);
+    const asAttachment = request.nextUrl.searchParams.get('disposition') === 'attachment';
+    const url = await getSignedDownloadUrl(document.key, SIGNED_URL_TTL_SECONDS, asAttachment ? { downloadFileName: document.fileName } : {});
     const response = NextResponse.redirect(url, 302);
     response.headers.set('Cache-Control', 'no-store');
     return response;

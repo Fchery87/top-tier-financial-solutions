@@ -10,7 +10,6 @@ export type AdminActivitySubjectType =
   | 'client_record'
   | 'credit_report'
   | 'dispute_letter'
-  | 'client_document'
   | 'service_engagement';
 
 export interface AdminActivityInput {

@@ -65,6 +65,12 @@ describe('DocumentsTab', () => {
     render(<DocumentsTab clientId="c1" canWrite documents={[documents[1]]} requests={[]} />);
     const link = screen.getByRole('link', { name: /View new\.pdf/ });
     expect(link).toHaveAttribute('href', '/api/workspace/clients/c1/documents/new/download');
+    const download = screen.getByRole('link', { name: /Download new\.pdf/ });
+    expect(download).toHaveAttribute('href', '/api/workspace/clients/c1/documents/new/download?disposition=attachment');
+    for (const l of [link, download]) {
+      expect(l).toHaveAttribute('target', '_blank');
+      expect(l).toHaveAttribute('rel', 'noopener noreferrer');
+    }
   });
 
   it('accepts a document and refreshes', async () => {
@@ -81,7 +87,7 @@ describe('DocumentsTab', () => {
     respond(409, { error: 'This document was just reviewed by someone else', code: 'ALREADY_REVIEWED' });
     render(<DocumentsTab clientId="c1" canWrite documents={[documents[3]]} requests={[]} />);
     await userEvent.click(screen.getByRole('button', { name: /Accept/ }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/already|reviewed/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent('This document was just reviewed by someone else');
     expect(refresh).toHaveBeenCalled();
   });
 
@@ -170,5 +176,63 @@ describe('DocumentsTab', () => {
   it('shows an empty state', () => {
     render(<DocumentsTab clientId="c1" canWrite documents={[]} requests={[]} />);
     expect(screen.getByText(/No documents yet/)).toBeInTheDocument();
+  });
+
+  it('shows the server message for an Accept validation error without refreshing', async () => {
+    respond(400, { error: 'decision must be accept or reject' });
+    render(<DocumentsTab clientId="c1" canWrite documents={[documents[3]]} requests={[]} />);
+    await userEvent.click(screen.getByRole('button', { name: /Accept/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('decision must be accept or reject');
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('shows Reject 400 in the dialog and keeps it open', async () => {
+    respond(400, { error: 'A reason is required', code: 'REASON_REQUIRED' });
+    render(<DocumentsTab clientId="c1" canWrite documents={[documents[3]]} requests={[]} />);
+    await userEvent.click(screen.getByRole('button', { name: /Reject/ }));
+    const dialog = screen.getByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Reason'), 'x');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Reject document' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('A reason is required');
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('shows Reject 409 in the dialog and refreshes the list', async () => {
+    respond(409, { error: 'This document was just reviewed by someone else', code: 'ALREADY_REVIEWED' });
+    render(<DocumentsTab clientId="c1" canWrite documents={[documents[3]]} requests={[]} />);
+    await userEvent.click(screen.getByRole('button', { name: /Reject/ }));
+    const dialog = screen.getByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Reason'), 'x');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Reject document' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('reviewed by someone else');
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it('shows a message and refreshes when Cancel finds the request already closed', async () => {
+    respond(409, { error: 'This request is already fulfilled', code: 'REQUEST_CLOSED' });
+    render(<DocumentsTab clientId="c1" canWrite documents={[]} requests={requests} />);
+    await userEvent.click(screen.getByRole('button', { name: /Cancel request/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('already fulfilled');
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it('shows an upload server error in the dialog', async () => {
+    respond(400, { error: 'Invalid file type.' });
+    render(<DocumentsTab clientId="c1" canWrite documents={[]} requests={[]} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Upload' }));
+    const dialog = screen.getByRole('dialog');
+    await userEvent.upload(within(dialog).getByLabelText('File'), new File(['x'], 'a.pdf', { type: 'application/pdf' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Upload document' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Invalid file type.');
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('resets the document type when the dialog is closed', async () => {
+    render(<DocumentsTab clientId="c1" canWrite documents={[]} requests={[]} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Request a document' }));
+    await userEvent.selectOptions(screen.getByLabelText('Document type'), 'ssn_card');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Request a document' }));
+    expect(screen.getByLabelText('Document type')).toHaveValue('government_id');
   });
 });

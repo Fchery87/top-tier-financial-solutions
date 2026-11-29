@@ -34,6 +34,15 @@ describe('documents tab loaders', () => {
     expect(listDocumentsMock).not.toHaveBeenCalled();
   });
 
+  it('passes the client id through and returns the rows', async () => {
+    listDocumentsMock.mockResolvedValue([{ id: 'd1' }]);
+    expect(await loadClientDocuments('client-42')).toEqual([{ id: 'd1' }]);
+    expect(listDocumentsMock).toHaveBeenCalledWith('client-42');
+    listRequestsMock.mockResolvedValue([]);
+    await loadClientRequests('client-42');
+    expect(listRequestsMock).toHaveBeenCalledWith('client-42');
+  });
+
   it('keeps only waiting document requests', async () => {
     listRequestsMock.mockResolvedValue([
       { id: 'a', kind: 'upload_document', status: 'open' },
