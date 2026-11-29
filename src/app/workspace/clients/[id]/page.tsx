@@ -338,7 +338,7 @@ export default function ClientDetailPage() {
         open={showReportModal}
         onClose={() => setShowReportModal(false)}
         title="Generate Audit Report"
-        description={`Create a professional credit audit report for ${client?.first_name ?? ''} ${client?.last_name ?? ''}.`}
+        description={`Create a professional credit audit report for ${[client?.first_name, client?.last_name].filter(Boolean).join(' ') || 'this client'}.`}
       >
                 <div className="space-y-2 rounded-md border border-border/70 bg-muted/40 p-4">
                   <div className="flex justify-between text-sm">

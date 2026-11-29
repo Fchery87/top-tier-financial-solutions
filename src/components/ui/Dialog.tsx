@@ -14,11 +14,16 @@ export interface DialogProps {
   description?: string;
   footer?: React.ReactNode;
   size?: keyof typeof SIZES;
+  /** Hide the header close button (Escape and backdrop still close). Defaults to shown. */
+  hideCloseButton?: boolean;
   children: React.ReactNode;
 }
 
+/** Open dialogs, topmost last, so Escape and Tab only act on the top one. */
+const openStack: symbol[] = [];
+
 /** Accessible modal: labelled, focus trapped, Escape closes, focus returns to the opener. */
-export function Dialog({ open, onClose, title, description, footer, size = 'sm', children }: DialogProps) {
+export function Dialog({ open, onClose, title, description, footer, size = 'sm', hideCloseButton = false, children }: DialogProps) {
   const panelRef = React.useRef<HTMLDivElement>(null);
   const titleId = React.useId();
   const descriptionId = React.useId();
@@ -30,6 +35,8 @@ export function Dialog({ open, onClose, title, description, footer, size = 'sm',
 
   React.useEffect(() => {
     if (!open) return;
+    const token = Symbol('dialog');
+    openStack.push(token);
     const trigger = document.activeElement as HTMLElement | null;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -37,6 +44,7 @@ export function Dialog({ open, onClose, title, description, footer, size = 'sm',
     (panel?.querySelector<HTMLElement>(FOCUSABLE) ?? panel)?.focus();
 
     function onKeyDown(event: KeyboardEvent) {
+      if (openStack[openStack.length - 1] !== token) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         onCloseRef.current();
@@ -63,6 +71,8 @@ export function Dialog({ open, onClose, title, description, footer, size = 'sm',
     document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('keydown', onKeyDown);
+      const index = openStack.indexOf(token);
+      if (index !== -1) openStack.splice(index, 1);
       document.body.style.overflow = previousOverflow;
       trigger?.focus();
     };
@@ -90,9 +100,11 @@ export function Dialog({ open, onClose, title, description, footer, size = 'sm',
             <h2 id={titleId} className="text-base font-semibold">{title}</h2>
             {description && <p id={descriptionId} className="mt-1 text-sm text-muted-foreground">{description}</p>}
           </div>
-          <button type="button" onClick={onClose} className="rounded p-1 text-muted-foreground hover:bg-muted" aria-label="Close">
-            <X className="h-4 w-4" />
-          </button>
+          {!hideCloseButton && (
+            <button type="button" onClick={onClose} className="rounded p-1 text-muted-foreground hover:bg-muted" aria-label="Close">
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
         <div className="space-y-4 p-4">{children}</div>
         {footer && <div className="flex justify-end gap-2 border-t border-border p-4">{footer}</div>}
