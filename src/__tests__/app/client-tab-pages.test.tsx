@@ -7,6 +7,7 @@ const loaders = vi.hoisted(() => ({
   loadClientCreditData: vi.fn(),
   loadClientTasks: vi.fn(),
   loadClientNotes: vi.fn(),
+  loadOverviewChecklists: vi.fn(),
 }));
 
 class RedirectSignal extends Error {
@@ -62,6 +63,18 @@ describe('client tab pages', () => {
     loaders.loadClientTasks.mockResolvedValue([]);
     loaders.loadClientNotes.mockResolvedValue([]);
     loaders.loadClientAccess.mockResolvedValue(true);
+    loaders.loadOverviewChecklists.mockResolvedValue({
+      clientId: 'c-1', engagementId: 'e1', canAttest: false, canWrite: false, steps: [],
+      gateChecks: [{ key: 'fee_terms_disclosed', label: 'Fee terms disclosed', source: 'derived', passed: true, checked_at: null, notes: null }],
+      documents: [{ key: 'government_id', label: 'Government ID', status: 'missing' }],
+    });
+  });
+
+  it('overview shows the onboarding and required-documents checklists', async () => {
+    render(await OverviewPage(props));
+    expect(screen.getByText('Fee terms disclosed')).toBeInTheDocument();
+    expect(screen.getByText('Missing')).toBeInTheDocument();
+    expect(loaders.loadOverviewChecklists).toHaveBeenCalledWith('c-1');
   });
 
   it('overview shows the fixture credit scores', async () => {
@@ -107,6 +120,7 @@ describe('client tab page resilience', () => {
     vi.clearAllMocks();
     loaders.loadClientCore.mockResolvedValue(core);
     loaders.loadClientCreditData.mockResolvedValue(credit);
+    loaders.loadOverviewChecklists.mockRejectedValue(new Error('db down'));
   });
 
   it('overview still renders with empty lists when tasks and notes fail to load', async () => {
@@ -114,6 +128,7 @@ describe('client tab page resilience', () => {
     loaders.loadClientNotes.mockRejectedValue(new Error('db down'));
     render(await OverviewPage(props));
     expect(screen.getByText('612')).toBeInTheDocument();
+    expect(screen.queryByText('Required documents')).not.toBeInTheDocument();
   });
 
   it('billing sends a missing client to the client list', async () => {

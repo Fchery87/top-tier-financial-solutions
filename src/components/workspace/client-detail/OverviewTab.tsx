@@ -33,6 +33,7 @@ import type {
   ClientNote,
   Task,
 } from './types';
+import { ChecklistCards, type ChecklistCardsProps } from './ChecklistCards';
 import { statusOptions, getScoreColor, formatDate } from './types';
 
 interface OverviewTabProps {
@@ -46,6 +47,8 @@ interface OverviewTabProps {
   creditReports: CreditReport[];
   clientNotes: ClientNote[];
   clientTasks: Task[];
+  /** Onboarding and required-documents checklists; omitted when the page could not build them. */
+  checklists?: ChecklistCardsProps;
 }
 
 type TimelineEvent = {
@@ -127,6 +130,7 @@ export function OverviewTab({
   creditReports,
   clientNotes,
   clientTasks,
+  checklists,
 }: OverviewTabProps) {
   const router = useRouter();
   const [sendingNudge, setSendingNudge] = React.useState(false);
@@ -186,6 +190,8 @@ export function OverviewTab({
   };
 
   return (
+    <div className="space-y-6">
+    {checklists && <ChecklistCards {...checklists} />}
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
       <div className="space-y-6">
         <Card className="bg-card border border-border">
@@ -511,6 +517,7 @@ export function OverviewTab({
           </Card>
         )}
       </div>
+    </div>
     </div>
   );
 }

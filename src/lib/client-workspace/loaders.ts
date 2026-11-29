@@ -5,7 +5,7 @@ import { db } from '@/db/client';
 import {
   clients, creditReports, creditAnalyses, creditAccounts, negativeItems, disputes, creditScoreHistory, user,
   personalInfoDisputes, inquiryDisputes, clientAgreements, tasks, clientCases, serviceEngagements, deletionCharges,
-  invoices, invoicePayments, clientNotes,
+  invoices, invoicePayments, clientNotes, servicesRenderedEvents,
 } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import type { Capability } from '@/lib/capabilities';
@@ -15,7 +15,11 @@ import { wasMfaEnrollmentDenied } from '@/lib/capability-denial';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { summarizeInvoice, type InvoiceStatus } from '@/lib/invoice-ledger';
 import { deriveNextAction } from '@/lib/client-workspace/next-action';
-import { listClientRequests, loadRequestFacts, WAITING_STATUSES } from '@/lib/client-requests/store';
+import { hasCreditReportSince, listClientRequests, loadRequestFacts, WAITING_STATUSES } from '@/lib/client-requests/store';
+import { buildComplianceGateStatus } from '@/lib/compliance-gate';
+import { syncComplianceGate } from '@/lib/compliance-gate-sync';
+import { agreementDocumentStatus, latestRoundFacts, requiredDocumentStatus, stageSteps } from '@/lib/client-workspace/stage-steps';
+import type { ChecklistCardsProps } from '@/components/workspace/client-detail/ChecklistCards';
 import { listClientDocuments } from '@/lib/client-documents/store';
 import type { EngagementLifecycleStage } from '@/lib/client-workspace/stages';
 
@@ -754,4 +758,76 @@ export const loadClientRequests = cache(async (clientId: string) => {
 /** Whether the signed-in staff member may write client data. Never throws; it only gates which controls render. */
 export const loadCanWriteClient = cache(async (): Promise<boolean> => {
   return Boolean(await requireCapability('clients:write'));
+});
+
+/**
+ * Everything the Overview checklists show, built on the server: the Compliance Gate (the same records the Billing tab
+ * used), the stage steps and the required documents. Only statuses, labels and gate text reach the browser, so no
+ * decrypted client data, file names or storage keys are involved. The gate needs agreements:read; without it the
+ * gate list is hidden rather than failing the page.
+ */
+export const loadOverviewChecklists = cache(async (clientId: string): Promise<ChecklistCardsProps> => {
+  await actorContext(`/workspace/clients/${clientId}/overview`);
+  const [canWrite, gateReader, gateWriter] = await Promise.all([
+    loadCanWriteClient(),
+    requireCapability('agreements:read'),
+    requireCapability('agreements:write'),
+  ]);
+
+  const [engagement] = await db
+    .select({ id: serviceEngagements.id, lifecycleStage: serviceEngagements.lifecycleStage })
+    .from(serviceEngagements)
+    .where(and(eq(serviceEngagements.clientId, clientId), eq(serviceEngagements.status, 'active')))
+    .orderBy(desc(serviceEngagements.openedAt))
+    .limit(1);
+
+  const [documents, requests, agreements] = await Promise.all([
+    listClientDocuments(clientId),
+    loadClientRequests(clientId),
+    db.select({ status: clientAgreements.status }).from(clientAgreements).where(eq(clientAgreements.clientId, clientId)),
+  ]);
+
+  let gateChecks: ChecklistCardsProps['gateChecks'] = null;
+  let steps: ChecklistCardsProps['steps'] = [];
+  if (engagement) {
+    if (gateReader) {
+      const records = await syncComplianceGate(engagement.id);
+      gateChecks = buildComplianceGateStatus(records ?? []).checks;
+    }
+    const [importedReports, packageEvents, disputeRows] = await Promise.all([
+      db.select({ total: count() }).from(creditReports).where(and(eq(creditReports.clientId, clientId), eq(creditReports.parseStatus, 'completed'))),
+      db.select({ id: servicesRenderedEvents.id }).from(servicesRenderedEvents).where(and(
+        eq(servicesRenderedEvents.serviceEngagementId, engagement.id),
+        eq(servicesRenderedEvents.eventType, 'first_dispute_package_submitted'),
+      )).limit(1),
+      db.select({ round: disputes.round, status: disputes.status, sentAt: disputes.sentAt, responseReceivedAt: disputes.responseReceivedAt })
+        .from(disputes)
+        .where(eq(disputes.clientId, clientId)),
+    ]);
+    const round = latestRoundFacts(disputeRows);
+    steps = stageSteps({
+      stage: engagement.lifecycleStage,
+      firstDisputePackageSubmitted: packageEvents.length > 0,
+      reportsImported: Number(importedReports[0]?.total ?? 0),
+      roundsSent: round.roundsSent,
+      latestRoundAllResponded: round.latestRoundAllResponded,
+      reportAfterLatestRound: round.latestRoundFirstSentAt
+        ? await hasCreditReportSince({ clientId, engagementId: engagement.id, since: round.latestRoundFirstSentAt })
+        : false,
+    });
+  }
+
+  return {
+    clientId,
+    engagementId: engagement?.id ?? null,
+    gateChecks,
+    canAttest: Boolean(gateWriter),
+    canWrite,
+    steps,
+    documents: [
+      { key: 'government_id', label: 'Government ID', status: requiredDocumentStatus('government_id', documents, requests) },
+      { key: 'proof_of_address', label: 'Proof of address', status: requiredDocumentStatus('proof_of_address', documents, requests) },
+      { key: 'signed_agreement', label: 'Signed agreement', status: agreementDocumentStatus(agreements.map((agreement) => agreement.status)) },
+    ],
+  };
 });

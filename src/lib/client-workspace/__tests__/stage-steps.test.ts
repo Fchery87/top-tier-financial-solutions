@@ -1,0 +1,138 @@
+import { describe, expect, it } from 'vitest';
+import { agreementDocumentStatus, latestRoundFacts, requiredDocumentStatus, stageSteps, type StageStepFacts } from '@/lib/client-workspace/stage-steps';
+
+const facts = (over: Partial<StageStepFacts>): StageStepFacts => ({
+  stage: null,
+  firstDisputePackageSubmitted: false,
+  reportsImported: 0,
+  roundsSent: 0,
+  latestRoundAllResponded: false,
+  reportAfterLatestRound: false,
+  ...over,
+});
+
+describe('stageSteps', () => {
+  it('lists onboarding steps from data', () => {
+    expect(stageSteps(facts({ stage: 'ready_for_first_work', reportsImported: 1 }))).toEqual([
+      { key: 'report_imported', label: 'Credit report imported', done: true },
+      { key: 'first_package', label: 'First dispute package submitted', done: false },
+    ]);
+  });
+
+  it('marks onboarding steps open when nothing is imported and done when the package went out', () => {
+    expect(stageSteps(facts({ stage: 'onboarding_documents_required', firstDisputePackageSubmitted: true }))).toEqual([
+      { key: 'report_imported', label: 'Credit report imported', done: false },
+      { key: 'first_package', label: 'First dispute package submitted', done: true },
+    ]);
+  });
+
+  it('lists round steps while active', () => {
+    expect(stageSteps(facts({
+      stage: 'awaiting_response', firstDisputePackageSubmitted: true, reportsImported: 2, roundsSent: 2, latestRoundAllResponded: true,
+    }))).toEqual([
+      { key: 'round_sent', label: 'Round 2 letters sent', done: true },
+      { key: 'responses_in', label: 'All round 2 responses recorded', done: true },
+      { key: 'report_after_round', label: 'New credit report after round 2', done: false },
+    ]);
+  });
+
+  it('shows round 1 as not yet sent when no round went out', () => {
+    expect(stageSteps(facts({ stage: 'active_dispute_cycle' }))).toEqual([
+      { key: 'round_sent', label: 'Round 1 letters sent', done: false },
+      { key: 'responses_in', label: 'All round 1 responses recorded', done: false },
+      { key: 'report_after_round', label: 'New credit report after round 1', done: false },
+    ]);
+  });
+
+  it.each(['lead', 'consultation_scheduled', 'qualified', 'agreement_sent', 'agreement_signed', 'cancellation_window', 'maintenance_monitoring', 'closed'] as const)(
+    'has no internal steps for %s',
+    (stage) => {
+      expect(stageSteps(facts({ stage }))).toEqual([]);
+    },
+  );
+
+  it('returns no steps without an engagement', () => {
+    expect(stageSteps(facts({}))).toEqual([]);
+  });
+});
+
+describe('requiredDocumentStatus', () => {
+  const doc = (documentType: string, reviewStatus: string, day: number, id?: string) => ({ id, documentType, reviewStatus, createdAt: new Date(2026, 11, day) });
+  const open = (documentType: string | null, kind = 'upload_document') => ({ kind, documentType });
+
+  it('uses the newest document of the type', () => {
+    expect(requiredDocumentStatus('proof_of_address', [doc('proof_of_address', 'rejected', 1), doc('proof_of_address', 'pending_review', 3)], [])).toBe('pending_review');
+  });
+  it('is rejected when the newest document was rejected', () => {
+    expect(requiredDocumentStatus('government_id', [doc('government_id', 'accepted', 1), doc('government_id', 'rejected', 3)], [])).toBe('rejected');
+  });
+  it('is accepted when the newest document was accepted, even after an older rejection', () => {
+    expect(requiredDocumentStatus('government_id', [doc('government_id', 'rejected', 1), doc('government_id', 'accepted', 3)], [])).toBe('accepted');
+  });
+  it('is pending_review when the newest document waits, even with an older accepted one', () => {
+    expect(requiredDocumentStatus('government_id', [doc('government_id', 'accepted', 1), doc('government_id', 'pending_review', 3)], [])).toBe('pending_review');
+  });
+  it('is requested when only an open request exists', () => {
+    expect(requiredDocumentStatus('government_id', [], [open('government_id')])).toBe('requested');
+  });
+  it('is requested when the only document type on file is a different one', () => {
+    expect(requiredDocumentStatus('government_id', [doc('ssn_card', 'accepted', 1)], [open('government_id')])).toBe('requested');
+  });
+  it('ignores open requests for other types and other kinds', () => {
+    expect(requiredDocumentStatus('government_id', [], [open('proof_of_address'), open('government_id', 'upload_credit_report'), open(null)])).toBe('missing');
+  });
+  it('is missing otherwise', () => {
+    expect(requiredDocumentStatus('government_id', [doc('ssn_card', 'accepted', 1)], [])).toBe('missing');
+  });
+  it('a document status wins over an open request', () => {
+    expect(requiredDocumentStatus('government_id', [doc('government_id', 'rejected', 1)], [open('government_id')])).toBe('rejected');
+  });
+  it('breaks equal timestamps on the larger id, whatever the input order', () => {
+    const a = doc('government_id', 'rejected', 5, 'a');
+    const b = doc('government_id', 'accepted', 5, 'b');
+    expect(requiredDocumentStatus('government_id', [a, b], [])).toBe('accepted');
+    expect(requiredDocumentStatus('government_id', [b, a], [])).toBe('accepted');
+    const c = doc('government_id', 'pending_review', 5, 'c');
+    expect(requiredDocumentStatus('government_id', [c, b, a], [])).toBe('pending_review');
+  });
+  it('treats an unknown review status as missing', () => {
+    expect(requiredDocumentStatus('government_id', [doc('government_id', 'weird', 1)], [])).toBe('missing');
+  });
+});
+
+describe('agreementDocumentStatus', () => {
+  it('is accepted once any agreement is signed', () => {
+    expect(agreementDocumentStatus(['cancelled', 'signed'])).toBe('accepted');
+  });
+  it('is requested while an agreement is out for signature', () => {
+    expect(agreementDocumentStatus(['draft', 'pending'])).toBe('requested');
+  });
+  it('is missing when none was sent', () => {
+    expect(agreementDocumentStatus([])).toBe('missing');
+    expect(agreementDocumentStatus(['draft', 'expired', 'cancelled'])).toBe('missing');
+  });
+});
+
+describe('latestRoundFacts', () => {
+  const d = (round: number | null, sentDay: number | null, responded: boolean, status: string | null = 'sent') => ({
+    round, status, sentAt: sentDay ? new Date(2026, 10, sentDay) : null, responseReceivedAt: responded ? new Date(2026, 11, 1) : null,
+  });
+
+  it('is empty when nothing was sent', () => {
+    expect(latestRoundFacts([])).toEqual({ roundsSent: 0, latestRoundAllResponded: false, latestRoundFirstSentAt: null });
+    expect(latestRoundFacts([d(1, null, false), d(1, 3, false, 'draft'), d(1, 3, false, 'withdrawn')])).toEqual({ roundsSent: 0, latestRoundAllResponded: false, latestRoundFirstSentAt: null });
+  });
+
+  it('describes the highest sent round, with its earliest send date', () => {
+    const result = latestRoundFacts([d(1, 1, true), d(2, 9, true), d(2, 5, false)]);
+    expect(result).toEqual({ roundsSent: 2, latestRoundAllResponded: false, latestRoundFirstSentAt: new Date(2026, 10, 5) });
+  });
+
+  it('is all responded when every dispute in the latest round has a response', () => {
+    expect(latestRoundFacts([d(1, 1, false), d(2, 5, true), d(2, 6, true)]).latestRoundAllResponded).toBe(true);
+  });
+
+  it('treats a missing round as round 1', () => {
+    expect(latestRoundFacts([d(null, 2, true)]).roundsSent).toBe(1);
+  });
+});
