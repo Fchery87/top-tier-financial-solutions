@@ -9,14 +9,19 @@ import {
 } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { decryptClientData, decryptCreditAccountData, decryptNegativeItemData, decryptDisputeData } from '@/lib/db-encryption';
+import { wasMfaEnrollmentDenied } from '@/lib/capability-denial';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { summarizeInvoice, type InvoiceStatus } from '@/lib/invoice-ledger';
 import { deriveNextAction } from '@/lib/client-workspace/next-action';
 import type { EngagementLifecycleStage } from '@/lib/client-workspace/stages';
 
 export class WorkspaceAccessError extends Error {
-  constructor() {
+  /** True when access was refused because the team member has not enrolled in MFA. */
+  readonly mfaEnrollmentRequired: boolean;
+
+  constructor(options: { mfaEnrollmentRequired?: boolean } = {}) {
     super('Workspace access denied');
+    this.mfaEnrollmentRequired = options.mfaEnrollmentRequired ?? false;
     this.name = 'WorkspaceAccessError';
   }
 }
@@ -443,7 +448,7 @@ export async function loadClientCreditDataFor(clientId: string) {
 
 async function actorContext(route: string) {
   const user = await requireCapability('clients:read');
-  if (!user) throw new WorkspaceAccessError();
+  if (!user) throw new WorkspaceAccessError({ mfaEnrollmentRequired: await wasMfaEnrollmentDenied() });
   const requestId = (await headers()).get('x-request-id') ?? 'unavailable';
   return { actorUserId: user.id, requestId, route };
 }

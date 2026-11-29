@@ -2,143 +2,181 @@
 
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
-import {
-  ArrowLeft,
-  Upload,
-  FileBarChart,
-  RefreshCw,
-  Scale,
-} from 'lucide-react';
+import { ArrowLeft, ExternalLink, FileBarChart, FileText, Loader2, Printer, RefreshCw, Save, Upload } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/Button';
-import { StatusBadge, getStatusVariant } from '@/components/workspace/StatusBadge';
-import { ScoreBadge } from '@/components/ui/ScoreBadge';
-import type { ClientDetail, ClientDisputeStatus, CreditAnalysis } from './types';
-import { DISPUTE_STATUS_LABELS, DISPUTE_STATUS_CLASSES } from './types';
-
-interface ClientHeaderProps {
-  client: ClientDetail;
-  disputeStatus: ClientDisputeStatus;
-  latestAnalysis: CreditAnalysis | null;
-  openDisputesCount: number;
-  reportsCount: number;
-  onRefresh: () => void;
-  onUploadReport: () => void;
-  onAuditReport: () => void;
-}
+import { Dialog } from '@/components/ui/Dialog';
+import { Input } from '@/components/ui/Input';
+import { SaveAuditDraftDialog } from './SaveAuditDraftDialog';
+import { bureauOptions } from './types';
 
 export function formatClientSince(convertedAt: string | null): string {
   if (!convertedAt) return 'Client since unavailable';
   return `Client since ${new Date(convertedAt).toLocaleDateString()}`;
 }
 
-export function ClientHeader({
-  client,
-  disputeStatus,
-  latestAnalysis,
-  openDisputesCount,
-  reportsCount,
-  onRefresh,
-  onUploadReport,
-  onAuditReport,
-}: ClientHeaderProps) {
+const ALLOWED_TYPES = ['application/pdf', 'text/html', 'text/plain'];
+
+/** Name plus the case-wide actions: refresh, audit report and credit report upload. Contact data lives in the sidebar. */
+export function ClientHeader({ clientId, name }: { clientId: string; name: string }) {
   const router = useRouter();
+  const [showUpload, setShowUpload] = React.useState(false);
+  const [showReport, setShowReport] = React.useState(false);
+  const [showSaveDraft, setShowSaveDraft] = React.useState(false);
+  const [uploading, setUploading] = React.useState(false);
+  const [bureau, setBureau] = React.useState('combined');
+  const [file, setFile] = React.useState<File | null>(null);
+  const [reportDate, setReportDate] = React.useState('');
+  const fileInput = React.useRef<HTMLInputElement>(null);
 
-  const today = new Date();
-  const daysActive = Math.floor(
-    (today.getTime() - new Date(client.created_at).getTime()) / (1000 * 60 * 60 * 24),
-  );
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = e.target.files?.[0];
+    if (!picked) return;
+    if (!ALLOWED_TYPES.includes(picked.type)) {
+      toast.error('Please upload a PDF, HTML, or text file');
+      return;
+    }
+    setFile(picked);
+  };
 
-  const averageScore = latestAnalysis
-    ? Math.round(
-        ((latestAnalysis.score_transunion || 0) +
-          (latestAnalysis.score_experian || 0) +
-          (latestAnalysis.score_equifax || 0)) /
-          [
-            latestAnalysis.score_transunion,
-            latestAnalysis.score_experian,
-            latestAnalysis.score_equifax,
-          ].filter(Boolean).length,
-      )
-    : null;
+  const handleUpload = async () => {
+    if (!file) return;
+    setUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('client_id', clientId);
+      formData.append('bureau', bureau);
+      if (reportDate) formData.append('report_date', reportDate);
+      const response = await fetch('/api/workspace/credit-reports/upload', { method: 'POST', body: formData });
+      if (response.ok) {
+        setShowUpload(false);
+        setFile(null);
+        setBureau('combined');
+        setReportDate('');
+        router.refresh();
+      } else {
+        const body = await response.json().catch(() => ({}));
+        toast.error(body.error || 'Upload failed');
+      }
+    } catch {
+      toast.error('Upload failed');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const openReport = () => {
+    window.open(`/workspace/clients/${clientId}/audit-report`, '_blank');
+    setShowReport(false);
+  };
 
   return (
     <div className="border-b border-border/50 pb-4">
-      <div className="flex items-center justify-between flex-wrap gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4">
-          <Button variant="ghost" size="icon" onClick={() => router.push('/workspace/clients')}>
-            <ArrowLeft className="w-5 h-5" />
+          <Button variant="ghost" size="icon" aria-label="Back to clients" onClick={() => router.push('/workspace/clients')}>
+            <ArrowLeft className="h-5 w-5" />
           </Button>
           <div>
-            <p className="font-mono text-[10px] font-medium uppercase tracking-[0.28em] text-secondary">
-              Client Case File
-            </p>
-            <h1 className="mt-1 font-display text-2xl font-semibold tracking-tight text-foreground">
-              {client.first_name} {client.last_name}
-            </h1>
-            <div className="mt-1.5 flex flex-wrap items-center gap-2">
-              <StatusBadge status={client.status} variant={getStatusVariant(client.status)} />
-              <span className="text-sm text-muted-foreground">
-                {formatClientSince(client.converted_at)}
-              </span>
-              {disputeStatus && (
-                <span
-                  className={`rounded-md border px-2 py-0.5 text-xs font-medium ${DISPUTE_STATUS_CLASSES[disputeStatus]}`}
-                >
-                  Disputes: {DISPUTE_STATUS_LABELS[disputeStatus]}
-                </span>
-              )}
-            </div>
+            <p className="font-mono text-[10px] font-medium uppercase tracking-[0.28em] text-secondary">Client Case File</p>
+            <h1 className="mt-1 font-display text-2xl font-semibold tracking-tight text-foreground">{name}</h1>
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={onRefresh}>
-            <RefreshCw className="w-4 h-4 mr-2" />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => router.refresh()}>
+            <RefreshCw className="mr-2 h-4 w-4" />
             Refresh
           </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={onAuditReport}
-            disabled={!latestAnalysis}
-          >
-            <FileBarChart className="w-4 h-4 mr-2" />
+          <Button variant="secondary" size="sm" onClick={() => setShowReport(true)}>
+            <FileBarChart className="mr-2 h-4 w-4" />
             Audit Report
           </Button>
-          <Button size="sm" onClick={onUploadReport}>
-            <Upload className="w-4 h-4 mr-2" />
+          <Button size="sm" onClick={() => setShowUpload(true)}>
+            <Upload className="mr-2 h-4 w-4" />
             Upload Report
           </Button>
         </div>
       </div>
 
-      <div className="flex items-center gap-6 mt-4 ml-14 flex-wrap">
-        <div className="flex items-center gap-2">
-          <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">Credit Score</span>
-          <ScoreBadge score={averageScore} variant="gauge" size="md" showLabel />
+      <Dialog
+        open={showUpload}
+        onClose={() => setShowUpload(false)}
+        title="Upload Credit Report"
+        description="Upload a PDF or HTML credit report file."
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setShowUpload(false)}>Cancel</Button>
+            <Button onClick={handleUpload} disabled={!file || uploading}>
+              {uploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}
+              Upload
+            </Button>
+          </>
+        }
+      >
+        <div>
+          <label htmlFor="upload-bureau" className="text-sm font-medium">Bureau</label>
+          <select id="upload-bureau" value={bureau} onChange={(e) => setBureau(e.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+            {bureauOptions.map((b) => <option key={b} value={b}>{b.charAt(0).toUpperCase() + b.slice(1)}</option>)}
+          </select>
         </div>
-        <div className="h-4 w-px bg-border" />
-        <div className="flex items-center gap-2">
-          <Scale className="w-4 h-4 text-muted-foreground" />
-          <span className="text-sm">
-            <span className="font-medium tabular-nums">{openDisputesCount}</span>{' '}
-            <span className="text-muted-foreground">Open Disputes</span>
-          </span>
+        <div>
+          <label htmlFor="upload-report-date" className="text-sm font-medium">Report Date (Optional)</label>
+          <Input id="upload-report-date" type="date" value={reportDate} onChange={(e) => setReportDate(e.target.value)} />
         </div>
-        <div className="h-4 w-px bg-border" />
-        <div className="flex items-center gap-2">
-          <span className="text-sm">
-            <span className="font-medium tabular-nums">{daysActive}</span>{' '}
-            <span className="text-muted-foreground">Days Active</span>
-          </span>
+        <div>
+          <label htmlFor="upload-file" className="text-sm font-medium">File</label>
+          <button
+            type="button"
+            className="mt-1 w-full rounded-lg border-2 border-dashed border-border p-6 text-center transition-colors hover:border-secondary/50"
+            onClick={() => fileInput.current?.click()}
+          >
+            {file ? (
+              <span className="block">
+                <FileText className="mx-auto mb-2 h-8 w-8 text-secondary" />
+                <span className="block text-sm font-medium">{file.name}</span>
+                <span className="block text-xs text-muted-foreground">{(file.size / 1024 / 1024).toFixed(2)} MB</span>
+              </span>
+            ) : (
+              <span className="block">
+                <Upload className="mx-auto mb-2 h-8 w-8 text-muted-foreground" />
+                <span className="block text-sm text-muted-foreground">Click to select a file</span>
+                <span className="mt-1 block text-xs text-muted-foreground">PDF, HTML, or TXT (max 10MB)</span>
+              </span>
+            )}
+          </button>
+          <input id="upload-file" ref={fileInput} type="file" accept=".pdf,.html,.htm,.txt" onChange={handleFileSelect} className="hidden" />
         </div>
-        <div className="h-4 w-px bg-border" />
-        <div className="flex items-center gap-2">
-          <span className="text-sm">
-            <span className="font-medium tabular-nums">{reportsCount}</span>{' '}
-            <span className="text-muted-foreground">Reports</span>
-          </span>
+      </Dialog>
+
+      <Dialog
+        open={showReport}
+        onClose={() => setShowReport(false)}
+        title="Generate Audit Report"
+        description={`Create a professional credit audit report for ${name || 'this client'}.`}
+      >
+        <div className="space-y-2">
+          <Button className="w-full" onClick={openReport}>
+            <ExternalLink className="mr-2 h-4 w-4" />
+            View Report in New Tab
+          </Button>
+          <Button variant="outline" className="w-full" onClick={openReport}>
+            <Printer className="mr-2 h-4 w-4" />
+            Open for Printing / PDF
+          </Button>
+          <Button variant="outline" className="w-full" onClick={() => { setShowReport(false); setShowSaveDraft(true); }}>
+            <Save className="mr-2 h-4 w-4" />
+            Save Report as Draft
+          </Button>
         </div>
-      </div>
+        <div className="pt-2">
+          <Button variant="ghost" className="w-full" onClick={() => setShowReport(false)}>Cancel</Button>
+        </div>
+      </Dialog>
+
+      {showSaveDraft && (
+        <SaveAuditDraftDialog clientId={clientId} onClose={() => setShowSaveDraft(false)} onSaved={() => router.refresh()} />
+      )}
     </div>
   );
 }

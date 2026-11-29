@@ -22,6 +22,7 @@ vi.mock('@/lib/db-encryption', () => ({
   decryptDisputeData: vi.fn(() => ({ creditorName: 'Creditor' })),
 }));
 
+import { recordMfaEnrollmentDenial } from '@/lib/capability-denial';
 import {
   loadClientCoreFor,
   loadClientCore,
@@ -92,6 +93,22 @@ describe('cached loaders', () => {
   it('throws WorkspaceAccessError when the capability is refused', async () => {
     requireCapabilityMock.mockResolvedValue(null);
     await expect(loadClientCore('client-1')).rejects.toBeInstanceOf(WorkspaceAccessError);
+  });
+
+  it('flags the refusal when it was caused by missing MFA enrollment', async () => {
+    const requestHeaders = new Headers();
+    headersMock.mockResolvedValue(requestHeaders);
+    requireCapabilityMock.mockImplementation(async () => {
+      recordMfaEnrollmentDenial(requestHeaders);
+      return null;
+    });
+    await expect(loadClientCore('client-1')).rejects.toMatchObject({ mfaEnrollmentRequired: true });
+  });
+
+  it('does not flag an ordinary refusal as MFA', async () => {
+    headersMock.mockResolvedValue(new Headers());
+    requireCapabilityMock.mockResolvedValue(null);
+    await expect(loadClientCore('client-1')).rejects.toMatchObject({ mfaEnrollmentRequired: false });
   });
 });
 
