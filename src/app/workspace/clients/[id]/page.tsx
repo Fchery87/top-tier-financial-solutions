@@ -11,8 +11,8 @@ import {
   ExternalLink,
   Printer,
 } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
+import { Dialog } from '@/components/ui/Dialog';
 import { Input } from '@/components/ui/Input';
 import { ClientTabs, type ClientTab } from '@/components/workspace/ClientTabs';
 import { ProgressTab } from '@/components/workspace/ProgressTab';
@@ -280,24 +280,30 @@ export default function ClientDetailPage() {
         </motion.div>
       </AnimatePresence>
 
-      {showUploadModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm" onClick={() => setShowUploadModal(false)}>
-          <div className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>
-            <Card className="surface-panel rounded-lg shadow-xl">
-              <CardHeader>
-                <CardTitle>Upload Credit Report</CardTitle>
-                <CardDescription>Upload a PDF or HTML credit report file.</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
+      <Dialog
+        open={showUploadModal}
+        onClose={() => setShowUploadModal(false)}
+        title="Upload Credit Report"
+        description="Upload a PDF or HTML credit report file."
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setShowUploadModal(false)}>Cancel</Button>
+            <Button onClick={handleUpload} disabled={!selectedFile || uploading}>
+              {uploading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Upload className="w-4 h-4 mr-2" />}
+              Upload
+            </Button>
+          </>
+        }
+      >
                 <div>
-                  <label className="text-sm font-medium">Bureau</label>
-                  <select value={selectedBureau} onChange={(e) => setSelectedBureau(e.target.value)} className="w-full h-10 px-3 rounded-md border border-input bg-background text-sm">
+                  <label htmlFor="upload-bureau" className="text-sm font-medium">Bureau</label>
+                  <select id="upload-bureau" value={selectedBureau} onChange={(e) => setSelectedBureau(e.target.value)} className="w-full h-10 px-3 rounded-md border border-input bg-background text-sm">
                     {bureauOptions.map((b) => <option key={b} value={b}>{b.charAt(0).toUpperCase() + b.slice(1)}</option>)}
                   </select>
                 </div>
                 <div>
-                  <label className="text-sm font-medium">Report Date (Optional)</label>
-                  <Input type="date" value={reportDate} onChange={(e) => setReportDate(e.target.value)} />
+                  <label htmlFor="upload-report-date" className="text-sm font-medium">Report Date (Optional)</label>
+                  <Input id="upload-report-date" type="date" value={reportDate} onChange={(e) => setReportDate(e.target.value)} />
                 </div>
                 <div>
                   <label className="text-sm font-medium">File</label>
@@ -318,18 +324,7 @@ export default function ClientDetailPage() {
                   </div>
                   <input ref={fileInputRef} type="file" accept=".pdf,.html,.htm,.txt" onChange={handleFileSelect} className="hidden" />
                 </div>
-                <div className="flex gap-2 pt-4">
-                  <Button variant="outline" className="flex-1" onClick={() => setShowUploadModal(false)}>Cancel</Button>
-                  <Button className="flex-1" onClick={handleUpload} disabled={!selectedFile || uploading}>
-                    {uploading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Upload className="w-4 h-4 mr-2" />}
-                    Upload
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-        </div>
-      )}
+      </Dialog>
 
       {showSaveDraft && (
         <SaveAuditDraftDialog
@@ -339,18 +334,12 @@ export default function ClientDetailPage() {
         />
       )}
 
-      {showReportModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm" onClick={() => setShowReportModal(false)}>
-          <div className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>
-            <Card className="surface-panel rounded-lg shadow-xl">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <ExternalLink className="w-5 h-5 text-secondary" />
-                  Generate Audit Report
-                </CardTitle>
-                <CardDescription>Create a professional credit audit report for {client?.first_name} {client?.last_name}.</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
+      <Dialog
+        open={showReportModal}
+        onClose={() => setShowReportModal(false)}
+        title="Generate Audit Report"
+        description={`Create a professional credit audit report for ${client?.first_name ?? ''} ${client?.last_name ?? ''}.`}
+      >
                 <div className="space-y-2 rounded-md border border-border/70 bg-muted/40 p-4">
                   <div className="flex justify-between text-sm">
                     <span className="text-muted-foreground">Negative Items:</span>
@@ -378,11 +367,7 @@ export default function ClientDetailPage() {
                 <div className="pt-2">
                   <Button variant="ghost" className="w-full" onClick={() => setShowReportModal(false)}>Cancel</Button>
                 </div>
-              </CardContent>
-            </Card>
-          </div>
-        </div>
-      )}
+      </Dialog>
     </div>
   );
 }
