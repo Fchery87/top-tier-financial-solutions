@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, asc, count, desc, eq, gt, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   clientAgreements,
@@ -8,6 +8,7 @@ import {
   clientRequests,
   clients,
   creditReports,
+  disputes,
   serviceEngagements,
   tasks,
   type ClientRequest,
@@ -245,6 +246,8 @@ export async function findEngagementClientId(engagementId: string): Promise<stri
 export async function loadRequestFacts(clientId: string): Promise<{
   openRequests: number;
   openDocumentRequests: number;
+  /** Waiting (open or escalated) requests for a new credit report: the client's re-import is due. */
+  openReimportRequests: number;
   rejectedDocuments: number;
 }> {
   const waitingByKind = await db
@@ -264,6 +267,7 @@ export async function loadRequestFacts(clientId: string): Promise<{
   return {
     openRequests: waitingByKind.reduce((sum, row) => sum + Number(row.total), 0),
     openDocumentRequests: Number(waitingByKind.find((row) => row.kind === 'upload_document')?.total ?? 0),
+    openReimportRequests: Number(waitingByKind.find((row) => row.kind === 'upload_credit_report')?.total ?? 0),
     rejectedDocuments: countUnresolvedRejections(documents),
   };
 }
@@ -414,4 +418,90 @@ export async function hasCreditReportSince(input: { clientId: string; engagement
     ))
     .limit(1);
   return Boolean(row);
+}
+
+// ---------------------------------------------------------------------------
+// Re-import requests (opened by the reminder run)
+// ---------------------------------------------------------------------------
+
+/** Dispute statuses that never count as a sent round: unsent work and disputes taken back. */
+const NOT_SENT_STATUSES = ['draft', 'ready', 'withdrawn', 'cancelled'];
+
+export type ReimportCandidate = {
+  engagementId: string;
+  clientId: string;
+  /** The highest round with at least one sent dispute. */
+  round: number;
+  /** The earliest `sent_at` in the round. Rounds have no stored send date of their own. */
+  firstSentAt: Date;
+  disputesInRound: number;
+  responsesInRound: number;
+  /** A credit report request exists for this round in any status, so it is never asked for twice. */
+  hasRequestForRound: boolean;
+};
+
+/**
+ * One candidate per active credit restoration engagement that has a sent dispute, paged by engagement id.
+ * Only disputes with a `sent_at` and a status outside draft, ready, withdrawn and cancelled count, so draft
+ * rounds and taken-back disputes are ignored. Disputes without an engagement are not considered.
+ */
+export async function listReimportCandidates(input: { afterId: string | null; limit: number }): Promise<{ candidates: ReimportCandidate[]; engagementsRead: number; lastEngagementId: string | null }> {
+  const engagements = await db
+    .select({ id: serviceEngagements.id, clientId: serviceEngagements.clientId })
+    .from(serviceEngagements)
+    .where(and(
+      eq(serviceEngagements.status, 'active'),
+      eq(serviceEngagements.serviceType, 'credit_restoration'),
+      input.afterId ? gt(serviceEngagements.id, input.afterId) : undefined,
+    ))
+    .orderBy(asc(serviceEngagements.id))
+    .limit(input.limit);
+  if (engagements.length === 0) return { candidates: [], engagementsRead: 0, lastEngagementId: null };
+
+  const rounds = await db
+    .select({
+      engagementId: disputes.serviceEngagementId,
+      round: sql<number>`coalesce(${disputes.round}, 1)`.mapWith(Number),
+      firstSentAt: sql<Date>`min(${disputes.sentAt})`.mapWith((value: unknown) => new Date(value as string | Date)),
+      total: count(),
+      responses: sql<number>`count(${disputes.responseReceivedAt})`.mapWith(Number),
+    })
+    .from(disputes)
+    .where(and(
+      inArray(disputes.serviceEngagementId, engagements.map((engagement) => engagement.id)),
+      isNotNull(disputes.sentAt),
+      or(isNull(disputes.status), notInArray(disputes.status, NOT_SENT_STATUSES)),
+    ))
+    .groupBy(disputes.serviceEngagementId, sql`coalesce(${disputes.round}, 1)`);
+
+  const latest = new Map<string, (typeof rounds)[number]>();
+  for (const row of rounds) {
+    if (!row.engagementId) continue;
+    const current = latest.get(row.engagementId);
+    if (!current || row.round > current.round) latest.set(row.engagementId, row);
+  }
+  const clientIds = [...new Set(engagements.filter((engagement) => latest.has(engagement.id)).map((engagement) => engagement.clientId))];
+  const asked = clientIds.length
+    ? await db
+        .select({ clientId: clientRequests.clientId, disputeRound: clientRequests.disputeRound })
+        .from(clientRequests)
+        .where(and(inArray(clientRequests.clientId, clientIds), eq(clientRequests.kind, 'upload_credit_report'), isNotNull(clientRequests.disputeRound)))
+    : [];
+  const askedKeys = new Set(asked.map((row) => `${row.clientId}:${row.disputeRound}`));
+
+  const candidates: ReimportCandidate[] = [];
+  for (const engagement of engagements) {
+    const row = latest.get(engagement.id);
+    if (!row) continue;
+    candidates.push({
+      engagementId: engagement.id,
+      clientId: engagement.clientId,
+      round: row.round,
+      firstSentAt: row.firstSentAt,
+      disputesInRound: row.total,
+      responsesInRound: row.responses,
+      hasRequestForRound: askedKeys.has(`${engagement.clientId}:${row.round}`),
+    });
+  }
+  return { candidates, engagementsRead: engagements.length, lastEngagementId: engagements[engagements.length - 1].id };
 }

@@ -13,7 +13,7 @@ vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-activity', () => ({ recordAdminActivity: vi.fn() }));
 
 import {
-  cancelRequestById, claimReminder, escalateRequest, fulfilRequests, hasCreditReportSince, listOpenRequestsForReminders, releaseReminderClaim,
+  cancelRequestById, claimReminder, escalateRequest, fulfilRequests, hasCreditReportSince, listOpenRequestsForReminders, listReimportCandidates, releaseReminderClaim,
 } from '@/lib/client-requests/store';
 import { clientRequests, tasks } from '@/db/schema';
 
@@ -154,5 +154,47 @@ describe('hasCreditReportSince', () => {
     const where = render(select.where.mock.calls[0][0]);
     expect(where.sql).toContain('"credit_reports"."service_engagement_id" is null');
     expect(where.params).not.toContain(null);
+  });
+});
+
+describe('listReimportCandidates', () => {
+  it('picks the highest sent round per active engagement and flags rounds already asked for', async () => {
+    const engagements = queryChain([{ id: 'e-1', clientId: 'c-1' }, { id: 'e-2', clientId: 'c-2' }, { id: 'e-3', clientId: 'c-3' }]);
+    const rounds = queryChain([
+      { engagementId: 'e-1', round: 1, firstSentAt: new Date('2026-10-01T00:00:00Z'), total: 3, responses: 3 },
+      { engagementId: 'e-1', round: 2, firstSentAt: new Date('2026-11-01T00:00:00Z'), total: 4, responses: 1 },
+      { engagementId: 'e-2', round: 1, firstSentAt: new Date('2026-11-05T00:00:00Z'), total: 2, responses: 0 },
+    ]);
+    const asked = queryChain([{ clientId: 'c-1', disputeRound: 1 }, { clientId: 'c-2', disputeRound: 1 }]);
+    dbMock.select.mockReturnValueOnce(engagements).mockReturnValueOnce(rounds).mockReturnValueOnce(asked);
+
+    const result = await listReimportCandidates({ afterId: 'e-0', limit: 50 });
+
+    expect(result.engagementsRead).toBe(3);
+    expect(result.lastEngagementId).toBe('e-3');
+    expect(result.candidates).toEqual([
+      { engagementId: 'e-1', clientId: 'c-1', round: 2, firstSentAt: new Date('2026-11-01T00:00:00Z'), disputesInRound: 4, responsesInRound: 1, hasRequestForRound: false },
+      { engagementId: 'e-2', clientId: 'c-2', round: 1, firstSentAt: new Date('2026-11-05T00:00:00Z'), disputesInRound: 2, responsesInRound: 0, hasRequestForRound: true },
+    ]);
+  });
+
+  it('limits to active credit restoration engagements and only sent, non-withdrawn disputes', async () => {
+    const engagements = queryChain([{ id: 'e-1', clientId: 'c-1' }]);
+    const rounds = queryChain([]);
+    dbMock.select.mockReturnValueOnce(engagements).mockReturnValueOnce(rounds);
+    await listReimportCandidates({ afterId: null, limit: 10 });
+
+    const engagementWhere = render(engagements.where.mock.calls[0][0]);
+    expect(engagementWhere.params).toEqual(expect.arrayContaining(['active', 'credit_restoration']));
+    const disputeWhere = render(rounds.where.mock.calls[0][0]);
+    expect(disputeWhere.sql).toContain('"disputes"."sent_at" is not null');
+    expect(disputeWhere.sql).toContain('not in');
+    expect(disputeWhere.params).toEqual(expect.arrayContaining(['draft', 'ready', 'withdrawn', 'cancelled']));
+  });
+
+  it('returns nothing and reads no disputes when there are no engagements', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([]));
+    expect(await listReimportCandidates({ afterId: null, limit: 10 })).toEqual({ candidates: [], engagementsRead: 0, lastEngagementId: null });
+    expect(dbMock.select).toHaveBeenCalledTimes(1);
   });
 });

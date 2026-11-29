@@ -164,10 +164,10 @@ describe('cancelRequest', () => {
 describe('loadRequestFacts', () => {
   it('counts waiting requests and unresolved rejections', async () => {
     dbMock.select
-      .mockReturnValueOnce(queryChain([{ kind: 'upload_document', total: 2 }, { kind: 'sign_agreement', total: 1 }]))
+      .mockReturnValueOnce(queryChain([{ kind: 'upload_document', total: 2 }, { kind: 'sign_agreement', total: 1 }, { kind: 'upload_credit_report', total: 1 }]))
       .mockReturnValueOnce(queryChain([
         { id: 'd-1', documentType: 'government_id', reviewStatus: 'rejected', createdAt: new Date('2026-11-01T00:00:00Z') },
       ]));
-    expect(await loadRequestFacts('c-1')).toEqual({ openRequests: 3, openDocumentRequests: 2, rejectedDocuments: 1 });
+    expect(await loadRequestFacts('c-1')).toEqual({ openRequests: 4, openDocumentRequests: 2, openReimportRequests: 1, rejectedDocuments: 1 });
   });
 });

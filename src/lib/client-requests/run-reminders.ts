@@ -1,5 +1,5 @@
 import { getTemplateByTrigger, sendAutomatedEmail } from '@/lib/email-service';
-import { decideReminder, escalationTaskTitle, requestLabel } from '@/lib/client-requests/rules';
+import { decideReimportRequest, decideReminder, escalationTaskTitle, requestLabel } from '@/lib/client-requests/rules';
 import {
   cancelRequestById,
   claimReminder,
@@ -9,6 +9,8 @@ import {
   hasPendingAgreement,
   listAcceptedDocumentTypes,
   listOpenRequestsForReminders,
+  listReimportCandidates,
+  openRequest,
   releaseReminderClaim,
   type ReminderCandidate,
 } from '@/lib/client-requests/store';
@@ -59,8 +61,51 @@ export async function runClientReminders(
     afterId = page[page.length - 1].id;
   }
 
-  // Task 10 adds the re-import rule here and counts the requests it opens in `opened`.
+  await openReimportRequests(now, deadline, clock, result);
   return result;
+}
+
+/**
+ * Asks clients with a due dispute round for a new credit report. Opening never emails: the request is picked up
+ * by the reminder schedule on later runs. Idempotent through the one-waiting-request index plus the any-status
+ * check per round. A failure on one client, or on loading candidates, is logged and counted in `failed`
+ * without discarding the reminder results already gathered.
+ */
+async function openReimportRequests(now: Date, deadline: number, clock: () => number, result: ReminderRunResult): Promise<void> {
+  let afterId: string | null = null;
+  let seen = 0;
+  while (seen < MAX_REQUESTS_PER_RUN && clock() < deadline) {
+    let page: Awaited<ReturnType<typeof listReimportCandidates>>;
+    try {
+      page = await listReimportCandidates({ afterId, limit: REMINDER_BATCH_SIZE });
+    } catch (error) {
+      logServerEvent({ level: 'error', event: 'client_requests.reimport.load_failed', error });
+      result.failed += 1;
+      return;
+    }
+    for (const candidate of page.candidates) {
+      if (clock() >= deadline) return;
+      try {
+        const decision = decideReimportRequest({ ...candidate, now });
+        if (decision.action !== 'open') continue;
+        const opened = await openRequest({
+          clientId: candidate.clientId,
+          engagementId: candidate.engagementId,
+          kind: 'upload_credit_report',
+          disputeRound: decision.round,
+          requestedById: null,
+          now,
+        });
+        if (opened.result === 'opened') result.opened += 1;
+      } catch (error) {
+        logServerEvent({ level: 'error', event: 'client_requests.reimport.open_failed', resourceType: 'client', resourceId: candidate.clientId, error });
+        result.failed += 1;
+      }
+    }
+    seen += page.engagementsRead;
+    if (page.engagementsRead < REMINDER_BATCH_SIZE || !page.lastEngagementId) return;
+    afterId = page.lastEngagementId;
+  }
 }
 
 /** Checked once per run: an active `request_reminder` template with a subject and an HTML body. */

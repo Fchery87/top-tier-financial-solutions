@@ -10,6 +10,8 @@ const store = vi.hoisted(() => ({
   hasPendingAgreement: vi.fn(),
   listAcceptedDocumentTypes: vi.fn(),
   hasCreditReportSince: vi.fn(),
+  listReimportCandidates: vi.fn(),
+  openRequest: vi.fn(),
 }));
 const email = vi.hoisted(() => ({ sendAutomatedEmail: vi.fn(), getTemplateByTrigger: vi.fn() }));
 const logger = vi.hoisted(() => ({ logServerEvent: vi.fn() }));
@@ -71,6 +73,8 @@ beforeEach(() => {
   store.hasPendingAgreement.mockResolvedValue(true);
   store.listAcceptedDocumentTypes.mockResolvedValue([]);
   store.hasCreditReportSince.mockResolvedValue(false);
+  store.listReimportCandidates.mockResolvedValue({ candidates: [], engagementsRead: 0, lastEngagementId: null });
+  store.openRequest.mockResolvedValue({ result: 'opened', id: 'new-1' });
   email.sendAutomatedEmail.mockResolvedValue({ success: true, logId: 'log-1' });
   email.getTemplateByTrigger.mockResolvedValue({ id: 't-1', subject: 'Reminder: {{request_label}}', htmlContent: '<p>{{request_label}}</p>' });
 });
@@ -319,5 +323,70 @@ describe('runClientReminders', () => {
   it('lets a failure to load requests propagate so the route can return 500', async () => {
     store.listOpenRequestsForReminders.mockRejectedValue(new Error('no connection'));
     await expect(runClientReminders(now)).rejects.toThrow('no connection');
+  });
+
+  describe('re-import requests', () => {
+    const due = (overrides: Record<string, unknown> = {}) => ({
+      engagementId: 'eng-1',
+      clientId: 'client-1',
+      round: 2,
+      firstSentAt: daysAgo(36),
+      disputesInRound: 4,
+      responsesInRound: 0,
+      hasRequestForRound: false,
+      ...overrides,
+    });
+    const candidates = (...list: ReturnType<typeof due>[]) =>
+      store.listReimportCandidates.mockResolvedValueOnce({ candidates: list, engagementsRead: list.length, lastEngagementId: 'eng-x' });
+
+    it('opens one credit report request for the due round, system-requested, without emailing', async () => {
+      batches();
+      candidates(due());
+      const result = await runClientReminders(now);
+
+      expect(result).toEqual({ reminded: 0, escalated: 0, opened: 1, failed: 0, deferred: 0 });
+      expect(store.openRequest).toHaveBeenCalledTimes(1);
+      expect(store.openRequest).toHaveBeenCalledWith({
+        clientId: 'client-1', engagementId: 'eng-1', kind: 'upload_credit_report', disputeRound: 2, requestedById: null, now,
+      });
+      expect(email.sendAutomatedEmail).not.toHaveBeenCalled();
+      expect(store.claimReminder).not.toHaveBeenCalled();
+    });
+
+    it('opens when every dispute has a response even before day 35', async () => {
+      batches();
+      candidates(due({ firstSentAt: daysAgo(10), responsesInRound: 4 }));
+      expect((await runClientReminders(now)).opened).toBe(1);
+    });
+
+    it('skips rounds that are not due, already asked for, or empty', async () => {
+      batches();
+      candidates(due({ firstSentAt: daysAgo(10) }), due({ clientId: 'c-2', hasRequestForRound: true }), due({ clientId: 'c-3', disputesInRound: 0 }));
+      const result = await runClientReminders(now);
+      expect(result.opened).toBe(0);
+      expect(store.openRequest).not.toHaveBeenCalled();
+    });
+
+    it('does not count a request that already exists', async () => {
+      batches();
+      candidates(due());
+      store.openRequest.mockResolvedValue({ result: 'exists', id: 'old-1' });
+      expect((await runClientReminders(now)).opened).toBe(0);
+    });
+
+    it('counts a failure for one client and keeps going', async () => {
+      batches();
+      candidates(due(), due({ clientId: 'client-2', engagementId: 'eng-2' }));
+      store.openRequest.mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce({ result: 'opened', id: 'n' });
+      const result = await runClientReminders(now);
+      expect(result).toMatchObject({ opened: 1, failed: 1 });
+    });
+
+    it('keeps the reminder results when candidates cannot be loaded', async () => {
+      batches([candidate()]);
+      store.listReimportCandidates.mockRejectedValueOnce(new Error('db down'));
+      const result = await runClientReminders(now);
+      expect(result).toMatchObject({ reminded: 1, failed: 1 });
+    });
   });
 });

@@ -564,7 +564,7 @@ export const loadClientSummary = cache(async (clientId: string): Promise<ClientS
 
   const analysis = core.latest_analysis;
   // Waiting (open or escalated) requests, and rejected documents no newer upload of the same type has replaced.
-  const { openRequests, openDocumentRequests, rejectedDocuments } = await loadRequestFacts(clientId);
+  const { openRequests, openDocumentRequests, openReimportRequests, rejectedDocuments } = await loadRequestFacts(clientId);
 
   // core.client is already decrypted; it is never sent to the browser as ciphertext.
   const name = [core.client.first_name, core.client.last_name].map((part) => String(part ?? '').trim()).filter(Boolean).join(' ');
@@ -573,8 +573,8 @@ export const loadClientSummary = cache(async (clientId: string): Promise<ClientS
     agreementUnsigned: !core.readiness.has_signed_agreement,
     openDocumentRequests,
     rejectedDocuments,
-    // Re-import timing is wired by Task 10.
-    reimportDue: false,
+    // The reminder run opens an upload_credit_report request when a sent round is due, so a waiting one means due.
+    reimportDue: openReimportRequests > 0,
     deletionChargesNeedingReview: reviewCharges.length,
     draftRoundInvoices: draftRoundInvoices.length,
   });

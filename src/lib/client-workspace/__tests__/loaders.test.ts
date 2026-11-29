@@ -51,7 +51,7 @@ beforeEach(() => {
   recordSensitiveReadMock.mockResolvedValue(undefined);
   requireCapabilityMock.mockResolvedValue({ id: 'staff-1' });
   headersMock.mockResolvedValue(new Headers({ 'x-request-id': 'req-9' }));
-  requestFactsMock.mockResolvedValue({ openRequests: 0, openDocumentRequests: 0, rejectedDocuments: 0 });
+  requestFactsMock.mockResolvedValue({ openRequests: 0, openDocumentRequests: 0, openReimportRequests: 0, rejectedDocuments: 0 });
 });
 
 describe('loadClientCoreFor', () => {
@@ -149,7 +149,7 @@ describe('loadClientSummary', () => {
 
   it('counts waiting requests and lets open document requests and rejections drive the next action', async () => {
     queueSelects([clientRow], [], [], [], [], [{ status: 'signed' }], []);
-    requestFactsMock.mockResolvedValue({ openRequests: 3, openDocumentRequests: 2, rejectedDocuments: 1 });
+    requestFactsMock.mockResolvedValue({ openRequests: 3, openDocumentRequests: 2, openReimportRequests: 0, rejectedDocuments: 1 });
     const summary = await loadClientSummary('client-1');
     expect(requestFactsMock).toHaveBeenCalledWith('client-1');
     expect(summary).toMatchObject({
@@ -157,9 +157,15 @@ describe('loadClientSummary', () => {
       nextAction: { label: 'Waiting on 2 documents', href: '/workspace/clients/client-1/documents' },
     });
 
-    requestFactsMock.mockResolvedValue({ openRequests: 0, openDocumentRequests: 0, rejectedDocuments: 1 });
+    requestFactsMock.mockResolvedValue({ openRequests: 0, openDocumentRequests: 0, openReimportRequests: 0, rejectedDocuments: 1 });
     queueSelects([clientRow], [], [], [], [], [{ status: 'signed' }], []);
     expect((await loadClientSummary('client-1'))?.nextAction?.label).toBe('1 document needs a new upload');
+  });
+
+  it('marks the re-import as due while an upload_credit_report request is waiting', async () => {
+    queueSelects([clientRow], [], [], [], [], [{ status: 'signed' }], []);
+    requestFactsMock.mockResolvedValue({ openRequests: 1, openDocumentRequests: 0, openReimportRequests: 1, rejectedDocuments: 0 });
+    expect((await loadClientSummary('client-1'))?.nextAction?.label).toBe('New credit report due');
   });
 
   it('returns null for a missing client', async () => {
