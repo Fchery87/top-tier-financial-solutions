@@ -89,7 +89,23 @@ const getCompanyInfo = () => ({
 /**
  * Render a template with variables
  */
-export function renderTemplate(template: string, variables: EmailVariables): string {
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** Variables that carry staff-entered plain text and must be escaped when rendered into an HTML body. */
+export const HTML_ESCAPED_VARIABLES: ReadonlySet<string> = new Set(['rejection_reason', 'document_type_label']);
+
+export function renderTemplate(
+  template: string,
+  variables: EmailVariables,
+  options: { escapeKeys?: ReadonlySet<string> } = {},
+): string {
   let rendered = template;
   
   // Add company info to variables
@@ -98,7 +114,10 @@ export function renderTemplate(template: string, variables: EmailVariables): str
   // Replace {{variable_name}} patterns
   for (const [key, value] of Object.entries(allVariables)) {
     const pattern = new RegExp(`\\{\\{\\s*${key}\\s*\\}\\}`, 'g');
-    rendered = rendered.replace(pattern, String(value ?? ''));
+    const text = String(value ?? '');
+    const replacement = options.escapeKeys?.has(key) ? escapeHtml(text) : text;
+    // A replacer function, so `$&` and friends in a value are not expanded.
+    rendered = rendered.replace(pattern, () => replacement);
   }
   
   // Handle conditional blocks {{#if variable}}...{{/if}}
@@ -331,7 +350,7 @@ export async function sendAutomatedEmail(
   
   // Render template
   const renderedSubject = renderTemplate(template.subject, variables);
-  const renderedHtml = renderTemplate(template.htmlContent, variables);
+  const renderedHtml = renderTemplate(template.htmlContent, variables, { escapeKeys: HTML_ESCAPED_VARIABLES });
   const renderedText = template.textContent ? renderTemplate(template.textContent, variables) : undefined;
   
   // Send email
@@ -1373,11 +1392,11 @@ Questions? View terms: {{terms_url}}
     </div>
     <div class="content">
       <p>Hi {{client_first_name}},</p>
-      <p>We could not accept the {{document_type_label}} you uploaded.</p>
+      <p>Your {{document_type_label}} document was not accepted.</p>
       <div class="notice">
         <strong>Reason:</strong> {{rejection_reason}}
       </div>
-      <p>Please upload a new {{document_type_label}} in your portal.</p>
+      <p>Please upload a new {{document_type_label}} document in your portal.</p>
       <p style="text-align: center; margin: 30px 0;">
         <a href="{{portal_url}}/portal" class="button">Open Your Portal</a>
       </p>
@@ -1391,7 +1410,7 @@ Questions? View terms: {{terms_url}}
     `.trim(),
     textContent: `Hi {{client_first_name}},
 
-We could not accept the {{document_type_label}} you uploaded.
+Your {{document_type_label}} document was not accepted.
 
 Reason: {{rejection_reason}}
 

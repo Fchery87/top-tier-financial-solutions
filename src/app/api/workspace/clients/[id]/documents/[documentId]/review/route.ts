@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
-import { reviewClientDocument } from '@/lib/client-documents/store';
+import { reviewClientDocument } from '@/lib/client-documents/review';
 import { logServerEvent } from '@/lib/server-logger';
 
 const reviewBodySchema = z.object({
