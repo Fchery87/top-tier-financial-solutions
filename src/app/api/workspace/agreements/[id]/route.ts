@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
+import { onAgreementCancelled, onAgreementExpired } from '@/lib/client-requests/hooks';
 
 // GET - Get single agreement template or client agreement
 export async function GET(
@@ -113,10 +114,15 @@ export async function PUT(
         }
       }
 
-      await db
+      const [updated] = await db
         .update(clientAgreements)
         .set(updateData)
-        .where(eq(clientAgreements.id, id));
+        .where(eq(clientAgreements.id, id))
+        .returning({ clientId: clientAgreements.clientId });
+
+      // After the write; the hooks log their own failures and never fail the update.
+      if (updated && status === 'cancelled') await onAgreementCancelled(updated.clientId, new Date());
+      if (updated && status === 'expired') await onAgreementExpired(updated.clientId, new Date());
 
       return NextResponse.json({ message: 'Agreement updated successfully' });
     }

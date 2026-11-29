@@ -154,7 +154,7 @@ describe('POST document review', () => {
     expect(syncGateMock).toHaveBeenCalledWith('eng-1', expect.any(Date));
     expect(activityMock).toHaveBeenCalledWith(dbMock, expect.objectContaining({ action: 'client_document.accepted', actorUserId: 'staff-1' }));
     expect(triggerAutomationMock).not.toHaveBeenCalled();
-    expect(requestHooksMock.onDocumentAccepted).toHaveBeenCalledWith('client-1', 'government_id', expect.any(Date), 'client');
+    expect(requestHooksMock.onDocumentAccepted).toHaveBeenCalledWith('client-1', 'government_id', expect.any(Date), 'client', 'doc-1');
     expect(requestHooksMock.onDocumentRejected).not.toHaveBeenCalled();
   });
 

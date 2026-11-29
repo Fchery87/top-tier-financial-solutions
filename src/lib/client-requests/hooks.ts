@@ -1,11 +1,14 @@
 import type { IdentityDocType, UploaderKind } from '@/db/schema';
 import {
+  cancelWaitingRequests,
   findEngagementClientId,
   fulfilRequests,
+  hasPendingAgreement,
+  hasRequestForType,
   listAcceptedDocumentTypes,
   openRequest,
 } from '@/lib/client-requests/store';
-import { requiredDocumentsToRequest } from '@/lib/client-requests/rules';
+import { requiredDocumentsToRequest, shouldRequestAfterRejection } from '@/lib/client-requests/rules';
 import type { EngagementLifecycleStage } from '@/lib/client-workspace/stages';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -24,9 +27,29 @@ async function guarded(event: string, metadata: Record<string, unknown>, work: (
   }
 }
 
+/**
+ * A newly sent agreement starts a fresh request, so reminders count from this send. The hook runs after the new
+ * agreement is stored, so any request still waiting belongs to an earlier agreement and is superseded.
+ */
 export async function onAgreementSent(clientId: string, engagementId: string | null, now: Date): Promise<void> {
-  await guarded('agreement_sent', { clientId }, () =>
-    openRequest({ clientId, engagementId, kind: 'sign_agreement', requestedById: null, now }));
+  await guarded('agreement_sent', { clientId }, async () => {
+    await cancelWaitingRequests({ clientId, kind: 'sign_agreement', reason: 'superseded', now });
+    await openRequest({ clientId, engagementId, kind: 'sign_agreement', requestedById: null, now });
+  });
+}
+
+/** Stops asking for a signature once no agreement is left to sign. */
+async function closeSignatureRequest(clientId: string, reason: 'agreement_cancelled' | 'agreement_expired', now: Date): Promise<void> {
+  if (await hasPendingAgreement(clientId, now)) return;
+  await cancelWaitingRequests({ clientId, kind: 'sign_agreement', reason, now });
+}
+
+export async function onAgreementCancelled(clientId: string, now: Date): Promise<void> {
+  await guarded('agreement_cancelled', { clientId }, () => closeSignatureRequest(clientId, 'agreement_cancelled', now));
+}
+
+export async function onAgreementExpired(clientId: string, now: Date): Promise<void> {
+  await guarded('agreement_expired', { clientId }, () => closeSignatureRequest(clientId, 'agreement_expired', now));
 }
 
 export async function onAgreementSigned(clientId: string, now: Date): Promise<void> {
@@ -49,14 +72,27 @@ export async function onDocumentAccepted(
   now: Date,
   /** Who supplied the document: the client (accepted on review) or staff (accepted on upload). */
   uploadedByKind: UploaderKind = 'staff',
+  /** The accepted document; it is linked to the request it fulfils. */
+  documentId?: string,
 ): Promise<void> {
   await guarded('document_accepted', { clientId, documentType }, () =>
-    fulfilRequests({ clientId, kind: 'upload_document', documentType, fulfilledByKind: uploadedByKind, now }));
+    fulfilRequests({
+      clientId, kind: 'upload_document', documentType, fulfilledByKind: uploadedByKind, now,
+      ...(documentId ? { documentId } : {}),
+    }));
 }
 
+/**
+ * Asks again for a rejected document, but only when it is still needed: a required type, or one the client was
+ * asked for before, and never while an accepted document of the same type is on file.
+ */
 export async function onDocumentRejected(clientId: string, engagementId: string | null, documentType: IdentityDocType, now: Date): Promise<void> {
-  await guarded('document_rejected', { clientId, documentType }, () =>
-    openRequest({ clientId, engagementId, kind: 'upload_document', documentType, requestedById: null, now }));
+  await guarded('document_rejected', { clientId, documentType }, async () => {
+    const acceptedTypes = await listAcceptedDocumentTypes(clientId);
+    const hadRequestForType = await hasRequestForType(clientId, documentType);
+    if (!shouldRequestAfterRejection({ documentType, acceptedTypes, hadRequestForType })) return;
+    await openRequest({ clientId, engagementId, kind: 'upload_document', documentType, requestedById: null, now });
+  });
 }
 
 /** A report imported for the engagement closes the re-import requests that were opened before it. */

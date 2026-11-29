@@ -1,5 +1,5 @@
 {
-  "id": "bca9021f-8580-4379-a02a-1b9a8d3a24eb",
+  "id": "5d1e921d-85f0-4b70-8710-a69f7ec02925",
   "prevId": "aca929ff-da86-40f8-a70e-d7ab2e02930b",
   "version": "7",
   "dialect": "postgresql",
@@ -2473,6 +2473,12 @@
         },
         "fulfilled_by_kind": {
           "name": "fulfilled_by_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "cancellation_reason": {
+          "name": "cancellation_reason",
           "type": "text",
           "primaryKey": false,
           "notNull": false

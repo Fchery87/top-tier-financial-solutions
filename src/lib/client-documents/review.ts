@@ -97,7 +97,7 @@ export async function reviewClientDocument(input: {
   const engagementIds = await resyncGateForClient(input.clientId, input.now);
   // Request hooks never throw; they close the matching request on accept and reopen it on reject.
   if (verdict.next === 'accepted') {
-    await onDocumentAccepted(input.clientId, document.documentType, input.now, document.uploadedByKind);
+    await onDocumentAccepted(input.clientId, document.documentType, input.now, document.uploadedByKind, input.documentId);
   } else {
     await onDocumentRejected(input.clientId, engagementIds[0] ?? null, document.documentType, input.now);
   }

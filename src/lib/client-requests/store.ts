@@ -1,7 +1,8 @@
 import { randomUUID } from 'crypto';
-import { and, count, desc, eq, inArray, isNull, lt, sql, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, gt, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
+  clientAgreements,
   clientIdentityDocuments,
   clientRequests,
   serviceEngagements,
@@ -92,6 +93,8 @@ export async function fulfilRequests(input: {
   engagementId?: string;
   /** Only requests opened strictly before this moment. */
   requestedBefore?: Date;
+  /** The document that fulfils the request; it is linked to the request it closed. */
+  documentId?: string;
   fulfilledByKind: FulfilledByKind;
   now: Date;
 }): Promise<number> {
@@ -110,7 +113,64 @@ export async function fulfilRequests(input: {
     .set({ status: 'fulfilled', fulfilledAt: input.now, fulfilledByKind: input.fulfilledByKind, updatedAt: input.now })
     .where(and(...conditions))
     .returning({ id: clientRequests.id });
+  if (input.documentId && rows.length > 0) {
+    // Only a document not yet linked, and only within this client, so a link is never overwritten.
+    await db
+      .update(clientIdentityDocuments)
+      .set({ clientRequestId: rows[0].id })
+      .where(and(
+        eq(clientIdentityDocuments.id, input.documentId),
+        eq(clientIdentityDocuments.clientId, input.clientId),
+        isNull(clientIdentityDocuments.clientRequestId),
+      ));
+  }
   return rows.length;
+}
+
+export type CancellationReason = 'staff' | 'agreement_cancelled' | 'agreement_expired' | 'superseded';
+
+/** System cancel of every waiting request of a kind for the client. Returns how many were cancelled. */
+export async function cancelWaitingRequests(input: {
+  clientId: string;
+  kind: ClientRequestKind;
+  reason: Exclude<CancellationReason, 'staff'>;
+  now: Date;
+}): Promise<number> {
+  const rows = await db
+    .update(clientRequests)
+    .set({ status: 'cancelled', cancellationReason: input.reason, updatedAt: input.now })
+    .where(and(eq(clientRequests.clientId, input.clientId), eq(clientRequests.kind, input.kind), waiting()))
+    .returning({ id: clientRequests.id });
+  return rows.length;
+}
+
+/** Whether the client was ever asked for this document type (a waiting or fulfilled request). */
+export async function hasRequestForType(clientId: string, documentType: IdentityDocType): Promise<boolean> {
+  const [row] = await db
+    .select({ id: clientRequests.id })
+    .from(clientRequests)
+    .where(and(
+      eq(clientRequests.clientId, clientId),
+      eq(clientRequests.kind, 'upload_document'),
+      eq(clientRequests.documentType, documentType),
+      inArray(clientRequests.status, ['open', 'escalated', 'fulfilled']),
+    ))
+    .limit(1);
+  return Boolean(row);
+}
+
+/** Whether the client still has an agreement that can be signed (pending and not past its expiry). */
+export async function hasPendingAgreement(clientId: string, now: Date): Promise<boolean> {
+  const [row] = await db
+    .select({ id: clientAgreements.id })
+    .from(clientAgreements)
+    .where(and(
+      eq(clientAgreements.clientId, clientId),
+      eq(clientAgreements.status, 'pending'),
+      or(isNull(clientAgreements.expiresAt), gt(clientAgreements.expiresAt, now)),
+    ))
+    .limit(1);
+  return Boolean(row);
 }
 
 export type CancelRequestResult = { result: 'cancelled' } | { result: 'not_found' } | { result: 'not_waiting'; status: ClientRequest['status'] };
@@ -120,7 +180,7 @@ export async function cancelRequest(input: { clientId: string; requestId: string
   const cancelled = await db.transaction(async (tx) => {
     const rows = await tx
       .update(clientRequests)
-      .set({ status: 'cancelled', updatedAt: input.now })
+      .set({ status: 'cancelled', cancellationReason: 'staff', updatedAt: input.now })
       .where(and(eq(clientRequests.id, input.requestId), eq(clientRequests.clientId, input.clientId), waiting()))
       .returning({ id: clientRequests.id, kind: clientRequests.kind, documentType: clientRequests.documentType });
     if (rows.length === 0) return false;
@@ -181,6 +241,7 @@ export async function loadRequestFacts(clientId: string): Promise<{
     .groupBy(clientRequests.kind);
   const documents = await db
     .select({
+      id: clientIdentityDocuments.id,
       documentType: clientIdentityDocuments.documentType,
       reviewStatus: clientIdentityDocuments.reviewStatus,
       createdAt: clientIdentityDocuments.createdAt,

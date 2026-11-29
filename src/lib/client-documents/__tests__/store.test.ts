@@ -65,7 +65,7 @@ describe('uploadClientDocument', () => {
     }));
     // A staff upload is accepted at once, so it also fulfils the matching request.
     expect(hooksMock.onDocumentUploaded).toHaveBeenCalledWith('c1', 'government_id', 'staff', now);
-    expect(hooksMock.onDocumentAccepted).toHaveBeenCalledWith('c1', 'government_id', now, 'staff');
+    expect(hooksMock.onDocumentAccepted).toHaveBeenCalledWith('c1', 'government_id', now, 'staff', result.id);
   });
 
   it('holds a client upload for review and links the request it answers', async () => {

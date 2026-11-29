@@ -16,6 +16,7 @@ CREATE TABLE "client_requests" (
 	"escalation_task_id" text,
 	"fulfilled_at" timestamp,
 	"fulfilled_by_kind" text,
+	"cancellation_reason" text,
 	"created_at" timestamp DEFAULT now() NOT NULL,
 	"updated_at" timestamp DEFAULT now() NOT NULL
 );

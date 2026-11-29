@@ -5,6 +5,9 @@ const store = vi.hoisted(() => ({
   fulfilRequests: vi.fn(),
   listAcceptedDocumentTypes: vi.fn(),
   findEngagementClientId: vi.fn(),
+  cancelWaitingRequests: vi.fn(),
+  hasRequestForType: vi.fn(),
+  hasPendingAgreement: vi.fn(),
 }));
 const logger = vi.hoisted(() => ({ logServerEvent: vi.fn() }));
 vi.mock('@/lib/client-requests/store', () => store);
@@ -13,7 +16,12 @@ vi.mock('@/lib/server-logger', () => logger);
 const now = new Date('2026-12-01T12:00:00Z');
 
 describe('client request hooks', () => {
-  beforeEach(() => vi.resetAllMocks());
+  beforeEach(() => {
+    vi.resetAllMocks();
+    store.listAcceptedDocumentTypes.mockResolvedValue([]);
+    store.hasRequestForType.mockResolvedValue(false);
+    store.hasPendingAgreement.mockResolvedValue(false);
+  });
 
   it('opens a sign_agreement request when an agreement is sent', async () => {
     const { onAgreementSent } = await import('@/lib/client-requests/hooks');
@@ -101,6 +109,65 @@ describe('client request hooks', () => {
     });
     await onDocumentAccepted('c-1', 'government_id', now, 'client');
     expect(store.fulfilRequests).toHaveBeenLastCalledWith(expect.objectContaining({ fulfilledByKind: 'client' }));
+  });
+
+  it('cancels a stale sign_agreement request before opening a fresh one when an agreement is re-sent', async () => {
+    const { onAgreementSent } = await import('@/lib/client-requests/hooks');
+    await onAgreementSent('c-1', 'e-1', now);
+    expect(store.cancelWaitingRequests).toHaveBeenCalledWith({ clientId: 'c-1', kind: 'sign_agreement', reason: 'superseded', now });
+    expect(store.cancelWaitingRequests.mock.invocationCallOrder[0]).toBeLessThan(store.openRequest.mock.invocationCallOrder[0]);
+  });
+
+  it('cancels the sign_agreement request when the agreement is cancelled or expires', async () => {
+    const { onAgreementCancelled, onAgreementExpired } = await import('@/lib/client-requests/hooks');
+    await onAgreementCancelled('c-1', now);
+    expect(store.cancelWaitingRequests).toHaveBeenLastCalledWith({ clientId: 'c-1', kind: 'sign_agreement', reason: 'agreement_cancelled', now });
+    await onAgreementExpired('c-1', now);
+    expect(store.cancelWaitingRequests).toHaveBeenLastCalledWith({ clientId: 'c-1', kind: 'sign_agreement', reason: 'agreement_expired', now });
+  });
+
+  it('keeps the sign_agreement request while another agreement is still waiting for a signature', async () => {
+    store.hasPendingAgreement.mockResolvedValue(true);
+    const { onAgreementCancelled } = await import('@/lib/client-requests/hooks');
+    await onAgreementCancelled('c-1', now);
+    expect(store.hasPendingAgreement).toHaveBeenCalledWith('c-1', now);
+    expect(store.cancelWaitingRequests).not.toHaveBeenCalled();
+  });
+
+  it('never throws from the agreement close hooks', async () => {
+    store.hasPendingAgreement.mockRejectedValue(new Error('db down'));
+    const { onAgreementCancelled, onAgreementExpired } = await import('@/lib/client-requests/hooks');
+    await expect(onAgreementCancelled('c-1', now)).resolves.toBeUndefined();
+    await expect(onAgreementExpired('c-1', now)).resolves.toBeUndefined();
+  });
+
+  it('links the accepted document to the request it fulfils', async () => {
+    const { onDocumentAccepted } = await import('@/lib/client-requests/hooks');
+    await onDocumentAccepted('c-1', 'government_id', now, 'client', 'doc-1');
+    expect(store.fulfilRequests).toHaveBeenCalledWith(expect.objectContaining({ documentId: 'doc-1', fulfilledByKind: 'client' }));
+  });
+
+  it('does not reopen on rejection when an accepted document of that type is on file', async () => {
+    store.listAcceptedDocumentTypes.mockResolvedValue(['government_id']);
+    const { onDocumentRejected } = await import('@/lib/client-requests/hooks');
+    await onDocumentRejected('c-1', 'e-1', 'government_id', now);
+    expect(store.openRequest).not.toHaveBeenCalled();
+  });
+
+  it('does not open a request for an optional type nobody asked for', async () => {
+    const { onDocumentRejected } = await import('@/lib/client-requests/hooks');
+    for (const type of ['other', 'correspondence', 'credit_report'] as const) {
+      await onDocumentRejected('c-1', 'e-1', type, now);
+    }
+    expect(store.hasRequestForType).toHaveBeenCalledWith('c-1', 'other');
+    expect(store.openRequest).not.toHaveBeenCalled();
+  });
+
+  it('reopens an optional type that was requested before', async () => {
+    store.hasRequestForType.mockResolvedValue(true);
+    const { onDocumentRejected } = await import('@/lib/client-requests/hooks');
+    await onDocumentRejected('c-1', 'e-1', 'bureau_letter', now);
+    expect(store.openRequest).toHaveBeenCalledWith(expect.objectContaining({ kind: 'upload_document', documentType: 'bureau_letter' }));
   });
 
   it('opens rejection requests on the given engagement as automatic', async () => {

@@ -599,6 +599,8 @@ export const clientRequests = pgTable('client_requests', {
   escalationTaskId: text('escalation_task_id').references((): AnyPgColumn => tasks.id, { onDelete: 'set null' }),
   fulfilledAt: timestamp('fulfilled_at'),
   fulfilledByKind: text('fulfilled_by_kind'),
+  // Why a request was cancelled: 'staff', 'agreement_cancelled', 'agreement_expired' or 'superseded'.
+  cancellationReason: text('cancellation_reason'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => [

@@ -13,7 +13,10 @@ const activityMock = vi.hoisted(() => ({ recordAdminActivity: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-activity', () => activityMock);
 
-import { cancelRequest, fulfilRequests, loadRequestFacts, openRequest } from '@/lib/client-requests/store';
+import {
+  cancelRequest, cancelWaitingRequests, fulfilRequests, hasPendingAgreement, hasRequestForType, loadRequestFacts, openRequest,
+} from '@/lib/client-requests/store';
+import { clientIdentityDocuments } from '@/db/schema';
 
 const now = new Date('2026-12-01T12:00:00Z');
 const dialect = new PgDialect();
@@ -81,6 +84,54 @@ describe('fulfilRequests', () => {
     expect(where.sql).toContain('"client_requests"."requested_at" <');
     expect(where.sql).not.toContain('document_type');
   });
+
+  it('links the fulfilling document to the closed request, only when unlinked and of this client', async () => {
+    const requestUpdate = queryChain([{ id: 'r-1' }]);
+    const documentUpdate = queryChain([]);
+    dbMock.update.mockReturnValueOnce(requestUpdate).mockReturnValueOnce(documentUpdate);
+    await fulfilRequests({ clientId: 'c-1', kind: 'upload_document', documentType: 'government_id', documentId: 'doc-1', fulfilledByKind: 'client', now });
+    expect(dbMock.update.mock.calls[1][0]).toBe(clientIdentityDocuments);
+    expect(documentUpdate.set).toHaveBeenCalledWith({ clientRequestId: 'r-1' });
+    const where = render(documentUpdate.where.mock.calls[0][0]);
+    expect(where.sql).toContain('"client_identity_documents"."client_request_id" is null');
+    expect(where.params).toEqual(['doc-1', 'c-1']);
+  });
+
+  it('does not touch the document when no request was closed', async () => {
+    dbMock.update.mockReturnValueOnce(queryChain([]));
+    await fulfilRequests({ clientId: 'c-1', kind: 'upload_document', documentType: 'other', documentId: 'doc-1', fulfilledByKind: 'staff', now });
+    expect(dbMock.update).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('cancelWaitingRequests', () => {
+  it('cancels every waiting request of the kind with the reason', async () => {
+    const update = queryChain([{ id: 'r-1' }]);
+    dbMock.update.mockReturnValue(update);
+    expect(await cancelWaitingRequests({ clientId: 'c-1', kind: 'sign_agreement', reason: 'superseded', now })).toBe(1);
+    expect(update.set).toHaveBeenCalledWith({ status: 'cancelled', cancellationReason: 'superseded', updatedAt: now });
+    expect(render(update.where.mock.calls[0][0]).params).toEqual(['c-1', 'sign_agreement', 'open', 'escalated']);
+  });
+});
+
+describe('hasRequestForType / hasPendingAgreement', () => {
+  it('counts waiting and fulfilled requests of the type, not cancelled ones', async () => {
+    const select = queryChain([{ id: 'r-1' }]);
+    dbMock.select.mockReturnValue(select);
+    expect(await hasRequestForType('c-1', 'other')).toBe(true);
+    expect(render(select.where.mock.calls[0][0]).params).toEqual(['c-1', 'upload_document', 'other', 'open', 'escalated', 'fulfilled']);
+    dbMock.select.mockReturnValue(queryChain([]));
+    expect(await hasRequestForType('c-1', 'other')).toBe(false);
+  });
+
+  it('looks for a pending agreement that has not expired', async () => {
+    const select = queryChain([]);
+    dbMock.select.mockReturnValue(select);
+    expect(await hasPendingAgreement('c-1', now)).toBe(false);
+    const where = render(select.where.mock.calls[0][0]);
+    expect(where.sql).toContain('"client_agreements"."expires_at" is null');
+    expect(where.sql).toContain('"client_agreements"."expires_at" >');
+  });
 });
 
 describe('cancelRequest', () => {
@@ -88,6 +139,7 @@ describe('cancelRequest', () => {
     const update = queryChain([{ id: 'r-1', kind: 'upload_document', documentType: 'government_id' }]);
     dbMock.update.mockReturnValue(update);
     expect(await cancelRequest({ clientId: 'c-1', requestId: 'r-1', actorUserId: 'staff-1', now })).toEqual({ result: 'cancelled' });
+    expect(update.set).toHaveBeenCalledWith({ status: 'cancelled', cancellationReason: 'staff', updatedAt: now });
     const where = render(update.where.mock.calls[0][0]);
     expect(where.params).toEqual(expect.arrayContaining(['r-1', 'c-1', 'open', 'escalated']));
     expect(activityMock.recordAdminActivity).toHaveBeenCalledWith(dbMock, expect.objectContaining({ actorUserId: 'staff-1', action: 'client_request.cancelled', subjectId: 'c-1' }));
@@ -114,7 +166,7 @@ describe('loadRequestFacts', () => {
     dbMock.select
       .mockReturnValueOnce(queryChain([{ kind: 'upload_document', total: 2 }, { kind: 'sign_agreement', total: 1 }]))
       .mockReturnValueOnce(queryChain([
-        { documentType: 'government_id', reviewStatus: 'rejected', createdAt: new Date('2026-11-01T00:00:00Z') },
+        { id: 'd-1', documentType: 'government_id', reviewStatus: 'rejected', createdAt: new Date('2026-11-01T00:00:00Z') },
       ]));
     expect(await loadRequestFacts('c-1')).toEqual({ openRequests: 3, openDocumentRequests: 2, rejectedDocuments: 1 });
   });

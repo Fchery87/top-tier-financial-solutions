@@ -126,7 +126,7 @@ async function runRequestHooks(input: DocumentOwner, created: CreatedDocument): 
   await onDocumentUploaded(input.clientId, input.documentType, input.uploadedByKind, input.now);
   // A staff upload is accepted on upload, so it fulfils the matching request at once.
   if (created.reviewStatus === 'accepted') {
-    await onDocumentAccepted(input.clientId, input.documentType, input.now, input.uploadedByKind);
+    await onDocumentAccepted(input.clientId, input.documentType, input.now, input.uploadedByKind, created.id);
   }
 }
 

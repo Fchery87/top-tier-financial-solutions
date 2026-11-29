@@ -6,7 +6,7 @@ const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.
 const lockMock = vi.hoisted(() => vi.fn());
 const getSessionMock = vi.hoisted(() => vi.fn());
 
-const requestHooksMock = vi.hoisted(() => ({ onAgreementSigned: vi.fn() }));
+const requestHooksMock = vi.hoisted(() => ({ onAgreementSigned: vi.fn(), onAgreementExpired: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/client-requests/hooks', () => requestHooksMock);
 vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: getSessionMock } } }));
@@ -96,5 +96,24 @@ describe('POST /api/portal/agreement/sign', () => {
 
     expect(response.status).toBe(409);
     expect(lockMock).not.toHaveBeenCalled();
+  });
+
+  it('marks an expired agreement and closes its signature request', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'client-1', email: 'jo@example.com', firstName: 'a', lastName: 'b' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'agr-1', clientId: 'client-1', status: 'pending', content: 'x', expiresAt: new Date('2020-01-01T00:00:00Z') }]));
+    const expireUpdate = queryChain(undefined);
+    dbMock.update.mockReturnValueOnce(expireUpdate);
+
+    const { POST } = await import('@/app/api/portal/agreement/sign/route');
+    const response = await POST(new NextRequest('http://localhost/x', {
+      method: 'POST',
+      body: JSON.stringify({ agreementId: 'agr-1', signatureData: 'Jo Client', signatureType: 'typed' }),
+    }));
+
+    expect(response.status).toBe(400);
+    expect(expireUpdate.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'expired' }));
+    expect(requestHooksMock.onAgreementExpired).toHaveBeenCalledWith('client-1', expect.any(Date));
+    expect(requestHooksMock.onAgreementSigned).not.toHaveBeenCalled();
   });
 });
