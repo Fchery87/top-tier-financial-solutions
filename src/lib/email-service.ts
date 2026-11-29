@@ -34,6 +34,7 @@ export type EmailTriggerType =
   | 'payment_received'
   | 'invoice_issued'
   | 'document_rejected'
+  | 'request_reminder'
   | 'custom';
 
 export interface EmailVariables {
@@ -65,6 +66,9 @@ export interface EmailVariables {
   // Document review
   document_type_label?: string;
   rejection_reason?: string;
+  // Client request reminders
+  request_label?: string;
+  reminder_number?: number;
   // Custom
   [key: string]: string | number | undefined;
 }
@@ -98,8 +102,14 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
-/** Variables that carry staff-entered plain text and must be escaped when rendered into an HTML body. */
-export const HTML_ESCAPED_VARIABLES: ReadonlySet<string> = new Set(['rejection_reason', 'document_type_label']);
+/** Variables that carry staff- or client-entered plain text and must be escaped when rendered into an HTML body. */
+export const HTML_ESCAPED_VARIABLES: ReadonlySet<string> = new Set([
+  'rejection_reason',
+  'document_type_label',
+  'request_label',
+  'client_first_name',
+  'client_name',
+]);
 
 export function renderTemplate(
   template: string,
@@ -420,16 +430,22 @@ export async function sendCustomEmail(
   };
 }
 
+/** What one `triggerAutomation` call did: active rules that matched, and how many emails were sent or failed. */
+export type AutomationDelivery = { rules: number; sent: number; failed: number };
+
 /**
  * Trigger automation for a specific event
- * This checks automation rules and sends emails accordingly
+ * This checks automation rules and sends emails accordingly.
+ * A send that is refused or fails (opt-out, no template, provider error) is logged and counted in `failed`;
+ * callers that must know whether the client was emailed check `sent`.
  */
 export async function triggerAutomation(
   triggerType: EmailTriggerType,
   clientId: string,
   variables: EmailVariables = {},
   metadata?: Record<string, unknown>
-): Promise<void> {
+): Promise<AutomationDelivery> {
+  const delivery: AutomationDelivery = { rules: 0, sent: 0, failed: 0 };
   // Check if there are any active automation rules for this trigger
   const rules = await db
     .select()
@@ -467,8 +483,12 @@ export async function triggerAutomation(
     }
     
     // Send the email
-    await sendAutomatedEmail(clientId, triggerType, variables, metadata);
+    delivery.rules += 1;
+    const outcome = await sendAutomatedEmail(clientId, triggerType, variables, metadata);
+    if (outcome.success) delivery.sent += 1;
+    else delivery.failed += 1;
   }
+  return delivery;
 }
 
 // Default email templates (for seeding)
@@ -1419,5 +1439,62 @@ Please upload a new {{document_type_label}} in your portal: {{portal_url}}/porta
 {{company_name}}
 {{company_phone}}`,
     variables: JSON.stringify(['client_first_name', 'document_type_label', 'rejection_reason', 'portal_url', 'company_name', 'company_phone']),
+  },
+  {
+    name: 'Request Reminder',
+    triggerType: 'request_reminder' as const,
+    subject: 'Reminder: {{request_label}}',
+    htmlContent: `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+    .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+    .header { background: #1a1a2e; color: #d4af37; padding: 20px; text-align: center; }
+    .content { padding: 20px; }
+    .button { display: inline-block; padding: 12px 24px; background: #d4af37; color: #1a1a2e; text-decoration: none; border-radius: 5px; font-weight: bold; }
+    .notice { background: #f5f5f5; border: 1px solid #ddd; padding: 15px; border-radius: 5px; margin: 20px 0; }
+    .footer { padding: 20px; text-align: center; font-size: 12px; color: #666; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>A Quick Reminder</h1>
+    </div>
+    <div class="content">
+      <p>Hi {{client_first_name}},</p>
+      <p>We still need you to take one step so we can keep working on your file:</p>
+      <div class="notice">
+        <strong>What we need:</strong> {{request_label}}
+      </div>
+      <p>You can do this in your client portal.</p>
+      <p style="text-align: center; margin: 30px 0;">
+        <a href="{{portal_url}}/portal" class="button">Open Your Portal</a>
+      </p>
+      <p>If you've already done this, you can ignore this email.</p>
+    </div>
+    <div class="footer">
+      <p>{{company_name}}<br>{{company_phone}}</p>
+    </div>
+  </div>
+</body>
+</html>
+    `.trim(),
+    textContent: `Hi {{client_first_name}},
+
+We still need you to take one step so we can keep working on your file.
+
+What we need: {{request_label}}
+
+You can do this in your client portal: {{portal_url}}/portal
+
+If you've already done this, you can ignore this email.
+
+{{company_name}}
+{{company_phone}}`,
+    variables: JSON.stringify(['client_first_name', 'request_label', 'portal_url', 'company_name', 'company_phone']),
   },
 ];

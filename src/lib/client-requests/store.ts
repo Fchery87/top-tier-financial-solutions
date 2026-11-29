@@ -1,11 +1,15 @@
 import { randomUUID } from 'crypto';
-import { and, count, desc, eq, gt, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   clientAgreements,
   clientIdentityDocuments,
+  clientNotificationPreferences,
   clientRequests,
+  clients,
+  creditReports,
   serviceEngagements,
+  tasks,
   type ClientRequest,
   type ClientRequestKind,
   type IdentityDocType,
@@ -95,10 +99,13 @@ export async function fulfilRequests(input: {
   requestedBefore?: Date;
   /** The document that fulfils the request; it is linked to the request it closed. */
   documentId?: string;
+  /** Omit to match any request; set to close exactly this one. */
+  requestId?: string;
   fulfilledByKind: FulfilledByKind;
   now: Date;
 }): Promise<number> {
   const conditions: SQL[] = [eq(clientRequests.clientId, input.clientId), eq(clientRequests.kind, input.kind), waiting()];
+  if (input.requestId !== undefined) conditions.push(eq(clientRequests.id, input.requestId));
   if (input.documentType !== undefined) {
     conditions.push(input.documentType === null ? isNull(clientRequests.documentType) : eq(clientRequests.documentType, input.documentType));
   }
@@ -127,7 +134,13 @@ export async function fulfilRequests(input: {
   return rows.length;
 }
 
-export type CancellationReason = 'staff' | 'agreement_cancelled' | 'agreement_expired' | 'superseded';
+export type CancellationReason =
+  | 'staff'
+  | 'agreement_cancelled'
+  | 'agreement_expired'
+  | 'superseded'
+  /** The reminder run found no pending, unexpired agreement left to sign. */
+  | 'agreement_no_longer_pending';
 
 /** System cancel of every waiting request of a kind for the client. Returns how many were cancelled. */
 export async function cancelWaitingRequests(input: {
@@ -253,4 +266,152 @@ export async function loadRequestFacts(clientId: string): Promise<{
     openDocumentRequests: Number(waitingByKind.find((row) => row.kind === 'upload_document')?.total ?? 0),
     rejectedDocuments: countUnresolvedRejections(documents),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Reminder run (src/lib/client-requests/run-reminders.ts)
+// ---------------------------------------------------------------------------
+
+export type ReminderCandidate = Pick<ClientRequest,
+  'id' | 'clientId' | 'serviceEngagementId' | 'kind' | 'documentType' | 'disputeRound' | 'status'
+  | 'requestedAt' | 'remindersSent' | 'lastReminderAt'> & {
+  /** The client's assigned staff member, who gets the escalation task. */
+  assignedTo: string | null;
+  /** False when any preferences row turns email off or leaves it unset (the email service refuses those too). */
+  emailEnabled: boolean;
+};
+
+/** One page of open requests, ordered by id, after the `afterId` cursor. */
+export async function listOpenRequestsForReminders(input: { afterId: string | null; limit: number }): Promise<ReminderCandidate[]> {
+  const conditions: SQL[] = [eq(clientRequests.status, 'open')];
+  if (input.afterId) conditions.push(gt(clientRequests.id, input.afterId));
+  const rows = await db
+    .select({
+      id: clientRequests.id,
+      clientId: clientRequests.clientId,
+      serviceEngagementId: clientRequests.serviceEngagementId,
+      kind: clientRequests.kind,
+      documentType: clientRequests.documentType,
+      disputeRound: clientRequests.disputeRound,
+      status: clientRequests.status,
+      requestedAt: clientRequests.requestedAt,
+      remindersSent: clientRequests.remindersSent,
+      lastReminderAt: clientRequests.lastReminderAt,
+      assignedTo: clients.assignedTo,
+    })
+    .from(clientRequests)
+    .innerJoin(clients, eq(clients.id, clientRequests.clientId))
+    .where(and(...conditions))
+    .orderBy(asc(clientRequests.id))
+    .limit(input.limit);
+  if (rows.length === 0) return [];
+
+  // A separate read, so several preference rows for one client can never duplicate a request in the page.
+  const clientIds = [...new Set(rows.map((row) => row.clientId))];
+  const disabled = await db
+    .select({ clientId: clientNotificationPreferences.clientId })
+    .from(clientNotificationPreferences)
+    .where(and(
+      inArray(clientNotificationPreferences.clientId, clientIds),
+      or(eq(clientNotificationPreferences.emailEnabled, false), isNull(clientNotificationPreferences.emailEnabled)),
+    ));
+  const emailOff = new Set(disabled.map((row) => row.clientId));
+  return rows.map((row) => ({ ...row, emailEnabled: !emailOff.has(row.clientId) }));
+}
+
+/**
+ * Claims reminder `reminderNumber` before it is sent: only one caller can move `reminders_sent` from n - 1 to n
+ * while the request is open, so only that caller sends. Returns false when another run got there first or the
+ * request closed.
+ */
+export async function claimReminder(input: { requestId: string; reminderNumber: number; now: Date }): Promise<boolean> {
+  const rows = await db
+    .update(clientRequests)
+    .set({ remindersSent: input.reminderNumber, lastReminderAt: input.now, updatedAt: input.now })
+    .where(and(
+      eq(clientRequests.id, input.requestId),
+      eq(clientRequests.status, 'open'),
+      eq(clientRequests.remindersSent, input.reminderNumber - 1),
+    ))
+    .returning({ id: clientRequests.id });
+  return rows.length > 0;
+}
+
+/** Undoes a claim whose email was not sent, so the next run retries. It only moves `reminders_sent` back from n. */
+export async function releaseReminderClaim(input: { requestId: string; reminderNumber: number; previousLastReminderAt: Date | null }): Promise<boolean> {
+  const rows = await db
+    .update(clientRequests)
+    .set({ remindersSent: input.reminderNumber - 1, lastReminderAt: input.previousLastReminderAt })
+    .where(and(eq(clientRequests.id, input.requestId), eq(clientRequests.remindersSent, input.reminderNumber)))
+    .returning({ id: clientRequests.id });
+  return rows.length > 0;
+}
+
+class RequestNoLongerOpen extends Error {}
+
+/**
+ * Creates the staff follow-up task and marks the request escalated in one transaction. When the request is no
+ * longer open (fulfilled, cancelled or escalated by another run) the task is rolled back and this returns false.
+ */
+export async function escalateRequest(input: { requestId: string; clientId: string; assigneeId: string | null; title: string; now: Date }): Promise<boolean> {
+  try {
+    await db.transaction(async (tx) => {
+      const taskId = randomUUID();
+      await tx.insert(tasks).values({
+        id: taskId,
+        clientId: input.clientId,
+        assigneeId: input.assigneeId,
+        createdById: null,
+        title: input.title,
+        status: 'todo',
+        priority: 'high',
+        dueDate: input.now,
+        visibleToClient: false,
+        isBlocking: false,
+        createdAt: input.now,
+        updatedAt: input.now,
+      });
+      const rows = await tx
+        .update(clientRequests)
+        .set({ status: 'escalated', escalatedAt: input.now, escalationTaskId: taskId, updatedAt: input.now })
+        .where(and(eq(clientRequests.id, input.requestId), eq(clientRequests.status, 'open')))
+        .returning({ id: clientRequests.id });
+      if (rows.length === 0) throw new RequestNoLongerOpen();
+    });
+    return true;
+  } catch (error) {
+    if (error instanceof RequestNoLongerOpen) return false;
+    throw error;
+  }
+}
+
+/** System cancel of one waiting request. Returns false when it was already closed. */
+export async function cancelRequestById(input: { requestId: string; reason: Exclude<CancellationReason, 'staff'>; now: Date }): Promise<boolean> {
+  const rows = await db
+    .update(clientRequests)
+    .set({ status: 'cancelled', cancellationReason: input.reason, updatedAt: input.now })
+    .where(and(eq(clientRequests.id, input.requestId), waiting()))
+    .returning({ id: clientRequests.id });
+  return rows.length > 0;
+}
+
+/**
+ * Whether a credit report finished importing after `since`, using the same match as the import hook: a report
+ * with no engagement counts for any request, a report with an engagement only for that engagement's requests.
+ */
+export async function hasCreditReportSince(input: { clientId: string; engagementId: string | null; since: Date }): Promise<boolean> {
+  const engagementMatch = input.engagementId
+    ? or(isNull(creditReports.serviceEngagementId), eq(creditReports.serviceEngagementId, input.engagementId))
+    : isNull(creditReports.serviceEngagementId);
+  const [row] = await db
+    .select({ id: creditReports.id })
+    .from(creditReports)
+    .where(and(
+      eq(creditReports.clientId, input.clientId),
+      eq(creditReports.parseStatus, 'completed'),
+      gt(creditReports.createdAt, input.since),
+      engagementMatch,
+    ))
+    .limit(1);
+  return Boolean(row);
 }

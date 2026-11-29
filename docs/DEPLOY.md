@@ -31,9 +31,16 @@ These routes reject any request whose `Authorization` header is not `Bearer $CRO
 - `POST /api/cron/dispute-escalations`
 - `POST /api/cron/nudge-stalled-clients`
 - `POST /api/cron/purge-stale-subscribers` (daily is plenty)
+- `POST /api/cron/client-reminders` (daily, morning in the business's time zone)
 
 Schedule all of them from Vercel cron or an external scheduler. A missed run is a failed check. Confirm each route returned 200 in the last interval after a production deploy. The escalation route also writes its failure into the last-run setting when the job throws.
 
 ### Stale newsletter signups
 
 `purge-stale-subscribers` cleans up newsletter signups that never confirmed (double opt-in). Rows still `pending` 30 days after their last activity are deleted, unless they were previously unsubscribed: those go back to `unsubscribed` so the opt-out is never lost. The response reports `deleted` and `restored_to_unsubscribed`. Active and unsubscribed subscribers are never touched. Until it is scheduled, stale rows simply accumulate; nothing breaks.
+
+### Client request reminders
+
+`client-reminders` works through open client requests (unsigned agreement, missing document, re-import). It emails a reminder on days 2, 5 and 10 after the request opened, at most one per run, and 3 days after the third reminder it creates a high-priority staff task for the client's assigned staff member and marks the request escalated. Clients who turned email off get no reminders; their requests escalate on day 2. Before acting, it closes requests that no longer apply: a signature request with no pending agreement left is cancelled, and a document or credit report request already met is fulfilled. The response reports `reminded`, `escalated`, `opened` and `failed`.
+
+Reminders go out through the `request_reminder` automation rule. Seed the "Request Reminder" template and create an active automation rule for `request_reminder` before scheduling the route. Without one, every due reminder is counted as `failed`, nothing is sent, and the same reminder is retried the next day, so those requests never escalate. A run that keeps reporting `failed` needs attention.

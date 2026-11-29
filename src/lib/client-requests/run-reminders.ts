@@ -1,0 +1,150 @@
+import { triggerAutomation } from '@/lib/email-service';
+import { decideReminder, escalationTaskTitle, requestLabel } from '@/lib/client-requests/rules';
+import {
+  cancelRequestById,
+  claimReminder,
+  escalateRequest,
+  fulfilRequests,
+  hasCreditReportSince,
+  hasPendingAgreement,
+  listAcceptedDocumentTypes,
+  listOpenRequestsForReminders,
+  releaseReminderClaim,
+  type ReminderCandidate,
+} from '@/lib/client-requests/store';
+import { logServerEvent } from '@/lib/server-logger';
+
+/** Open requests read per page. */
+export const REMINDER_BATCH_SIZE = 200;
+/** Upper bound per run; anything past it is picked up by the next daily run. */
+export const MAX_REQUESTS_PER_RUN = 5000;
+
+export type ReminderRunResult = { reminded: number; escalated: number; opened: number; failed: number };
+
+type Outcome = 'reminded' | 'escalated' | 'failed' | 'none';
+
+/**
+ * The daily reminder run. Each open request gets at most one action: a reminder email, an escalation to staff,
+ * or a close when it no longer applies. One request's failure is logged and counted and never stops the rest.
+ * Only a failure to load requests at all propagates, so the route can return 500.
+ */
+export async function runClientReminders(now: Date): Promise<ReminderRunResult> {
+  const result: ReminderRunResult = { reminded: 0, escalated: 0, opened: 0, failed: 0 };
+  let afterId: string | null = null;
+  let seen = 0;
+
+  while (seen < MAX_REQUESTS_PER_RUN) {
+    const page: ReminderCandidate[] = await listOpenRequestsForReminders({ afterId, limit: REMINDER_BATCH_SIZE });
+    for (const request of page) {
+      const outcome = await processRequest(request, now);
+      if (outcome !== 'none') result[outcome] += 1;
+    }
+    seen += page.length;
+    if (page.length < REMINDER_BATCH_SIZE) break;
+    afterId = page[page.length - 1].id;
+  }
+
+  // Task 10 adds the re-import rule here and counts the requests it opens in `opened`.
+  return result;
+}
+
+async function processRequest(request: ReminderCandidate, now: Date): Promise<Outcome> {
+  try {
+    const decision = decideReminder({
+      requestedAt: request.requestedAt,
+      remindersSent: request.remindersSent,
+      lastReminderAt: request.lastReminderAt,
+      status: request.status,
+      emailEnabled: request.emailEnabled,
+      now,
+    });
+    if (decision.action === 'none') return 'none';
+    if (await closeIfNoLongerNeeded(request, now)) return 'none';
+
+    if (decision.action === 'escalate') {
+      const escalated = await escalateRequest({
+        requestId: request.id,
+        clientId: request.clientId,
+        assigneeId: request.assignedTo,
+        title: escalationTaskTitle(request),
+        now,
+      });
+      return escalated ? 'escalated' : 'none';
+    }
+
+    return await sendReminder(request, decision.reminderNumber, now);
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'client_requests.reminders.request_failed', resourceType: 'client_request', resourceId: request.id, error });
+    return 'failed';
+  }
+}
+
+/**
+ * Claim first, then send. The claim (a conditional `reminders_sent` n - 1 to n) makes this run the only sender
+ * of reminder n, so overlapping runs never email twice. If the email is not sent, the claim is released so the
+ * next run retries. The one gap left: if the process dies between the claim and the send, that reminder is
+ * skipped (never doubled) and the schedule moves on to the next reminder and escalation.
+ */
+async function sendReminder(request: ReminderCandidate, reminderNumber: 1 | 2 | 3, now: Date): Promise<Outcome> {
+  if (!(await claimReminder({ requestId: request.id, reminderNumber, now }))) return 'none';
+
+  let sent = false;
+  let sendError: unknown = null;
+  try {
+    const delivery = await triggerAutomation(
+      'request_reminder',
+      request.clientId,
+      { request_label: requestLabel(request), reminder_number: reminderNumber },
+      { request_id: request.id, reminder_number: reminderNumber },
+    );
+    sent = delivery.sent > 0;
+    if (!sent) sendError = delivery.rules === 0 ? 'no active request_reminder automation rule' : 'reminder email was not sent';
+  } catch (error) {
+    sendError = error;
+  }
+  if (sent) return 'reminded';
+
+  await releaseReminderClaim({ requestId: request.id, reminderNumber, previousLastReminderAt: request.lastReminderAt });
+  logServerEvent({ level: 'error', event: 'client_requests.reminders.send_failed', resourceType: 'client_request', resourceId: request.id, error: sendError });
+  return 'failed';
+}
+
+/**
+ * Closes a request that no longer applies, so the client is never reminded (and staff never chased) for
+ * something already done or withdrawn. Returns true when the request was closed or is no longer actionable.
+ */
+async function closeIfNoLongerNeeded(request: ReminderCandidate, now: Date): Promise<boolean> {
+  switch (request.kind) {
+    case 'sign_agreement': {
+      if (await hasPendingAgreement(request.clientId, now)) return false;
+      await cancelRequestById({ requestId: request.id, reason: 'agreement_no_longer_pending', now });
+      logServerEvent({ level: 'info', event: 'client_requests.reminders.cancelled_no_pending_agreement', resourceType: 'client_request', resourceId: request.id });
+      return true;
+    }
+    case 'upload_document': {
+      if (!request.documentType) return false;
+      const accepted = await listAcceptedDocumentTypes(request.clientId);
+      if (!accepted.includes(request.documentType)) return false;
+      await fulfilRequests({
+        clientId: request.clientId,
+        kind: 'upload_document',
+        documentType: request.documentType,
+        requestId: request.id,
+        fulfilledByKind: 'system',
+        now,
+      });
+      return true;
+    }
+    case 'upload_credit_report': {
+      if (!(await hasCreditReportSince({ clientId: request.clientId, engagementId: request.serviceEngagementId, since: request.requestedAt }))) return false;
+      await fulfilRequests({
+        clientId: request.clientId,
+        kind: 'upload_credit_report',
+        requestId: request.id,
+        fulfilledByKind: 'system',
+        now,
+      });
+      return true;
+    }
+  }
+}

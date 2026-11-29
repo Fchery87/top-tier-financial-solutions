@@ -599,7 +599,8 @@ export const clientRequests = pgTable('client_requests', {
   escalationTaskId: text('escalation_task_id').references((): AnyPgColumn => tasks.id, { onDelete: 'set null' }),
   fulfilledAt: timestamp('fulfilled_at'),
   fulfilledByKind: text('fulfilled_by_kind'),
-  // Why a request was cancelled: 'staff', 'agreement_cancelled', 'agreement_expired' or 'superseded'.
+  // Why a request was cancelled: 'staff', 'agreement_cancelled', 'agreement_expired', 'superseded' or
+  // 'agreement_no_longer_pending' (the reminder run found nothing left to sign).
   cancellationReason: text('cancellation_reason'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -1969,7 +1970,8 @@ export const emailTriggerTypeEnum = pgEnum('email_trigger_type', [
   'payment_received',
   'custom',
   'invoice_issued',
-  'document_rejected'
+  'document_rejected',
+  'request_reminder'
 ]);
 
 // Email templates for automated communications

@@ -1,4 +1,5 @@
-import type { DocumentReviewStatus, IdentityDocType } from '@/db/schema';
+import type { ClientRequestKind, ClientRequestStatus, DocumentReviewStatus, IdentityDocType } from '@/db/schema';
+import { documentTypeLabel } from '@/lib/client-documents/review-rules';
 
 /** The documents the derived Compliance Gate checks need (identity document and proof of address). */
 export const REQUIRED_DOCUMENT_TYPES: readonly IdentityDocType[] = ['government_id', 'proof_of_address'];
@@ -39,4 +40,75 @@ function isNewer(other: DocumentRow, row: DocumentRow): boolean {
 export function countUnresolvedRejections(documents: readonly DocumentRow[]): number {
   return documents.filter((row) => row.reviewStatus === 'rejected'
     && !documents.some((other) => other.id !== row.id && other.documentType === row.documentType && isNewer(other, row))).length;
+}
+
+/** Reminder emails go out this many calendar days after `requested_at`. */
+export const REMINDER_DAYS = [2, 5, 10] as const;
+/** Days after the last reminder before the request is escalated to staff. */
+export const ESCALATE_AFTER_LAST_REMINDER_DAYS = 3;
+const DAY = 24 * 3600_000;
+
+export type ReminderDecision =
+  | { action: 'send_reminder'; reminderNumber: 1 | 2 | 3 }
+  | { action: 'escalate' }
+  | { action: 'none' };
+
+/**
+ * What the daily run does with one request. At most one reminder per run, so a missed day never sends two.
+ * Clients with email turned off get no reminders; their requests escalate on the first reminder day.
+ */
+export function decideReminder(input: {
+  requestedAt: Date;
+  remindersSent: number;
+  lastReminderAt: Date | null;
+  status: ClientRequestStatus;
+  emailEnabled: boolean;
+  now: Date;
+}): ReminderDecision {
+  if (input.status !== 'open') return { action: 'none' };
+  const elapsed = input.now.getTime() - input.requestedAt.getTime();
+  if (!input.emailEnabled) return elapsed >= REMINDER_DAYS[0] * DAY ? { action: 'escalate' } : { action: 'none' };
+
+  if (input.remindersSent < REMINDER_DAYS.length) {
+    const due = REMINDER_DAYS[input.remindersSent] * DAY;
+    return elapsed >= due
+      ? { action: 'send_reminder', reminderNumber: (input.remindersSent + 1) as 1 | 2 | 3 }
+      : { action: 'none' };
+  }
+
+  const last = input.lastReminderAt ?? new Date(input.requestedAt.getTime() + REMINDER_DAYS[REMINDER_DAYS.length - 1] * DAY);
+  return input.now.getTime() - last.getTime() >= ESCALATE_AFTER_LAST_REMINDER_DAYS * DAY
+    ? { action: 'escalate' }
+    : { action: 'none' };
+}
+
+type RequestShape = { kind: ClientRequestKind; documentType: IdentityDocType | null; disputeRound: number | null };
+
+/**
+ * Title of the staff task created on escalation. The task is linked to the client, so the title carries no
+ * name: client names are encrypted at rest and task titles are not.
+ */
+export function escalationTaskTitle(request: RequestShape): string {
+  switch (request.kind) {
+    case 'sign_agreement':
+      return 'Follow up: client has not signed the agreement';
+    case 'upload_document':
+      return `Follow up: client has not uploaded ${request.documentType ? documentTypeLabel(request.documentType) : 'document'}`;
+    case 'upload_credit_report':
+      return request.disputeRound
+        ? `Pull this client's credit report (round ${request.disputeRound})`
+        : "Pull this client's credit report";
+  }
+}
+
+/** What the reminder email asks the client to do. Fixed wording, never personal data. */
+export function requestLabel(request: Pick<RequestShape, 'kind' | 'documentType'>): string {
+  switch (request.kind) {
+    case 'sign_agreement':
+      return 'sign your service agreement';
+    case 'upload_document':
+      return `upload your ${request.documentType ? documentTypeLabel(request.documentType) : 'document'}`;
+    case 'upload_credit_report':
+      return 'upload an updated credit report';
+  }
 }
