@@ -18,8 +18,10 @@ import { deriveNextAction } from '@/lib/client-workspace/next-action';
 import { hasCreditReportSince, listClientRequests, loadRequestFacts, WAITING_STATUSES } from '@/lib/client-requests/store';
 import { buildComplianceGateStatus } from '@/lib/compliance-gate';
 import { syncComplianceGate } from '@/lib/compliance-gate-sync';
-import { agreementDocumentStatus, latestRoundFacts, requiredDocumentStatus, stageSteps } from '@/lib/client-workspace/stage-steps';
-import type { ChecklistCardsProps } from '@/components/workspace/client-detail/ChecklistCards';
+import {
+  agreementDocumentStatus, disputesForEngagement, latestRoundFacts, requiredDocumentStatus, selectPrimaryEngagement, stageSteps,
+} from '@/lib/client-workspace/stage-steps';
+import type { ChecklistCardsProps } from '@/lib/client-workspace/checklist-types';
 import { listClientDocuments } from '@/lib/client-documents/store';
 import type { EngagementLifecycleStage } from '@/lib/client-workspace/stages';
 
@@ -774,12 +776,13 @@ export const loadOverviewChecklists = cache(async (clientId: string): Promise<Ch
     requireCapability('agreements:write'),
   ]);
 
-  const [engagement] = await db
-    .select({ id: serviceEngagements.id, lifecycleStage: serviceEngagements.lifecycleStage })
+  // A client can have one active engagement per service type, and each has its own gate.
+  const engagements = await db
+    .select({ id: serviceEngagements.id, serviceType: serviceEngagements.serviceType, lifecycleStage: serviceEngagements.lifecycleStage, openedAt: serviceEngagements.openedAt })
     .from(serviceEngagements)
     .where(and(eq(serviceEngagements.clientId, clientId), eq(serviceEngagements.status, 'active')))
-    .orderBy(desc(serviceEngagements.openedAt))
-    .limit(1);
+    .orderBy(desc(serviceEngagements.openedAt));
+  const engagement = selectPrimaryEngagement(engagements);
 
   const [documents, requests, agreements] = await Promise.all([
     listClientDocuments(clientId),
@@ -787,24 +790,30 @@ export const loadOverviewChecklists = cache(async (clientId: string): Promise<Ch
     db.select({ status: clientAgreements.status }).from(clientAgreements).where(eq(clientAgreements.clientId, clientId)),
   ]);
 
-  let gateChecks: ChecklistCardsProps['gateChecks'] = null;
+  let gates: ChecklistCardsProps['gates'] = null;
+  if (gateReader) {
+    gates = [];
+    for (const item of [...engagements].sort((x, y) => x.serviceType.localeCompare(y.serviceType) || x.id.localeCompare(y.id))) {
+      const records = await syncComplianceGate(item.id);
+      gates.push({ engagementId: item.id, serviceType: item.serviceType, checks: buildComplianceGateStatus(records ?? []).checks });
+    }
+  }
+
   let steps: ChecklistCardsProps['steps'] = [];
   if (engagement) {
-    if (gateReader) {
-      const records = await syncComplianceGate(engagement.id);
-      gateChecks = buildComplianceGateStatus(records ?? []).checks;
-    }
     const [importedReports, packageEvents, disputeRows] = await Promise.all([
       db.select({ total: count() }).from(creditReports).where(and(eq(creditReports.clientId, clientId), eq(creditReports.parseStatus, 'completed'))),
       db.select({ id: servicesRenderedEvents.id }).from(servicesRenderedEvents).where(and(
         eq(servicesRenderedEvents.serviceEngagementId, engagement.id),
         eq(servicesRenderedEvents.eventType, 'first_dispute_package_submitted'),
       )).limit(1),
-      db.select({ round: disputes.round, status: disputes.status, sentAt: disputes.sentAt, responseReceivedAt: disputes.responseReceivedAt })
-        .from(disputes)
-        .where(eq(disputes.clientId, clientId)),
+      db.select({
+        serviceEngagementId: disputes.serviceEngagementId, round: disputes.round, status: disputes.status,
+        sentAt: disputes.sentAt, responseReceivedAt: disputes.responseReceivedAt,
+      }).from(disputes).where(eq(disputes.clientId, clientId)),
     ]);
-    const round = latestRoundFacts(disputeRows);
+    const restorationCount = engagements.filter((item) => item.serviceType === 'credit_restoration').length;
+    const round = latestRoundFacts(disputesForEngagement(disputeRows, engagement, restorationCount));
     steps = stageSteps({
       stage: engagement.lifecycleStage,
       firstDisputePackageSubmitted: packageEvents.length > 0,
@@ -819,8 +828,7 @@ export const loadOverviewChecklists = cache(async (clientId: string): Promise<Ch
 
   return {
     clientId,
-    engagementId: engagement?.id ?? null,
-    gateChecks,
+    gates,
     canAttest: Boolean(gateWriter),
     canWrite,
     steps,

@@ -17,6 +17,7 @@ import {
 } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { countUnresolvedRejections } from '@/lib/client-requests/rules';
+import { NOT_SENT_STATUSES } from '@/lib/client-requests/sent-disputes';
 
 /** Statuses of a request the client still owes. Escalated requests are still waiting. */
 export const WAITING_STATUSES = ['open', 'escalated'] as const;
@@ -424,8 +425,6 @@ export async function hasCreditReportSince(input: { clientId: string; engagement
 // Re-import requests (opened by the reminder run)
 // ---------------------------------------------------------------------------
 
-/** Dispute statuses that never count as a sent round: unsent work and disputes taken back. */
-const NOT_SENT_STATUSES = ['draft', 'ready', 'withdrawn', 'cancelled'];
 
 export type ReimportCandidate = {
   engagementId: string;

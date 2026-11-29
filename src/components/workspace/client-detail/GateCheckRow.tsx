@@ -4,16 +4,8 @@ import * as React from 'react';
 import { CheckCircle2, CircleDashed, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Textarea } from '@/components/ui/Textarea';
+import type { GateCheck } from '@/lib/client-workspace/checklist-types';
 import { Dialog as Modal, Field } from './billing/Dialog';
-
-export interface GateCheck {
-  key: string;
-  label: string;
-  source: 'derived' | 'attested';
-  passed: boolean;
-  checked_at: string | null;
-  notes: string | null;
-}
 
 /**
  * One Compliance Gate check. State is text plus icon ("Passed" or "Open"), never colour alone. Attested checks get the

@@ -64,8 +64,8 @@ describe('client tab pages', () => {
     loaders.loadClientNotes.mockResolvedValue([]);
     loaders.loadClientAccess.mockResolvedValue(true);
     loaders.loadOverviewChecklists.mockResolvedValue({
-      clientId: 'c-1', engagementId: 'e1', canAttest: false, canWrite: false, steps: [],
-      gateChecks: [{ key: 'fee_terms_disclosed', label: 'Fee terms disclosed', source: 'derived', passed: true, checked_at: null, notes: null }],
+      clientId: 'c-1', canAttest: false, canWrite: false, steps: [],
+      gates: [{ engagementId: 'e1', serviceType: 'credit_restoration', checks: [{ key: 'fee_terms_disclosed', label: 'Fee terms disclosed', source: 'derived', passed: true, checked_at: null, notes: null }] }],
       documents: [{ key: 'government_id', label: 'Government ID', status: 'missing' }],
     });
   });

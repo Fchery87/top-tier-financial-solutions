@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { OverviewTab } from '@/components/workspace/client-detail/OverviewTab';
-import type { ChecklistCardsProps } from '@/components/workspace/client-detail/ChecklistCards';
+import type { ChecklistCardsProps } from '@/lib/client-workspace/checklist-types';
 import type { ClientDetail } from '@/components/workspace/client-detail/types';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }) }));
@@ -13,8 +13,8 @@ const client: ClientDetail = {
 };
 
 const checklists: ChecklistCardsProps = {
-  clientId: 'c1', engagementId: 'e1', canAttest: false, canWrite: false, steps: [],
-  gateChecks: [{ key: 'fee_terms_disclosed', label: 'Fee terms disclosed', source: 'derived', passed: true, checked_at: null, notes: null }],
+  clientId: 'c1', canAttest: false, canWrite: false, steps: [],
+  gates: [{ engagementId: 'e1', serviceType: 'credit_restoration', checks: [{ key: 'fee_terms_disclosed', label: 'Fee terms disclosed', source: 'derived', passed: true, checked_at: null, notes: null }] }],
   documents: [{ key: 'government_id', label: 'Government ID', status: 'accepted' }],
 };
 

@@ -33,7 +33,8 @@ import type {
   ClientNote,
   Task,
 } from './types';
-import { ChecklistCards, type ChecklistCardsProps } from './ChecklistCards';
+import type { ChecklistCardsProps } from '@/lib/client-workspace/checklist-types';
+import { ChecklistCards } from './ChecklistCards';
 import { statusOptions, getScoreColor, formatDate } from './types';
 
 interface OverviewTabProps {

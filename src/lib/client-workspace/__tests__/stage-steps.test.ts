@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agreementDocumentStatus, latestRoundFacts, requiredDocumentStatus, stageSteps, type StageStepFacts } from '@/lib/client-workspace/stage-steps';
+import { agreementDocumentStatus, disputesForEngagement, latestRoundFacts, selectPrimaryEngagement, requiredDocumentStatus, stageSteps, type StageStepFacts } from '@/lib/client-workspace/stage-steps';
 
 const facts = (over: Partial<StageStepFacts>): StageStepFacts => ({
   stage: null,
@@ -84,8 +84,13 @@ describe('requiredDocumentStatus', () => {
   it('is missing otherwise', () => {
     expect(requiredDocumentStatus('government_id', [doc('ssn_card', 'accepted', 1)], [])).toBe('missing');
   });
-  it('a document status wins over an open request', () => {
-    expect(requiredDocumentStatus('government_id', [doc('government_id', 'rejected', 1)], [open('government_id')])).toBe('rejected');
+  it('a rejected document with a waiting request for the type shows as requested', () => {
+    expect(requiredDocumentStatus('government_id', [doc('government_id', 'rejected', 1)], [open('government_id')])).toBe('requested');
+    expect(requiredDocumentStatus('government_id', [doc('government_id', 'rejected', 1)], [open('proof_of_address')])).toBe('rejected');
+  });
+  it('a pending or accepted document wins over an open request', () => {
+    expect(requiredDocumentStatus('government_id', [doc('government_id', 'pending_review', 1)], [open('government_id')])).toBe('pending_review');
+    expect(requiredDocumentStatus('government_id', [doc('government_id', 'accepted', 1)], [open('government_id')])).toBe('accepted');
   });
   it('breaks equal timestamps on the larger id, whatever the input order', () => {
     const a = doc('government_id', 'rejected', 5, 'a');
@@ -134,5 +139,33 @@ describe('latestRoundFacts', () => {
 
   it('treats a missing round as round 1', () => {
     expect(latestRoundFacts([d(null, 2, true)]).roundsSent).toBe(1);
+  });
+});
+
+describe('selectPrimaryEngagement', () => {
+  const e = (id: string, serviceType: string, day: number) => ({ id, serviceType, openedAt: new Date(2026, 10, day) });
+  it('is null without engagements', () => {
+    expect(selectPrimaryEngagement([])).toBeNull();
+  });
+  it('prefers credit restoration over credit audit, whatever the dates', () => {
+    expect(selectPrimaryEngagement([e('a', 'credit_restoration', 1), e('b', 'credit_audit', 9)])?.id).toBe('a');
+    expect(selectPrimaryEngagement([e('b', 'credit_audit', 9), e('a', 'credit_restoration', 1)])?.id).toBe('a');
+  });
+  it('then takes the newest, then the larger id', () => {
+    expect(selectPrimaryEngagement([e('a', 'credit_audit', 1), e('b', 'credit_audit', 5)])?.id).toBe('b');
+    expect(selectPrimaryEngagement([e('a', 'credit_audit', 5), e('b', 'credit_audit', 5)])?.id).toBe('b');
+    expect(selectPrimaryEngagement([e('b', 'credit_audit', 5), e('a', 'credit_audit', 5)])?.id).toBe('b');
+  });
+});
+
+describe('disputesForEngagement', () => {
+  const row = (serviceEngagementId: string | null) => ({ serviceEngagementId });
+  const rows = [row('r1'), row('a1'), row(null)];
+  it('keeps the engagement own disputes', () => {
+    expect(disputesForEngagement(rows, { id: 'a1', serviceType: 'credit_audit' }, 1)).toEqual([row('a1')]);
+  });
+  it('adds legacy unlinked disputes only for the single active restoration engagement', () => {
+    expect(disputesForEngagement(rows, { id: 'r1', serviceType: 'credit_restoration' }, 1)).toEqual([row('r1'), row(null)]);
+    expect(disputesForEngagement(rows, { id: 'r1', serviceType: 'credit_restoration' }, 2)).toEqual([row('r1')]);
   });
 });

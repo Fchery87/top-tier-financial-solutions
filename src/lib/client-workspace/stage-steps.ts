@@ -1,3 +1,4 @@
+import { isSentDispute } from '@/lib/client-requests/sent-disputes';
 import { stageGroupFor, type EngagementLifecycleStage } from '@/lib/client-workspace/stages';
 
 export interface StageStepFacts {
@@ -65,9 +66,10 @@ export function requiredDocumentStatus(
   if (newest) {
     if (newest.reviewStatus === 'accepted') return 'accepted';
     if (newest.reviewStatus === 'pending_review') return 'pending_review';
-    if (newest.reviewStatus === 'rejected') return 'rejected';
   }
   const asked = openRequests.some((request) => request.kind === 'upload_document' && request.documentType === type);
+  // A rejection reopens the request for its type, so a rejected document that is already asked for again reads as requested.
+  if (newest?.reviewStatus === 'rejected') return asked ? 'requested' : 'rejected';
   return asked ? 'requested' : 'missing';
 }
 
@@ -78,9 +80,6 @@ export function agreementDocumentStatus(agreementStatuses: ReadonlyArray<string 
   return 'missing';
 }
 
-/** Dispute statuses that never count as a sent round: unsent work and disputes taken back (as the re-import rules). */
-const NOT_SENT_STATUSES = ['draft', 'ready', 'withdrawn', 'cancelled'];
-
 /** The latest sent round of a client's disputes, for the active-stage steps. A dispute with no round is round 1. */
 export function latestRoundFacts(disputes: Array<{
   round: number | null;
@@ -88,7 +87,7 @@ export function latestRoundFacts(disputes: Array<{
   sentAt: Date | null;
   responseReceivedAt: Date | null;
 }>): { roundsSent: number; latestRoundAllResponded: boolean; latestRoundFirstSentAt: Date | null } {
-  const sent = disputes.filter((dispute) => dispute.sentAt && !(dispute.status && NOT_SENT_STATUSES.includes(dispute.status)));
+  const sent = disputes.filter(isSentDispute);
   if (sent.length === 0) return { roundsSent: 0, latestRoundAllResponded: false, latestRoundFirstSentAt: null };
   const roundOf = (dispute: { round: number | null }) => dispute.round ?? 1;
   const roundsSent = Math.max(...sent.map(roundOf));
@@ -99,4 +98,35 @@ export function latestRoundFacts(disputes: Array<{
     latestRoundAllResponded: latest.every((dispute) => dispute.responseReceivedAt !== null),
     latestRoundFirstSentAt: firstSentAt,
   };
+}
+
+interface EngagementRef { id: string; serviceType: string }
+
+/**
+ * The engagement whose steps the checklist shows: credit restoration over credit audit, then the newest opened, then the
+ * larger id, so the choice never depends on query order.
+ */
+export function selectPrimaryEngagement<T extends EngagementRef & { openedAt: Date | null }>(engagements: readonly T[]): T | null {
+  const rank = (engagement: T) => (engagement.serviceType === 'credit_restoration' ? 1 : 0);
+  return engagements.reduce<T | null>((best, engagement) => {
+    if (!best) return engagement;
+    if (rank(engagement) !== rank(best)) return rank(engagement) > rank(best) ? engagement : best;
+    const a = engagement.openedAt?.getTime() ?? 0;
+    const b = best.openedAt?.getTime() ?? 0;
+    if (a !== b) return a > b ? engagement : best;
+    return engagement.id > best.id ? engagement : best;
+  }, null);
+}
+
+/**
+ * The client's disputes that belong to one engagement. Legacy disputes with no engagement belong to the client's one
+ * active credit restoration engagement, as the re-import rules attribute them; with zero or several they are ignored.
+ */
+export function disputesForEngagement<T extends { serviceEngagementId: string | null }>(
+  disputes: readonly T[],
+  engagement: EngagementRef,
+  activeRestorationCount: number,
+): T[] {
+  const adoptsLegacy = engagement.serviceType === 'credit_restoration' && activeRestorationCount === 1;
+  return disputes.filter((dispute) => dispute.serviceEngagementId === engagement.id || (adoptsLegacy && dispute.serviceEngagementId === null));
 }

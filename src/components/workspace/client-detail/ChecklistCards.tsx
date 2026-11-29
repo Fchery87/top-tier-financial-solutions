@@ -4,33 +4,14 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { CheckCircle2, CircleDashed, ClipboardCheck, FileText } from 'lucide-react';
+import { CheckCircle2, CircleDashed, ClipboardCheck, FileText, Loader2 } from 'lucide-react';
 import { Badge, type BadgeVariant } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Dialog } from '@/components/ui/Dialog';
 import type { RequiredDocStatus } from '@/lib/client-workspace/stage-steps';
-import { AttestDialog, GateCheckRow, type GateCheck } from './GateCheckRow';
-
-export interface RequiredDocumentRow {
-  key: 'government_id' | 'proof_of_address' | 'signed_agreement';
-  label: string;
-  status: RequiredDocStatus;
-}
-
-export interface ChecklistCardsProps {
-  clientId: string;
-  /** The active engagement the gate belongs to; null when the client has none. */
-  engagementId: string | null;
-  /** Null when the viewer may not read the gate. */
-  gateChecks: GateCheck[] | null;
-  /** Computed on the server (agreements:write). The API enforces it regardless. */
-  canAttest: boolean;
-  /** Computed on the server (clients:write). The API enforces it regardless. */
-  canWrite: boolean;
-  steps: Array<{ key: string; label: string; done: boolean }>;
-  documents: RequiredDocumentRow[];
-}
+import type { ChecklistCardsProps, GateCheck, RequiredDocumentRow } from '@/lib/client-workspace/checklist-types';
+import { AttestDialog, GateCheckRow } from './GateCheckRow';
 
 const STATUS_BADGE: Record<RequiredDocStatus, { label: string; variant: BadgeVariant }> = {
   missing: { label: 'Missing', variant: 'danger' },
@@ -38,6 +19,11 @@ const STATUS_BADGE: Record<RequiredDocStatus, { label: string; variant: BadgeVar
   pending_review: { label: 'Needs review', variant: 'warning' },
   rejected: { label: 'Rejected', variant: 'danger' },
   accepted: { label: 'Accepted', variant: 'success' },
+};
+
+const serviceLabel = (serviceType: string) => {
+  const words = serviceType.replace(/_/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
 };
 
 async function errorMessage(response: Response, fallback: string): Promise<string> {
@@ -50,19 +36,19 @@ async function errorMessage(response: Response, fallback: string): Promise<strin
   return fallback;
 }
 
-export function ChecklistCards({ clientId, engagementId, gateChecks, canAttest, canWrite, steps, documents }: ChecklistCardsProps) {
+export function ChecklistCards({ clientId, gates, canAttest, canWrite, steps, documents }: ChecklistCardsProps) {
   const router = useRouter();
-  const [attesting, setAttesting] = React.useState<GateCheck | null>(null);
+  const [attesting, setAttesting] = React.useState<{ engagementId: string; check: GateCheck } | null>(null);
   const [requesting, setRequesting] = React.useState<RequiredDocumentRow | null>(null);
   const [requestError, setRequestError] = React.useState<string | null>(null);
   const [sending, setSending] = React.useState(false);
 
-  async function attest(check: GateCheck, passed: boolean, notes: string) {
+  async function attest(target: { engagementId: string; check: GateCheck }, passed: boolean, notes: string) {
     try {
-      const response = await fetch(`/api/workspace/service-engagements/${engagementId}/compliance-gate`, {
+      const response = await fetch(`/api/workspace/service-engagements/${target.engagementId}/compliance-gate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ checkKey: check.key, passed, notes }),
+        body: JSON.stringify({ checkKey: target.check.key, passed, notes }),
       });
       if (response.ok) {
         toast.success('Check updated');
@@ -110,16 +96,29 @@ export function ChecklistCards({ clientId, engagementId, gateChecks, canAttest, 
           <CardDescription>Compliance Gate checks, then the steps for the current stage.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {!engagementId ? (
-            <p className="text-sm text-muted-foreground">No active engagement yet.</p>
-          ) : gateChecks === null ? (
+          {gates === null ? (
             <p className="text-sm text-muted-foreground">The onboarding checks are not available to your role.</p>
+          ) : gates.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No active engagement yet.</p>
           ) : (
-            <ul aria-label="Compliance gate checks" className="space-y-1">
-              {gateChecks.map((check) => (
-                <GateCheckRow key={check.key} check={check} canAttest={canAttest} onAttest={setAttesting} />
-              ))}
-            </ul>
+            gates.map((gate) => {
+              const name = serviceLabel(gate.serviceType);
+              return (
+                <section key={gate.engagementId} className="space-y-2">
+                  {gates.length > 1 && <h3 className="text-sm font-medium">{name}</h3>}
+                  <ul aria-label={`${name} compliance gate checks`} className="space-y-1">
+                    {gate.checks.map((check) => (
+                      <GateCheckRow
+                        key={check.key}
+                        check={check}
+                        canAttest={canAttest}
+                        onAttest={(picked) => setAttesting({ engagementId: gate.engagementId, check: picked })}
+                      />
+                    ))}
+                  </ul>
+                </section>
+              );
+            })
           )}
           {steps.length > 0 && (
             <ul aria-label="Stage steps" className="space-y-1">
@@ -182,9 +181,9 @@ export function ChecklistCards({ clientId, engagementId, gateChecks, canAttest, 
         </CardContent>
       </Card>
 
-      {attesting && engagementId && (
+      {attesting && (
         <AttestDialog
-          check={attesting}
+          check={attesting.check}
           onClose={() => setAttesting(null)}
           onSubmit={(passed, notes) => attest(attesting, passed, notes)}
         />
@@ -198,7 +197,10 @@ export function ChecklistCards({ clientId, engagementId, gateChecks, canAttest, 
         footer={
           <>
             <Button variant="outline" onClick={() => setRequesting(null)}>Cancel</Button>
-            <Button disabled={sending} onClick={() => void sendRequest()}>Send request</Button>
+            <Button disabled={sending} onClick={() => void sendRequest()}>
+              {sending && <Loader2 aria-hidden="true" className="w-4 h-4 animate-spin mr-2" />}
+              Send request
+            </Button>
           </>
         }
       >
