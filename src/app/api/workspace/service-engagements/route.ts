@@ -1,8 +1,8 @@
 import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
-import { db } from '@/db/client';
 import { z } from 'zod';
+import { db } from '@/db/client';
 import { clients, engagementLifecycleStageEnum, serviceEngagements } from '@/db/schema';
 import { setEngagementStage } from '@/lib/client-workspace/stages';
 import { getBlockingComplianceGateChecks } from '@/lib/compliance-gate';
@@ -111,13 +111,26 @@ export async function POST(request: NextRequest) {
       clientId,
       serviceType,
       status: 'active',
-      lifecycleStage: parsedCreateStage.data,
+      lifecycleStage: 'lead',
       openedAt: now,
       createdAt: now,
       updatedAt: now,
     }).returning();
 
-    return NextResponse.json(formatEngagement(created), { status: 201 });
+    if (parsedCreateStage.data === 'lead') {
+      return NextResponse.json(formatEngagement(created), { status: 201 });
+    }
+
+    const outcome = await setEngagementStage({ engagementId: created.id, stage: parsedCreateStage.data, now });
+    if (outcome.result === 'not_found') {
+      return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
+    }
+    const [staged] = await db.select().from(serviceEngagements).where(eq(serviceEngagements.id, created.id)).limit(1);
+    if (!staged) {
+      return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
+    }
+
+    return NextResponse.json(formatEngagement(staged), { status: 201 });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.service.engagements.error', error: error });
     return NextResponse.json({ error: 'Failed to create service engagement' }, { status: 500 });
@@ -176,6 +189,10 @@ export async function PATCH(request: NextRequest) {
       .from(serviceEngagements)
       .where(eq(serviceEngagements.id, id))
       .limit(1);
+
+    if (!updated) {
+      return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
+    }
 
     return NextResponse.json(formatEngagement(updated));
   } catch (error) {

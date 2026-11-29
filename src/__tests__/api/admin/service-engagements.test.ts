@@ -78,6 +78,37 @@ describe('POST /api/workspace/service-engagements', () => {
     });
   }, 30000);
 
+  it('creates with lead then routes a non-lead stage through setEngagementStage', async () => {
+    const { POST } = await import('@/app/api/workspace/service-engagements/route');
+    const row = {
+      id: 'engagement-1', clientId: 'client-1', serviceType: 'credit_restoration', status: 'active',
+      lifecycleStage: 'lead', openedAt: new Date('2026-01-01T00:00:00.000Z'), closedAt: null, closureReason: null,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'), updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    };
+    const values = vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([row]) });
+    dbMock.select
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1' }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ ...row, lifecycleStage: 'qualified' }]) }) }) });
+    dbMock.insert.mockReturnValue({ values });
+    setStageMock.mockResolvedValue({ result: 'updated' });
+
+    const response = await POST(createRequest({ client_id: 'client-1', service_type: 'credit_restoration', lifecycle_stage: 'qualified' }));
+    const body = await response.json();
+
+    expect(response.status).toBe(201);
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ lifecycleStage: 'lead' }));
+    expect(setStageMock).toHaveBeenCalledWith({ engagementId: 'engagement-1', stage: 'qualified', now: expect.any(Date) });
+    expect(body.lifecycle_stage).toBe('qualified');
+  }, 30000);
+
+  it('rejects an invalid lifecycle stage on create', async () => {
+    const { POST } = await import('@/app/api/workspace/service-engagements/route');
+    const response = await POST(createRequest({ client_id: 'client-1', service_type: 'credit_restoration', lifecycle_stage: 'bogus' }));
+    expect(response.status).toBe(400);
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  }, 30000);
+
   it('blocks a second active engagement for the same service type', async () => {
     const { POST } = await import('@/app/api/workspace/service-engagements/route');
 
@@ -187,6 +218,17 @@ describe('PATCH /api/workspace/service-engagements', () => {
     });
     expect(dbMock.update).not.toHaveBeenCalled();
     expect(body.lifecycle_stage).toBe('ready_for_first_work');
+  }, 30000);
+
+  it('returns 404 when the engagement vanishes after the stage write', async () => {
+    const { PATCH } = await import('@/app/api/workspace/service-engagements/route');
+    dbMock.select
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'engagement-1' }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([]) }) }) });
+    setStageMock.mockResolvedValue({ result: 'updated' });
+
+    const response = await PATCH(createRequest({ id: 'engagement-1', lifecycle_stage: 'qualified' }));
+    expect(response.status).toBe(404);
   }, 30000);
 
   it('rejects a lifecycle stage outside the canonical enum', async () => {
