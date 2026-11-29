@@ -3,7 +3,7 @@ import { db } from '@/db/client';
 import { clientCases, clients } from '@/db/schema';
 import { auth } from '@/lib/auth';
 import { headers } from 'next/headers';
-import { eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { listClientDocuments, recordClientDocument } from '@/lib/client-documents/store';
 import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
 import { logServerEvent } from '@/lib/server-logger';
@@ -54,6 +54,8 @@ export async function GET(_request: NextRequest) {
       .select({ id: clients.id })
       .from(clients)
       .where(eq(clients.userId, user.id))
+      // Oldest client first, the same rule migration 0059 used to place legacy documents.
+      .orderBy(asc(clients.createdAt), asc(clients.id))
       .limit(1);
     if (!client) {
       return NextResponse.json({ documents: [] });
@@ -124,6 +126,8 @@ export async function POST(request: NextRequest) {
       .select({ id: clients.id })
       .from(clients)
       .where(eq(clients.userId, user.id))
+      // Oldest client first, the same rule migration 0059 used to place legacy documents.
+      .orderBy(asc(clients.createdAt), asc(clients.id))
       .limit(1);
     if (!client) {
       return NextResponse.json({ error: 'No active case found. Please contact support.' }, { status: 400 });

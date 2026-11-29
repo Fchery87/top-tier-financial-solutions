@@ -3,7 +3,7 @@ import { db } from '@/db/client';
 import { clients, tasks } from '@/db/schema';
 import { auth } from '@/lib/auth';
 import { headers } from 'next/headers';
-import { and, eq, ilike, or } from 'drizzle-orm';
+import { and, asc, eq, ilike, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { uploadClientDocument } from '@/lib/client-documents/store';
 import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
@@ -95,6 +95,8 @@ async function postHandler(request: NextRequest) {
       .select({ id: clients.id })
       .from(clients)
       .where(eq(clients.userId, user.id))
+      // Oldest client first, the same rule migration 0059 used to place legacy documents.
+      .orderBy(asc(clients.createdAt), asc(clients.id))
       .limit(1);
 
     if (!clientRecord) {
@@ -120,10 +122,12 @@ async function postHandler(request: NextRequest) {
       const clientId = clientRecord.id;
 
       // Create an internal task for the team to review this document
+      // id_document and identity_document both map to government_id.
+      const isIdentityDocument = documentType === 'government_id';
       const humanType =
         fileType === 'credit_report'
           ? 'credit report'
-          : fileType === 'id_document'
+          : isIdentityDocument
             ? 'ID document'
             : fileType === 'dispute_letter'
               ? 'dispute letter'
@@ -141,7 +145,7 @@ async function postHandler(request: NextRequest) {
         title: `Review client ${humanType}`,
         description: `Automatically created when the client uploaded ${file.name}.`,
         status: 'todo',
-        priority: fileType === 'id_document' ? 'high' : 'medium',
+        priority: isIdentityDocument ? 'high' : 'medium',
         dueDate: null,
         completedAt: null,
         visibleToClient: false,
@@ -154,7 +158,7 @@ async function postHandler(request: NextRequest) {
       const uploadTitlePatterns: string[] = [];
       if (fileType === 'credit_report') {
         uploadTitlePatterns.push('%credit report%');
-      } else if (fileType === 'id_document') {
+      } else if (isIdentityDocument) {
         uploadTitlePatterns.push('%id document%', '%photo id%', '%government id%');
       }
 

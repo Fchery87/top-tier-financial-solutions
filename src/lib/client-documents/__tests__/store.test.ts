@@ -39,7 +39,9 @@ describe('uploadClientDocument', () => {
       clientId: 'c1', documentType: 'government_id', file, uploadedByKind: 'staff', uploadedById: 'staff-1', notes: 'front', now,
     });
 
-    expect(result).toEqual({ result: 'created', id: expect.any(String), reviewStatus: 'accepted' });
+    expect(result).toEqual({
+      result: 'created', id: expect.any(String), reviewStatus: 'accepted', storageKey: 'client-documents/c1/government_id/1-license.pdf',
+    });
     expect(uploadMock).toHaveBeenCalledWith(file.buffer, 'license.pdf', 'application/pdf', 'client-documents/c1/government_id');
     expect(ins.values).toHaveBeenCalledWith(expect.objectContaining({
       id: result.id,
@@ -52,7 +54,10 @@ describe('uploadClientDocument', () => {
       uploadedById: 'staff-1',
       uploadedByKind: 'staff',
       reviewStatus: 'accepted',
+      reviewedById: 'staff-1',
+      reviewedAt: now,
       clientRequestId: null,
+      evidenceType: null,
       notes: 'front',
       createdAt: now,
     }));
@@ -68,7 +73,7 @@ describe('uploadClientDocument', () => {
 
     expect(result.reviewStatus).toBe('pending_review');
     expect(ins.values).toHaveBeenCalledWith(expect.objectContaining({
-      uploadedByKind: 'client', reviewStatus: 'pending_review', clientRequestId: 'req-1', notes: null,
+      uploadedByKind: 'client', reviewStatus: 'pending_review', reviewedById: null, reviewedAt: null, clientRequestId: 'req-1', notes: null,
     }));
   });
 
@@ -85,6 +90,24 @@ describe('uploadClientDocument', () => {
   });
 });
 
+describe('uploadClientDocument evidence type', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    uploadMock.mockResolvedValue({ key: 'client-documents/c1/other/1-police.pdf', url: 'https://r2/x', size: 3 });
+  });
+
+  it('keeps a finer dispute-evidence code next to the document type', async () => {
+    const ins = queryChain(undefined);
+    dbMock.insert.mockReturnValue(ins);
+
+    await uploadClientDocument({
+      clientId: 'c1', documentType: 'other', evidenceType: 'police_report', file, uploadedByKind: 'staff', uploadedById: 'staff-1', now,
+    });
+
+    expect(ins.values).toHaveBeenCalledWith(expect.objectContaining({ documentType: 'other', evidenceType: 'police_report' }));
+  });
+});
+
 describe('recordClientDocument', () => {
   beforeEach(() => vi.resetAllMocks());
 
@@ -97,7 +120,9 @@ describe('recordClientDocument', () => {
       fileSize: 10, mimeType: null, uploadedByKind: 'client', uploadedById: 'user-1', notes: null, now,
     });
 
-    expect(result).toEqual({ result: 'created', id: expect.any(String), reviewStatus: 'pending_review' });
+    expect(result).toEqual({
+      result: 'created', id: expect.any(String), reviewStatus: 'pending_review', storageKey: 'portal-documents/user-1/report.pdf',
+    });
     expect(ins.values).toHaveBeenCalledWith(expect.objectContaining({
       fileUrl: 'portal-documents/user-1/report.pdf', reviewStatus: 'pending_review', uploadedByKind: 'client',
     }));

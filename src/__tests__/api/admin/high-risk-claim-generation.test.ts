@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { clientDocuments, clients, evidencePackets } from '@/db/schema';
+import { clientDocuments, clientIdentityDocuments, clients, evidencePackets } from '@/db/schema';
 import { buildLetterGenerationPayload } from '@/components/workspace/dispute-wizard/services/buildLetterGenerationPayload';
 import type { LetterGenerationBuilderInput } from '@/components/workspace/dispute-wizard/types/letter-generation';
 import type { InquiryItem, NegativeItem } from '@/components/workspace/dispute-wizard/types';
@@ -204,11 +204,12 @@ const confirmed = (row: Row & { itemKind: string; itemId: string; claimType: str
 
 let fake: ReturnType<typeof createFakeDb>;
 
-function seed(packets: Row[], documents: Row[] = []) {
+function seed(packets: Row[], documents: Row[] = [], identityDocuments: Row[] = []) {
   fake = createFakeDb(new Map<unknown, Row[]>([
     [clients, [CLIENT_ROW]],
     [evidencePackets, packets],
     [clientDocuments, documents],
+    [clientIdentityDocuments, identityDocuments],
   ]));
   holder.db = fake.db;
 }
@@ -341,6 +342,41 @@ describe('high-risk claims are gated by the client confirmation stored in eviden
   });
 
   describe('enclosures', () => {
+    function newUpload(reviewStatus: string): Row {
+      return {
+        id: 'new-doc', clientId: 'client-1', documentType: 'other', evidenceType: 'police_report', fileName: 'report.pdf',
+        fileUrl: 'client-documents/client-1/other/1-report.pdf', fileSize: 1, uploadedByKind: 'staff', reviewStatus,
+        notes: null, createdAt: new Date('2026-10-01T00:00:00.000Z'),
+      };
+    }
+
+    function enclosureRequest() {
+      return buildLetterGenerationPayload(wizardInput({
+        generationMethod: 'template',
+        selectedItems: ['neg-1'],
+        getItemReasonCode: () => 'inaccurate_reporting',
+        selectedEvidenceIds: ['new-doc'],
+      })).requests[0].body;
+    }
+
+    it('accepts an enclosure uploaded since the documents merge', async () => {
+      seed([], [], [newUpload('pending_review')]);
+
+      const result = await postGenerateLetter(enclosureRequest());
+
+      expect(result.body.error).not.toBe('Evidence documents must belong to the client');
+    }, 30000);
+
+    it('refuses a rejected document as an enclosure', async () => {
+      seed([], [], [newUpload('rejected')]);
+
+      const result = await postGenerateLetter(enclosureRequest());
+
+      expect(result.status).toBe(400);
+      expect(result.body.error).toBe('Evidence documents must belong to the client');
+      expectNothingGenerated();
+    }, 30000);
+
     it('refuses evidence documents that belong to another client', async () => {
       seed([], [{ id: 'doc-foreign', userId: 'user-2', fileUrl: 'client-documents/user-2/evidence/id.pdf', fileType: 'id_document', fileName: 'id.pdf' }]);
       const plan = buildLetterGenerationPayload(wizardInput({

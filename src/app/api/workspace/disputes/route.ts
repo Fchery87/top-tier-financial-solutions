@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { disputes, clients, clientDocuments, negativeItems, slaDefinitions, slaInstances } from '@/db/schema';
-import { eq, and, inArray } from 'drizzle-orm';
+import { disputes, clients, negativeItems, slaDefinitions, slaInstances } from '@/db/schema';
+import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
+import { eq, and } from 'drizzle-orm';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { rateLimited } from '@/lib/rate-limit-middleware';
@@ -151,11 +152,7 @@ async function postHandler(request: NextRequest) {
       ? evidenceDocumentIds.filter((id: unknown): id is string => typeof id === 'string')
       : [];
     if (enclosureIds.length > 0) {
-      const ownedIds = new Set((await db
-        .select({ id: clientDocuments.id, userId: clientDocuments.userId })
-        .from(clientDocuments)
-        .where(inArray(clientDocuments.id, enclosureIds)))
-        .filter(doc => client.userId !== null && doc.userId === client.userId)
+      const ownedIds = new Set((await loadEvidenceDocuments({ id: client.id, userId: client.userId }, enclosureIds))
         .map(doc => doc.id));
       if (enclosureIds.some(id => !ownedIds.has(id))) {
         return NextResponse.json({ error: 'Evidence documents must belong to the client' }, { status: 400 });

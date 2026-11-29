@@ -24,7 +24,7 @@ describe('POST /api/workspace/disputes/evidence/upload', () => {
     vi.resetAllMocks();
     requireCapabilityMock.mockResolvedValue({ id: 'admin-1' });
     uploadToR2Mock.mockResolvedValue({
-      key: 'client-documents/user-1/evidence/response.pdf',
+      key: 'client-documents/client-1/correspondence/1-response.pdf',
       size: 42,
     });
     uploadLimiterLimitMock.mockResolvedValue({
@@ -49,19 +49,69 @@ describe('POST /api/workspace/disputes/evidence/upload', () => {
     expect(uploadToR2Mock).not.toHaveBeenCalled();
   });
 
+  function uploadRequest(fileType: string) {
+    const boundary = 'evidence-upload-test-boundary';
+    const body = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="client_id"',
+      '',
+      'client-1',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="file_type"',
+      '',
+      fileType,
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="file"; filename="response.pdf"',
+      'Content-Type: application/pdf',
+      '',
+      'response',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+    return new NextRequest('http://localhost/api/workspace/disputes/evidence/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+      body,
+    });
+  }
+
+  it.each([
+    ['id_document', 'government_id', 'id_document'],
+    ['proof_of_address', 'proof_of_address', null],
+    ['police_report', 'other', 'police_report'],
+  ])('stores a %s upload in the one documents table as accepted %s', async (fileType, documentType, evidenceType) => {
+    const { POST } = await import('@/app/api/workspace/disputes/evidence/upload/route');
+    dbMock.select.mockReturnValueOnce({
+      from: vi.fn().mockReturnValue({
+        where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1' }]) }),
+      }),
+    });
+    const values = vi.fn().mockResolvedValue(undefined);
+    dbMock.insert.mockReturnValue({ values });
+
+    const response = await POST(uploadRequest(fileType));
+
+    expect(response.status).toBe(201);
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({
+      clientId: 'client-1',
+      documentType,
+      evidenceType,
+      uploadedByKind: 'staff',
+      uploadedById: 'admin-1',
+      reviewStatus: 'accepted',
+      reviewedById: 'admin-1',
+      reviewedAt: expect.any(Date),
+    }));
+    await expect(response.json()).resolves.toMatchObject({ file_type: fileType, uploaded_by: 'admin' });
+  });
+
   it('stores staff-uploaded evidence as a controlled client document', async () => {
     const { POST } = await import('@/app/api/workspace/disputes/evidence/upload/route');
-    dbMock.select
-      .mockReturnValueOnce({
-        from: vi.fn().mockReturnValue({
-          where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }),
-        }),
-      })
-      .mockReturnValueOnce({
-        from: vi.fn().mockReturnValue({
-          where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'case-1' }]) }),
-        }),
-      });
+    dbMock.select.mockReturnValueOnce({
+      from: vi.fn().mockReturnValue({
+        where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1' }]) }),
+      }),
+    });
     dbMock.insert.mockReturnValue({ values: vi.fn().mockResolvedValue(undefined) });
 
     const boundary = 'evidence-upload-test-boundary';
@@ -93,7 +143,7 @@ describe('POST /api/workspace/disputes/evidence/upload', () => {
     expect(response.status).toBe(201);
     await expect(response.json()).resolves.toMatchObject({
       client_id: 'client-1',
-      file_url: 'client-documents/user-1/evidence/response.pdf',
+      file_url: 'client-documents/client-1/correspondence/1-response.pdf',
       uploaded_by: 'admin',
     });
     expect(requireCapabilityMock).toHaveBeenCalledWith('disputes:write');
@@ -101,7 +151,7 @@ describe('POST /api/workspace/disputes/evidence/upload', () => {
       expect.any(Buffer),
       'response.pdf',
       'application/pdf',
-      'client-documents/user-1/evidence',
+      'client-documents/client-1/correspondence',
     );
   });
 });

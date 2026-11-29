@@ -1,13 +1,13 @@
-import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clientCases, clientDocuments, clients } from '@/db/schema';
+import { clients } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { uploadLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
-import { uploadToR2 } from '@/lib/r2-storage';
+import { uploadClientDocument } from '@/lib/client-documents/store';
+import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
 import { logServerEvent } from '@/lib/server-logger';
 import { isUploadedFile, readFormData } from '@/lib/request-validation';
 
@@ -154,57 +154,39 @@ async function postHandler(request: NextRequest) {
     }
 
     const [client] = await db
-      .select({ id: clients.id, userId: clients.userId })
+      .select({ id: clients.id })
       .from(clients)
       .where(eq(clients.id, clientId))
       .limit(1);
 
-    if (!client?.userId) {
+    if (!client) {
       return NextResponse.json({ error: 'Client not found' }, { status: 404 });
     }
-    const clientUserId = client.userId;
 
-    const [clientCase] = await db
-      .select({ id: clientCases.id })
-      .from(clientCases)
-      .where(eq(clientCases.userId, clientUserId))
-      .limit(1);
-
-    if (!clientCase) {
-      return NextResponse.json({ error: 'Client needs an active case before evidence can be uploaded' }, { status: 409 });
-    }
-
+    // Evidence goes into the one documents table as an accepted staff upload, so an ID or proof of
+    // address uploaded here counts toward the Compliance Gate. The finer evidence code (police_report,
+    // bank_statement, ...) is kept in evidence_type for the evidence picker and letter enclosures.
+    const documentType = mapLegacyFileType(fileType);
     const now = new Date();
     const documents = await Promise.all(files.map(async (file) => {
-      const buffer = Buffer.from(await file.arrayBuffer());
-      const uploaded = await uploadToR2(
-        buffer,
-        file.name,
-        file.type,
-        `client-documents/${clientUserId}/evidence`,
-      );
-      const id = randomUUID();
-
-      await db.insert(clientDocuments).values({
-        id,
-        caseId: clientCase.id,
-        userId: clientUserId,
-        fileName: file.name,
-        fileType,
-        fileUrl: uploaded.key,
-        fileSize: uploaded.size,
-        uploadedBy: 'admin',
-        notes: notes ?? undefined,
-        createdAt: now,
+      const created = await uploadClientDocument({
+        clientId: client.id,
+        documentType,
+        evidenceType: fileType === documentType ? null : fileType,
+        file: { buffer: Buffer.from(await file.arrayBuffer()), name: file.name, type: file.type, size: file.size },
+        uploadedByKind: 'staff',
+        uploadedById: adminUser.id,
+        notes,
+        now,
       });
 
       return {
-        id,
+        id: created.id,
         client_id: clientId,
         file_name: file.name,
         file_type: fileType,
-        file_url: uploaded.key,
-        file_size: uploaded.size,
+        file_url: created.storageKey,
+        file_size: file.size,
         uploaded_by: 'admin',
         notes,
         created_at: now.toISOString(),

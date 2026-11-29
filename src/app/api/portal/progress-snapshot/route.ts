@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { auth } from '@/lib/auth';
 import {
@@ -39,6 +39,8 @@ export async function GET(_request: NextRequest) {
       .select({ id: clients.id })
       .from(clients)
       .where(eq(clients.userId, user.id))
+      // Oldest client first, the same rule migration 0059 used to place legacy documents.
+      .orderBy(asc(clients.createdAt), asc(clients.id))
       .limit(1);
 
     if (!client) {

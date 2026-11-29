@@ -40,7 +40,7 @@ describe('GET /api/portal/onboarding', () => {
     const { GET } = await import('@/app/api/portal/onboarding/route');
 
     dbMock.select
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1' }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ orderBy: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1' }]) }) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'engagement-1', lifecycleStage: 'agreement_signed' }]) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([
         { fileType: 'government_id', reviewStatus: 'accepted' },
@@ -102,7 +102,8 @@ describe('POST /api/portal/documents', () => {
   it('accepts a controlled storage key owned by the authenticated portal user', async () => {
     const { POST } = await import('@/app/api/portal/documents/route');
 
-    dbMock.select.mockReturnValue({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) });
+    const ownedRows = vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]);
+    dbMock.select.mockReturnValue({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: ownedRows, orderBy: vi.fn().mockReturnValue({ limit: ownedRows }) }) }) });
     const insert = vi.fn().mockReturnValue({ values: vi.fn().mockResolvedValue(undefined) });
     (dbMock as typeof dbMock & { insert: ReturnType<typeof vi.fn> }).insert = insert;
 

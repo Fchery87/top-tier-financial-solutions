@@ -570,6 +570,7 @@ export const clientIdentityDocuments = pgTable('client_identity_documents', {
   rejectionReason: text('rejection_reason'),
   clientRequestId: text('client_request_id'), // FK added in Task 8 once client_requests exists
   legacyClientDocumentId: text('legacy_client_document_id').unique(), // client_documents.id this row was copied from
+  evidenceType: text('evidence_type'), // dispute-evidence code (e.g. police_report) when finer than document_type
   notes: text('notes'),
   createdAt: timestamp('created_at').defaultNow(),
 }, (table) => [
@@ -899,7 +900,9 @@ export const disputes = pgTable('disputes', {
   outcome: text('outcome'), // 'deleted' | 'verified' | 'updated' | 'pending' | 'no_response'
   responseNotes: text('response_notes'),
   // Enhanced tracking fields
-  responseDocumentId: text('response_document_id').references(() => clientDocuments.id, { onDelete: 'set null' }),
+  // A client_identity_documents id, or a legacy client_documents id for responses recorded before
+  // migration 0059. No FK because it can point at either table (see src/lib/client-documents/evidence.ts).
+  responseDocumentId: text('response_document_id'),
   responseDocumentUrl: text('response_document_url'), // URL to uploaded bureau response document
   responseChannel: text('response_channel'), // 'mail' | 'online' | 'phone' | 'email'
   scoreImpact: integer('score_impact'), // Estimated score delta in points

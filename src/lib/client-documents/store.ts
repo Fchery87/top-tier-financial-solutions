@@ -24,7 +24,13 @@ export type ClientDocumentView = {
   reviewedAt: Date | null;
 };
 
-type CreatedDocument = { result: 'created'; id: string; reviewStatus: 'pending_review' | 'accepted' };
+type CreatedDocument = {
+  result: 'created';
+  id: string;
+  reviewStatus: 'pending_review' | 'accepted';
+  /** Server-side only. Return it to the browser only where a route already exposed the key. */
+  storageKey: string;
+};
 
 /** Staff uploads count at once; a client upload waits for staff review before it counts. */
 export function initialReviewStatus(kind: UploaderKind): 'pending_review' | 'accepted' {
@@ -38,6 +44,8 @@ type DocumentOwner = {
   uploadedById: string | null;
   clientRequestId?: string | null;
   notes?: string | null;
+  /** Dispute-evidence code (e.g. police_report) when it is finer than documentType. */
+  evidenceType?: string | null;
   now: Date;
 };
 
@@ -49,6 +57,8 @@ async function insertDocument(input: DocumentOwner & {
 }): Promise<CreatedDocument> {
   const id = randomUUID();
   const reviewStatus = initialReviewStatus(input.uploadedByKind);
+  // A staff upload is accepted on upload, so the uploader is recorded as its reviewer.
+  const reviewedByUploader = reviewStatus === 'accepted';
   await db.insert(clientIdentityDocuments).values({
     id,
     clientId: input.clientId,
@@ -60,11 +70,14 @@ async function insertDocument(input: DocumentOwner & {
     uploadedById: input.uploadedById,
     uploadedByKind: input.uploadedByKind,
     reviewStatus,
+    reviewedById: reviewedByUploader ? input.uploadedById : null,
+    reviewedAt: reviewedByUploader ? input.now : null,
     clientRequestId: input.clientRequestId ?? null,
+    evidenceType: input.evidenceType ?? null,
     notes: input.notes ?? null,
     createdAt: input.now,
   });
-  return { result: 'created', id, reviewStatus };
+  return { result: 'created', id, reviewStatus, storageKey: input.storageKey };
 }
 
 /** The one write path for a new document file: stores it in R2, then records it. */

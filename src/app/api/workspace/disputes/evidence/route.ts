@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
-import { clientDocuments, clients, clientCases } from '@/db/schema';
-import { eq, inArray, desc } from 'drizzle-orm';
+import { clients } from '@/db/schema';
+import { eq } from 'drizzle-orm';
+import { listEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { getEvidenceRequirements } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -28,9 +29,8 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    // Get the client to find their user ID and cases
     const [client] = await db
-      .select()
+      .select({ id: clients.id, userId: clients.userId })
       .from(clients)
       .where(eq(clients.id, clientId))
       .limit(1);
@@ -39,31 +39,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Client not found' }, { status: 404 });
     }
 
-    // Get client's cases to find their documents
-    const cases = await db
-      .select()
-      .from(clientCases)
-      .where(client.userId ? eq(clientCases.userId, client.userId) : eq(clientCases.id, ''));
-
-    const caseIds = cases.map(c => c.id);
-
-    // Fetch documents - either from cases or by user ID
-    type DocumentRow = typeof clientDocuments.$inferSelect;
-    let documents: DocumentRow[] = [];
-    
-    if (caseIds.length > 0) {
-      documents = await db
-        .select()
-        .from(clientDocuments)
-        .where(inArray(clientDocuments.caseId, caseIds))
-        .orderBy(desc(clientDocuments.createdAt));
-    } else if (client.userId) {
-      documents = await db
-        .select()
-        .from(clientDocuments)
-        .where(eq(clientDocuments.userId, client.userId))
-        .orderBy(desc(clientDocuments.createdAt));
-    }
+    // New uploads (client_identity_documents, never rejected ones) plus legacy client_documents.
+    const documents = await listEvidenceDocuments(client);
 
     // Parse document types filter
     const filterTypes: string[] = documentTypesParam 

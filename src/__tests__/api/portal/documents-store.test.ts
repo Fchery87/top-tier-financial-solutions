@@ -68,16 +68,28 @@ describe('POST /api/portal/documents/upload', () => {
     expect(body).not.toHaveProperty('file_url');
   });
 
-  it('still opens a review task for the team', async () => {
+  it.each(['id_document', 'identity_document'])('still opens a high-priority ID review task for a %s upload', async (fileType) => {
     const { POST } = await import('@/app/api/portal/documents/upload/route');
     const taskInsert = queryChain(undefined);
     dbMock.insert.mockReturnValue(taskInsert);
 
-    await POST(uploadRequest('http://localhost/api/portal/documents/upload', { file_type: 'id_document' }));
+    await POST(uploadRequest('http://localhost/api/portal/documents/upload', { file_type: fileType }));
 
     expect(taskInsert.values).toHaveBeenCalledWith(expect.objectContaining({
       clientId: 'client-1', title: 'Review client ID document', priority: 'high', visibleToClient: false,
     }));
+  });
+
+  it("picks the user's oldest client, as the migration did", async () => {
+    dbMock.select.mockReset();
+    const clientLookup = queryChain([{ id: 'client-1' }]);
+    dbMock.select.mockReturnValueOnce(clientLookup);
+    const { POST } = await import('@/app/api/portal/documents/upload/route');
+
+    await POST(uploadRequest('http://localhost/api/portal/documents/upload', { file_type: 'other' }));
+
+    const order = clientLookup.orderBy.mock.calls[0] as Array<{ name?: string }>;
+    expect(order).toHaveLength(2);
   });
 
   it('refuses a portal user with no client record before storing anything', async () => {
@@ -170,7 +182,7 @@ describe('POST /api/workspace/clients/documents', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     requireCapabilityMock.mockResolvedValue({ id: 'staff-1', email: 'staff@example.com', role: 'admin' });
-    storeMock.uploadClientDocument.mockResolvedValue({ result: 'created', id: 'doc-3', reviewStatus: 'accepted' });
+    storeMock.uploadClientDocument.mockResolvedValue({ result: 'created', id: 'doc-3', reviewStatus: 'accepted', storageKey: 'client-documents/client-1/bureau_letter/x.pdf' });
   });
 
   it('stores a staff upload through the documents store as accepted', async () => {
