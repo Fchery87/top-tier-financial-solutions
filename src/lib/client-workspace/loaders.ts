@@ -15,6 +15,7 @@ import { wasMfaEnrollmentDenied } from '@/lib/capability-denial';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { summarizeInvoice, type InvoiceStatus } from '@/lib/invoice-ledger';
 import { deriveNextAction } from '@/lib/client-workspace/next-action';
+import { loadRequestFacts } from '@/lib/client-requests/store';
 import type { EngagementLifecycleStage } from '@/lib/client-workspace/stages';
 
 export class WorkspaceAccessError extends Error {
@@ -562,9 +563,8 @@ export const loadClientSummary = cache(async (clientId: string): Promise<ClientS
     .orderBy(asc(creditScoreHistory.recordedAt));
 
   const analysis = core.latest_analysis;
-  // Open document requests come from client_requests (wired in Task 8); rejected documents from the review status (wired in Task 7). Both are 0 until those tables exist.
-  const openDocumentRequests = 0;
-  const rejectedDocuments = 0;
+  // Waiting (open or escalated) requests, and rejected documents no newer upload of the same type has replaced.
+  const { openRequests, openDocumentRequests, rejectedDocuments } = await loadRequestFacts(clientId);
 
   // core.client is already decrypted; it is never sent to the browser as ciphertext.
   const name = [core.client.first_name, core.client.last_name].map((part) => String(part ?? '').trim()).filter(Boolean).join(' ');
@@ -595,7 +595,7 @@ export const loadClientSummary = cache(async (clientId: string): Promise<ClientS
     }),
     balanceDueCents,
     nextAction,
-    openRequestCount: openDocumentRequests,
+    openRequestCount: openRequests,
   };
 });
 

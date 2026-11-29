@@ -6,7 +6,9 @@ const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.
 const lockMock = vi.hoisted(() => vi.fn());
 const getSessionMock = vi.hoisted(() => vi.fn());
 
+const requestHooksMock = vi.hoisted(() => ({ onAgreementSigned: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
+vi.mock('@/lib/client-requests/hooks', () => requestHooksMock);
 vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: getSessionMock } } }));
 vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers({ 'user-agent': 'vitest' })) }));
 vi.mock('@/lib/client-fee-terms-store', () => ({ lockTermsForAgreement: lockMock }));
@@ -39,6 +41,7 @@ describe('POST /api/portal/agreement/sign', () => {
     expect(dbMock.transaction).toHaveBeenCalledTimes(1);
     expect(signUpdate.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'signed' }));
     expect(lockMock).toHaveBeenCalledWith(dbMock, { agreementId: 'agr-1', now: expect.any(Date) });
+    expect(requestHooksMock.onAgreementSigned).toHaveBeenCalledWith('client-1', expect.any(Date));
   });
 
   it('does not report success when locking fails', async () => {
@@ -75,6 +78,7 @@ describe('POST /api/portal/agreement/sign', () => {
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toMatchObject({ code: 'FEE_TERMS_CHANGED' });
     expect(dbMock.insert).not.toHaveBeenCalled(); // no follow-up task: the transaction threw and the sign was refused
+    expect(requestHooksMock.onAgreementSigned).not.toHaveBeenCalled();
   });
 
   it('returns 409 and does not lock when the agreement is no longer pending', async () => {

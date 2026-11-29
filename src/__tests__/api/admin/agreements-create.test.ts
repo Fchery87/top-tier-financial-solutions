@@ -9,6 +9,7 @@ const attachMock = vi.hoisted(() => vi.fn());
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const loadFeePlanMock = vi.hoisted(() => vi.fn());
 const decryptClientDataMock = vi.hoisted(() => vi.fn());
+const requestHooksMock = vi.hoisted(() => ({ onAgreementSent: vi.fn() }));
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
@@ -18,6 +19,7 @@ vi.mock('@/lib/client-fee-terms-store', async (importOriginal) => ({
   attachTermsToAgreement: attachMock,
 }));
 vi.mock('@/lib/billing-facts', () => ({ loadFeePlan: loadFeePlanMock }));
+vi.mock('@/lib/client-requests/hooks', () => requestHooksMock);
 vi.mock('@/lib/db-encryption', () => ({
   DECRYPTION_FAILED: '[decryption-failed]',
   decryptClientData: decryptClientDataMock,
@@ -84,6 +86,7 @@ describe('POST /api/workspace/agreements (send to client)', () => {
 
     expect(response.status).toBe(200);
     expect(loadFeePlanMock).toHaveBeenCalledWith('client-1');
+    expect(requestHooksMock.onAgreementSent).toHaveBeenCalledWith('client-1', null, expect.any(Date));
     expect(decryptClientDataMock).toHaveBeenCalledWith(encryptedClient);
     const values = agreementInsert.values.mock.calls[0][0] as { content: string; feeTermsSnapshot: string; status: string };
     const expectedTerms = [
@@ -158,6 +161,7 @@ describe('POST /api/workspace/agreements (send to client)', () => {
       error: "Set this client's fee terms before sending the agreement",
       code: 'FEE_TERMS_REQUIRED',
     });
+    expect(requestHooksMock.onAgreementSent).not.toHaveBeenCalled();
   });
 
   it('renders the per-item price table into the snapshot and content', async () => {
@@ -174,6 +178,8 @@ describe('POST /api/workspace/agreements (send to client)', () => {
 
     expect(response.status).toBe(200);
     expect(attachMock).toHaveBeenCalledWith(dbMock, expect.objectContaining({ engagementId: 'eng-1' }));
+    // After commit, a sign_agreement request is opened on the engagement the agreement covers.
+    expect(requestHooksMock.onAgreementSent).toHaveBeenCalledWith('client-1', 'eng-1', expect.any(Date));
     const set = agreementUpdate.set.mock.calls[0][0] as { content: string; feeTermsSnapshot: string };
     expect(set.feeTermsSnapshot).toBe('Pay-per-deletion fees, charged only after each deletion is verified:\nCollection deletion, per bureau: $150.00\nAny other item deletion, per bureau: $100.00');
     expect(set.content).toContain('<table');

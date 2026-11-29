@@ -5,7 +5,10 @@ const dbMock = vi.hoisted(() => ({
   transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(txMock)),
 }));
 
+const hooksMock = vi.hoisted(() => ({ onStageChanged: vi.fn() }));
+
 vi.mock('@/db/client', () => ({ db: dbMock }));
+vi.mock('@/lib/client-requests/hooks', () => hooksMock);
 
 import { setEngagementStage, stageGroupFor } from '@/lib/client-workspace/stages';
 
@@ -14,6 +17,7 @@ describe('setEngagementStage', () => {
 
   beforeEach(() => {
     txMock.update.mockReset();
+    hooksMock.onStageChanged.mockReset();
   });
 
   it('updates the engagement and syncs clients.stage with the stage group', async () => {
@@ -31,6 +35,7 @@ describe('setEngagementStage', () => {
     expect(clientSet).toHaveBeenCalledWith({ stage: stageGroupFor('cancellation_window'), updatedAt: now });
     expect(clientSet).toHaveBeenCalledWith(expect.objectContaining({ stage: 'agreement' }));
     expect(clientWhere).toHaveBeenCalledTimes(1);
+    expect(hooksMock.onStageChanged).toHaveBeenCalledWith('e1', 'cancellation_window', now);
   });
 
   it('returns not_found and leaves the client untouched when no engagement matches', async () => {
@@ -41,5 +46,6 @@ describe('setEngagementStage', () => {
 
     expect(result).toEqual({ result: 'not_found' });
     expect(txMock.update).toHaveBeenCalledTimes(1);
+    expect(hooksMock.onStageChanged).not.toHaveBeenCalled();
   });
 });

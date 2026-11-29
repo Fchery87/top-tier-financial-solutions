@@ -8,6 +8,7 @@ import { headers } from 'next/headers';
 import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { lockTermsForAgreement } from '@/lib/client-fee-terms-store';
+import { onAgreementSigned } from '@/lib/client-requests/hooks';
 
 class FeeTermsLockFailed extends Error {
   constructor(readonly code: string, message: string) {
@@ -239,6 +240,9 @@ export async function POST(request: NextRequest) {
       }
       throw error;
     }
+
+    // After the signing commit; the hook logs its own failure and never fails the signature.
+    await onAgreementSigned(client.id, signedAt);
 
     // Automatically complete any "sign agreement" client tasks and create an internal follow-up task
     try {

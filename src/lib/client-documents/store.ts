@@ -9,6 +9,7 @@ import {
 } from '@/db/schema';
 import { deleteFromR2, uploadToR2 } from '@/lib/r2-storage';
 import type { DocumentChecklistInput } from '@/lib/document-checklist';
+import { onDocumentAccepted, onDocumentUploaded } from '@/lib/client-requests/hooks';
 export { decideDocumentReview } from '@/lib/client-documents/review-rules';
 
 /** What a client or staff screen may see about a document. The storage key is deliberately absent. */
@@ -91,8 +92,9 @@ export async function uploadClientDocument(input: DocumentOwner & {
     input.file.type,
     `client-documents/${input.clientId}/${input.documentType}`,
   );
+  let created: CreatedDocument;
   try {
-    return await insertDocument({
+    created = await insertDocument({
       ...input,
       fileName: input.file.name,
       storageKey: uploaded.key,
@@ -103,6 +105,8 @@ export async function uploadClientDocument(input: DocumentOwner & {
     await discardUpload(uploaded.key);
     throw error;
   }
+  await runRequestHooks(input, created);
+  return created;
 }
 
 /** Records a file the caller already stored under a key it controls (portal registration). */
@@ -112,7 +116,18 @@ export async function recordClientDocument(input: DocumentOwner & {
   fileSize: number | null;
   mimeType: string | null;
 }): Promise<CreatedDocument> {
-  return insertDocument(input);
+  const created = await insertDocument(input);
+  await runRequestHooks(input, created);
+  return created;
+}
+
+/** After the row is written. The hooks never throw, so a request problem cannot fail the upload. */
+async function runRequestHooks(input: DocumentOwner, created: CreatedDocument): Promise<void> {
+  await onDocumentUploaded(input.clientId, input.documentType, input.uploadedByKind, input.now);
+  // A staff upload is accepted on upload, so it fulfils the matching request at once.
+  if (created.reviewStatus === 'accepted') {
+    await onDocumentAccepted(input.clientId, input.documentType, input.now, input.uploadedByKind);
+  }
 }
 
 export async function listClientDocuments(clientId: string): Promise<ClientDocumentView[]> {

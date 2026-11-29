@@ -11,6 +11,7 @@ const syncGateMock = vi.hoisted(() => vi.fn());
 const activityMock = vi.hoisted(() => vi.fn());
 const listDocumentsMock = vi.hoisted(() => vi.fn());
 const staffUploadMock = vi.hoisted(() => vi.fn());
+const requestHooksMock = vi.hoisted(() => ({ onDocumentAccepted: vi.fn(), onDocumentRejected: vi.fn() }));
 
 vi.mock('drizzle-orm', async (importOriginal) => ({
   ...(await importOriginal<typeof import('drizzle-orm')>()),
@@ -25,6 +26,7 @@ vi.mock('@/lib/email-service', () => ({ triggerAutomation: triggerAutomationMock
 vi.mock('@/lib/compliance-gate-sync', () => ({ syncComplianceGate: syncGateMock }));
 vi.mock('@/lib/admin-activity', () => ({ recordAdminActivity: activityMock }));
 vi.mock('@/lib/r2-storage', () => ({ uploadToR2: vi.fn(), deleteFromR2: vi.fn() }));
+vi.mock('@/lib/client-requests/hooks', () => requestHooksMock);
 
 import { POST } from '@/app/api/workspace/clients/[id]/documents/[documentId]/review/route';
 import { GET, POST as UPLOAD } from '@/app/api/workspace/clients/[id]/documents/route';
@@ -39,7 +41,7 @@ function reviewRequest(body: unknown) {
 }
 
 function docRow(reviewStatus: string) {
-  return [{ id: 'doc-1', documentType: 'government_id', reviewStatus }];
+  return [{ id: 'doc-1', documentType: 'government_id', reviewStatus, uploadedByKind: 'client' }];
 }
 
 describe('POST document review', () => {
@@ -99,11 +101,22 @@ describe('POST document review', () => {
     expect(response.status).toBe(409);
     expect(syncGateMock).not.toHaveBeenCalled();
     expect(triggerAutomationMock).not.toHaveBeenCalled();
+    expect(requestHooksMock.onDocumentAccepted).not.toHaveBeenCalled();
     const where = dbMock.update.mock.results[0].value.where.mock.calls[0][0];
     expect(where.conditions).toEqual(expect.arrayContaining([
       { op: 'eq', column: 'client_id', value: 'client-1' },
       { op: 'eq', column: 'review_status', value: 'pending_review' },
     ]));
+  });
+
+  it('still reopens the request when the gate resync fails', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain(docRow('pending_review')))
+      .mockReturnValueOnce(queryChain([{ id: 'eng-1' }]));
+    syncGateMock.mockRejectedValue(new Error('gate down'));
+    const response = await POST(reviewRequest({ decision: 'reject', reason: 'Blurry' }), context);
+    expect(response.status).toBe(200);
+    expect(requestHooksMock.onDocumentRejected).toHaveBeenCalledWith('client-1', 'eng-1', 'government_id', expect.any(Date));
   });
 
   it('returns 200 when the gate resync fails', async () => {
@@ -141,6 +154,8 @@ describe('POST document review', () => {
     expect(syncGateMock).toHaveBeenCalledWith('eng-1', expect.any(Date));
     expect(activityMock).toHaveBeenCalledWith(dbMock, expect.objectContaining({ action: 'client_document.accepted', actorUserId: 'staff-1' }));
     expect(triggerAutomationMock).not.toHaveBeenCalled();
+    expect(requestHooksMock.onDocumentAccepted).toHaveBeenCalledWith('client-1', 'government_id', expect.any(Date), 'client');
+    expect(requestHooksMock.onDocumentRejected).not.toHaveBeenCalled();
   });
 
   it('rejects with a reason, triggers document_rejected and resyncs the gate', async () => {
@@ -155,6 +170,9 @@ describe('POST document review', () => {
       rejection_reason: 'ID expired',
     });
     expect(syncGateMock).toHaveBeenCalledWith('eng-1', expect.any(Date));
+    // Reopens the request on the engagement the gate resync loaded.
+    expect(requestHooksMock.onDocumentRejected).toHaveBeenCalledWith('client-1', 'eng-1', 'government_id', expect.any(Date));
+    expect(requestHooksMock.onDocumentAccepted).not.toHaveBeenCalled();
   });
 
   it('still reports success when the email fails', async () => {

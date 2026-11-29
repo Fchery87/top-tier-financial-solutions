@@ -568,7 +568,7 @@ export const clientIdentityDocuments = pgTable('client_identity_documents', {
   reviewedById: text('reviewed_by_id').references(() => user.id, { onDelete: 'set null' }),
   reviewedAt: timestamp('reviewed_at'),
   rejectionReason: text('rejection_reason'),
-  clientRequestId: text('client_request_id'), // FK added in Task 8 once client_requests exists
+  clientRequestId: text('client_request_id').references((): AnyPgColumn => clientRequests.id, { onDelete: 'set null' }), // the request this document fulfils, if any
   legacyClientDocumentId: text('legacy_client_document_id').unique(), // client_documents.id this row was copied from
   evidenceType: text('evidence_type'), // dispute-evidence code (e.g. police_report) when finer than document_type
   notes: text('notes'),
@@ -576,6 +576,40 @@ export const clientIdentityDocuments = pgTable('client_identity_documents', {
 }, (table) => [
   index("client_identity_documents_clientId_idx").on(table.clientId),
 ]);
+
+// What a client still owes (a signature, a document, a fresh credit report), reminded and escalated by cron.
+export const clientRequestKindEnum = pgEnum('client_request_kind', ['sign_agreement', 'upload_document', 'upload_credit_report']);
+export type ClientRequestKind = (typeof clientRequestKindEnum.enumValues)[number];
+export const clientRequestStatusEnum = pgEnum('client_request_status', ['open', 'fulfilled', 'cancelled', 'escalated']);
+export type ClientRequestStatus = (typeof clientRequestStatusEnum.enumValues)[number];
+
+export const clientRequests = pgTable('client_requests', {
+  id: text('id').primaryKey(),
+  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
+  serviceEngagementId: text('service_engagement_id').references(() => serviceEngagements.id, { onDelete: 'set null' }),
+  kind: clientRequestKindEnum('kind').notNull(),
+  documentType: identityDocTypeEnum('document_type'),
+  disputeRound: integer('dispute_round'),
+  status: clientRequestStatusEnum('status').default('open').notNull(),
+  requestedAt: timestamp('requested_at').notNull(),
+  requestedById: text('requested_by_id').references(() => user.id, { onDelete: 'set null' }),
+  remindersSent: integer('reminders_sent').default(0).notNull(),
+  lastReminderAt: timestamp('last_reminder_at'),
+  escalatedAt: timestamp('escalated_at'),
+  escalationTaskId: text('escalation_task_id').references((): AnyPgColumn => tasks.id, { onDelete: 'set null' }),
+  fulfilledAt: timestamp('fulfilled_at'),
+  fulfilledByKind: text('fulfilled_by_kind'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('client_requests_status_idx').on(table.status),
+  index('client_requests_clientId_idx').on(table.clientId),
+  // Escalated requests are still waiting, so they block a duplicate too.
+  uniqueIndex('client_requests_one_open')
+    .on(table.clientId, table.kind, sql`coalesce(${table.documentType}::text, '')`, sql`coalesce(${table.disputeRound}, 0)`)
+    .where(sql`${table.status} in ('open', 'escalated')`),
+]);
+export type ClientRequest = typeof clientRequests.$inferSelect;
 
 // Credit reports (uploaded files)
 export const creditReports = pgTable('credit_reports', {

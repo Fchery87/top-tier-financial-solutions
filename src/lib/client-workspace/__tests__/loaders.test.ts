@@ -5,6 +5,7 @@ const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
 const recordSensitiveReadMock = vi.hoisted(() => vi.fn());
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const headersMock = vi.hoisted(() => vi.fn());
+const requestFactsMock = vi.hoisted(() => vi.fn());
 
 // React cache() only exists inside the React server runtime; pass loaders straight through here.
 vi.mock('react', async (importOriginal) => ({
@@ -15,6 +16,7 @@ vi.mock('next/headers', () => ({ headers: headersMock }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: recordSensitiveReadMock }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
+vi.mock('@/lib/client-requests/store', () => ({ loadRequestFacts: requestFactsMock }));
 vi.mock('@/lib/db-encryption', () => ({
   decryptClientData: vi.fn(() => ({ firstName: 'Ada', lastName: 'Lovelace', phone: '555-0100' })),
   decryptCreditAccountData: vi.fn(() => ({ creditorName: 'Creditor' })),
@@ -49,6 +51,7 @@ beforeEach(() => {
   recordSensitiveReadMock.mockResolvedValue(undefined);
   requireCapabilityMock.mockResolvedValue({ id: 'staff-1' });
   headersMock.mockResolvedValue(new Headers({ 'x-request-id': 'req-9' }));
+  requestFactsMock.mockResolvedValue({ openRequests: 0, openDocumentRequests: 0, rejectedDocuments: 0 });
 });
 
 describe('loadClientCoreFor', () => {
@@ -113,7 +116,7 @@ describe('cached loaders', () => {
 });
 
 describe('loadClientSummary', () => {
-  it('builds the summary and reports 0 for facts whose tables do not exist yet', async () => {
+  it('builds the summary', async () => {
     // core: client, reports, analysis, scoreHistory, anyDispute, agreements, tasks; then summary queries.
     queueSelects(
       [clientRow], [], [], [], [], [{ status: 'signed' }], [],
@@ -142,6 +145,21 @@ describe('loadClientSummary', () => {
       openRequestCount: 0,
     });
     expect(recordSensitiveReadMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts waiting requests and lets open document requests and rejections drive the next action', async () => {
+    queueSelects([clientRow], [], [], [], [], [{ status: 'signed' }], []);
+    requestFactsMock.mockResolvedValue({ openRequests: 3, openDocumentRequests: 2, rejectedDocuments: 1 });
+    const summary = await loadClientSummary('client-1');
+    expect(requestFactsMock).toHaveBeenCalledWith('client-1');
+    expect(summary).toMatchObject({
+      openRequestCount: 3,
+      nextAction: { label: 'Waiting on 2 documents', href: '/workspace/clients/client-1/documents' },
+    });
+
+    requestFactsMock.mockResolvedValue({ openRequests: 0, openDocumentRequests: 0, rejectedDocuments: 1 });
+    queueSelects([clientRow], [], [], [], [], [{ status: 'signed' }], []);
+    expect((await loadClientSummary('client-1'))?.nextAction?.label).toBe('1 document needs a new upload');
   });
 
   it('returns null for a missing client', async () => {

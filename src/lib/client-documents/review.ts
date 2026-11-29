@@ -5,6 +5,7 @@ import { recordAdminActivity } from '@/lib/admin-activity';
 import { syncComplianceGate } from '@/lib/compliance-gate-sync';
 import { triggerAutomation } from '@/lib/email-service';
 import { logServerEvent } from '@/lib/server-logger';
+import { onDocumentAccepted, onDocumentRejected } from '@/lib/client-requests/hooks';
 import {
   decideDocumentReview,
   documentTypeLabel,
@@ -39,6 +40,7 @@ export async function reviewClientDocument(input: {
       id: clientIdentityDocuments.id,
       documentType: clientIdentityDocuments.documentType,
       reviewStatus: clientIdentityDocuments.reviewStatus,
+      uploadedByKind: clientIdentityDocuments.uploadedByKind,
     })
     .from(clientIdentityDocuments)
     .where(and(
@@ -93,6 +95,12 @@ export async function reviewClientDocument(input: {
 
   // After commit. A failure here must not undo or hide the review, so each step logs its own error.
   const engagementIds = await resyncGateForClient(input.clientId, input.now);
+  // Request hooks never throw; they close the matching request on accept and reopen it on reject.
+  if (verdict.next === 'accepted') {
+    await onDocumentAccepted(input.clientId, document.documentType, input.now, document.uploadedByKind);
+  } else {
+    await onDocumentRejected(input.clientId, engagementIds[0] ?? null, document.documentType, input.now);
+  }
   if (verdict.next === 'rejected') {
     try {
       await triggerAutomation('document_rejected', input.clientId, {

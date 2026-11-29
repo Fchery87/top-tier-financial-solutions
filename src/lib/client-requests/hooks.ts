@@ -1,0 +1,86 @@
+import type { IdentityDocType, UploaderKind } from '@/db/schema';
+import {
+  findEngagementClientId,
+  fulfilRequests,
+  listAcceptedDocumentTypes,
+  openRequest,
+} from '@/lib/client-requests/store';
+import { requiredDocumentsToRequest } from '@/lib/client-requests/rules';
+import type { EngagementLifecycleStage } from '@/lib/client-workspace/stages';
+import { logServerEvent } from '@/lib/server-logger';
+
+export { requiredDocumentsToRequest };
+
+/**
+ * Hooks open and close client requests after the action that caused them has committed.
+ * Each one catches and logs its own failure and never throws, so a request problem can never
+ * fail or roll back the signature, upload, review, import or stage change that called it.
+ */
+async function guarded(event: string, metadata: Record<string, unknown>, work: () => Promise<unknown>): Promise<void> {
+  try {
+    await work();
+  } catch (error) {
+    logServerEvent({ level: 'error', event: `client_requests.hook.${event}.failed`, error, metadata });
+  }
+}
+
+export async function onAgreementSent(clientId: string, engagementId: string | null, now: Date): Promise<void> {
+  await guarded('agreement_sent', { clientId }, () =>
+    openRequest({ clientId, engagementId, kind: 'sign_agreement', requestedById: null, now }));
+}
+
+export async function onAgreementSigned(clientId: string, now: Date): Promise<void> {
+  await guarded('agreement_signed', { clientId }, () =>
+    fulfilRequests({ clientId, kind: 'sign_agreement', fulfilledByKind: 'client', now }));
+}
+
+/**
+ * An upload alone fulfils nothing: a client upload waits for review, and only acceptance closes the request.
+ * A staff upload is accepted at once, so its caller also calls onDocumentAccepted.
+ */
+export async function onDocumentUploaded(clientId: string, documentType: IdentityDocType, uploadedByKind: UploaderKind, now: Date): Promise<void> {
+  // Deliberately a no-op today; it is the seam where upload-time request effects belong.
+  void [clientId, documentType, uploadedByKind, now];
+}
+
+export async function onDocumentAccepted(
+  clientId: string,
+  documentType: IdentityDocType,
+  now: Date,
+  /** Who supplied the document: the client (accepted on review) or staff (accepted on upload). */
+  uploadedByKind: UploaderKind = 'staff',
+): Promise<void> {
+  await guarded('document_accepted', { clientId, documentType }, () =>
+    fulfilRequests({ clientId, kind: 'upload_document', documentType, fulfilledByKind: uploadedByKind, now }));
+}
+
+export async function onDocumentRejected(clientId: string, engagementId: string | null, documentType: IdentityDocType, now: Date): Promise<void> {
+  await guarded('document_rejected', { clientId, documentType }, () =>
+    openRequest({ clientId, engagementId, kind: 'upload_document', documentType, requestedById: null, now }));
+}
+
+/** A report imported for the engagement closes the re-import requests that were opened before it. */
+export async function onCreditReportImported(clientId: string, engagementId: string | null, now: Date): Promise<void> {
+  await guarded('credit_report_imported', { clientId }, () =>
+    fulfilRequests({
+      clientId,
+      kind: 'upload_credit_report',
+      // A report filed against no engagement still is a fresh report for the client.
+      ...(engagementId ? { engagementId } : {}),
+      requestedBefore: now,
+      fulfilledByKind: 'system',
+      now,
+    }));
+}
+
+export async function onStageChanged(engagementId: string, stage: EngagementLifecycleStage, now: Date): Promise<void> {
+  if (stage !== 'onboarding_documents_required') return;
+  await guarded('stage_changed', { engagementId, stage }, async () => {
+    const clientId = await findEngagementClientId(engagementId);
+    if (!clientId) return;
+    const accepted = await listAcceptedDocumentTypes(clientId);
+    for (const documentType of requiredDocumentsToRequest(accepted)) {
+      await openRequest({ clientId, engagementId, kind: 'upload_document', documentType, requestedById: null, now });
+    }
+  });
+}

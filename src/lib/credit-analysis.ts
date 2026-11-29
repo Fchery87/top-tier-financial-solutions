@@ -42,6 +42,7 @@ import { normalizeCreditReport } from './credit-report-normalization/normalize-r
 import { requiresNormalizationReview } from './credit-report-normalization/review-gate';
 import { logServerEvent } from '@/lib/server-logger';
 import { toNegativeItemType } from '@/lib/enum-precheck';
+import { onCreditReportImported } from '@/lib/client-requests/hooks';
 
 function determineParserReviewStatus(params: {
   sourceConfidence?: string;
@@ -284,6 +285,8 @@ export async function analyzeCreditReport(reportId: string): Promise<void> {
         })
         .where(eq(creditReports.id, reportId));
 
+      // The report is imported even while its parse waits for review; the hook never throws.
+      await onCreditReportImported(report.clientId, report.serviceEngagementId ?? null, now);
       return;
     }
 
@@ -507,6 +510,8 @@ export async function analyzeCreditReport(reportId: string): Promise<void> {
         }),
       })
       .where(eq(creditReports.id, reportId));
+    // Closes re-import requests opened before this report; never throws.
+    await onCreditReportImported(report.clientId, report.serviceEngagementId ?? null, now);
 
     // Never throws, so billing cannot change the import result.
     await runPostImportBilling({ reportId, now: new Date() });

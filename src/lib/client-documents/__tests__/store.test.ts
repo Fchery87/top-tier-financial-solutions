@@ -5,7 +5,9 @@ const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn() }));
 const uploadMock = vi.hoisted(() => vi.fn());
 const deleteMock = vi.hoisted(() => vi.fn());
 vi.mock('@/db/client', () => ({ db: dbMock }));
+const hooksMock = vi.hoisted(() => ({ onDocumentUploaded: vi.fn(), onDocumentAccepted: vi.fn() }));
 vi.mock('@/lib/r2-storage', () => ({ uploadToR2: uploadMock, deleteFromR2: deleteMock }));
+vi.mock('@/lib/client-requests/hooks', () => hooksMock);
 
 import {
   initialReviewStatus,
@@ -61,6 +63,9 @@ describe('uploadClientDocument', () => {
       notes: 'front',
       createdAt: now,
     }));
+    // A staff upload is accepted at once, so it also fulfils the matching request.
+    expect(hooksMock.onDocumentUploaded).toHaveBeenCalledWith('c1', 'government_id', 'staff', now);
+    expect(hooksMock.onDocumentAccepted).toHaveBeenCalledWith('c1', 'government_id', now, 'staff');
   });
 
   it('holds a client upload for review and links the request it answers', async () => {
@@ -75,6 +80,8 @@ describe('uploadClientDocument', () => {
     expect(ins.values).toHaveBeenCalledWith(expect.objectContaining({
       uploadedByKind: 'client', reviewStatus: 'pending_review', reviewedById: null, reviewedAt: null, clientRequestId: 'req-1', notes: null,
     }));
+    expect(hooksMock.onDocumentUploaded).toHaveBeenCalledWith('c1', 'proof_of_address', 'client', now);
+    expect(hooksMock.onDocumentAccepted).not.toHaveBeenCalled();
   });
 
   it('removes the stored object when the row cannot be written', async () => {
@@ -87,6 +94,7 @@ describe('uploadClientDocument', () => {
       clientId: 'c1', documentType: 'other', file, uploadedByKind: 'client', uploadedById: 'user-1', now,
     })).rejects.toThrow('db down');
     expect(deleteMock).toHaveBeenCalledWith('client-documents/c1/government_id/1-license.pdf');
+    expect(hooksMock.onDocumentUploaded).not.toHaveBeenCalled();
   });
 });
 
@@ -126,6 +134,8 @@ describe('recordClientDocument', () => {
     expect(ins.values).toHaveBeenCalledWith(expect.objectContaining({
       fileUrl: 'portal-documents/user-1/report.pdf', reviewStatus: 'pending_review', uploadedByKind: 'client',
     }));
+    expect(hooksMock.onDocumentUploaded).toHaveBeenCalledWith('c1', 'credit_report', 'client', now);
+    expect(hooksMock.onDocumentAccepted).not.toHaveBeenCalled();
   });
 });
 

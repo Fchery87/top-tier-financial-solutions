@@ -5,6 +5,7 @@ import { and, eq, desc, sql } from 'drizzle-orm';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { DISCLOSURE_TEXTS, REQUIRED_DISCLOSURES_NY } from '@/lib/service-agreement-template';
+import { onAgreementSent } from '@/lib/client-requests/hooks';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadFeePlan } from '@/lib/billing-facts';
 import { DECRYPTION_FAILED, decryptClientData } from '@/lib/db-encryption';
@@ -286,6 +287,9 @@ export async function POST(request: NextRequest) {
         }
         throw error;
       }
+
+      // After commit; the hook logs its own failure and never fails the send.
+      await onAgreementSent(clientId, typeof serviceEngagementId === 'string' && serviceEngagementId ? serviceEngagementId : null, sentAt);
 
       return NextResponse.json({ 
         id: agreementId, 
