@@ -47,6 +47,11 @@ export const REMINDER_DAYS = [2, 5, 10] as const;
 /** Days after the last reminder before the request is escalated to staff. */
 export const ESCALATE_AFTER_LAST_REMINDER_DAYS = 3;
 const DAY = 24 * 3600_000;
+/**
+ * Backstop: a request still open this many days after it was opened escalates whatever reminders went out, so a
+ * client whose emails keep failing still reaches staff. It is 3 days after the last scheduled reminder (day 13).
+ */
+export const ESCALATE_BY_DAYS = REMINDER_DAYS[REMINDER_DAYS.length - 1] + ESCALATE_AFTER_LAST_REMINDER_DAYS;
 
 export type ReminderDecision =
   | { action: 'send_reminder'; reminderNumber: 1 | 2 | 3 }
@@ -56,6 +61,7 @@ export type ReminderDecision =
 /**
  * What the daily run does with one request. At most one reminder per run, so a missed day never sends two.
  * Clients with email turned off get no reminders; their requests escalate on the first reminder day.
+ * Every open request escalates by day 13 at the latest, even when reminders failed to send.
  */
 export function decideReminder(input: {
   requestedAt: Date;
@@ -68,6 +74,7 @@ export function decideReminder(input: {
   if (input.status !== 'open') return { action: 'none' };
   const elapsed = input.now.getTime() - input.requestedAt.getTime();
   if (!input.emailEnabled) return elapsed >= REMINDER_DAYS[0] * DAY ? { action: 'escalate' } : { action: 'none' };
+  if (elapsed >= ESCALATE_BY_DAYS * DAY) return { action: 'escalate' };
 
   if (input.remindersSent < REMINDER_DAYS.length) {
     const due = REMINDER_DAYS[input.remindersSent] * DAY;

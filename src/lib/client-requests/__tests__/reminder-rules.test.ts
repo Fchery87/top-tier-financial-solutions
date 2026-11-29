@@ -35,10 +35,14 @@ describe('decideReminder', () => {
     expect(decideReminder({ ...base, remindersSent: 3, lastReminderAt, now: at(13) })).toEqual({ action: 'escalate' });
   });
 
-  it('counts the escalation wait from the real third reminder when it went out late', () => {
-    const lastReminderAt = at(20);
-    expect(decideReminder({ ...base, remindersSent: 3, lastReminderAt, now: at(22) })).toEqual({ action: 'none' });
-    expect(decideReminder({ ...base, remindersSent: 3, lastReminderAt, now: at(23) })).toEqual({ action: 'escalate' });
+  it('escalates on day 13 whatever was sent, so failing reminders never stall a request', () => {
+    expect(decideReminder({ ...base, remindersSent: 0, now: at(12, 23) })).toEqual({ action: 'send_reminder', reminderNumber: 1 });
+    expect(decideReminder({ ...base, remindersSent: 0, now: at(13) })).toEqual({ action: 'escalate' });
+    expect(decideReminder({ ...base, remindersSent: 1, lastReminderAt: at(12), now: at(13) })).toEqual({ action: 'escalate' });
+  });
+
+  it('escalates by day 13 even when the third reminder went out late', () => {
+    expect(decideReminder({ ...base, remindersSent: 3, lastReminderAt: at(12), now: at(13) })).toEqual({ action: 'escalate' });
   });
 
   it('escalates on day 2 when the client turned email off', () => {

@@ -20,6 +20,7 @@ import {
 import { eq, and } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { decryptClientName } from '@/lib/client-display-identity';
+import { logServerEvent } from '@/lib/server-logger';
 
 export type EmailTriggerType = 
   | 'welcome'
@@ -371,17 +372,23 @@ export async function sendAutomatedEmail(
     text: renderedText,
   });
   
-  // Log the send
-  const logId = await logEmailSend(
-    clientId,
-    template.id,
-    client.email,
-    renderedSubject,
-    triggerType,
-    result.success ? 'sent' : 'failed',
-    result.error,
-    { ...metadata, messageId: result.messageId }
-  );
+  // Log the send. The email has already gone out (or failed) at this point, so a log write failure must not
+  // turn a delivered email into a reported failure, which would make callers that retry send it twice.
+  let logId = '';
+  try {
+    logId = await logEmailSend(
+      clientId,
+      template.id,
+      client.email,
+      renderedSubject,
+      triggerType,
+      result.success ? 'sent' : 'failed',
+      result.error,
+      { ...metadata, messageId: result.messageId }
+    );
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'email.send_log.write_failed', resourceType: 'client', resourceId: clientId, error });
+  }
   
   return {
     success: result.success,
@@ -430,22 +437,16 @@ export async function sendCustomEmail(
   };
 }
 
-/** What one `triggerAutomation` call did: active rules that matched, and how many emails were sent or failed. */
-export type AutomationDelivery = { rules: number; sent: number; failed: number };
-
 /**
  * Trigger automation for a specific event
- * This checks automation rules and sends emails accordingly.
- * A send that is refused or fails (opt-out, no template, provider error) is logged and counted in `failed`;
- * callers that must know whether the client was emailed check `sent`.
+ * This checks automation rules and sends emails accordingly
  */
 export async function triggerAutomation(
   triggerType: EmailTriggerType,
   clientId: string,
   variables: EmailVariables = {},
   metadata?: Record<string, unknown>
-): Promise<AutomationDelivery> {
-  const delivery: AutomationDelivery = { rules: 0, sent: 0, failed: 0 };
+): Promise<void> {
   // Check if there are any active automation rules for this trigger
   const rules = await db
     .select()
@@ -483,12 +484,8 @@ export async function triggerAutomation(
     }
     
     // Send the email
-    delivery.rules += 1;
-    const outcome = await sendAutomatedEmail(clientId, triggerType, variables, metadata);
-    if (outcome.success) delivery.sent += 1;
-    else delivery.failed += 1;
+    await sendAutomatedEmail(clientId, triggerType, variables, metadata);
   }
-  return delivery;
 }
 
 // Default email templates (for seeding)

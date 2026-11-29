@@ -1,4 +1,4 @@
-import { triggerAutomation } from '@/lib/email-service';
+import { getTemplateByTrigger, sendAutomatedEmail } from '@/lib/email-service';
 import { decideReminder, escalationTaskTitle, requestLabel } from '@/lib/client-requests/rules';
 import {
   cancelRequestById,
@@ -18,8 +18,11 @@ import { logServerEvent } from '@/lib/server-logger';
 export const REMINDER_BATCH_SIZE = 200;
 /** Upper bound per run; anything past it is picked up by the next daily run. */
 export const MAX_REQUESTS_PER_RUN = 5000;
+/** No new request is acted on after this much wall-clock time, so the run ends inside the route's `maxDuration`. */
+export const RUN_TIME_BUDGET_MS = 50_000;
 
-export type ReminderRunResult = { reminded: number; escalated: number; opened: number; failed: number };
+/** `deferred` counts open requests seen after the time budget ran out; the next run picks them up. */
+export type ReminderRunResult = { reminded: number; escalated: number; opened: number; failed: number; deferred: number };
 
 type Outcome = 'reminded' | 'escalated' | 'failed' | 'none';
 
@@ -28,15 +31,27 @@ type Outcome = 'reminded' | 'escalated' | 'failed' | 'none';
  * or a close when it no longer applies. One request's failure is logged and counted and never stops the rest.
  * Only a failure to load requests at all propagates, so the route can return 500.
  */
-export async function runClientReminders(now: Date): Promise<ReminderRunResult> {
-  const result: ReminderRunResult = { reminded: 0, escalated: 0, opened: 0, failed: 0 };
+export async function runClientReminders(
+  now: Date,
+  options: { clock?: () => number } = {},
+): Promise<ReminderRunResult> {
+  const clock = options.clock ?? Date.now;
+  const deadline = clock() + RUN_TIME_BUDGET_MS;
+  const result: ReminderRunResult = { reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0 };
+  // Without a usable template no email can go out, so every request is handled as if the client had email off:
+  // nothing is claimed or sent, and due requests escalate to staff from day 2 instead of stalling.
+  const canEmail = await reminderTemplateUsable();
   let afterId: string | null = null;
   let seen = 0;
 
   while (seen < MAX_REQUESTS_PER_RUN) {
     const page: ReminderCandidate[] = await listOpenRequestsForReminders({ afterId, limit: REMINDER_BATCH_SIZE });
     for (const request of page) {
-      const outcome = await processRequest(request, now);
+      if (clock() >= deadline) {
+        result.deferred += 1;
+        continue;
+      }
+      const outcome = await processRequest(canEmail ? request : { ...request, emailEnabled: false }, now);
       if (outcome !== 'none') result[outcome] += 1;
     }
     seen += page.length;
@@ -46,6 +61,18 @@ export async function runClientReminders(now: Date): Promise<ReminderRunResult> 
 
   // Task 10 adds the re-import rule here and counts the requests it opens in `opened`.
   return result;
+}
+
+/** Checked once per run: an active `request_reminder` template with a subject and an HTML body. */
+async function reminderTemplateUsable(): Promise<boolean> {
+  try {
+    const template = await getTemplateByTrigger('request_reminder');
+    if (template && template.subject?.trim() && template.htmlContent?.trim()) return true;
+    logServerEvent({ level: 'warn', event: 'client_requests.reminders.no_template', error: 'no active request_reminder template; escalating instead of emailing' });
+  } catch (error) {
+    logServerEvent({ level: 'warn', event: 'client_requests.reminders.no_template', error });
+  }
+  return false;
 }
 
 async function processRequest(request: ReminderCandidate, now: Date): Promise<Outcome> {
@@ -82,8 +109,10 @@ async function processRequest(request: ReminderCandidate, now: Date): Promise<Ou
 /**
  * Claim first, then send. The claim (a conditional `reminders_sent` n - 1 to n) makes this run the only sender
  * of reminder n, so overlapping runs never email twice. If the email is not sent, the claim is released so the
- * next run retries. The one gap left: if the process dies between the claim and the send, that reminder is
- * skipped (never doubled) and the schedule moves on to the next reminder and escalation.
+ * next run retries. The email goes straight through the active template, with no automation rule needed, and
+ * `sendAutomatedEmail` reports a delivered email as sent even when its send-log write fails, so a release only
+ * follows a send that did not happen. The one gap left: if the process dies between the claim and the send, that
+ * reminder is skipped (never doubled) and the schedule moves on to the next reminder and escalation.
  */
 async function sendReminder(request: ReminderCandidate, reminderNumber: 1 | 2 | 3, now: Date): Promise<Outcome> {
   if (!(await claimReminder({ requestId: request.id, reminderNumber, now }))) return 'none';
@@ -91,14 +120,14 @@ async function sendReminder(request: ReminderCandidate, reminderNumber: 1 | 2 | 
   let sent = false;
   let sendError: unknown = null;
   try {
-    const delivery = await triggerAutomation(
-      'request_reminder',
+    const delivery = await sendAutomatedEmail(
       request.clientId,
+      'request_reminder',
       { request_label: requestLabel(request), reminder_number: reminderNumber },
       { request_id: request.id, reminder_number: reminderNumber },
     );
-    sent = delivery.sent > 0;
-    if (!sent) sendError = delivery.rules === 0 ? 'no active request_reminder automation rule' : 'reminder email was not sent';
+    sent = delivery.success;
+    if (!sent) sendError = delivery.error ?? 'reminder email was not sent';
   } catch (error) {
     sendError = error;
   }

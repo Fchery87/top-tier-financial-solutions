@@ -11,13 +11,13 @@ const store = vi.hoisted(() => ({
   listAcceptedDocumentTypes: vi.fn(),
   hasCreditReportSince: vi.fn(),
 }));
-const email = vi.hoisted(() => ({ triggerAutomation: vi.fn() }));
+const email = vi.hoisted(() => ({ sendAutomatedEmail: vi.fn(), getTemplateByTrigger: vi.fn() }));
 const logger = vi.hoisted(() => ({ logServerEvent: vi.fn() }));
 vi.mock('@/lib/client-requests/store', () => store);
 vi.mock('@/lib/email-service', () => email);
 vi.mock('@/lib/server-logger', () => logger);
 
-import { REMINDER_BATCH_SIZE, runClientReminders } from '@/lib/client-requests/run-reminders';
+import { REMINDER_BATCH_SIZE, RUN_TIME_BUDGET_MS, runClientReminders } from '@/lib/client-requests/run-reminders';
 
 const DAY = 24 * 3600_000;
 const now = new Date('2026-12-20T14:00:00Z');
@@ -71,7 +71,8 @@ beforeEach(() => {
   store.hasPendingAgreement.mockResolvedValue(true);
   store.listAcceptedDocumentTypes.mockResolvedValue([]);
   store.hasCreditReportSince.mockResolvedValue(false);
-  email.triggerAutomation.mockResolvedValue({ rules: 1, sent: 1, failed: 0 });
+  email.sendAutomatedEmail.mockResolvedValue({ success: true, logId: 'log-1' });
+  email.getTemplateByTrigger.mockResolvedValue({ id: 't-1', subject: 'Reminder: {{request_label}}', htmlContent: '<p>{{request_label}}</p>' });
 });
 
 describe('runClientReminders', () => {
@@ -79,15 +80,15 @@ describe('runClientReminders', () => {
     batches([candidate()]);
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 1, escalated: 0, opened: 0, failed: 0 });
+    expect(result).toEqual({ reminded: 1, escalated: 0, opened: 0, failed: 0, deferred: 0 });
     expect(store.claimReminder).toHaveBeenCalledWith({ requestId: 'req-1', reminderNumber: 1, now });
-    expect(email.triggerAutomation).toHaveBeenCalledWith(
-      'request_reminder',
+    expect(email.sendAutomatedEmail).toHaveBeenCalledWith(
       'client-1',
+      'request_reminder',
       { request_label: 'upload your government ID', reminder_number: 1 },
       { request_id: 'req-1', reminder_number: 1 },
     );
-    expect(store.claimReminder.mock.invocationCallOrder[0]).toBeLessThan(email.triggerAutomation.mock.invocationCallOrder[0]);
+    expect(store.claimReminder.mock.invocationCallOrder[0]).toBeLessThan(email.sendAutomatedEmail.mock.invocationCallOrder[0]);
     expect(store.releaseReminderClaim).not.toHaveBeenCalled();
   });
 
@@ -96,55 +97,42 @@ describe('runClientReminders', () => {
     store.claimReminder.mockResolvedValue(false);
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0 });
-    expect(email.triggerAutomation).not.toHaveBeenCalled();
+    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0 });
+    expect(email.sendAutomatedEmail).not.toHaveBeenCalled();
   });
 
   it('releases the claim and counts a failure when the email was not sent', async () => {
     batches([candidate({ remindersSent: 1, lastReminderAt: daysAgo(3), requestedAt: daysAgo(5) })]);
-    email.triggerAutomation.mockResolvedValue({ rules: 1, sent: 0, failed: 1 });
+    email.sendAutomatedEmail.mockResolvedValue({ success: false, logId: 'log-1', error: 'provider said no' });
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 1 });
+    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 1, deferred: 0 });
     expect(store.releaseReminderClaim).toHaveBeenCalledWith({ requestId: 'req-1', reminderNumber: 2, previousLastReminderAt: daysAgo(3) });
   });
 
-  it('releases the claim and counts a failure when no automation rule sent anything', async () => {
+  it('sends without needing any automation rule', async () => {
     batches([candidate()]);
-    email.triggerAutomation.mockResolvedValue({ rules: 0, sent: 0, failed: 0 });
-    const result = await runClientReminders(now);
-
-    expect(result.failed).toBe(1);
-    expect(result.reminded).toBe(0);
-    expect(store.releaseReminderClaim).toHaveBeenCalledWith({ requestId: 'req-1', reminderNumber: 1, previousLastReminderAt: null });
+    await runClientReminders(now);
+    expect(email.sendAutomatedEmail).toHaveBeenCalledTimes(1);
   });
 
   it('releases the claim when sending throws, and keeps going with the next request', async () => {
     batches([candidate({ id: 'req-1' }), candidate({ id: 'req-2', clientId: 'client-2' })]);
-    email.triggerAutomation.mockRejectedValueOnce(new Error('provider down'));
+    email.sendAutomatedEmail.mockRejectedValueOnce(new Error('provider down'));
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 1, escalated: 0, opened: 0, failed: 1 });
+    expect(result).toEqual({ reminded: 1, escalated: 0, opened: 0, failed: 1, deferred: 0 });
     expect(store.releaseReminderClaim).toHaveBeenCalledTimes(1);
     expect(store.releaseReminderClaim).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'req-1' }));
     expect(logger.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ level: 'error', resourceId: 'req-1' }));
-  });
-
-  it('counts a sent email as reminded even when one of several rules failed', async () => {
-    batches([candidate()]);
-    email.triggerAutomation.mockResolvedValue({ rules: 2, sent: 1, failed: 1 });
-    const result = await runClientReminders(now);
-
-    expect(result.reminded).toBe(1);
-    expect(store.releaseReminderClaim).not.toHaveBeenCalled();
   });
 
   it('never emails a client with email turned off, and escalates on day 2 instead', async () => {
     batches([candidate({ emailEnabled: false })]);
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 0, escalated: 1, opened: 0, failed: 0 });
-    expect(email.triggerAutomation).not.toHaveBeenCalled();
+    expect(result).toEqual({ reminded: 0, escalated: 1, opened: 0, failed: 0, deferred: 0 });
+    expect(email.sendAutomatedEmail).not.toHaveBeenCalled();
     expect(store.claimReminder).not.toHaveBeenCalled();
     expect(store.escalateRequest).toHaveBeenCalledWith({
       requestId: 'req-1',
@@ -168,14 +156,14 @@ describe('runClientReminders', () => {
     store.escalateRequest.mockResolvedValue(false);
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0 });
+    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0 });
   });
 
   it('does nothing for a request that is not due yet', async () => {
     batches([candidate({ requestedAt: daysAgo(1) })]);
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0 });
+    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0 });
     expect(store.claimReminder).not.toHaveBeenCalled();
     expect(store.escalateRequest).not.toHaveBeenCalled();
   });
@@ -187,9 +175,9 @@ describe('runClientReminders', () => {
 
     expect(store.hasPendingAgreement).toHaveBeenCalledWith('client-1', now);
     expect(store.cancelRequestById).toHaveBeenCalledWith({ requestId: 'req-1', reason: 'agreement_no_longer_pending', now });
-    expect(email.triggerAutomation).not.toHaveBeenCalled();
+    expect(email.sendAutomatedEmail).not.toHaveBeenCalled();
     expect(store.claimReminder).not.toHaveBeenCalled();
-    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0 });
+    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0 });
   });
 
   it('reminds about a signature while the agreement is still pending', async () => {
@@ -197,7 +185,7 @@ describe('runClientReminders', () => {
     const result = await runClientReminders(now);
 
     expect(result.reminded).toBe(1);
-    expect(email.triggerAutomation).toHaveBeenCalledWith('request_reminder', 'client-1', expect.objectContaining({ request_label: 'sign your service agreement' }), expect.anything());
+    expect(email.sendAutomatedEmail).toHaveBeenCalledWith('client-1', 'request_reminder', expect.objectContaining({ request_label: 'sign your service agreement' }), expect.anything());
   });
 
   it('does not escalate a signature request whose agreement is no longer pending', async () => {
@@ -217,8 +205,8 @@ describe('runClientReminders', () => {
     expect(store.fulfilRequests).toHaveBeenCalledWith({
       clientId: 'client-1', kind: 'upload_document', documentType: 'government_id', requestId: 'req-1', fulfilledByKind: 'system', now,
     });
-    expect(email.triggerAutomation).not.toHaveBeenCalled();
-    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0 });
+    expect(email.sendAutomatedEmail).not.toHaveBeenCalled();
+    expect(result).toEqual({ reminded: 0, escalated: 0, opened: 0, failed: 0, deferred: 0 });
   });
 
   it('fulfils a credit report request when a report was imported after it opened', async () => {
@@ -229,7 +217,7 @@ describe('runClientReminders', () => {
 
     expect(store.hasCreditReportSince).toHaveBeenCalledWith({ clientId: 'client-1', engagementId: 'eng-1', since: requestedAt });
     expect(store.fulfilRequests).toHaveBeenCalledWith(expect.objectContaining({ kind: 'upload_credit_report', requestId: 'req-1', fulfilledByKind: 'system' }));
-    expect(email.triggerAutomation).not.toHaveBeenCalled();
+    expect(email.sendAutomatedEmail).not.toHaveBeenCalled();
   });
 
   it('does not check whether a request still applies when nothing is due', async () => {
@@ -243,7 +231,7 @@ describe('runClientReminders', () => {
     store.hasPendingAgreement.mockRejectedValue(new Error('db blip'));
     const result = await runClientReminders(now);
 
-    expect(result).toEqual({ reminded: 1, escalated: 0, opened: 0, failed: 1 });
+    expect(result).toEqual({ reminded: 1, escalated: 0, opened: 0, failed: 1, deferred: 0 });
   });
 
   it('pages through open requests in bounded batches by id', async () => {
@@ -255,6 +243,77 @@ describe('runClientReminders', () => {
     expect(store.listOpenRequestsForReminders).toHaveBeenNthCalledWith(2, { afterId: full[full.length - 1].id, limit: REMINDER_BATCH_SIZE });
     expect(store.listOpenRequestsForReminders).toHaveBeenCalledTimes(2);
     expect(result.reminded).toBe(1);
+  });
+
+  it('checks the template once per run, not once per request', async () => {
+    batches([candidate({ id: 'req-1' }), candidate({ id: 'req-2' })]);
+    await runClientReminders(now);
+    expect(email.getTemplateByTrigger).toHaveBeenCalledTimes(1);
+    expect(email.getTemplateByTrigger).toHaveBeenCalledWith('request_reminder');
+  });
+
+  it('with no active template, sends nothing, logs once and escalates due requests as if email were off', async () => {
+    email.getTemplateByTrigger.mockResolvedValue(undefined);
+    batches([candidate({ id: 'req-1', requestedAt: daysAgo(2) }), candidate({ id: 'req-2', requestedAt: daysAgo(1) })]);
+    const result = await runClientReminders(now);
+
+    expect(result).toEqual({ reminded: 0, escalated: 1, opened: 0, failed: 0, deferred: 0 });
+    expect(store.claimReminder).not.toHaveBeenCalled();
+    expect(email.sendAutomatedEmail).not.toHaveBeenCalled();
+    expect(store.escalateRequest).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'req-1' }));
+    const warnings = logger.logServerEvent.mock.calls.filter(([event]) => event.event === 'client_requests.reminders.no_template');
+    expect(warnings).toHaveLength(1);
+  });
+
+  it('treats a template with an empty subject or body as missing', async () => {
+    email.getTemplateByTrigger.mockResolvedValue({ id: 't-1', subject: '  ', htmlContent: '<p>x</p>' });
+    batches([candidate()]);
+    const result = await runClientReminders(now);
+    expect(result.escalated).toBe(1);
+    expect(email.sendAutomatedEmail).not.toHaveBeenCalled();
+  });
+
+  it('treats a failed template lookup as missing', async () => {
+    email.getTemplateByTrigger.mockRejectedValue(new Error('db blip'));
+    batches([candidate()]);
+    const result = await runClientReminders(now);
+    expect(result.escalated).toBe(1);
+    expect(email.sendAutomatedEmail).not.toHaveBeenCalled();
+  });
+
+  it('escalates a request whose reminders kept failing once it is 13 days old', async () => {
+    batches([candidate({ requestedAt: daysAgo(13), remindersSent: 0 })]);
+    const result = await runClientReminders(now);
+    expect(result.escalated).toBe(1);
+    expect(store.claimReminder).not.toHaveBeenCalled();
+  });
+
+  it('stops acting once the time budget is spent and reports the rest as deferred', async () => {
+    let clock = 0;
+    batches([candidate({ id: 'req-1' }), candidate({ id: 'req-2' }), candidate({ id: 'req-3' })]);
+    email.sendAutomatedEmail.mockImplementation(async () => {
+      clock += RUN_TIME_BUDGET_MS;
+      return { success: true, logId: 'log' };
+    });
+    const result = await runClientReminders(now, { clock: () => clock });
+
+    expect(result).toEqual({ reminded: 1, escalated: 0, opened: 0, failed: 0, deferred: 2 });
+    expect(store.claimReminder).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts requests on later pages as deferred without acting on them', async () => {
+    let clock = 0;
+    const full = Array.from({ length: REMINDER_BATCH_SIZE }, (_, index) => candidate({ id: `req-${String(index).padStart(4, '0')}` }));
+    batches(full, [candidate({ id: 'req-zzzz' })]);
+    email.sendAutomatedEmail.mockImplementation(async () => {
+      clock += RUN_TIME_BUDGET_MS;
+      return { success: true, logId: 'log' };
+    });
+    const result = await runClientReminders(now, { clock: () => clock });
+
+    expect(result.reminded).toBe(1);
+    expect(result.deferred).toBe(REMINDER_BATCH_SIZE);
+    expect(store.listOpenRequestsForReminders).toHaveBeenCalledTimes(2);
   });
 
   it('lets a failure to load requests propagate so the route can return 500', async () => {

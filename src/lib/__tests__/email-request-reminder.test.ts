@@ -3,9 +3,11 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
+const loggerMock = vi.hoisted(() => ({ logServerEvent: vi.fn() }));
+vi.mock('@/lib/server-logger', () => loggerMock);
 vi.mock('@/lib/client-display-identity', () => ({ decryptClientName: () => ({ firstName: 'Ann', lastName: 'Lee', fullName: 'Ann Lee' }) }));
 
-import { DEFAULT_EMAIL_TEMPLATES, HTML_ESCAPED_VARIABLES, renderTemplate, triggerAutomation } from '@/lib/email-service';
+import { DEFAULT_EMAIL_TEMPLATES, HTML_ESCAPED_VARIABLES, renderTemplate, sendAutomatedEmail } from '@/lib/email-service';
 
 const template = DEFAULT_EMAIL_TEMPLATES.find((t) => t.triggerType === 'request_reminder');
 
@@ -37,39 +39,32 @@ describe('request_reminder default template', () => {
   });
 });
 
-describe('triggerAutomation delivery report', () => {
+describe('sendAutomatedEmail after a delivered send', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.stubEnv('RESEND_API_KEY', '');
     vi.stubEnv('SENDGRID_API_KEY', '');
     vi.stubEnv('SMTP_HOST', '');
-  });
-
-  it('reports no rules when none is active', async () => {
-    dbMock.select.mockReturnValueOnce(queryChain([]));
-    await expect(triggerAutomation('request_reminder', 'c-1', {})).resolves.toEqual({ rules: 0, sent: 0, failed: 0 });
-  });
-
-  it('counts a refused send as failed', async () => {
-    dbMock.select
-      .mockReturnValueOnce(queryChain([{ id: 'rule-1', conditions: null, delayMinutes: 0 }]))
-      .mockReturnValueOnce(queryChain([{ id: 'c-1', firstName: 'x', lastName: 'y', email: 'a@example.com' }]))
-      .mockReturnValueOnce(queryChain([{ emailEnabled: false }]));
-    await expect(triggerAutomation('request_reminder', 'c-1', {})).resolves.toEqual({ rules: 1, sent: 0, failed: 1 });
-  });
-
-  it('counts a delivered send as sent', async () => {
     vi.stubEnv('NODE_ENV', 'test');
     dbMock.select
-      .mockReturnValueOnce(queryChain([{ id: 'rule-1', conditions: null, delayMinutes: 0 }]))
       .mockReturnValueOnce(queryChain([{ id: 'c-1', firstName: 'x', lastName: 'y', email: 'a@example.com' }]))
       .mockReturnValueOnce(queryChain([]))
       .mockReturnValueOnce(queryChain([{ id: 't-1', subject: 'Reminder: {{request_label}}', htmlContent: '<p>{{request_label}}</p>', textContent: null }]));
+  });
+
+  it('logs the send with the request id in metadata', async () => {
     dbMock.insert.mockReturnValue(queryChain(undefined));
-    await expect(triggerAutomation('request_reminder', 'c-1', { request_label: 'sign your service agreement' }, { request_id: 'r-1' }))
-      .resolves.toEqual({ rules: 1, sent: 1, failed: 0 });
+    const result = await sendAutomatedEmail('c-1', 'request_reminder', { request_label: 'sign your service agreement' }, { request_id: 'r-1' });
+    expect(result.success).toBe(true);
     const logged = (dbMock.insert.mock.results[0].value as ReturnType<typeof queryChain>).values.mock.calls[0][0];
     expect(logged).toEqual(expect.objectContaining({ triggerType: 'request_reminder', status: 'sent' }));
     expect(JSON.parse(logged.metadata)).toEqual(expect.objectContaining({ request_id: 'r-1' }));
+  });
+
+  it('still reports success when the email went out but the send log could not be written', async () => {
+    dbMock.insert.mockImplementation(() => { throw new Error('log table down'); });
+    const result = await sendAutomatedEmail('c-1', 'request_reminder', { request_label: 'x' });
+    expect(result).toEqual(expect.objectContaining({ success: true, logId: '' }));
+    expect(loggerMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ level: 'error', event: 'email.send_log.write_failed' }));
   });
 });
