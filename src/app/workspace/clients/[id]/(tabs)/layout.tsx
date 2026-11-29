@@ -30,7 +30,12 @@ export default async function ClientLayout({
     <div className="grid gap-6 lg:grid-cols-[18rem_minmax(0,1fr)]">
       <ClientSidebar summary={summary} />
       <div className="min-w-0 space-y-4">
-        <ClientHeader clientId={id} name={summary.name} />
+        <ClientHeader
+          clientId={id}
+          name={summary.name}
+          hasAnalysis={summary.scores.transunion !== null || summary.scores.experian !== null || summary.scores.equifax !== null}
+          scores={{ transunion: summary.scores.transunion, experian: summary.scores.experian, equifax: summary.scores.equifax }}
+        />
         <StageStepper stage={summary.engagement?.stage ?? null} round={summary.engagement?.round ?? null} />
         <ClientTabNav clientId={id} />
         {children}

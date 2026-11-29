@@ -29,8 +29,8 @@ export function StageStepper({ stage, round }: { stage: EngagementLifecycleStage
   const currentIndex = STAGE_GROUPS.indexOf(currentGroup);
 
   return (
-    <div className="overflow-x-auto" aria-label="Engagement progress">
-      <ol className="flex min-w-max gap-2">
+    <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Engagement progress">
+      <ol aria-label="Engagement stages" className="flex min-w-max gap-2">
         {STAGE_GROUPS.map((group, index) => {
           const done = index < currentIndex;
           const current = index === currentIndex;

@@ -18,7 +18,15 @@ export function formatClientSince(convertedAt: string | null): string {
 const ALLOWED_TYPES = ['application/pdf', 'text/html', 'text/plain'];
 
 /** Name plus the case-wide actions: refresh, audit report and credit report upload. Contact data lives in the sidebar. */
-export function ClientHeader({ clientId, name }: { clientId: string; name: string }) {
+export interface HeaderScores { transunion: number | null; experian: number | null; equifax: number | null }
+
+export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
+  clientId: string;
+  name: string;
+  /** False disables the audit report: there is nothing to report on yet. */
+  hasAnalysis: boolean;
+  scores: HeaderScores;
+}) {
   const router = useRouter();
   const [showUpload, setShowUpload] = React.useState(false);
   const [showReport, setShowReport] = React.useState(false);
@@ -88,7 +96,7 @@ export function ClientHeader({ clientId, name }: { clientId: string; name: strin
             <RefreshCw className="mr-2 h-4 w-4" />
             Refresh
           </Button>
-          <Button variant="secondary" size="sm" onClick={() => setShowReport(true)}>
+          <Button variant="secondary" size="sm" onClick={() => setShowReport(true)} disabled={!hasAnalysis}>
             <FileBarChart className="mr-2 h-4 w-4" />
             Audit Report
           </Button>
@@ -155,6 +163,10 @@ export function ClientHeader({ clientId, name }: { clientId: string; name: strin
         title="Generate Audit Report"
         description={`Create a professional credit audit report for ${name || 'this client'}.`}
       >
+        <div className="flex justify-between rounded-md border border-border/70 bg-muted/40 p-4 text-sm">
+          <span className="text-muted-foreground">Credit Scores:</span>
+          <span className="font-medium">{scores.transunion ?? '---'} / {scores.experian ?? '---'} / {scores.equifax ?? '---'}</span>
+        </div>
         <div className="space-y-2">
           <Button className="w-full" onClick={openReport}>
             <ExternalLink className="mr-2 h-4 w-4" />
