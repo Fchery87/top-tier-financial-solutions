@@ -9,6 +9,7 @@ interface Thread { id: string; subject: string; status: string | null; last_mess
 interface ThreadMessage { id: string; sender_type: 'admin' | 'client'; content: string; created_at: string | null; sender_name: string | null }
 
 const MESSAGES_API = '/api/workspace/messages';
+const THREAD_LIMIT = 50;
 
 async function readError(response: Response, fallback: string): Promise<string> {
   try {
@@ -31,12 +32,14 @@ export function ClientThreads({ clientId, canWrite, onSent }: { clientId: string
   const [sendingKind, setSendingKind] = React.useState<'reply' | 'new' | null>(null);
   const sending = sendingKind !== null;
   const [error, setError] = React.useState<string | null>(null);
+  const [listFailed, setListFailed] = React.useState(false);
 
   const loadThreads = React.useCallback(async () => {
-    const response = await fetch(`${MESSAGES_API}?client_id=${encodeURIComponent(clientId)}&limit=50`);
+    const response = await fetch(`${MESSAGES_API}?client_id=${encodeURIComponent(clientId)}&limit=${THREAD_LIMIT}`);
     if (!response.ok) throw new Error(await readError(response, 'Could not load message threads.'));
     const body = (await response.json()) as { items?: Thread[] };
     setThreads(Array.isArray(body.items) ? body.items : []);
+    setListFailed(false);
   }, [clientId]);
 
   const loadThread = React.useCallback(async (id: string) => {
@@ -52,7 +55,7 @@ export function ClientThreads({ clientId, canWrite, onSent }: { clientId: string
   }, []);
 
   React.useEffect(() => {
-    loadThreads().catch((e: unknown) => { setThreads([]); setError(e instanceof Error ? e.message : 'Could not load message threads.'); });
+    loadThreads().catch((e: unknown) => { setThreads([]); setListFailed(true); setError(e instanceof Error ? e.message : 'Could not load message threads.'); });
   }, [loadThreads]);
 
   const open = async (id: string) => {
@@ -94,7 +97,7 @@ export function ClientThreads({ clientId, canWrite, onSent }: { clientId: string
 
       {threads === null ? (
         <p className="text-sm text-muted-foreground" role="status">Loading conversations</p>
-      ) : threads.length === 0 ? (
+      ) : listFailed && threads.length === 0 ? null : threads.length === 0 ? (
         <p className="text-sm text-muted-foreground">No conversations with this client yet.</p>
       ) : (
         <ul aria-label="Conversations" className="space-y-1">
@@ -112,6 +115,9 @@ export function ClientThreads({ clientId, canWrite, onSent }: { clientId: string
             </li>
           ))}
         </ul>
+      )}
+      {threads !== null && threads.length >= THREAD_LIMIT && (
+        <p className="text-xs text-muted-foreground">Showing the {THREAD_LIMIT} most recent conversations.</p>
       )}
 
       {selectedId && (

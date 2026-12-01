@@ -4,13 +4,14 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadCommunicationsFeed } from '@/lib/communications-feed-loader';
+import { FEED_DEFAULT_LIMIT, FEED_MAX_LIMIT, parseCursor } from '@/lib/communications-feed';
 
-const FEED_DEFAULT_LIMIT = 30;
-const FEED_MAX_LIMIT = 50;
+const paramsSchema = z.object({ id: z.string().min(1).max(100) });
 
 const querySchema = z.object({
   limit: z.coerce.number().int().min(1).default(FEED_DEFAULT_LIMIT).transform((n) => Math.min(n, FEED_MAX_LIMIT)),
-  before: z.string().datetime({ offset: true }).optional(),
+  // The opaque cursor from the previous page's nextBefore.
+  before: z.string().max(300).refine((value) => parseCursor(value) !== null).optional(),
 });
 
 // GET - one page of a client's communications, newest first. `before` is the previous page's nextBefore.
@@ -26,16 +27,16 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       ...(search.has('limit') ? { limit: search.get('limit') } : {}),
       ...(search.has('before') ? { before: search.get('before') } : {}),
     });
-    if (!parsed.success) {
-      return NextResponse.json({ error: 'Invalid limit or before parameter' }, { status: 400 });
+    const parsedParams = paramsSchema.safeParse(await params);
+    if (!parsed.success || !parsedParams.success) {
+      return NextResponse.json({ error: 'Invalid client, limit or before parameter' }, { status: 400 });
     }
 
-    const { id } = await params;
     // Message text is part of the feed only for viewers who may read messages.
     const messageReader = await requireCapability('messages:read');
-    const page = await loadCommunicationsFeed(id, {
+    const page = await loadCommunicationsFeed(parsedParams.data.id, {
       limit: parsed.data.limit,
-      before: parsed.data.before ? new Date(parsed.data.before) : null,
+      before: parsed.data.before ? parseCursor(parsed.data.before) : null,
       includeMessageText: Boolean(messageReader),
     });
     return NextResponse.json(page, { headers: { 'Cache-Control': 'no-store' } });

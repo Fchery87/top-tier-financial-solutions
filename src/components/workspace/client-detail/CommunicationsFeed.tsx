@@ -4,7 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import type { FeedEntry, FeedKind, FeedPage } from '@/lib/communications-feed';
+import { FEED_DEFAULT_LIMIT, type FeedEntry, type FeedKind, type FeedPage } from '@/lib/communications-feed';
 
 /** Kind is conveyed by this text label, never by colour or icon alone. */
 export const FEED_KIND_LABELS: Record<FeedKind, string> = {
@@ -56,7 +56,7 @@ interface CommunicationsFeedProps {
   pageSize?: number;
 }
 
-export function CommunicationsFeed({ clientId, initial, reloadToken = 0, pageSize = 30 }: CommunicationsFeedProps) {
+export function CommunicationsFeed({ clientId, initial, reloadToken = 0, pageSize = FEED_DEFAULT_LIMIT }: CommunicationsFeedProps) {
   const [entries, setEntries] = React.useState<FeedEntry[]>(initial.entries);
   const [nextBefore, setNextBefore] = React.useState<string | null>(initial.nextBefore);
   const [loading, setLoading] = React.useState(false);

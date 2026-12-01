@@ -26,7 +26,7 @@ import { isSentDispute } from '@/lib/client-requests/sent-disputes';
 import { scoreMarkers, type ScoreMarker } from '@/lib/manual-scores';
 import { listClientDocuments } from '@/lib/client-documents/store';
 import { loadCommunicationsFeed } from '@/lib/communications-feed-loader';
-import type { FeedPage } from '@/lib/communications-feed';
+import { FEED_DEFAULT_LIMIT, FEED_MAX_LIMIT, type FeedPage } from '@/lib/communications-feed';
 import type { EngagementLifecycleStage } from '@/lib/client-workspace/stages';
 
 export class WorkspaceAccessError extends Error {
@@ -870,9 +870,6 @@ export const loadClientScoreMarkers = cache(async (clientId: string): Promise<Sc
   );
 });
 
-export const FEED_PAGE_SIZE = 30;
-export const FEED_MAX_LIMIT = 50;
-
 /** Whether the viewer may read and send portal messages. Never throws; it only gates what the Messages tab shows. */
 export const loadMessagingAccess = cache(async (): Promise<{ canRead: boolean; canWrite: boolean }> => {
   const [reader, writer] = await Promise.all([requireCapability('messages:read'), requireCapability('messages:write')]);
@@ -883,7 +880,7 @@ export const loadMessagingAccess = cache(async (): Promise<{ canRead: boolean; c
  * The newest communications for a client (clients:read). Message subjects and previews are included only when the
  * viewer also has messages:read. Entries hold short plain-text previews only: no addresses, files or storage keys.
  */
-export const loadClientFeed = cache(async (clientId: string, limit: number = FEED_PAGE_SIZE): Promise<FeedPage> => {
+export const loadClientFeed = cache(async (clientId: string, limit: number = FEED_DEFAULT_LIMIT): Promise<FeedPage> => {
   await actorContext(`/workspace/clients/${clientId}`);
   const { canRead } = await loadMessagingAccess();
   return loadCommunicationsFeed(clientId, { limit: Math.min(limit, FEED_MAX_LIMIT), before: null, includeMessageText: canRead });

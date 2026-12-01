@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import { loadClientCore, loadClientCreditData, loadClientFeed, loadClientNotes, loadClientTasks, loadOverviewChecklists } from '@/lib/client-workspace/loaders';
 import { loadForTab } from '@/lib/client-workspace/tab-access';
 import { toClientDetail, toCreditAnalysis, toCreditReports, toDisputes, toNotes, toScoreHistory, toTasks } from '@/lib/client-workspace/view-models';
+import { FEED_OVERVIEW_LIMIT } from '@/lib/communications-feed';
 import { OverviewTab } from '@/components/workspace/client-detail/OverviewTab';
 
 export default async function OverviewPage({ params }: { params: Promise<{ id: string }> }) {
@@ -17,7 +18,7 @@ export default async function OverviewPage({ params }: { params: Promise<{ id: s
       // The checklists are extras too: a failure hides them instead of breaking the Overview.
       loadOverviewChecklists(id).catch(() => null),
       // The latest five communications, loaded on the server; a failure hides the card.
-      loadClientFeed(id, 5).catch(() => null),
+      loadClientFeed(id, FEED_OVERVIEW_LIMIT).catch(() => null),
     ]),
   );
   if (!core) redirect('/workspace/clients');

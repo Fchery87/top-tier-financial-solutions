@@ -86,4 +86,18 @@ describe('MessagesTab', () => {
     render(<MessagesTab clientId="c1" canRead={false} canWrite={false} initialFeed={initialFeed} />);
     expect(screen.getByText('You do not have access to read messages.')).toBeInTheDocument();
   });
+
+  it('does not say there are no conversations when loading them failed', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ error: 'Failed to fetch messages' }, 500)));
+    render(<MessagesTab clientId="c1" canRead canWrite initialFeed={initialFeed} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to fetch messages');
+    expect(screen.queryByText(/No conversations with this client yet/)).toBeNull();
+  });
+
+  it('says when the thread list is cut at 50', async () => {
+    const many = Array.from({ length: 50 }, (_, i) => ({ ...thread, id: `t${i}`, subject: `S${i}` }));
+    vi.stubGlobal('fetch', vi.fn(async () => json({ items: many })));
+    render(<MessagesTab clientId="c1" canRead canWrite initialFeed={initialFeed} />);
+    expect(await screen.findByText('Showing the 50 most recent conversations.')).toBeInTheDocument();
+  });
 });

@@ -38,21 +38,27 @@ describe('GET client feed', () => {
   });
 
   it('rejects a bad limit or cursor with 400', async () => {
-    for (const query of ['?limit=0', '?limit=abc', '?limit=1.5', '?before=yesterday', '?before=']) {
+    for (const query of ['?limit=0', '?limit=abc', '?limit=1.5', '?before=yesterday', '?before=', '?before=2026-12-02T10:00:00.000Z|']) {
       expect((await get(query)).status).toBe(400);
     }
     expect(loadMock).not.toHaveBeenCalled();
   });
 
-  it('passes a valid cursor as a Date', async () => {
-    await get('?limit=10&before=2026-12-02T10:00:00.000Z');
-    expect(loadMock).toHaveBeenCalledWith('client-1', { limit: 10, before: new Date('2026-12-02T10:00:00.000Z'), includeMessageText: true });
+  it('passes a valid compound cursor', async () => {
+    await get('?limit=10&before=2026-12-02T10:00:00.000Z|note:n1');
+    expect(loadMock).toHaveBeenCalledWith('client-1', { limit: 10, before: { at: new Date('2026-12-02T10:00:00.000Z'), id: 'note:n1' }, includeMessageText: true });
   });
 
   it('leaves message text out without messages:read', async () => {
     requireCapabilityMock.mockImplementation(async (capability: string) => (capability === 'clients:read' ? { id: 'staff-1' } : null));
     await get();
     expect(loadMock.mock.calls[0][1].includeMessageText).toBe(false);
+  });
+
+  it('rejects a missing client id', async () => {
+    const response = await GET(new NextRequest('http://localhost/x'), { params: Promise.resolve({ id: '' }) });
+    expect(response.status).toBe(400);
+    expect(loadMock).not.toHaveBeenCalled();
   });
 
   it('returns a generic 500 when loading fails', async () => {
