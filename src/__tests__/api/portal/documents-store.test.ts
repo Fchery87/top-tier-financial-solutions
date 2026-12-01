@@ -29,9 +29,11 @@ vi.mock('@/lib/rate-limit-middleware', () => ({
 
 const now = new Date('2026-11-28T10:00:00.000Z');
 
-function uploadRequest(url: string, fields: Record<string, string>) {
+const PDF_BYTES = '%PDF-1.4 test';
+
+function uploadRequest(url: string, fields: Record<string, string>, file = new File([PDF_BYTES], 'bill.pdf', { type: 'application/pdf' })) {
   const form = new FormData();
-  form.append('file', new File(['pdf'], 'bill.pdf', { type: 'application/pdf' }));
+  form.append('file', file);
   for (const [name, value] of Object.entries(fields)) form.append(name, value);
   return new NextRequest(url, { method: 'POST', body: form });
 }
@@ -63,11 +65,46 @@ describe('POST /api/portal/documents/upload', () => {
       documentType,
       uploadedByKind: 'client',
       uploadedById: 'user-1',
-      file: expect.objectContaining({ name: 'bill.pdf', type: 'application/pdf', size: 3 }),
+      file: expect.objectContaining({ name: 'bill.pdf', type: 'application/pdf', size: PDF_BYTES.length }),
     }));
     expect(uploadToR2Mock).not.toHaveBeenCalled();
     expect(body).toMatchObject({ id: 'doc-1', file_name: 'bill.pdf', document_type: documentType, review_status: 'pending_review' });
     expect(body).not.toHaveProperty('file_url');
+  });
+
+  it('refuses an HTML upload before storing anything', async () => {
+    const { POST } = await import('@/app/api/portal/documents/upload/route');
+
+    const response = await POST(uploadRequest('http://localhost/api/portal/documents/upload', { file_type: 'credit_report' },
+      new File(['<html><body>report</body></html>'], 'report.html', { type: 'text/html' })));
+
+    expect(response.status).toBe(400);
+    expect(storeMock.uploadClientDocument).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a page declared as a PDF', new File(['<html><script>x</script></html>'], 'report.pdf', { type: 'application/pdf' })],
+    ['a page declared as a PNG', new File(['<html></html>'], 'id.png', { type: 'image/png' })],
+    ['markup declared as plain text', new File(['<!doctype html><html>'], 'note.txt', { type: 'text/plain' })],
+  ])('refuses %s, because the bytes do not match the declared type', async (_label, file) => {
+    const { POST } = await import('@/app/api/portal/documents/upload/route');
+
+    const response = await POST(uploadRequest('http://localhost/api/portal/documents/upload', { file_type: 'other' }, file));
+
+    expect(response.status).toBe(400);
+    expect(storeMock.uploadClientDocument).not.toHaveBeenCalled();
+  });
+
+  it('stores a real JPEG', async () => {
+    const { POST } = await import('@/app/api/portal/documents/upload/route');
+    const jpeg = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10])], 'id.jpg', { type: 'image/jpeg' });
+
+    const response = await POST(uploadRequest('http://localhost/api/portal/documents/upload', { file_type: 'id_document' }, jpeg));
+
+    expect(response.status).toBe(201);
+    expect(storeMock.uploadClientDocument).toHaveBeenCalledWith(expect.objectContaining({
+      file: expect.objectContaining({ type: 'image/jpeg', size: 6 }),
+    }));
   });
 
   it('closes waiting re-import requests, credited to the client, when the client uploads a credit report', async () => {

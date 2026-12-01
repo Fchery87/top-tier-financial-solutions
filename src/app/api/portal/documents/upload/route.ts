@@ -7,6 +7,7 @@ import { and, asc, eq, ilike, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { uploadClientDocument } from '@/lib/client-documents/store';
 import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
+import { contentMatchesDeclaredType } from '@/lib/client-documents/file-safety';
 import { onCreditReportImported } from '@/lib/client-requests/hooks';
 import { uploadLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
@@ -23,9 +24,9 @@ const ALLOWED_DOCUMENT_TYPES = new Set([
   'correspondence',
   'other',
 ]);
+// No HTML: a client file must never be a page that could render in a staff browser.
 const ALLOWED_MIME_TYPES = new Set([
   'application/pdf',
-  'text/html',
   'text/plain',
   'image/jpeg',
   'image/png',
@@ -82,13 +83,19 @@ async function postHandler(request: NextRequest) {
     // Validate file type (allow common document types)
     if (!ALLOWED_MIME_TYPES.has(file.type)) {
       return NextResponse.json({ 
-        error: 'Invalid file type. Allowed: PDF, HTML, TXT, images, Word documents.' 
+        error: 'Invalid file type. Allowed: PDF, TXT, images, Word documents.' 
       }, { status: 400 });
     }
 
     // Validate file size (10MB max)
     if (file.size > MAX_FILE_SIZE) {
       return NextResponse.json({ error: 'File too large. Maximum size is 10MB.' }, { status: 400 });
+    }
+
+    // The browser-declared type is not trusted: the leading bytes must match it.
+    const buffer = Buffer.from(await file.arrayBuffer());
+    if (!contentMatchesDeclaredType(buffer, file.type)) {
+      return NextResponse.json({ error: 'The file content does not match its type.' }, { status: 400 });
     }
 
     // Find the user's client record; documents belong to the client, not to a legacy case.
@@ -111,7 +118,7 @@ async function postHandler(request: NextRequest) {
     const created = await uploadClientDocument({
       clientId: clientRecord.id,
       documentType,
-      file: { buffer: Buffer.from(await file.arrayBuffer()), name: file.name, type: file.type, size: file.size },
+      file: { buffer, name: file.name, type: file.type, size: file.size },
       uploadedByKind: 'client',
       uploadedById: user.id,
       notes: notes || null,

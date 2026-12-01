@@ -25,7 +25,6 @@ export default function PortalUploadModal({ open, onClose, onUploadComplete }: P
     if (file) {
       const allowedTypes = [
         'application/pdf',
-        'text/html',
         'text/plain',
         'image/jpeg',
         'image/png',
@@ -34,7 +33,7 @@ export default function PortalUploadModal({ open, onClose, onUploadComplete }: P
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       ];
       if (!allowedTypes.includes(file.type)) {
-        toast.error('Please upload a PDF, HTML, TXT, image, or Word document.');
+        toast.error('Please upload a PDF, TXT, image, or Word document.');
         return;
       }
       if (file.size > 10 * 1024 * 1024) {
@@ -142,7 +141,7 @@ export default function PortalUploadModal({ open, onClose, onUploadComplete }: P
                     <Upload className="w-8 h-8 mx-auto mb-2 text-muted-foreground" />
                     <p className="text-sm text-muted-foreground">Click to select a file</p>
                     <p className="text-xs text-muted-foreground mt-1">
-                      PDF, HTML, TXT, images, or Word docs (max 10MB)
+                      PDF, TXT, images, or Word docs (max 10MB)
                     </p>
                   </div>
                 )}
@@ -150,7 +149,7 @@ export default function PortalUploadModal({ open, onClose, onUploadComplete }: P
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.html,.htm,.txt,.jpg,.jpeg,.png,.gif,.doc,.docx"
+                accept=".pdf,.txt,.jpg,.jpeg,.png,.gif,.doc,.docx"
                 onChange={handleFileSelect}
                 className="hidden"
               />

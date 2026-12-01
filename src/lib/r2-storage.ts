@@ -55,12 +55,17 @@ export function attachmentDisposition(fileName: string): string {
 export async function getSignedDownloadUrl(
   key: string,
   expiresIn: number = 3600,
-  options: { downloadFileName?: string } = {},
+  /**
+   * `downloadFileName` serves the file as an attachment under that name. `contentType` overrides the stored
+   * Content-Type for this response, so the browser never sees a type the object was uploaded with.
+   */
+  options: { downloadFileName?: string; contentType?: string } = {},
 ): Promise<string> {
   const command = new GetObjectCommand({
     Bucket: R2_BUCKET_NAME,
     Key: key,
     ...(options.downloadFileName ? { ResponseContentDisposition: attachmentDisposition(options.downloadFileName) } : {}),
+    ...(options.contentType ? { ResponseContentType: options.contentType } : {}),
   });
 
   return getSignedUrl(s3Client, command, { expiresIn });

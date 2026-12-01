@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
+import { isInlineViewable, servedContentType } from '@/lib/client-documents/file-safety';
 import { findClientDocumentForDownload } from '@/lib/client-documents/store';
 import { isControlledEvidenceDocumentKey } from '@/lib/evidence-documents';
 import { getSignedDownloadUrl } from '@/lib/r2-storage';
@@ -16,6 +17,9 @@ const SIGNED_URL_TTL_SECONDS = 60;
 /**
  * Redirects to a short-lived signed URL for one identity document. The document must belong to the client in the URL,
  * so a staff member cannot reach another client's file by swapping the document id. Every download is audited.
+ *
+ * Client files are untrusted. Only a PDF, JPEG or PNG may open inline ("View"); every other file is served as an
+ * attachment with `application/octet-stream`, whatever was asked for, so an uploaded page never renders.
  */
 export async function GET(request: NextRequest, context: RouteContext) {
   const adminUser = await requireCapability('clients:read');
@@ -38,8 +42,11 @@ export async function GET(request: NextRequest, context: RouteContext) {
       route: request.nextUrl.pathname,
       requestId: request.headers.get('x-request-id') ?? 'unavailable',
     });
-    const asAttachment = request.nextUrl.searchParams.get('disposition') === 'attachment';
-    const url = await getSignedDownloadUrl(document.key, SIGNED_URL_TTL_SECONDS, asAttachment ? { downloadFileName: document.fileName } : {});
+    const inline = request.nextUrl.searchParams.get('disposition') !== 'attachment' && isInlineViewable(document.mimeType);
+    const url = await getSignedDownloadUrl(document.key, SIGNED_URL_TTL_SECONDS, {
+      ...(inline ? {} : { downloadFileName: document.fileName }),
+      contentType: servedContentType(document.mimeType),
+    });
     const response = NextResponse.redirect(url, 302);
     response.headers.set('Cache-Control', 'no-store');
     return response;
