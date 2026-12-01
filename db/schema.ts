@@ -607,9 +607,11 @@ export const clientRequests = pgTable('client_requests', {
 }, (table) => [
   index('client_requests_status_idx').on(table.status),
   index('client_requests_clientId_idx').on(table.clientId),
-  // Escalated requests are still waiting, so they block a duplicate too.
+  // Escalated requests are still waiting, so they block a duplicate too. The document_type coalesce stays
+  // enum-typed: an enum-to-text cast is only STABLE and Postgres rejects it in an index expression.
+  // A null document_type only occurs on non-document kinds, so mapping it to 'other' merges no keys.
   uniqueIndex('client_requests_one_open')
-    .on(table.clientId, table.kind, sql`coalesce(${table.documentType}::text, '')`, sql`coalesce(${table.disputeRound}, 0)`)
+    .on(table.clientId, table.kind, sql`coalesce(${table.documentType}, 'other'::"identity_doc_type")`, sql`coalesce(${table.disputeRound}, 0)`)
     .where(sql`${table.status} in ('open', 'escalated')`),
 ]);
 export type ClientRequest = typeof clientRequests.$inferSelect;

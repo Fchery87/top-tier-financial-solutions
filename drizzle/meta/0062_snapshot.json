@@ -2545,7 +2545,7 @@
               "nulls": "last"
             },
             {
-              "expression": "coalesce(\"document_type\"::text, '')",
+              "expression": "coalesce(\"document_type\", 'other'::\"identity_doc_type\")",
               "asc": true,
               "isExpression": true,
               "nulls": "last"

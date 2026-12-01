@@ -26,12 +26,15 @@ export type FulfilledByKind = 'client' | 'staff' | 'system';
 
 const waiting = () => inArray(clientRequests.status, [...WAITING_STATUSES]);
 
-/** Matches the partial unique index key exactly: null document type and dispute round compare as '' and 0. */
+/**
+ * Matches the partial unique index key exactly: a null document type compares as 'other' and a null dispute
+ * round as 0, the same coalesces `client_requests_one_open` indexes on.
+ */
 function sameKey(input: { clientId: string; kind: ClientRequestKind; documentType: IdentityDocType | null; disputeRound: number | null }): SQL {
   return and(
     eq(clientRequests.clientId, input.clientId),
     eq(clientRequests.kind, input.kind),
-    sql`coalesce(${clientRequests.documentType}::text, '') = ${input.documentType ?? ''}`,
+    sql`coalesce(${clientRequests.documentType}::text, 'other') = ${input.documentType ?? 'other'}`,
     sql`coalesce(${clientRequests.disputeRound}, 0) = ${input.disputeRound ?? 0}`,
   )!;
 }

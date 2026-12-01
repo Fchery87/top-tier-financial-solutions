@@ -48,10 +48,10 @@ describe('openRequest', () => {
     const result = await openRequest({ clientId: 'c-1', engagementId: null, kind: 'sign_agreement', requestedById: null, now });
     expect(result).toEqual({ result: 'exists', id: 'r-old' });
     const where = render(select.where.mock.calls[0][0]);
-    expect(where.sql).toContain('coalesce("client_requests"."document_type"::text, \'\')');
+    expect(where.sql).toContain('coalesce("client_requests"."document_type"::text, \'other\')');
     expect(where.sql).toContain('coalesce("client_requests"."dispute_round", 0)');
     expect(where.sql).toContain('"client_requests"."status" in');
-    expect(where.params).toEqual(expect.arrayContaining(['c-1', 'sign_agreement', '', 0, 'open', 'escalated']));
+    expect(where.params).toEqual(expect.arrayContaining(['c-1', 'sign_agreement', 'other', 0, 'open', 'escalated']));
   });
 
   it('retries the insert once when the blocking request closed before it was read', async () => {

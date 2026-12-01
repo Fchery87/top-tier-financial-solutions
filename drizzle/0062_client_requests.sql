@@ -27,7 +27,7 @@ ALTER TABLE "client_requests" ADD CONSTRAINT "client_requests_requested_by_id_us
 ALTER TABLE "client_requests" ADD CONSTRAINT "client_requests_escalation_task_id_tasks_id_fk" FOREIGN KEY ("escalation_task_id") REFERENCES "public"."tasks"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "client_requests_status_idx" ON "client_requests" USING btree ("status");--> statement-breakpoint
 CREATE INDEX "client_requests_clientId_idx" ON "client_requests" USING btree ("client_id");--> statement-breakpoint
-CREATE UNIQUE INDEX "client_requests_one_open" ON "client_requests" USING btree ("client_id","kind",coalesce("document_type"::text, ''),coalesce("dispute_round", 0)) WHERE "client_requests"."status" in ('open', 'escalated');--> statement-breakpoint
+CREATE UNIQUE INDEX "client_requests_one_open" ON "client_requests" USING btree ("client_id","kind",coalesce("document_type", 'other'::"identity_doc_type"),coalesce("dispute_round", 0)) WHERE "client_requests"."status" in ('open', 'escalated');--> statement-breakpoint
 -- client_requests is new and empty, so any existing value would dangle and block the FK.
 UPDATE "client_identity_documents" SET "client_request_id" = NULL WHERE "client_request_id" IS NOT NULL;--> statement-breakpoint
 ALTER TABLE "client_identity_documents" ADD CONSTRAINT "client_identity_documents_client_request_id_client_requests_id_fk" FOREIGN KEY ("client_request_id") REFERENCES "public"."client_requests"("id") ON DELETE set null ON UPDATE no action;
