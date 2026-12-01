@@ -34,7 +34,11 @@ interface ScoresTabProps {
 const isManual = (row: ScoreRow) => row.source === 'manual_entry';
 const dayOf = (value: string | null) => (value ? value.slice(0, 10) : '—');
 const show = (value: number | null) => (value === null ? '—' : String(value));
-const todayUtc = () => new Date().toISOString().slice(0, 10);
+/** The viewer's own calendar date (not UTC), so an evening in the US never defaults to tomorrow. */
+export function localToday(now: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
 
 async function errorMessage(response: Response, fallback: string): Promise<string> {
   try {
@@ -53,17 +57,26 @@ export function ScoresTab({ clientId, canWrite, history, markers }: ScoresTabPro
   const [deleteTarget, setDeleteTarget] = React.useState<ScoreRow | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [form, setForm] = React.useState({ recordedOn: todayUtc(), transunion: '', experian: '', equifax: '', sourceLabel: '', note: '' });
+  const [form, setForm] = React.useState({ recordedOn: localToday(), transunion: '', experian: '', equifax: '', sourceLabel: '', note: '' });
 
   const rows = [...history].sort((a, b) => (b.recorded_at ?? '').localeCompare(a.recorded_at ?? ''));
   const series = [...history]
-    .filter((row) => row.recorded_at && row.average_score !== null)
-    .sort((a, b) => (a.recorded_at ?? '').localeCompare(b.recorded_at ?? ''))
-    .map((row) => ({ date: dayOf(row.recorded_at), avgScore: row.average_score as number }));
+    .map((row) => ({
+      recorded_at: row.recorded_at,
+      avg: row.average_score ?? averageOf([row.score_transunion, row.score_experian, row.score_equifax]),
+    }))
+    .filter((row): row is { recorded_at: string; avg: number } => row.recorded_at !== null && row.avg !== null)
+    .sort((a, b) => a.recorded_at.localeCompare(b.recorded_at))
+    .map((row) => ({ date: dayOf(row.recorded_at), avgScore: row.avg }));
 
   const entered = [form.transunion, form.experian, form.equifax].map((value) => (value.trim() === '' ? undefined : Number(value)));
   const hasScore = entered.some((value) => value !== undefined);
   const canSubmit = hasScore && form.sourceLabel.trim().length > 0 && !busy;
+
+  function openAdd() {
+    setForm((current) => ({ ...current, recordedOn: localToday() }));
+    setAdding(true);
+  }
 
   function close() {
     setAdding(false);
@@ -88,7 +101,7 @@ export function ScoresTab({ clientId, canWrite, history, markers }: ScoresTabPro
       });
       if (response.ok) {
         close();
-        setForm({ recordedOn: todayUtc(), transunion: '', experian: '', equifax: '', sourceLabel: '', note: '' });
+        setForm({ recordedOn: localToday(), transunion: '', experian: '', equifax: '', sourceLabel: '', note: '' });
         router.refresh();
         return;
       }
@@ -139,7 +152,7 @@ export function ScoresTab({ clientId, canWrite, history, markers }: ScoresTabPro
               <CardDescription>Imported from credit reports or entered by staff. Manual entries are never shown to the client.</CardDescription>
             </div>
             {canWrite && (
-              <Button size="sm" onClick={() => setAdding(true)}>
+              <Button size="sm" onClick={openAdd}>
                 <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
                 Add scores
               </Button>
@@ -207,7 +220,7 @@ export function ScoresTab({ clientId, canWrite, history, markers }: ScoresTabPro
         <form id="manual-score-form" onSubmit={submit} className="space-y-3">
           <div className="space-y-1">
             <label htmlFor="score-date" className="text-sm font-medium">Date</label>
-            <Input id="score-date" type="date" max={todayUtc()} required value={form.recordedOn}
+            <Input id="score-date" type="date" max={localToday()} required value={form.recordedOn}
               onChange={(event) => setForm((current) => ({ ...current, recordedOn: event.target.value }))} />
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

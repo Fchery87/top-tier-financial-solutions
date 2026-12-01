@@ -67,7 +67,7 @@ function DatedLineChart({ series, markers }: { series: ScoreSeriesPoint[]; marke
         </g>
       ))}
       {markers.map((marker, i) => (
-        <g key={`${marker.kind}-${marker.date}-${i}`} data-testid={`marker-${marker.kind}`}>
+        <g key={i} data-testid={`marker-${marker.kind}`}>
           <title>{`${marker.date}: ${marker.label}`}</title>
           <line x1={x(marker.date)} x2={x(marker.date)} y1={pad.top} y2={height - pad.bottom}
             stroke={marker.kind === 'round' ? 'hsl(var(--secondary))' : 'hsl(var(--success))'}
@@ -75,8 +75,8 @@ function DatedLineChart({ series, markers }: { series: ScoreSeriesPoint[]; marke
         </g>
       ))}
       <path d={path} fill="none" stroke="hsl(var(--secondary))" strokeWidth={2} strokeLinejoin="round" />
-      {series.map((p) => (
-        <circle key={`${p.date}-${p.avgScore}`} cx={x(p.date)} cy={y(p.avgScore)} r={3.5} fill="hsl(var(--background))" stroke="hsl(var(--secondary))" strokeWidth={2} />
+      {series.map((p, i) => (
+        <circle key={i} cx={x(p.date)} cy={y(p.avgScore)} r={3.5} fill="hsl(var(--background))" stroke="hsl(var(--secondary))" strokeWidth={2} />
       ))}
       <text x={pad.left} y={height - 6} className="fill-muted-foreground text-[9px]">{series[0].date}</text>
       <text x={width - pad.right} y={height - 6} textAnchor="end" className="fill-muted-foreground text-[9px]">{series[series.length - 1].date}</text>
@@ -257,11 +257,18 @@ export function ScoreTrendChart({ series, markers }: ScoreTrendChartProps = {}) 
           ) : (
             <DatedLineChart series={series} markers={markers ?? []} />
           )}
-          {markers && markers.length > 0 && (
-            <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="Chart markers">
-              <li>Dashed line: round sent</li>
-              <li>Dotted line: item deleted</li>
-            </ul>
+          {series.length > 0 && markers && markers.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs text-muted-foreground">Dashed line: round sent. Dotted line: item deleted.</p>
+              <ul className="space-y-1 text-xs" aria-label="Chart markers">
+                {markers.map((marker, i) => (
+                  <li key={i} className="flex gap-2">
+                    <span className="tabular-nums text-muted-foreground">{marker.date}</span>
+                    <span>{marker.label}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
         </CardContent>
       </Card>

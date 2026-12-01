@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ScoresTab, type ScoreRow } from '@/components/workspace/client-detail/ScoresTab';
+import { ScoresTab, localToday, type ScoreRow } from '@/components/workspace/client-detail/ScoresTab';
 
 const refresh = vi.hoisted(() => vi.fn());
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh }) }));
@@ -63,5 +63,29 @@ describe('ScoresTab', () => {
     expect(fetch).not.toHaveBeenCalled();
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete entry' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/workspace/clients/c1/scores/man', { method: 'DELETE' }));
+  });
+
+  it('lists markers as text under the chart and hides the list without history', () => {
+    const { unmount } = render(<ScoresTab clientId="c1" canWrite history={history} markers={markers} />);
+    expect(screen.getByRole('list', { name: 'Chart markers' })).toHaveTextContent('Round 1 sent');
+    unmount();
+    render(<ScoresTab clientId="c1" canWrite history={[]} markers={markers} />);
+    expect(screen.queryByRole('list', { name: 'Chart markers' })).toBeNull();
+  });
+
+  it('shows the route validation message in the form', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'Too big' }), { status: 400 })));
+    render(<ScoresTab clientId="c1" canWrite history={[]} markers={[]} />);
+    await user.click(screen.getByRole('button', { name: 'Add scores' }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(within(dialog).getByLabelText('Experian'), '640');
+    await user.type(within(dialog).getByLabelText('Source'), 'x');
+    await user.click(within(dialog).getByRole('button', { name: 'Save scores' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Too big');
+  });
+
+  it('defaults the date to the viewer\'s local calendar date', () => {
+    expect(localToday(new Date(2026, 1, 28, 22, 0))).toBe('2026-02-28');
   });
 });

@@ -32,13 +32,17 @@ export async function DELETE(_request: NextRequest, context: RouteContext) {
     await db
       .delete(creditScoreHistory)
       .where(and(eq(creditScoreHistory.id, entryId), eq(creditScoreHistory.clientId, id), eq(creditScoreHistory.source, 'manual_entry')));
-    await recordAdminActivity(db, {
-      actorUserId: adminUser.id,
-      action: 'manual_score.deleted',
-      subjectType: 'client_record',
-      subjectId: id,
-      metadata: { entryId },
-    });
+    try {
+      await recordAdminActivity(db, {
+        actorUserId: adminUser.id,
+        action: 'manual_score.deleted',
+        subjectType: 'client_record',
+        subjectId: id,
+        metadata: { entryId },
+      });
+    } catch (error) {
+      logServerEvent({ level: 'error', event: 'server.app.api.workspace.clients.scores.activity.error', error });
+    }
     return NextResponse.json({ ok: true });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.workspace.clients.scores.delete.error', error });

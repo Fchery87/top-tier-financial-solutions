@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), delete: vi.fn() }));
@@ -36,6 +37,30 @@ describe('POST manual score', () => {
     expect((await POST(post({ recordedOn: today, sourceLabel: 'x' }), ctx)).status).toBe(400);
     expect((await POST(post({ recordedOn: '2999-01-01', experian: 640, sourceLabel: 'x' }), ctx)).status).toBe(400);
     expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed JSON with 400', async () => {
+    const bad = new NextRequest('http://localhost/x', { method: 'POST', body: '{not json' });
+    expect((await POST(bad, ctx)).status).toBe(400);
+  });
+
+  it('returns the validation message to the form', async () => {
+    const response = await POST(post({ recordedOn: today, experian: 900, sourceLabel: 'x' }), ctx);
+    expect(typeof (await response.json()).error).toBe('string');
+  });
+
+  it('still returns 201 when the activity log write fails, and logs only the entry id', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'client-1' }]));
+    dbMock.insert.mockReturnValueOnce(queryChain([]));
+    activityMock.mockRejectedValueOnce(new Error('log down'));
+    const response = await POST(post({ recordedOn: today, experian: 640, sourceLabel: 'Secret label' }), ctx);
+    expect(response.status).toBe(201);
+    activityMock.mockResolvedValue(undefined);
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'client-1' }]));
+    dbMock.insert.mockReturnValueOnce(queryChain([]));
+    await POST(post({ recordedOn: today, experian: 640, sourceLabel: 'Secret label' }), ctx);
+    const metadata = activityMock.mock.calls[1][1].metadata;
+    expect(Object.keys(metadata)).toEqual(['entryId']);
   });
 
   it('404s for an unknown client', async () => {
@@ -79,8 +104,12 @@ describe('DELETE manual score', () => {
 
   it('deletes a manual entry and audits it', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([{ id: 'e1', source: 'manual_entry' }]));
-    dbMock.delete.mockReturnValueOnce(queryChain([]));
+    const deleteChain = queryChain([]);
+    dbMock.delete.mockReturnValueOnce(deleteChain);
     expect((await DELETE(del(), itemCtx)).status).toBe(200);
+    const where = new PgDialect().sqlToQuery(deleteChain.where.mock.calls[0][0]);
+    expect(where.params).toEqual(expect.arrayContaining(['e1', 'client-1', 'manual_entry']));
+    expect(where.sql).toContain('"source"');
     expect(dbMock.delete).toHaveBeenCalledTimes(1);
     expect(activityMock).toHaveBeenCalledWith(dbMock, expect.objectContaining({ actorUserId: 'staff-1', action: 'manual_score.deleted' }));
   });

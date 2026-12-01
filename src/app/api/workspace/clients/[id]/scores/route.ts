@@ -26,7 +26,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
   const parsed = manualScoreSchema.safeParse(raw);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid score entry', issues: parsed.error.issues.map((issue) => issue.message) }, { status: 400 });
+    return NextResponse.json({ error: parsed.error.issues.map((issue) => issue.message).join('. '), code: 'INVALID_SCORE_ENTRY' }, { status: 400 });
   }
   const input = parsed.data;
 
@@ -48,13 +48,18 @@ export async function POST(request: NextRequest, context: RouteContext) {
       recordedAt: manualRecordedAt(input.recordedOn),
     });
     // The table has no "entered by" column, so the actor is recorded in the admin activity log.
-    await recordAdminActivity(db, {
-      actorUserId: adminUser.id,
-      action: 'manual_score.created',
-      subjectType: 'client_record',
-      subjectId: id,
-      metadata: { entryId, recordedOn: input.recordedOn, sourceLabel: input.sourceLabel },
-    });
+    // Best effort: the row is saved, so a log failure must not turn this into a 500 (a retry would duplicate it).
+    try {
+      await recordAdminActivity(db, {
+        actorUserId: adminUser.id,
+        action: 'manual_score.created',
+        subjectType: 'client_record',
+        subjectId: id,
+        metadata: { entryId },
+      });
+    } catch (error) {
+      logServerEvent({ level: 'error', event: 'server.app.api.workspace.clients.scores.activity.error', error });
+    }
     return NextResponse.json({ id: entryId }, { status: 201 });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.workspace.clients.scores.create.error', error });

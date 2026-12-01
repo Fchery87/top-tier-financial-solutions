@@ -40,6 +40,11 @@ describe('scores page', () => {
     await expect(ScoresPage({ params })).rejects.toThrow('REDIRECT:/workspace');
     expect(l.core).not.toHaveBeenCalled();
   });
+  it('redirects to the client list when loadClientAccess finds no client', async () => {
+    l.access.mockResolvedValue(false);
+    await expect(ScoresPage({ params })).rejects.toThrow('REDIRECT:/workspace/clients');
+    expect(l.core).not.toHaveBeenCalled();
+  });
   it('redirects to the MFA route for an MFA refusal', async () => {
     l.access.mockRejectedValue(new WorkspaceAccessError({ mfaEnrollmentRequired: true }));
     await expect(ScoresPage({ params })).rejects.toThrow('REDIRECT:/settings/security');
