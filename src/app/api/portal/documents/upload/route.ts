@@ -7,6 +7,7 @@ import { and, asc, eq, ilike, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { uploadClientDocument } from '@/lib/client-documents/store';
 import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
+import { onCreditReportImported } from '@/lib/client-requests/hooks';
 import { uploadLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { logServerEvent } from '@/lib/server-logger';
@@ -116,6 +117,12 @@ async function postHandler(request: NextRequest) {
       notes: notes || null,
       now,
     });
+
+    // The client did what a re-import reminder asks: stop reminding. Staff still review and import the file.
+    // The hook catches and logs its own failure, so it can never fail the upload.
+    if (documentType === 'credit_report') {
+      await onCreditReportImported(clientRecord.id, null, now, 'client');
+    }
 
     // Automatically create an internal review task and complete any matching client-facing upload tasks
     try {

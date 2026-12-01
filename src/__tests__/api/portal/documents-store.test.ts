@@ -8,6 +8,7 @@ const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.
 const getSessionMock = vi.hoisted(() => vi.fn());
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const uploadToR2Mock = vi.hoisted(() => vi.fn());
+const onCreditReportImportedMock = vi.hoisted(() => vi.fn());
 const storeMock = vi.hoisted(() => ({
   uploadClientDocument: vi.fn(),
   recordClientDocument: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock
 vi.mock('next/headers', () => ({ headers: vi.fn().mockResolvedValue(new Headers()) }));
 vi.mock('@/lib/r2-storage', () => ({ uploadToR2: uploadToR2Mock }));
 vi.mock('@/lib/client-documents/store', () => storeMock);
+vi.mock('@/lib/client-requests/hooks', () => ({ onCreditReportImported: onCreditReportImportedMock }));
 vi.mock('@/lib/rate-limit', () => ({ uploadLimiter: {} }));
 vi.mock('@/lib/rate-limit-middleware', () => ({
   rateLimited: () => <THandler>(handler: THandler) => handler,
@@ -66,6 +68,25 @@ describe('POST /api/portal/documents/upload', () => {
     expect(uploadToR2Mock).not.toHaveBeenCalled();
     expect(body).toMatchObject({ id: 'doc-1', file_name: 'bill.pdf', document_type: documentType, review_status: 'pending_review' });
     expect(body).not.toHaveProperty('file_url');
+  });
+
+  it('closes waiting re-import requests, credited to the client, when the client uploads a credit report', async () => {
+    const { POST } = await import('@/app/api/portal/documents/upload/route');
+
+    const response = await POST(uploadRequest('http://localhost/api/portal/documents/upload', { file_type: 'credit_report' }));
+
+    expect(response.status).toBe(201);
+    expect(storeMock.uploadClientDocument).toHaveBeenCalledWith(expect.objectContaining({ documentType: 'credit_report' }));
+    expect(onCreditReportImportedMock).toHaveBeenCalledTimes(1);
+    expect(onCreditReportImportedMock).toHaveBeenCalledWith('client-1', null, expect.any(Date), 'client');
+  });
+
+  it.each(['id_document', 'proof_of_address', 'other'])('does not touch re-import requests for a %s upload', async (fileType) => {
+    const { POST } = await import('@/app/api/portal/documents/upload/route');
+
+    await POST(uploadRequest('http://localhost/api/portal/documents/upload', { file_type: fileType }));
+
+    expect(onCreditReportImportedMock).not.toHaveBeenCalled();
   });
 
   it.each(['id_document', 'identity_document'])('still opens a high-priority ID review task for a %s upload', async (fileType) => {

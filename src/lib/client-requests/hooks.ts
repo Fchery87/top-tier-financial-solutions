@@ -95,8 +95,17 @@ export async function onDocumentRejected(clientId: string, engagementId: string 
   });
 }
 
-/** A report imported for the engagement closes the re-import requests that were opened before it. */
-export async function onCreditReportImported(clientId: string, engagementId: string | null, now: Date): Promise<void> {
+/**
+ * A report imported for the engagement closes the re-import requests that were opened before it. A credit report
+ * the client uploads in the portal does too (`fulfilledByKind: 'client'`, no engagement): the client did what the
+ * reminder asked, so reminders stop, and the upload waits in the Documents tab for staff to review and import.
+ */
+export async function onCreditReportImported(
+  clientId: string,
+  engagementId: string | null,
+  now: Date,
+  fulfilledByKind: 'system' | 'client' = 'system',
+): Promise<void> {
   await guarded('credit_report_imported', { clientId }, () =>
     fulfilRequests({
       clientId,
@@ -104,7 +113,7 @@ export async function onCreditReportImported(clientId: string, engagementId: str
       // A report filed against no engagement still is a fresh report for the client.
       ...(engagementId ? { engagementId } : {}),
       requestedBefore: now,
-      fulfilledByKind: 'system',
+      fulfilledByKind,
       now,
     }));
 }

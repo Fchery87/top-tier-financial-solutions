@@ -101,6 +101,14 @@ describe('client request hooks', () => {
     });
   });
 
+  it('closes every waiting re-import request, credited to the client, when the client uploads a credit report', async () => {
+    const { onCreditReportImported } = await import('@/lib/client-requests/hooks');
+    await onCreditReportImported('c-1', null, now, 'client');
+    expect(store.fulfilRequests).toHaveBeenCalledWith({
+      clientId: 'c-1', kind: 'upload_credit_report', requestedBefore: now, fulfilledByKind: 'client', now,
+    });
+  });
+
   it('credits an accepted document to whoever uploaded it (staff unless told otherwise)', async () => {
     const { onDocumentAccepted } = await import('@/lib/client-requests/hooks');
     await onDocumentAccepted('c-1', 'government_id', now);
