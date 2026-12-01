@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import {
@@ -35,6 +36,8 @@ import type {
 } from './types';
 import type { ChecklistCardsProps } from '@/lib/client-workspace/checklist-types';
 import { ChecklistCards } from './ChecklistCards';
+import { FeedList } from './CommunicationsFeed';
+import type { FeedEntry } from '@/lib/communications-feed';
 import { statusOptions, getScoreColor, formatDate } from './types';
 
 interface OverviewTabProps {
@@ -50,6 +53,8 @@ interface OverviewTabProps {
   clientTasks: Task[];
   /** Onboarding and required-documents checklists; omitted when the page could not build them. */
   checklists?: ChecklistCardsProps;
+  /** The latest communications (up to five), loaded on the server; omitted when they could not be loaded. */
+  recentCommunications?: FeedEntry[];
 }
 
 type TimelineEvent = {
@@ -132,6 +137,7 @@ export function OverviewTab({
   clientNotes,
   clientTasks,
   checklists,
+  recentCommunications,
 }: OverviewTabProps) {
   const router = useRouter();
   const [sendingNudge, setSendingNudge] = React.useState(false);
@@ -409,6 +415,27 @@ export function OverviewTab({
             </CardContent>
           </Card>
         </div>
+
+        {recentCommunications && (
+          <Card className="bg-card border border-border">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
+              <div>
+                <CardTitle className="text-sm font-semibold">Recent communications</CardTitle>
+                <CardDescription>The latest messages, emails and requests</CardDescription>
+              </div>
+              <Link href={`/workspace/clients/${clientId}/messages`} className="text-xs text-secondary underline-offset-4 hover:underline">
+                View all
+              </Link>
+            </CardHeader>
+            <CardContent>
+              {recentCommunications.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No communications yet.</p>
+              ) : (
+                <FeedList entries={recentCommunications} label="Recent communications" />
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         <Card className="bg-card border border-border">
           <CardHeader className="pb-2">

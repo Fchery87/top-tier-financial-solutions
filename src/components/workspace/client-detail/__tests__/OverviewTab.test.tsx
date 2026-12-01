@@ -33,3 +33,22 @@ describe('OverviewTab checklists', () => {
     expect(screen.queryByRole('heading', { name: 'Onboarding and progress' })).not.toBeInTheDocument();
   });
 });
+
+describe('OverviewTab recent communications', () => {
+  const entries = [{ id: 'm1', at: '2026-12-01T10:00:00.000Z', kind: 'message_in' as const, title: 'Question', detail: 'Hi there', href: '/workspace/clients/c1/messages' }];
+
+  it('shows the entries and a View all link to the Messages tab', () => {
+    render(<OverviewTab {...base} recentCommunications={entries} />);
+    expect(screen.getByRole('list', { name: 'Recent communications' })).toBeInTheDocument();
+    expect(screen.getByText('Message from client')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'View all' })).toHaveAttribute('href', '/workspace/clients/c1/messages');
+  });
+
+  it('shows an empty state, and omits the card when not provided', () => {
+    const { unmount } = render(<OverviewTab {...base} recentCommunications={[]} />);
+    expect(screen.getByText('No communications yet.')).toBeInTheDocument();
+    unmount();
+    render(<OverviewTab {...base} />);
+    expect(screen.queryByText('Recent communications')).toBeNull();
+  });
+});

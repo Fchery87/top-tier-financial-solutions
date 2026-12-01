@@ -36,6 +36,7 @@ clients/[id]/documents/[documentId]/download/route.ts
 clients/[id]/documents/[documentId]/review/route.ts
 clients/[id]/documents/route.ts
 clients/[id]/fee-terms/route.ts
+clients/[id]/feed/route.ts
 clients/[id]/held-findings/route.ts
 clients/[id]/nudge/route.ts
 clients/[id]/requests/[requestId]/route.ts

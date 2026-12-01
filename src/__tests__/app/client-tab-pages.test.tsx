@@ -8,6 +8,7 @@ const loaders = vi.hoisted(() => ({
   loadClientTasks: vi.fn(),
   loadClientNotes: vi.fn(),
   loadOverviewChecklists: vi.fn(),
+  loadClientFeed: vi.fn(),
 }));
 
 class RedirectSignal extends Error {
@@ -62,6 +63,7 @@ describe('client tab pages', () => {
     loaders.loadClientTasks.mockResolvedValue([]);
     loaders.loadClientNotes.mockResolvedValue([]);
     loaders.loadClientAccess.mockResolvedValue(true);
+    loaders.loadClientFeed.mockResolvedValue({ entries: [{ id: 'note:1', at: '2026-12-01T10:00:00.000Z', kind: 'note', title: 'Called the client', detail: null, href: '/workspace/clients/c-1/notes' }], nextBefore: null });
     loaders.loadOverviewChecklists.mockResolvedValue({
       clientId: 'c-1', canAttest: false, canWrite: false, steps: [],
       gates: [{ engagementId: 'e1', serviceType: 'credit_restoration', checks: [{ key: 'fee_terms_disclosed', label: 'Fee terms disclosed', source: 'derived', passed: true, checked_at: null, notes: null }] }],
@@ -74,6 +76,20 @@ describe('client tab pages', () => {
     expect(screen.getByText('Fee terms disclosed')).toBeInTheDocument();
     expect(screen.getByText('Missing')).toBeInTheDocument();
     expect(loaders.loadOverviewChecklists).toHaveBeenCalledWith('c-1');
+  });
+
+  it('overview shows the latest communications and links to the Messages tab', async () => {
+    render(await OverviewPage(props));
+    expect(loaders.loadClientFeed).toHaveBeenCalledWith('c-1', 5);
+    expect(screen.getByText('Called the client')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'View all' })).toHaveAttribute('href', '/workspace/clients/c-1/messages');
+  });
+
+  it('overview still renders when the communications fail to load', async () => {
+    loaders.loadClientFeed.mockRejectedValue(new Error('down'));
+    render(await OverviewPage(props));
+    expect(screen.queryByText('Recent communications')).not.toBeInTheDocument();
+    expect(screen.getByText('Fee terms disclosed')).toBeInTheDocument();
   });
 
   it('overview shows the fixture credit scores', async () => {
