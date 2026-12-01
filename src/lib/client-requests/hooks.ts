@@ -52,9 +52,10 @@ export async function onAgreementExpired(clientId: string, now: Date): Promise<v
   await guarded('agreement_expired', { clientId }, () => closeSignatureRequest(clientId, 'agreement_expired', now));
 }
 
-export async function onAgreementSigned(clientId: string, now: Date): Promise<void> {
+/** The client signs in the portal; staff can also mark an agreement signed by hand (`fulfilledByKind: 'staff'`). */
+export async function onAgreementSigned(clientId: string, now: Date, fulfilledByKind: 'client' | 'staff' = 'client'): Promise<void> {
   await guarded('agreement_signed', { clientId }, () =>
-    fulfilRequests({ clientId, kind: 'sign_agreement', fulfilledByKind: 'client', now }));
+    fulfilRequests({ clientId, kind: 'sign_agreement', fulfilledByKind, now }));
 }
 
 /**

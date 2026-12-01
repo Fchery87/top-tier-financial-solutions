@@ -33,6 +33,8 @@ describe('client request hooks', () => {
     const { onAgreementSigned } = await import('@/lib/client-requests/hooks');
     await onAgreementSigned('c-1', now);
     expect(store.fulfilRequests).toHaveBeenCalledWith(expect.objectContaining({ kind: 'sign_agreement', fulfilledByKind: 'client' }));
+    await onAgreementSigned('c-1', now, 'staff');
+    expect(store.fulfilRequests).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'sign_agreement', fulfilledByKind: 'staff' }));
   });
 
   it('fulfils a document request only when the document is accepted, not on upload', async () => {

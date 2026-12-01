@@ -15,7 +15,8 @@ const CHECKS = [
 
 // Pre-migration check for text columns being converted to Postgres enums (billing and engagement lifecycle),
 // plus a report on the legacy client_documents copy (migration 0059).
-// Read-only. Run against a local or development database only.
+// Read-only: it runs SELECTs only, prints values and counts (never rows), and writes nothing, so it is safe to
+// run against production. Release step 1 runs it against production before 0058 is applied.
 async function main() {
   const { db } = await import('../db/client');
   let failed = false;

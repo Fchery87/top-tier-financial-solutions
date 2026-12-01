@@ -274,63 +274,6 @@ describe('DataTable - Responsiveness', () => {
   });
 });
 
-describe('ClientTabs Component', () => {
-  it('should render 6 tabs: Overview, Progress, Reports, Disputes, Tasks, Notes', () => {
-    const tabs = ['Overview', 'Progress', 'Reports', 'Disputes', 'Tasks', 'Notes'];
-
-    expect(tabs.length).toBe(6);
-  });
-
-  it('should show tab counts', () => {
-    const tabCounts = {
-      reports: 3,
-      disputes: 5,
-      tasks: 2,
-      notes: 7,
-    };
-
-    expect(tabCounts.reports).toBeGreaterThan(0);
-  });
-
-  it('should display content for active tab', () => {
-    const activeTab = 'Overview';
-
-    expect(activeTab).toBeTruthy();
-  });
-
-  it('should handle tab switching', () => {
-    const onTabChange = vi.fn();
-
-    onTabChange('Disputes');
-
-    expect(onTabChange).toHaveBeenCalledWith('Disputes');
-  });
-
-  it('should persist active tab selection', () => {
-    const activeTab = 'Progress';
-
-    expect(activeTab).toBe('Progress');
-  });
-
-  it('should show loading state when tab content loads', () => {
-    const isLoading = true;
-
-    expect(isLoading).toBe(true);
-  });
-
-  it('should animate tab transitions', () => {
-    const hasAnimation = true;
-
-    expect(hasAnimation).toBe(true);
-  });
-
-  it('should be keyboard accessible (arrow keys)', () => {
-    const canNavigateWithKeyboard = true;
-
-    expect(canNavigateWithKeyboard).toBe(true);
-  });
-});
-
 describe('ProgressTab Component', () => {
   it('should display selected reports for comparison', () => {
     const selectedReports = [

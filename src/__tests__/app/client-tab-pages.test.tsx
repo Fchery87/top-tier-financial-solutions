@@ -37,7 +37,7 @@ import DisputesPage from '@/app/workspace/clients/[id]/(tabs)/disputes/page';
 import TasksPage from '@/app/workspace/clients/[id]/(tabs)/tasks/page';
 import NotesPage from '@/app/workspace/clients/[id]/(tabs)/notes/page';
 import BillingPage from '@/app/workspace/clients/[id]/(tabs)/billing/page';
-import ClientIndex from '@/app/workspace/clients/[id]/(tabs)/page';
+import ClientIndex from '@/app/workspace/clients/[id]/page';
 import { WorkspaceAccessError } from '@/lib/client-workspace/loaders';
 
 const props = { params: Promise.resolve({ id: 'c-1' }) };
@@ -154,8 +154,18 @@ describe('client tab page resilience', () => {
 
 describe('legacy ?tab= redirects', () => {
   it.each([
-    ['progress', '/workspace/clients/c-1/overview'],
+    ['progress', '/workspace/clients/c-1/scores'],
     ['billing', '/workspace/clients/c-1/billing'],
+    ['documents', '/workspace/clients/c-1/documents'],
+    ['scores', '/workspace/clients/c-1/scores'],
+    ['messages', '/workspace/clients/c-1/messages'],
+    ['tasks', '/workspace/clients/c-1/tasks'],
+    ['notes', '/workspace/clients/c-1/notes'],
+    ['reports', '/workspace/clients/c-1/reports'],
+    ['disputes', '/workspace/clients/c-1/disputes'],
+    ['overview', '/workspace/clients/c-1/overview'],
+    ['bogus', '/workspace/clients/c-1/overview'],
+    ['constructor', '/workspace/clients/c-1/overview'],
     [undefined, '/workspace/clients/c-1/overview'],
   ])('tab=%s goes to %s', async (tab, url) => {
     await expect(ClientIndex({ params: Promise.resolve({ id: 'c-1' }), searchParams: Promise.resolve({ tab }) })).rejects.toMatchObject({ url });
