@@ -28,7 +28,6 @@ vi.mock('@/lib/client-workspace/loaders', () => {
   }
   return { ...loaders, WorkspaceAccessError };
 });
-vi.mock('@/components/workspace/ProgressTab', () => ({ ProgressTab: () => <div>progress-stub</div> }));
 vi.mock('@/components/workspace/client-detail/BillingTab', () => ({ BillingTab: () => <div>billing-stub</div> }));
 
 import OverviewPage from '@/app/workspace/clients/[id]/(tabs)/overview/page';

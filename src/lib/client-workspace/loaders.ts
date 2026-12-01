@@ -5,7 +5,7 @@ import { db } from '@/db/client';
 import {
   clients, creditReports, creditAnalyses, creditAccounts, negativeItems, disputes, creditScoreHistory, user,
   personalInfoDisputes, inquiryDisputes, clientAgreements, tasks, clientCases, serviceEngagements, deletionCharges,
-  invoices, invoicePayments, clientNotes, servicesRenderedEvents,
+  invoices, invoicePayments, clientNotes, servicesRenderedEvents, disputeOutcomes,
 } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import type { Capability } from '@/lib/capabilities';
@@ -22,6 +22,8 @@ import {
   agreementDocumentStatus, disputesForEngagement, latestRoundFacts, requiredDocumentStatus, selectPrimaryEngagement, stageSteps,
 } from '@/lib/client-workspace/stage-steps';
 import type { ChecklistCardsProps } from '@/lib/client-workspace/checklist-types';
+import { isSentDispute } from '@/lib/client-requests/sent-disputes';
+import { scoreMarkers, type ScoreMarker } from '@/lib/manual-scores';
 import { listClientDocuments } from '@/lib/client-documents/store';
 import type { EngagementLifecycleStage } from '@/lib/client-workspace/stages';
 
@@ -838,4 +840,30 @@ export const loadOverviewChecklists = cache(async (clientId: string): Promise<Ch
       { key: 'signed_agreement', label: 'Signed agreement', status: agreementDocumentStatus(agreements.map((agreement) => agreement.status)) },
     ],
   };
+});
+
+/** Chart markers for the Scores tab: first-sent date of each round and deletion response dates. No contact data. */
+export const loadClientScoreMarkers = cache(async (clientId: string): Promise<ScoreMarker[]> => {
+  await actorContext(`/workspace/clients/${clientId}/scores`);
+  const sent = await db
+    .select({ round: disputes.round, sentAt: disputes.sentAt, status: disputes.status })
+    .from(disputes)
+    .where(and(eq(disputes.clientId, clientId), isNotNull(disputes.sentAt)));
+  const firstSent = new Map<number, Date>();
+  for (const dispute of sent) {
+    if (!dispute.sentAt || !isSentDispute({ sentAt: dispute.sentAt, status: dispute.status })) continue;
+    const round = dispute.round ?? 1;
+    const current = firstSent.get(round);
+    if (!current || dispute.sentAt < current) firstSent.set(round, dispute.sentAt);
+  }
+  const outcomes = await db
+    .select({ responseDate: disputeOutcomes.responseDate, creditorName: disputeOutcomes.creditorName })
+    .from(disputeOutcomes)
+    .where(and(eq(disputeOutcomes.clientId, clientId), eq(disputeOutcomes.outcome, 'deleted'), isNotNull(disputeOutcomes.responseDate)));
+  return scoreMarkers(
+    [...firstSent.entries()].map(([round, sentAt]) => ({ round, sentAt })),
+    outcomes.flatMap((o) => (o.responseDate
+      ? [{ responseDate: o.responseDate, creditorName: o.creditorName ? String(decryptDisputeData({ creditorName: o.creditorName }).creditorName ?? '') || null : null }]
+      : [])),
+  );
 });

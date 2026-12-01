@@ -42,6 +42,8 @@ clients/[id]/requests/[requestId]/route.ts
 clients/[id]/requests/route.ts
 clients/[id]/round-invoices/route.ts
 clients/[id]/route.ts
+clients/[id]/scores/[entryId]/route.ts
+clients/[id]/scores/route.ts
 clients/documents/route.ts
 clients/route.ts
 credit-report-pulls/route.ts

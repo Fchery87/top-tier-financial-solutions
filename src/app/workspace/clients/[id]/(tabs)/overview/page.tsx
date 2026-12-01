@@ -3,7 +3,6 @@ import { loadClientCore, loadClientCreditData, loadClientNotes, loadClientTasks,
 import { loadForTab } from '@/lib/client-workspace/tab-access';
 import { toClientDetail, toCreditAnalysis, toCreditReports, toDisputes, toNotes, toScoreHistory, toTasks } from '@/lib/client-workspace/view-models';
 import { OverviewTab } from '@/components/workspace/client-detail/OverviewTab';
-import { ProgressTab } from '@/components/workspace/ProgressTab';
 
 export default async function OverviewPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -26,27 +25,18 @@ export default async function OverviewPage({ params }: { params: Promise<{ id: s
   const disputes = toDisputes(credit.disputes);
 
   return (
-    <div className="space-y-6">
-      <OverviewTab
-        client={toClientDetail(core.client)}
-        clientId={id}
-        latestAnalysis={toCreditAnalysis(core.latest_analysis)}
-        readiness={core.readiness}
-        scoreHistory={scoreHistory}
-        negativeItemsCount={credit.negative_items_count}
-        disputes={disputes}
-        creditReports={creditReports}
-        clientNotes={toNotes(notes)}
-        clientTasks={toTasks(tasks)}
-        checklists={checklists ?? undefined}
-      />
-      {/* Moves to the Scores tab in Task 13. */}
-      <ProgressTab
-        clientId={id}
-        creditReports={creditReports}
-        scoreHistory={scoreHistory}
-        disputes={disputes}
-      />
-    </div>
+    <OverviewTab
+      client={toClientDetail(core.client)}
+      clientId={id}
+      latestAnalysis={toCreditAnalysis(core.latest_analysis)}
+      readiness={core.readiness}
+      scoreHistory={scoreHistory}
+      negativeItemsCount={credit.negative_items_count}
+      disputes={disputes}
+      creditReports={creditReports}
+      clientNotes={toNotes(notes)}
+      clientTasks={toTasks(tasks)}
+      checklists={checklists ?? undefined}
+    />
   );
 }

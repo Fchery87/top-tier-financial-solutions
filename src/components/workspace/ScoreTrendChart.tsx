@@ -30,6 +30,60 @@ interface TrendData {
   };
 }
 
+export interface ScoreMarker {
+  date: string;
+  kind: 'round' | 'deletion';
+  label: string;
+}
+
+export interface ScoreSeriesPoint {
+  date: string;
+  avgScore: number;
+}
+
+const DAY_MS = 86_400_000;
+const dayOf = (date: string) => Date.parse(`${date}T00:00:00Z`);
+
+/** One client's history on a real time axis, with dashed vertical markers for rounds sent and deletions. */
+function DatedLineChart({ series, markers }: { series: ScoreSeriesPoint[]; markers: ScoreMarker[] }) {
+  const width = 360;
+  const height = 160;
+  const pad = { top: 12, right: 12, bottom: 22, left: 36 };
+  const times = [...series.map((p) => dayOf(p.date)), ...markers.map((m) => dayOf(m.date))];
+  const minT = Math.min(...times);
+  const span = Math.max(Math.max(...times) - minT, DAY_MS);
+  const scores = series.map((p) => p.avgScore);
+  const minS = Math.min(...scores) - 20;
+  const maxS = Math.max(...scores) + 20;
+  const x = (date: string) => pad.left + ((dayOf(date) - minT) / span) * (width - pad.left - pad.right);
+  const y = (score: number) => pad.top + (height - pad.top - pad.bottom) * (1 - (score - minS) / (maxS - minS));
+  const path = series.map((p, i) => `${i === 0 ? 'M' : 'L'} ${x(p.date)} ${y(p.avgScore)}`).join(' ');
+  return (
+    <svg viewBox={`0 0 ${width} ${height}`} className="h-auto w-full max-w-full" role="img" aria-label="Average credit score over time. The table below lists every entry.">
+      {[minS, (minS + maxS) / 2, maxS].map((score) => (
+        <g key={score}>
+          <line x1={pad.left} x2={width - pad.right} y1={y(score)} y2={y(score)} stroke="currentColor" strokeOpacity={0.1} strokeDasharray="4 4" />
+          <text x={pad.left - 4} y={y(score) + 3} textAnchor="end" className="fill-muted-foreground text-[9px]">{Math.round(score)}</text>
+        </g>
+      ))}
+      {markers.map((marker, i) => (
+        <g key={`${marker.kind}-${marker.date}-${i}`} data-testid={`marker-${marker.kind}`}>
+          <title>{`${marker.date}: ${marker.label}`}</title>
+          <line x1={x(marker.date)} x2={x(marker.date)} y1={pad.top} y2={height - pad.bottom}
+            stroke={marker.kind === 'round' ? 'hsl(var(--secondary))' : 'hsl(var(--success))'}
+            strokeWidth={1.5} strokeDasharray={marker.kind === 'round' ? '5 3' : '1 3'} />
+        </g>
+      ))}
+      <path d={path} fill="none" stroke="hsl(var(--secondary))" strokeWidth={2} strokeLinejoin="round" />
+      {series.map((p) => (
+        <circle key={`${p.date}-${p.avgScore}`} cx={x(p.date)} cy={y(p.avgScore)} r={3.5} fill="hsl(var(--background))" stroke="hsl(var(--secondary))" strokeWidth={2} />
+      ))}
+      <text x={pad.left} y={height - 6} className="fill-muted-foreground text-[9px]">{series[0].date}</text>
+      <text x={width - pad.right} y={height - 6} textAnchor="end" className="fill-muted-foreground text-[9px]">{series[series.length - 1].date}</text>
+    </svg>
+  );
+}
+
 function MiniLineChart({ data, width = 300, height = 100 }: { data: TrendPoint[]; width?: number; height?: number }) {
   if (data.length === 0) {
     return (
@@ -159,11 +213,19 @@ function MiniLineChart({ data, width = 300, height = 100 }: { data: TrendPoint[]
   );
 }
 
-export function ScoreTrendChart() {
+export interface ScoreTrendChartProps {
+  /** One client's history. When given, the chart shows it instead of the dashboard-wide trend. */
+  series?: ScoreSeriesPoint[];
+  /** Round-sent and deletion dates drawn as vertical lines. */
+  markers?: ScoreMarker[];
+}
+
+export function ScoreTrendChart({ series, markers }: ScoreTrendChartProps = {}) {
   const [data, setData] = React.useState<TrendData | null>(null);
-  const [loading, setLoading] = React.useState(true);
+  const [loading, setLoading] = React.useState(!series);
 
   React.useEffect(() => {
+    if (series) return;
     async function fetchTrends() {
       try {
         const response = await fetch('/api/workspace/dashboard/trends');
@@ -178,7 +240,33 @@ export function ScoreTrendChart() {
       }
     }
     fetchTrends();
-  }, []);
+  }, [series]);
+
+  if (series) {
+    return (
+      <Card className="bg-card border border-border">
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+            <TrendingUp className="h-4 w-4 text-secondary" />
+            Average score over time
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {series.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">No score history yet</p>
+          ) : (
+            <DatedLineChart series={series} markers={markers ?? []} />
+          )}
+          {markers && markers.length > 0 && (
+            <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="Chart markers">
+              <li>Dashed line: round sent</li>
+              <li>Dotted line: item deleted</li>
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+    );
+  }
 
   if (loading) {
     return (
