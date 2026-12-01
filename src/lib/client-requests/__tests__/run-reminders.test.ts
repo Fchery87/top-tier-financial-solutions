@@ -367,6 +367,32 @@ describe('runClientReminders', () => {
       expect(store.openRequest).not.toHaveBeenCalled();
     });
 
+    it('skips a due round when a credit report was imported after the round was first sent', async () => {
+      batches();
+      candidates(due({ firstSentAt: daysAgo(40) }));
+      store.hasCreditReportSince.mockResolvedValue(true);
+      const result = await runClientReminders(now);
+      expect(result.opened).toBe(0);
+      expect(store.openRequest).not.toHaveBeenCalled();
+      expect(store.hasCreditReportSince).toHaveBeenCalledWith({ clientId: 'client-1', engagementId: 'eng-1', since: daysAgo(40) });
+    });
+
+    it('does not look for an imported report when the round is not due', async () => {
+      batches();
+      candidates(due({ firstSentAt: daysAgo(10) }));
+      await runClientReminders(now);
+      expect(store.hasCreditReportSince).not.toHaveBeenCalled();
+    });
+
+    it('never opens a request for a round first sent more than 120 days ago', async () => {
+      batches();
+      candidates(due({ firstSentAt: daysAgo(121), responsesInRound: 4 }), due({ clientId: 'c-2', engagementId: 'eng-2', firstSentAt: daysAgo(120) }));
+      const result = await runClientReminders(now);
+      expect(result.opened).toBe(1);
+      expect(store.openRequest).toHaveBeenCalledTimes(1);
+      expect(store.openRequest).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'c-2' }));
+    });
+
     it('does not count a request that already exists', async () => {
       batches();
       candidates(due());

@@ -89,7 +89,15 @@ async function openReimportRequests(now: Date, deadline: number, clock: () => nu
     for (const candidate of page.candidates) {
       if (clock() >= deadline) return;
       try {
-        const decision = decideReimportRequest({ ...candidate, now });
+        // Decide on timing first; only a round that is due costs the "report already imported" query.
+        const timing = decideReimportRequest({ ...candidate, reportImportedSinceFirstSent: false, now });
+        if (timing.action !== 'open') continue;
+        const reportImportedSinceFirstSent = await hasCreditReportSince({
+          clientId: candidate.clientId,
+          engagementId: candidate.engagementId,
+          since: candidate.firstSentAt,
+        });
+        const decision = decideReimportRequest({ ...candidate, reportImportedSinceFirstSent, now });
         if (decision.action !== 'open') continue;
         const opened = await openRequest({
           clientId: candidate.clientId,

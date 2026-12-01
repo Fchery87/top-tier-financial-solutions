@@ -122,10 +122,20 @@ export function requestLabel(request: Pick<RequestShape, 'kind' | 'documentType'
 
 /** Days after a dispute round is first sent before the client is asked for a fresh credit report. */
 export const REIMPORT_AFTER_DAYS = 35;
+/**
+ * Safety cap: a round first sent longer ago than this never gets a request from the reminder run. It keeps the
+ * first production run from emailing every client with an old, long-finished round (the stale backlog).
+ */
+export const REIMPORT_MAX_AGE_DAYS = 120;
 
 /**
  * Whether to ask for a new credit report for a sent dispute round: 35 days after it was first sent, or as soon
- * as every dispute in it has a response. Never twice for one round, and never for an empty round.
+ * as every dispute in it has a response. Never twice for one round, never for an empty round, never when a
+ * credit report was already imported after the round was first sent, and never for a round first sent more
+ * than `REIMPORT_MAX_AGE_DAYS` ago.
+ *
+ * `reportImportedSinceFirstSent` costs a query, so a caller may first decide with `false` and look it up only
+ * when that says `open`: the answer can only turn `open` into `none`.
  */
 export function decideReimportRequest(input: {
   round: number;
@@ -133,10 +143,13 @@ export function decideReimportRequest(input: {
   disputesInRound: number;
   responsesInRound: number;
   hasRequestForRound: boolean;
+  reportImportedSinceFirstSent: boolean;
   now: Date;
 }): { action: 'open'; round: number } | { action: 'none' } {
-  if (input.hasRequestForRound || input.disputesInRound === 0) return { action: 'none' };
+  if (input.hasRequestForRound || input.disputesInRound === 0 || input.reportImportedSinceFirstSent) return { action: 'none' };
+  const age = input.now.getTime() - input.firstSentAt.getTime();
+  if (age > REIMPORT_MAX_AGE_DAYS * 86400_000) return { action: 'none' };
   const allIn = input.responsesInRound >= input.disputesInRound;
-  const due = input.now.getTime() - input.firstSentAt.getTime() >= REIMPORT_AFTER_DAYS * 86400_000;
+  const due = age >= REIMPORT_AFTER_DAYS * 86400_000;
   return allIn || due ? { action: 'open', round: input.round } : { action: 'none' };
 }

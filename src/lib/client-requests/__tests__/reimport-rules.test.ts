@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { decideReimportRequest, REIMPORT_AFTER_DAYS } from '@/lib/client-requests/rules';
+import { decideReimportRequest, REIMPORT_AFTER_DAYS, REIMPORT_MAX_AGE_DAYS } from '@/lib/client-requests/rules';
 
 const firstSentAt = new Date('2026-12-01T00:00:00Z');
 const day = (n: number) => new Date(firstSentAt.getTime() + n * 86400_000);
-const base = { round: 2, firstSentAt, disputesInRound: 4, responsesInRound: 0, hasRequestForRound: false };
+const base = { round: 2, firstSentAt, disputesInRound: 4, responsesInRound: 0, hasRequestForRound: false, reportImportedSinceFirstSent: false };
 
 describe('decideReimportRequest', () => {
   it('waits 35 days', () => {
@@ -22,5 +22,15 @@ describe('decideReimportRequest', () => {
   });
   it('ignores an empty round', () => {
     expect(decideReimportRequest({ ...base, disputesInRound: 0, now: day(40) })).toEqual({ action: 'none' });
+  });
+  it('never opens when a credit report was imported after the round was first sent', () => {
+    expect(decideReimportRequest({ ...base, reportImportedSinceFirstSent: true, now: day(40) })).toEqual({ action: 'none' });
+    expect(decideReimportRequest({ ...base, responsesInRound: 4, reportImportedSinceFirstSent: true, now: day(20) })).toEqual({ action: 'none' });
+  });
+  it('never opens for a round first sent more than 120 days ago, even when fully answered', () => {
+    expect(REIMPORT_MAX_AGE_DAYS).toBe(120);
+    expect(decideReimportRequest({ ...base, now: day(120) })).toEqual({ action: 'open', round: 2 });
+    expect(decideReimportRequest({ ...base, now: day(121) })).toEqual({ action: 'none' });
+    expect(decideReimportRequest({ ...base, responsesInRound: 4, now: day(200) })).toEqual({ action: 'none' });
   });
 });
