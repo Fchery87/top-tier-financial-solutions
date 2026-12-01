@@ -20,6 +20,7 @@ import { buildComplianceGateStatus } from '@/lib/compliance-gate';
 import { syncComplianceGate } from '@/lib/compliance-gate-sync';
 import {
   agreementDocumentStatus, disputesForEngagement, latestRoundFacts, requiredDocumentStatus, selectPrimaryEngagement, stageSteps,
+  STALE_ROUND_NOTE, staleRoundNeedsManualReimport,
 } from '@/lib/client-workspace/stage-steps';
 import type { ChecklistCardsProps } from '@/lib/client-workspace/checklist-types';
 import { isSentDispute } from '@/lib/client-requests/sent-disputes';
@@ -804,6 +805,7 @@ export const loadOverviewChecklists = cache(async (clientId: string): Promise<Ch
   }
 
   let steps: ChecklistCardsProps['steps'] = [];
+  let staleRoundNote: string | null = null;
   if (engagement) {
     const [importedReports, packageEvents, disputeRows] = await Promise.all([
       db.select({ total: count() }).from(creditReports).where(and(eq(creditReports.clientId, clientId), eq(creditReports.parseStatus, 'completed'))),
@@ -818,15 +820,28 @@ export const loadOverviewChecklists = cache(async (clientId: string): Promise<Ch
     ]);
     const restorationCount = engagements.filter((item) => item.serviceType === 'credit_restoration').length;
     const round = latestRoundFacts(disputesForEngagement(disputeRows, engagement, restorationCount));
+    const reportAfterLatestRound = round.latestRoundFirstSentAt
+      ? await hasCreditReportSince({ clientId, engagementId: engagement.id, since: round.latestRoundFirstSentAt })
+      : false;
+    const staleInput = {
+      serviceType: engagement.serviceType,
+      latestRoundFirstSentAt: round.latestRoundFirstSentAt,
+      reportAfterLatestRound,
+      now: new Date(),
+    };
+    // Look up the client's requests only when the round is otherwise stale.
+    if (staleRoundNeedsManualReimport({ ...staleInput, hasOpenReimportRequest: false })) {
+      const hasOpenReimportRequest = (await listClientRequests(clientId)).some((request) => request.kind === 'upload_credit_report'
+        && (WAITING_STATUSES as readonly string[]).includes(request.status));
+      if (!hasOpenReimportRequest) staleRoundNote = STALE_ROUND_NOTE;
+    }
     steps = stageSteps({
       stage: engagement.lifecycleStage,
       firstDisputePackageSubmitted: packageEvents.length > 0,
       reportsImported: Number(importedReports[0]?.total ?? 0),
       roundsSent: round.roundsSent,
       latestRoundAllResponded: round.latestRoundAllResponded,
-      reportAfterLatestRound: round.latestRoundFirstSentAt
-        ? await hasCreditReportSince({ clientId, engagementId: engagement.id, since: round.latestRoundFirstSentAt })
-        : false,
+      reportAfterLatestRound,
     });
   }
 
@@ -836,6 +851,7 @@ export const loadOverviewChecklists = cache(async (clientId: string): Promise<Ch
     canAttest: Boolean(gateWriter),
     canWrite,
     steps,
+    staleRoundNote,
     documents: [
       { key: 'government_id', label: 'Government ID', status: requiredDocumentStatus('government_id', documents, requests) },
       { key: 'proof_of_address', label: 'Proof of address', status: requiredDocumentStatus('proof_of_address', documents, requests) },

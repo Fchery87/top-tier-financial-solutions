@@ -39,12 +39,12 @@ describe('PUT /api/workspace/agreements/[id] closes the signature request', () =
     expect(requestHooksMock.onAgreementExpired).toHaveBeenCalledWith('client-1', expect.any(Date));
   });
 
-  it('fulfils the signature request, credited to staff, when staff mark an agreement signed', async () => {
-    dbMock.update.mockReturnValue(queryChain([{ clientId: 'client-1' }]));
+  it('refuses to mark an agreement signed: signing happens only in the client portal', async () => {
     const response = await put({ type: 'agreement', status: 'signed' });
-    expect(response.status).toBe(200);
-    expect(requestHooksMock.onAgreementSigned).toHaveBeenCalledWith('client-1', expect.any(Date), 'staff');
-    expect(requestHooksMock.onAgreementCancelled).not.toHaveBeenCalled();
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toMatch(/portal signing flow/);
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(requestHooksMock.onAgreementSigned).not.toHaveBeenCalled();
   });
 
   it.each(['bogus', 'SIGNED', 42, ['signed'], { status: 'signed' }])('rejects the status %j before writing', async (status) => {

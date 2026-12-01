@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   clientAgreements,
@@ -39,7 +39,7 @@ export async function loadComplianceGateFacts(engagementId: string): Promise<Com
     })
     .from(clientAgreements)
     .where(and(eq(clientAgreements.clientId, engagement.clientId), eq(clientAgreements.status, 'signed')))
-    .orderBy(desc(clientAgreements.signedAt))
+    .orderBy(sql`${clientAgreements.signedAt} desc nulls last`)
     .limit(1);
 
   const disclosures = agreement

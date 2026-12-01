@@ -1,4 +1,5 @@
 import { isSentDispute } from '@/lib/client-requests/sent-disputes';
+import { REIMPORT_MAX_AGE_DAYS } from '@/lib/client-requests/rules';
 import { stageGroupFor, type EngagementLifecycleStage } from '@/lib/client-workspace/stages';
 
 export interface StageStepFacts {
@@ -129,4 +130,23 @@ export function disputesForEngagement<T extends { serviceEngagementId: string | 
 ): T[] {
   const adoptsLegacy = engagement.serviceType === 'credit_restoration' && activeRestorationCount === 1;
   return disputes.filter((dispute) => dispute.serviceEngagementId === engagement.id || (adoptsLegacy && dispute.serviceEngagementId === null));
+}
+
+export const STALE_ROUND_NOTE =
+  `Latest round was sent more than ${REIMPORT_MAX_AGE_DAYS} days ago; no automatic re-import request will be opened. Ask the client for a new credit report manually.`;
+
+/**
+ * Whether staff must ask for a fresh report by hand: the reminder run never opens a re-import request for a round
+ * first sent more than `REIMPORT_MAX_AGE_DAYS` ago, so with no report since and no open request nothing will.
+ */
+export function staleRoundNeedsManualReimport(input: {
+  serviceType: string;
+  latestRoundFirstSentAt: Date | null;
+  reportAfterLatestRound: boolean;
+  hasOpenReimportRequest: boolean;
+  now: Date;
+}): boolean {
+  if (input.serviceType !== 'credit_restoration' || !input.latestRoundFirstSentAt) return false;
+  if (input.reportAfterLatestRound || input.hasOpenReimportRequest) return false;
+  return input.now.getTime() - input.latestRoundFirstSentAt.getTime() > REIMPORT_MAX_AGE_DAYS * 86400_000;
 }

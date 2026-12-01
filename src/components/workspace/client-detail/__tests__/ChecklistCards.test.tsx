@@ -42,6 +42,13 @@ describe('ChecklistCards', () => {
     respond(200);
   });
 
+  it('shows the stale round note only when one is provided', () => {
+    const { rerender } = render(<ChecklistCards {...props} />);
+    expect(screen.queryByRole('note')).not.toBeInTheDocument();
+    rerender(<ChecklistCards {...props} staleRoundNote="Latest round was sent more than 120 days ago." />);
+    expect(screen.getByRole('note')).toHaveTextContent('Latest round was sent more than 120 days ago.');
+  });
+
   it('renders the two cards as labelled lists', () => {
     render(<ChecklistCards {...props} />);
     expect(screen.getByRole('heading', { name: 'Onboarding and progress' })).toBeInTheDocument();

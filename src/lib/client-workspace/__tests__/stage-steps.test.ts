@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agreementDocumentStatus, disputesForEngagement, latestRoundFacts, selectPrimaryEngagement, requiredDocumentStatus, stageSteps, type StageStepFacts } from '@/lib/client-workspace/stage-steps';
+import { agreementDocumentStatus, disputesForEngagement, latestRoundFacts, selectPrimaryEngagement, requiredDocumentStatus, stageSteps, staleRoundNeedsManualReimport, STALE_ROUND_NOTE, type StageStepFacts } from '@/lib/client-workspace/stage-steps';
 
 const facts = (over: Partial<StageStepFacts>): StageStepFacts => ({
   stage: null,
@@ -167,5 +167,28 @@ describe('disputesForEngagement', () => {
   it('adds legacy unlinked disputes only for the single active restoration engagement', () => {
     expect(disputesForEngagement(rows, { id: 'r1', serviceType: 'credit_restoration' }, 1)).toEqual([row('r1'), row(null)]);
     expect(disputesForEngagement(rows, { id: 'r1', serviceType: 'credit_restoration' }, 2)).toEqual([row('r1')]);
+  });
+});
+
+describe('staleRoundNeedsManualReimport', () => {
+  const now = new Date('2026-12-01T00:00:00Z');
+  const daysAgo = (days: number) => new Date(now.getTime() - days * 86400_000);
+  const base = { serviceType: 'credit_restoration', latestRoundFirstSentAt: daysAgo(121), reportAfterLatestRound: false, hasOpenReimportRequest: false, now };
+
+  it('flags a round first sent more than 120 days ago with no report and no open request', () => {
+    expect(staleRoundNeedsManualReimport(base)).toBe(true);
+    expect(STALE_ROUND_NOTE).toBe('Latest round was sent more than 120 days ago; no automatic re-import request will be opened. Ask the client for a new credit report manually.');
+  });
+
+  it('does not flag exactly 120 days, a recent round or no sent round', () => {
+    expect(staleRoundNeedsManualReimport({ ...base, latestRoundFirstSentAt: daysAgo(120) })).toBe(false);
+    expect(staleRoundNeedsManualReimport({ ...base, latestRoundFirstSentAt: daysAgo(40) })).toBe(false);
+    expect(staleRoundNeedsManualReimport({ ...base, latestRoundFirstSentAt: null })).toBe(false);
+  });
+
+  it('does not flag when a report was imported since, a request is open, or it is not a restoration engagement', () => {
+    expect(staleRoundNeedsManualReimport({ ...base, reportAfterLatestRound: true })).toBe(false);
+    expect(staleRoundNeedsManualReimport({ ...base, hasOpenReimportRequest: true })).toBe(false);
+    expect(staleRoundNeedsManualReimport({ ...base, serviceType: 'credit_audit' })).toBe(false);
   });
 });

@@ -125,4 +125,29 @@ describe('loadOverviewChecklists', () => {
     expect(result.canWrite).toBe(true);
     expect(result.documents.map((d) => d.status)).toEqual(['accepted', 'requested', 'accepted']);
   });
+
+  describe('stale round note', () => {
+    const note = 'Latest round was sent more than 120 days ago; no automatic re-import request will be opened. Ask the client for a new credit report manually.';
+    const oldDispute = { serviceEngagementId: 'r', round: 1, status: 'sent', sentAt: new Date(Date.now() - 130 * 86400_000), responseReceivedAt: null };
+
+    it('shows the note for an old round with no report and no open re-import request', async () => {
+      queue([engagement('r', 'credit_restoration', 1)], [], { disputes: [oldDispute] });
+      expect((await loadOverviewChecklists('c1')).staleRoundNote).toBe(note);
+    });
+
+    it('hides it when an upload_credit_report request is open', async () => {
+      mocks.listRequests.mockResolvedValue([{ kind: 'upload_credit_report', status: 'open' }]);
+      queue([engagement('r', 'credit_restoration', 1)], [], { disputes: [oldDispute] });
+      expect((await loadOverviewChecklists('c1')).staleRoundNote).toBeNull();
+    });
+
+    it('hides it when a report was imported since, or the round is recent', async () => {
+      mocks.hasReportSince.mockResolvedValue(true);
+      queue([engagement('r', 'credit_restoration', 1)], [], { disputes: [oldDispute] });
+      expect((await loadOverviewChecklists('c1')).staleRoundNote).toBeNull();
+      mocks.hasReportSince.mockResolvedValue(false);
+      queue([engagement('r', 'credit_restoration', 1)], [], { disputes: [{ ...oldDispute, sentAt: new Date() }] });
+      expect((await loadOverviewChecklists('c1')).staleRoundNote).toBeNull();
+    });
+  });
 });

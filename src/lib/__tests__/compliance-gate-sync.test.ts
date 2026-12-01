@@ -79,6 +79,16 @@ describe('loadComplianceGateFacts', () => {
     expect(tables).not.toContain('client_documents');
   });
 
+  it('sorts agreements with no signed date after dated ones, so a dateless row never outranks a dated one', async () => {
+    const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
+    queueLoad();
+    await loadComplianceGateFacts('engagement-1');
+    const agreementQuery = dbMock.select.mock.results[1].value as { orderBy: ReturnType<typeof vi.fn> };
+    const order = agreementQuery.orderBy.mock.calls[0][0];
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    expect(new PgDialect().sqlToQuery(order).sql).toMatch(/"signed_at" desc nulls last/);
+  });
+
   it('returns null for an unknown engagement', async () => {
     const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
     queueLoad({ engagement: [] });

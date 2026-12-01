@@ -36,7 +36,7 @@ async function errorMessage(response: Response, fallback: string): Promise<strin
   return fallback;
 }
 
-export function ChecklistCards({ clientId, gates, canAttest, canWrite, steps, documents }: ChecklistCardsProps) {
+export function ChecklistCards({ clientId, gates, canAttest, canWrite, steps, documents, staleRoundNote }: ChecklistCardsProps) {
   const router = useRouter();
   const [attesting, setAttesting] = React.useState<{ engagementId: string; check: GateCheck } | null>(null);
   const [requesting, setRequesting] = React.useState<RequiredDocumentRow | null>(null);
@@ -120,6 +120,7 @@ export function ChecklistCards({ clientId, gates, canAttest, canWrite, steps, do
               );
             })
           )}
+          {staleRoundNote && <p role="note" className="rounded-md bg-muted/40 px-3 py-2 text-sm">{staleRoundNote}</p>}
           {steps.length > 0 && (
             <ul aria-label="Stage steps" className="space-y-1">
               {steps.map((step) => (

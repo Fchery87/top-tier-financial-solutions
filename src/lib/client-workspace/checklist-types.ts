@@ -33,4 +33,6 @@ export interface ChecklistCardsProps {
   /** Steps for the primary engagement's current stage. */
   steps: Array<{ key: string; label: string; done: boolean }>;
   documents: RequiredDocumentRow[];
+  /** Plain-text staff note when the latest round is too old for an automatic re-import request; otherwise null. */
+  staleRoundNote?: string | null;
 }
