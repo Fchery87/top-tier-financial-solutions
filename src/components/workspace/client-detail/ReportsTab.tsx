@@ -15,24 +15,31 @@ import { Button } from '@/components/ui/Button';
 import { StatusBadge } from '@/components/workspace/StatusBadge';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { toast } from 'sonner';
-import type { CreditReport, CreditAccount } from './types';
-import { appearsOnBureau, formatDate } from './types';
-import { formatCurrency } from '@/lib/format';
+import type { CreditReport } from './types';
+import { formatDate } from './types';
 import { Dialog } from './billing/Dialog';
 import { describeError, reviewParse } from './billing/api';
 import { AuditReportsPanel } from './AuditReportsPanel';
 import { AUDIT_REPORT_SAVED_EVENT, OPEN_REPORT_UPLOAD_EVENT } from './events';
+import { BureauGridSection, type ReportGrid } from './report-grid/BureauGridSection';
+import type { GridComparison } from '@/lib/report-comparison';
 
 interface ReportsTabProps {
   clientId: string;
   creditReports: CreditReport[];
-  creditAccounts: CreditAccount[];
+  /** The bureau grid for the selected report (?report=), or null when no completed report exists. */
+  grid: ReportGrid | null;
+  /** "Compare with previous" for the selected report, loaded when the page has ?compare=1. */
+  comparison?: GridComparison | null;
+  compare?: boolean;
 }
 
 export function ReportsTab({
   clientId,
   creditReports,
-  creditAccounts,
+  grid,
+  comparison,
+  compare,
 }: ReportsTabProps) {
   const router = useRouter();
   // The header saves audit drafts; it announces that so the saved-reports list reloads.
@@ -184,85 +191,7 @@ export function ReportsTab({
 
         <AuditReportsPanel clientId={clientId} reloadToken={`${auditReportsVersion}|${creditReports.map((report) => `${report.id}:${report.parse_status}:${report.parser_review_status ?? ''}`).join(',')}`} />
 
-        {creditAccounts.length > 0 && (
-          <Card className="bg-card border border-border">
-            <CardHeader>
-              <CardTitle className="text-sm font-semibold">Credit Accounts</CardTitle>
-              <CardDescription>{creditAccounts.length} account(s) on file (all tradelines)</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-border">
-                      <th className="text-left p-2 font-medium">Creditor</th>
-                      <th className="text-left p-2 font-medium">Type</th>
-                      <th className="text-left p-2 font-medium">Bureaus</th>
-                      <th className="text-right p-2 font-medium">Balance</th>
-                      <th className="text-right p-2 font-medium">Limit</th>
-                      <th className="text-left p-2 font-medium">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {creditAccounts.map((account) => (
-                      <tr key={account.id} className={`border-b border-border/50 ${account.is_negative ? 'bg-destructive/[0.05]' : ''}`}>
-                        <td className="p-2">
-                          <p className="font-medium">{account.creditor_name}</p>
-                          {account.account_number && <p className="text-xs text-muted-foreground">****{account.account_number.slice(-4)}</p>}
-                        </td>
-                        <td className="p-2 text-muted-foreground capitalize">{account.account_type?.replace('_', ' ') || '—'}</td>
-                        <td className="p-2">
-                          <div className="flex items-center gap-1">
-                            {['transunion', 'experian', 'equifax'].map((bureau) => {
-                              const onBureau = appearsOnBureau(account, bureau);
-                              const bureauBalance = bureau === 'transunion' ? account.transunion_balance
-                                : bureau === 'experian' ? account.experian_balance
-                                : account.equifax_balance;
-                              const bureauDate = bureau === 'transunion' ? account.transunion_date
-                                : bureau === 'experian' ? account.experian_date
-                                : account.equifax_date;
-                              return (
-                                <span
-                                  key={bureau}
-                                  className={`text-xs px-1.5 py-0.5 rounded font-medium ${
-                                    onBureau
-                                      ? 'bg-secondary/15 text-secondary'
-                                      : 'bg-muted/30 text-muted-foreground/30'
-                                  }`}
-                                  title={onBureau
-                                    ? `${bureau.charAt(0).toUpperCase() + bureau.slice(1)}${bureauBalance ? ` - $${(bureauBalance / 100).toFixed(2)}` : ''}${bureauDate ? ` (${new Date(bureauDate).toLocaleDateString()})` : ''}`
-                                    : `Not reported on ${bureau.charAt(0).toUpperCase() + bureau.slice(1)}`}
-                                >
-                                  {bureau === 'transunion' ? 'TU' : bureau === 'experian' ? 'EXP' : 'EQ'}
-                                </span>
-                              );
-                            })}
-                          </div>
-                        </td>
-                        <td className="p-2 text-right">{account.balance ? formatCurrency(account.balance) : '—'}</td>
-                        <td className="p-2 text-right">{account.credit_limit ? formatCurrency(account.credit_limit) : '—'}</td>
-                        <td className="p-2">
-                          <div className="flex flex-col gap-1">
-                            <span className={`px-2 py-1 rounded-full text-xs ${account.payment_status === 'current' ? 'bg-success/10 text-success' : account.is_negative ? 'bg-destructive/10 text-destructive' : 'bg-muted text-muted-foreground'}`}>
-                              {account.payment_status?.replace('_', ' ') || account.account_status || '—'}
-                            </span>
-                            {account.payment_history_grid && Object.keys(account.payment_history_grid).length > 0 && (
-                              <span className="text-[11px] text-muted-foreground">
-                                Payment history: {Object.entries(account.payment_history_grid)
-                                  .map(([bureau, history]) => `${bureau.toUpperCase()} ${Object.values(history).slice(0, 4).join(' ')}`)
-                                  .join(' • ')}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </CardContent>
-          </Card>
-        )}
+        <BureauGridSection clientId={clientId} creditReports={creditReports} grid={grid} comparison={comparison ?? null} compare={compare ?? false} />
       </div>
 
       {pendingRejectReportId && (

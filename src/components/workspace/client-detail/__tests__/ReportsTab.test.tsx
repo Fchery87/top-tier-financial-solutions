@@ -4,10 +4,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import { ReportsTab } from '@/components/workspace/client-detail/ReportsTab';
 import type { CreditReport } from '@/components/workspace/client-detail/types';
+import type { ReportGrid } from '@/components/workspace/client-detail/report-grid/BureauGridSection';
+import type { GridComparison } from '@/lib/report-comparison';
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 const refresh = vi.hoisted(() => vi.fn());
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh }) }));
+const push = vi.hoisted(() => vi.fn());
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh, push }) }));
 
 const report = (id: string, review: string | null): CreditReport => ({
   id, file_name: `${id}.html`, file_type: 'html', file_url: 'x', file_size: 1, bureau: null, report_date: null,
@@ -18,14 +21,18 @@ type Call = [string, RequestInit | undefined];
 const calls = () => (global.fetch as ReturnType<typeof vi.fn>).mock.calls as unknown as Call[];
 const reviewCalls = () => calls().filter(([url]) => url.includes('/parser-review'));
 
-function setup(reports: CreditReport[], respond?: (url: string) => Response | undefined) {
+function setup(
+  reports: CreditReport[],
+  respond?: (url: string) => Response | undefined,
+  view: { grid?: ReportGrid | null; comparison?: GridComparison | null; compare?: boolean } = {},
+) {
   global.fetch = vi.fn(async (url: string) => {
     return respond?.(url)
       ?? (url.includes('/audit-reports')
         ? new Response(JSON.stringify({ reports: [], credit_audit_engagements: [] }), { status: 200 })
         : new Response(JSON.stringify({ parser_review_status: 'approved' }), { status: 200 }));
   }) as never;
-  render(<ReportsTab clientId="c1" creditReports={reports} creditAccounts={[]} />);
+  render(<ReportsTab clientId="c1" creditReports={reports} grid={view.grid ?? null} comparison={view.comparison} compare={view.compare} />);
   return { refresh };
 }
 
@@ -65,5 +72,48 @@ describe('ReportsTab parser review', () => {
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reject parse' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/verified or invoiced/i);
     expect(refreshed).not.toHaveBeenCalled();
+  });
+});
+
+const summary = { negativesByBureau: { transunion: 1, experian: 0, equifax: 0 }, disputed: 0, deleted: 0, inNextRound: 0 };
+const grid = (reportId: string): ReportGrid => ({
+  reportId,
+  summary,
+  accounts: [{
+    key: 'k1', creditorName: 'Midland Credit', unknownBureau: null, mismatchFields: [], negativeItems: [], findings: [],
+    disputes: [], corrections: [], inNextRound: [], deletionCharges: [],
+    bureaus: { transunion: { rowId: 'tu1', accountNumberMasked: '****1234', status: 'Open', balanceCents: 100, dateOpened: '2020-01-01', dateOfFirstDelinquency: null, pastDueCents: null, paymentHistory: null, corrected: [], values: {} } },
+  }],
+});
+
+describe('ReportsTab bureau grid', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('keeps the report list and shows the grid for the selected report', () => {
+    setup([report('a', 'approved'), report('b', 'approved')], undefined, { grid: grid('b') });
+    expect(screen.getByText('a.html')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Details for Midland Credit' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Report' })).toHaveValue('b');
+  });
+
+  it('switches report and toggles the comparison through the URL', async () => {
+    setup([report('a', 'approved'), report('b', 'approved')], undefined, { grid: grid('a') });
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Report' }), 'b');
+    expect(push).toHaveBeenLastCalledWith('/workspace/clients/c1/reports?report=b');
+    await userEvent.click(screen.getByRole('button', { name: 'Compare with previous' }));
+    expect(push).toHaveBeenLastCalledWith('/workspace/clients/c1/reports?report=a&compare=1');
+  });
+
+  it('shows the comparison when requested, and why it is refused', () => {
+    setup([report('a', 'approved'), report('b', 'needs_review')], undefined, {
+      grid: grid('a'), compare: true, comparison: { status: 'review_required', previousReportId: 'b' },
+    });
+    expect(screen.getByRole('button', { name: 'Hide comparison' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Comparison needs both reports approved')).toBeInTheDocument();
+  });
+
+  it('asks for an analyzed report when there is no grid', () => {
+    setup([{ ...report('a', null), parse_status: 'pending' }]);
+    expect(screen.getByText('Analyze a report to see its accounts by bureau.')).toBeInTheDocument();
   });
 });

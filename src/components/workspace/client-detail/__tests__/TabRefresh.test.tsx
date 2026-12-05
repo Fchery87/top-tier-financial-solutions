@@ -98,9 +98,9 @@ describe('self-fetching panels reload when server data changes', () => {
   it('ReportsTab reloads saved audit reports when a parse review changes the report list', async () => {
     global.fetch = vi.fn(async () => new Response(JSON.stringify({ reports: [], credit_audit_engagements: [] }))) as never;
     const base = { id: 'r1', file_name: 'a.html', file_type: 'html', file_url: 'x', file_size: 1, bureau: null, report_date: null, parse_status: 'completed', uploaded_at: null };
-    const view = render(<ReportsTab clientId="c1" creditReports={[{ ...base, parser_review_status: 'needs_review' }]} creditAccounts={[]} />);
+    const view = render(<ReportsTab clientId="c1" creditReports={[{ ...base, parser_review_status: 'needs_review' }]} grid={null} />);
     await waitFor(() => expect(urls().filter((u) => u.includes('audit-reports'))).toHaveLength(1));
-    view.rerender(<ReportsTab clientId="c1" creditReports={[{ ...base, parser_review_status: 'approved' }]} creditAccounts={[]} />);
+    view.rerender(<ReportsTab clientId="c1" creditReports={[{ ...base, parser_review_status: 'approved' }]} grid={null} />);
     await waitFor(() => expect(urls().filter((u) => u.includes('audit-reports'))).toHaveLength(2));
   });
 });
