@@ -29,8 +29,11 @@ export function fieldsFor(kind: Kind): readonly CorrectionField[] {
 }
 
 export function columnFor(kind: Kind, field: CorrectionField): string | null {
-  return SPEC[field as CorrectionField]?.columns[kind] ?? null;
+  return isCorrectionField(field) ? SPEC[field].columns[kind] ?? null : null;
 }
+
+// negative_items.amount is a Postgres integer.
+const MAX_CENTS = 2147483647;
 
 const invalid = (error: string) => ({ ok: false as const, code: 'INVALID_VALUE' as const, error });
 
@@ -49,8 +52,11 @@ export function validateCorrectionValue(
       return value && /^[0-9*Xx-]{4,30}$/.test(value) ? { ok: true as const, value } : invalid('Use 4 to 30 digits, with * or X for masked digits');
     case 'item_type':
       return value && (negativeItemTypeEnum.enumValues as readonly string[]).includes(value) ? { ok: true as const, value } : invalid('Choose an item type from the list');
-    case 'cents':
-      return value && /^\d+$/.test(value) ? { ok: true as const, value } : invalid('Enter a whole, non-negative amount');
+    case 'cents': {
+      if (!value || !/^\d+$/.test(value)) return invalid('Enter a whole, non-negative amount');
+      const normalized = value.replace(/^0+(?=\d)/, '');
+      return normalized.length <= 10 && Number(normalized) <= MAX_CENTS ? { ok: true as const, value: normalized } : invalid('That amount is too large');
+    }
     case 'date': {
       if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return invalid('Use the date format YYYY-MM-DD');
       const date = new Date(`${value}T00:00:00Z`);

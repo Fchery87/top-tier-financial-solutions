@@ -1,0 +1,150 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
+vi.mock('@/db/client', () => ({ db: dbMock }));
+
+const now = new Date('2026-12-05T00:00:00Z');
+const base = { clientId: 'c1', creditReportId: 'r1', targetKind: 'credit_account' as const, targetId: 'a1', field: 'creditor_name', value: 'Midland Funding', reason: 'Parser misread', actorUserId: 'u1', now };
+const account = { id: 'a1', creditorName: 'MIDLND', balance: 1200 };
+
+function activityOf(insert: ReturnType<typeof queryChain>) {
+  return insert.values.mock.calls.map((call) => call[0]).find((value) => value && 'action' in value);
+}
+
+describe('corrections store', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
+  });
+
+  describe('saveCorrection', () => {
+    it('saves a first correction with the parsed value as original and audits it', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([account])).mockReturnValueOnce(queryChain([]));
+      const insert = queryChain(undefined);
+      dbMock.insert.mockReturnValue(insert);
+      const { saveCorrection } = await import('@/lib/report-view/corrections-store');
+      const result = await saveCorrection(base);
+      expect(result).toMatchObject({ result: 'saved' });
+      expect(dbMock.update).not.toHaveBeenCalled();
+      const rows = insert.values.mock.calls.map((call) => call[0]);
+      expect(rows[0]).toMatchObject({ clientId: 'c1', creditReportId: 'r1', targetKind: 'credit_account', targetId: 'a1', field: 'creditor_name', originalValue: 'MIDLND', correctedValue: 'Midland Funding', createdById: 'u1' });
+      expect(activityOf(insert)).toMatchObject({ action: 'item_correction.saved', subjectType: 'credit_account', subjectId: 'a1', actorUserId: 'u1' });
+      expect(JSON.parse(activityOf(insert).metadata)).toEqual({ field: 'creditor_name', creditReportId: 'r1' });
+    });
+
+    it('supersedes the live correction and keeps its original value', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([account])).mockReturnValueOnce(queryChain([{ id: 'k1', originalValue: 'MIDLND', correctedValue: 'Midland' }]));
+      const update = queryChain(undefined);
+      const insert = queryChain(undefined);
+      dbMock.update.mockReturnValue(update);
+      dbMock.insert.mockReturnValue(insert);
+      const { saveCorrection } = await import('@/lib/report-view/corrections-store');
+      await expect(saveCorrection(base)).resolves.toMatchObject({ result: 'saved' });
+      expect(update.set).toHaveBeenCalledWith({ supersededAt: now });
+      expect(insert.values.mock.calls[0][0]).toMatchObject({ originalValue: 'MIDLND', correctedValue: 'Midland Funding' });
+    });
+
+    it('compares against the decrypted parsed value', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([{ ...account, creditorName: 'MIDLND' }])).mockReturnValueOnce(queryChain([]));
+      const { saveCorrection } = await import('@/lib/report-view/corrections-store');
+      await expect(saveCorrection({ ...base, value: 'MIDLND' })).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'NO_CHANGE' });
+      expect(dbMock.insert).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [{ field: 'payment_history' }, 400, 'FIELD_NOT_ALLOWED'],
+      [{ field: 'balance', value: '12.5' }, 400, 'INVALID_VALUE'],
+      [{ reason: '  ' }, 400, 'REASON_REQUIRED'],
+    ])('refuses %j with %s %s and writes nothing', async (override, status, code) => {
+      dbMock.select.mockReturnValueOnce(queryChain([account])).mockReturnValueOnce(queryChain([]));
+      const { saveCorrection } = await import('@/lib/report-view/corrections-store');
+      await expect(saveCorrection({ ...base, ...override })).resolves.toMatchObject({ result: 'rejected', status, code });
+      expect(dbMock.insert).not.toHaveBeenCalled();
+      expect(dbMock.update).not.toHaveBeenCalled();
+    });
+
+    it('returns 404 when the target is not on this client report', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([]));
+      const { saveCorrection } = await import('@/lib/report-view/corrections-store');
+      await expect(saveCorrection(base)).resolves.toMatchObject({ result: 'rejected', status: 404, code: 'NOT_FOUND' });
+    });
+
+    it('turns a concurrent double save into a typed 409 without throwing', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([account])).mockReturnValueOnce(queryChain([]));
+      const insert = queryChain(undefined);
+      (insert as { then: unknown }).then = (_resolve: unknown, reject: (reason: unknown) => void) => reject({ code: '23505', constraint: 'item_corrections_one_live' });
+      dbMock.insert.mockReturnValue(insert);
+      const { saveCorrection } = await import('@/lib/report-view/corrections-store');
+      await expect(saveCorrection(base)).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'NO_CHANGE' });
+    });
+  });
+
+  describe('addManualItem', () => {
+    const manual = { clientId: 'c1', creditReportId: 'r1', creditorName: 'Portfolio Recovery', itemType: 'collection' as const, onTransunion: false, onExperian: true, onEquifax: false, reason: 'Visible on page 7', actorUserId: 'u1', now };
+
+    it('inserts a manual item with its source, reason and an audit row', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([{ id: 'r1', bureau: 'experian' }]));
+      const insert = queryChain(undefined);
+      dbMock.insert.mockReturnValue(insert);
+      const { addManualItem } = await import('@/lib/report-view/corrections-store');
+      const result = await addManualItem(manual);
+      expect(result).toMatchObject({ result: 'created' });
+      expect(insert.values.mock.calls[0][0]).toMatchObject({ clientId: 'c1', creditReportId: 'r1', source: 'manual', createdById: 'u1', manualReason: 'Visible on page 7', riskSeverity: 'medium', creditorName: 'Portfolio Recovery', onExperian: true });
+      expect(activityOf(insert)).toMatchObject({ action: 'negative_item.manual_added', subjectType: 'negative_item' });
+    });
+
+    it('returns 404 for a report that is not the client\'s', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([]));
+      const { addManualItem } = await import('@/lib/report-view/corrections-store');
+      await expect(addManualItem(manual)).resolves.toMatchObject({ result: 'rejected', status: 404 });
+      expect(dbMock.insert).not.toHaveBeenCalled();
+    });
+
+    it('refuses an account from another report', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([{ id: 'r1', bureau: 'experian' }])).mockReturnValueOnce(queryChain([]));
+      const { addManualItem } = await import('@/lib/report-view/corrections-store');
+      await expect(addManualItem({ ...manual, creditAccountId: 'other' })).resolves.toMatchObject({ result: 'rejected', status: 400, code: 'INVALID_VALUE' });
+      expect(dbMock.insert).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('setDisposition', () => {
+    const input = { clientId: 'c1', negativeItemId: 'n1', disposition: 'not_disputing' as const, reason: 'Client is paying it', actorUserId: 'u1', now };
+
+    it('updates the disposition columns and audits', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([{ id: 'n1', disposition: 'disputable' }]));
+      const update = queryChain(undefined);
+      const insert = queryChain(undefined);
+      dbMock.update.mockReturnValue(update);
+      dbMock.insert.mockReturnValue(insert);
+      const { setDisposition } = await import('@/lib/report-view/corrections-store');
+      await expect(setDisposition(input)).resolves.toEqual({ result: 'updated' });
+      expect(update.set).toHaveBeenCalledWith({ disposition: 'not_disputing', dispositionReason: 'Client is paying it', dispositionById: 'u1', dispositionAt: now });
+      expect(activityOf(insert)).toMatchObject({ action: 'negative_item.disposition_changed', subjectType: 'negative_item', subjectId: 'n1' });
+    });
+
+    it('clears the reason when the item becomes disputable again', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([{ id: 'n1', disposition: 'not_disputing' }]));
+      const update = queryChain(undefined);
+      dbMock.update.mockReturnValue(update);
+      dbMock.insert.mockReturnValue(queryChain(undefined));
+      const { setDisposition } = await import('@/lib/report-view/corrections-store');
+      await setDisposition({ ...input, disposition: 'disputable', reason: 'ignored' });
+      expect(update.set).toHaveBeenCalledWith(expect.objectContaining({ disposition: 'disputable', dispositionReason: null }));
+    });
+
+    it('returns 404 for an unknown item and 400 for a missing reason', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([]));
+      const { setDisposition } = await import('@/lib/report-view/corrections-store');
+      await expect(setDisposition(input)).resolves.toMatchObject({ result: 'rejected', status: 404 });
+      await expect(setDisposition({ ...input, reason: null })).resolves.toMatchObject({ result: 'rejected', status: 400, code: 'REASON_REQUIRED' });
+    });
+  });
+
+  it('loadCorrections returns the report corrections', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'k1' }]));
+    const { loadCorrections } = await import('@/lib/report-view/corrections-store');
+    await expect(loadCorrections('r1')).resolves.toEqual([{ id: 'k1' }]);
+  });
+});

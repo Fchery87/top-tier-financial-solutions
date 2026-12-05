@@ -10,7 +10,10 @@ export type AdminActivitySubjectType =
   | 'client_record'
   | 'credit_report'
   | 'dispute_letter'
-  | 'service_engagement';
+  | 'service_engagement'
+  | 'credit_account'
+  | 'negative_item'
+  | 'dispute_cycle';
 
 export interface AdminActivityInput {
   actorUserId: string | null;

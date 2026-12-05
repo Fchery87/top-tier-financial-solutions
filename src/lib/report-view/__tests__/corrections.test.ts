@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyCorrections, liveCorrections, type CorrectionRecord } from '@/lib/report-view/corrections';
-import { fieldsFor, readField, validateCorrectionValue } from '@/lib/report-view/correction-fields';
+import { columnFor, fieldsFor, readField, validateCorrectionValue } from '@/lib/report-view/correction-fields';
 
 const record = (overrides: Partial<CorrectionRecord>): CorrectionRecord => ({
   field: 'creditor_name', originalValue: 'MIDLND FUND', correctedValue: 'Midland Funding', reason: 'Parser misread',
@@ -20,6 +20,22 @@ describe('validateCorrectionValue', () => {
     ['creditor_name', '  ', false], ['original_creditor', null, true],
   ] as const)('%s %s valid=%s', (field, value, valid) => {
     expect(validateCorrectionValue(field, value).ok).toBe(valid);
+  });
+});
+
+describe('validateCorrectionValue balance bounds', () => {
+  it('strips leading zeros and rejects values above the integer column limit', () => {
+    expect(validateCorrectionValue('balance', '007')).toEqual({ ok: true, value: '7' });
+    expect(validateCorrectionValue('balance', '000')).toEqual({ ok: true, value: '0' });
+    expect(validateCorrectionValue('balance', '2147483647')).toEqual({ ok: true, value: '2147483647' });
+    expect(validateCorrectionValue('balance', '2147483648')).toMatchObject({ ok: false, code: 'INVALID_VALUE' });
+  });
+});
+
+describe('columnFor', () => {
+  it('is safe for inherited keys', () => {
+    expect(columnFor('credit_account', 'constructor' as never)).toBeNull();
+    expect(columnFor('credit_account', '__proto__' as never)).toBeNull();
   });
 });
 
