@@ -14,6 +14,7 @@ import { formatCurrency } from '@/lib/format';
 import type { ClientBillingView } from '@/lib/client-billing';
 import { Dialog as Modal, Field } from './billing/Dialog';
 import { EngagementBillingPanels } from './billing/EngagementBillingPanels';
+import { PaymentsPanel } from './PaymentsPanel';
 
 type Engagement = ClientBillingView['engagements'][number];
 type Invoice = ClientBillingView['invoices'][number];
@@ -249,6 +250,8 @@ export function BillingTab({ clientId }: { clientId: string }) {
           )}
         </CardContent>
       </Card>
+
+      <PaymentsPanel clientId={clientId} />
 
       {(dialog?.kind === 'payment' || dialog?.kind === 'refund') && (
         <LedgerEntryDialog

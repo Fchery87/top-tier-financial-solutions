@@ -1,3 +1,5 @@
+import { getPaymentsConfig } from '@/lib/payments/config';
+import { holdExpiresAt } from '@/lib/payments/hold';
 import { randomUUID } from 'crypto';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
@@ -419,9 +421,11 @@ export async function issueRoundInvoice(input: {
 
   // The invoice is issued; a failed email must not undo or fail that.
   try {
+    const config = await getPaymentsConfig();
     await triggerAutomation('invoice_issued', issued.clientId, {
       invoice_number: issued.invoiceNumber,
       amount: money(issued.amountCents),
+      earliest_collection_date: holdExpiresAt(input.now, config.holdDays).toISOString().slice(0, 10),
     }, { invoice_id: input.invoiceId });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.lib.round_invoice.issue_email_failed', error });

@@ -6,10 +6,12 @@ const factsMock = vi.hoisted(() => ({ loadFeePlan: vi.fn(), loadPayableFacts: vi
 const readinessMock = vi.hoisted(() => ({ decideInvoicePayable: vi.fn() }));
 const emailMock = vi.hoisted(() => ({ triggerAutomation: vi.fn() }));
 const logMock = vi.hoisted(() => vi.fn());
+const configMock = vi.hoisted(() => ({ getPaymentsConfig: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/billing-facts', () => factsMock);
 vi.mock('@/lib/billing-readiness', () => readinessMock);
 vi.mock('@/lib/email-service', () => emailMock);
+vi.mock('@/lib/payments/config', () => configMock);
 vi.mock('@/lib/server-logger', () => ({ logServerEvent: logMock }));
 
 import { createRoundDraft, issueRoundInvoice } from '@/lib/round-invoice-store';
@@ -154,6 +156,7 @@ describe('issueRoundInvoice', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    configMock.getPaymentsConfig.mockResolvedValue({ enabled: true, holdDays: 10, payeeName: 'x' });
     dbMock.select.mockReturnValue(queryChain([draft]));
     factsMock.loadPayableFacts.mockResolvedValue({ facts: { engagementId: 'e1' } });
     readinessMock.decideInvoicePayable.mockReturnValue({ payable: true });
@@ -236,7 +239,15 @@ describe('issueRoundInvoice', () => {
       expect.objectContaining({ action: 'deletion_charge_invoiced', performedById: 'staff-1', ipAddress: '1.2.3.4' }),
       expect.objectContaining({ action: 'round_invoice_issued', performedById: 'staff-1', ipAddress: '1.2.3.4' }),
     ]);
-    expect(emailMock.triggerAutomation).toHaveBeenCalledWith('invoice_issued', 'client-1', { invoice_number: 'INV-2702-AAAA', amount: '$150.00' }, { invoice_id: 'inv-1' });
+    expect(emailMock.triggerAutomation).toHaveBeenCalledWith('invoice_issued', 'client-1', { invoice_number: 'INV-2702-AAAA', amount: '$150.00', earliest_collection_date: '2027-02-11' }, { invoice_id: 'inv-1' });
+  });
+
+  it('still reports issued when the payments config cannot be read', async () => {
+    recordingTx([[locked], [line], [boundCharge]]);
+    configMock.getPaymentsConfig.mockRejectedValue(new Error('config down'));
+    await expect(issueRoundInvoice(issueInput)).resolves.toEqual({ result: 'issued' });
+    expect(emailMock.triggerAutomation).not.toHaveBeenCalled();
+    expect(logMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'error' }));
   });
 
   it('still reports issued when the email fails', async () => {
