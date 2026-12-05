@@ -1,0 +1,128 @@
+import { and, desc, eq, inArray, isNull, type SQL } from 'drizzle-orm';
+import { db } from '@/db/client';
+import { creditAccounts, itemCorrections, negativeItems, type CorrectionField } from '@/db/schema';
+import { decryptCreditAccountData, decryptNegativeItemData } from '@/lib/db-encryption';
+import { columnFor } from '@/lib/report-view/correction-fields';
+import { applyCorrections, type CorrectionRecord } from '@/lib/report-view/corrections';
+
+/**
+ * Effective values: parsed rows with staff corrections applied. Letter generation, the dispute
+ * wizard and letter findings read these. Deletion matching and billing proof never do; they read
+ * the original parsed rows (see deletion-detection.ts).
+ */
+
+export type NegativeItemRow = typeof negativeItems.$inferSelect;
+export type CreditAccountRow = typeof creditAccounts.$inferSelect;
+export type Effective<T> = T & { correctedFields: CorrectionField[] };
+export type EffectiveNegativeItem = Effective<NegativeItemRow>;
+export type EffectiveCreditAccount = Effective<CreditAccountRow>;
+
+type Kind = 'credit_account' | 'negative_item';
+type Target = { kind: Kind; id: string };
+
+const targetKey = (kind: Kind, id: string) => `${kind}:${id}`;
+
+/** Live (not superseded) corrections for the targets, in one query, keyed by `${kind}:${id}`. */
+export async function loadLiveCorrections(targets: Target[]): Promise<Map<string, CorrectionRecord[]>> {
+  const byTarget = new Map<string, CorrectionRecord[]>();
+  const ids = [...new Set(targets.map((target) => target.id))];
+  if (ids.length === 0) return byTarget;
+  const wanted = new Set(targets.map((target) => targetKey(target.kind, target.id)));
+  const rows = await db
+    .select()
+    .from(itemCorrections)
+    .where(and(inArray(itemCorrections.targetId, ids), isNull(itemCorrections.supersededAt)));
+  for (const row of rows) {
+    const key = targetKey(row.targetKind, row.targetId);
+    if (!wanted.has(key)) continue;
+    const list = byTarget.get(key) ?? [];
+    list.push(row);
+    byTarget.set(key, list);
+  }
+  return byTarget;
+}
+
+/**
+ * Pure: applies each row's live corrections. Rows must already be decrypted. A correction to a
+ * column the row does not carry (a partial select) is left out rather than added to the row.
+ */
+export function applyLiveCorrections<T extends { id: string }>(kind: Kind, rows: T[], corrections: Map<string, CorrectionRecord[]>): Array<Effective<T>> {
+  return rows.map((row) => {
+    const records = (corrections.get(targetKey(kind, row.id)) ?? []).filter((record) => {
+      const column = columnFor(kind, record.field);
+      return column !== null && column in row;
+    });
+    const { row: effective, corrected } = applyCorrections(kind, row, records);
+    return { ...effective, correctedFields: corrected };
+  });
+}
+
+/** Loads and applies live corrections to rows the caller already read and decrypted. */
+export async function withLiveCorrections<T extends { id: string }>(kind: Kind, rows: T[]): Promise<Array<Effective<T>>> {
+  if (rows.length === 0) return [];
+  const corrections = await loadLiveCorrections(rows.map((row) => ({ kind, id: row.id })));
+  return applyLiveCorrections(kind, rows, corrections);
+}
+
+const decryptItem = (row: NegativeItemRow) => decryptNegativeItemData(row as unknown as Record<string, unknown>) as unknown as NegativeItemRow;
+const decryptAccount = (row: CreditAccountRow) => decryptCreditAccountData(row as unknown as Record<string, unknown>) as unknown as CreditAccountRow;
+
+export type NegativeItemFilter = { ids: string[] } | { clientId: string; creditReportId?: string };
+
+async function selectNegativeItems(filter: NegativeItemFilter, options: { includeNotDisputing?: boolean }): Promise<NegativeItemRow[]> {
+  if ('ids' in filter && filter.ids.length === 0) return [];
+  const conditions: SQL[] = 'ids' in filter
+    ? [inArray(negativeItems.id, filter.ids)]
+    : [eq(negativeItems.clientId, filter.clientId), ...(filter.creditReportId ? [eq(negativeItems.creditReportId, filter.creditReportId)] : [])];
+  if (!options.includeNotDisputing) conditions.push(eq(negativeItems.disposition, 'disputable'));
+  return db
+    .select()
+    .from(negativeItems)
+    .where(and(...conditions))
+    .orderBy(desc(negativeItems.createdAt));
+}
+
+/**
+ * The one way letter and wizard code reads negative items: decrypted, with live corrections
+ * applied. Leaves out `not_disputing` items unless asked to include them.
+ */
+export async function loadEffectiveNegativeItems(
+  filter: NegativeItemFilter,
+  options: { includeNotDisputing?: boolean } = {},
+): Promise<EffectiveNegativeItem[]> {
+  const rows = (await selectNegativeItems(filter, options)).map(decryptItem);
+  return withLiveCorrections('negative_item', rows);
+}
+
+/** Credit account rows by id, decrypted, with live corrections applied. */
+export async function loadEffectiveCreditAccounts(ids: string[]): Promise<EffectiveCreditAccount[]> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return [];
+  const rows = (await db.select().from(creditAccounts).where(inArray(creditAccounts.id, unique))).map(decryptAccount);
+  return withLiveCorrections('credit_account', rows);
+}
+
+/**
+ * Effective negative items, each with its linked credit account (also effective) or null.
+ * One corrections query covers both.
+ */
+export async function loadEffectiveNegativeItemsWithAccounts(
+  filter: NegativeItemFilter,
+  options: { includeNotDisputing?: boolean } = {},
+): Promise<Array<EffectiveNegativeItem & { account: EffectiveCreditAccount | null }>> {
+  const items = (await selectNegativeItems(filter, options)).map(decryptItem);
+  if (items.length === 0) return [];
+  const accountIds = [...new Set(items.map((item) => item.creditAccountId).filter((id): id is string => Boolean(id)))];
+  const accounts = accountIds.length === 0
+    ? []
+    : (await db.select().from(creditAccounts).where(inArray(creditAccounts.id, accountIds))).map(decryptAccount);
+  const corrections = await loadLiveCorrections([
+    ...items.map((item) => ({ kind: 'negative_item' as const, id: item.id })),
+    ...accounts.map((account) => ({ kind: 'credit_account' as const, id: account.id })),
+  ]);
+  const effectiveAccounts = new Map(applyLiveCorrections('credit_account', accounts, corrections).map((account) => [account.id, account]));
+  return applyLiveCorrections('negative_item', items, corrections).map((item) => ({
+    ...item,
+    account: item.creditAccountId ? effectiveAccounts.get(item.creditAccountId) ?? null : null,
+  }));
+}

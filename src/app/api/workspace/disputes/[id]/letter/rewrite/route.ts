@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { disputes, negativeItems } from '@/db/schema';
+import { disputes } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { buildLetterLintContextForDispute } from '@/lib/letter-lint-context';
 import { buildRewritePrompt, rewriteLetter, type LetterTone, type RewriteMode } from '@/lib/letter-rewriter';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { logServerEvent } from '@/lib/server-logger';
+import { loadEffectiveNegativeItems, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { splitRenderedLetter } from '@/lib/letter-rendering/render-generated-letter';
 
 interface RouteContext {
@@ -76,13 +77,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'This letter has already been sent and cannot be rewritten. Start a new round instead.' }, { status: 409 });
     }
 
-    let negativeItem: typeof negativeItems.$inferSelect | null = null;
+    let negativeItem: EffectiveNegativeItem | null = null;
     if (dispute.negativeItemId) {
-      const [item] = await db
-        .select()
-        .from(negativeItems)
-        .where(eq(negativeItems.id, dispute.negativeItemId))
-        .limit(1);
+      // An existing dispute's item: effective values, whatever its current disposition.
+      const [item] = await loadEffectiveNegativeItems({ ids: [dispute.negativeItemId] }, { includeNotDisputing: true });
       negativeItem = item || null;
     }
 

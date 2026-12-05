@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({
   select: vi.fn(),
@@ -70,7 +71,9 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
       }]))
       .mockReturnValueOnce(selectResult([]))
       .mockReturnValueOnce(selectResult([{ id: 'client-1', firstName: 'Test', lastName: 'Client' }]))
-      .mockReturnValueOnce(selectResult([{ id: 'item-1', creditorName: 'Fixture Bank', originalCreditor: null, creditAccountId: null, itemType: 'collection', amount: null, dateReported: null }]))
+      .mockReturnValueOnce(queryChain([{ id: 'item-1', creditorName: 'Fixture Bank', originalCreditor: null, creditAccountId: null, itemType: 'collection', amount: null, dateReported: null }]))
+      // loadEffectiveNegativeItems: no live corrections
+      .mockReturnValueOnce(queryChain([]))
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) })
       .mockReturnValueOnce(selectResult([{ firstName: 'Test', lastName: 'Client', streetAddress: '100 Main St', city: 'Albany', state: 'NY', zipCode: '12207', dateOfBirth: null, ssnLast4: null }]))
       .mockReturnValueOnce(selectResult([{ id: 'draft-1', round: 3, disputeType: 'new_evidence', status: 'draft' }]));
@@ -109,7 +112,9 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
       }]))
       .mockReturnValueOnce(selectResult([]))
       .mockReturnValueOnce(selectResult([{ id: 'client-1', firstName: 'Test', lastName: 'Client' }]))
-      .mockReturnValueOnce(selectResult([{ id: 'item-1', creditorName: 'Fixture Bank', originalCreditor: null, creditAccountId: 'acct-ex', itemType: 'collection', amount: null, dateReported: null }]))
+      .mockReturnValueOnce(queryChain([{ id: 'item-1', creditorName: 'Fixture Bank', originalCreditor: null, creditAccountId: 'acct-ex', itemType: 'collection', amount: null, dateReported: null }]))
+      // loadEffectiveNegativeItems: no live corrections
+      .mockReturnValueOnce(queryChain([]))
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) })
       .mockReturnValueOnce(selectResult([{ firstName: 'Test', lastName: 'Client', streetAddress: '100 Main St', city: 'Albany', state: 'NY', zipCode: '12207', dateOfBirth: null, ssnLast4: null }]))
       .mockReturnValueOnce(selectResult([{ id: 'draft-1', round: 2, disputeType: 'method_of_verification', status: 'draft' }]));
@@ -170,7 +175,7 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
       .mockReturnValueOnce(selectResult([currentDispute]))
       .mockReturnValueOnce(selectResult([]))
       .mockReturnValueOnce(selectResult([{ id: 'client-1', firstName: 'Test', lastName: 'Client' }]))
-      .mockReturnValueOnce(selectResult([{
+      .mockReturnValueOnce(queryChain([{
         id: 'item-1',
         creditorName: 'Fixture Bank',
         originalCreditor: null,
@@ -179,6 +184,8 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
         amount: null,
         dateReported: null,
       }]))
+      // loadEffectiveNegativeItems: no live corrections
+      .mockReturnValueOnce(queryChain([]))
       .mockReturnValueOnce({
         from: vi.fn().mockReturnValue({
           where: vi.fn().mockResolvedValue([]),
@@ -244,7 +251,7 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
       }]))
       .mockReturnValueOnce(selectResult([]))
       .mockReturnValueOnce(selectResult([{ id: 'client-1', firstName: 'Test', lastName: 'Client' }]))
-      .mockReturnValueOnce(selectResult([{
+      .mockReturnValueOnce(queryChain([{
         id: 'item-1',
         creditorName: 'Fixture Bank',
         originalCreditor: null,
@@ -253,6 +260,8 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
         amount: null,
         dateReported: null,
       }]))
+      // loadEffectiveNegativeItems: no live corrections
+      .mockReturnValueOnce(queryChain([]))
       .mockReturnValueOnce({
         from: vi.fn().mockReturnValue({
           where: vi.fn().mockResolvedValue([{

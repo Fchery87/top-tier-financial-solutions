@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({
   select: vi.fn(),
@@ -51,13 +52,9 @@ function mockDisputeQueries(disputeRow: typeof dispute = dispute) {
         }),
       }),
     })
-    .mockReturnValueOnce({
-      from: vi.fn().mockReturnValue({
-        where: vi.fn().mockReturnValue({
-          limit: vi.fn().mockResolvedValue([negativeItem]),
-        }),
-      }),
-    })
+    // The item comes through loadEffectiveNegativeItems: the item row, then its live corrections (none).
+    .mockReturnValueOnce(queryChain([negativeItem]))
+    .mockReturnValueOnce(queryChain([]))
     .mockReturnValueOnce({
       from: vi.fn().mockReturnValue({
         where: vi.fn().mockReturnValue({

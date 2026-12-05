@@ -3,14 +3,15 @@ import { headers } from 'next/headers';
 import { and, asc, count, desc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
-  clients, creditReports, creditAnalyses, creditAccounts, negativeItems, disputes, creditScoreHistory, user,
+  clients, creditReports, creditAnalyses, creditAccounts, disputes, creditScoreHistory, user,
   personalInfoDisputes, inquiryDisputes, clientAgreements, tasks, clientCases, serviceEngagements, deletionCharges,
   invoices, invoicePayments, clientNotes, servicesRenderedEvents, disputeOutcomes,
 } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import type { Capability } from '@/lib/capabilities';
 import { decryptClientName } from '@/lib/client-display-identity';
-import { decryptClientData, decryptCreditAccountData, decryptNegativeItemData, decryptDisputeData } from '@/lib/db-encryption';
+import { decryptClientData, decryptCreditAccountData, decryptDisputeData } from '@/lib/db-encryption';
+import { loadEffectiveNegativeItems, withLiveCorrections } from '@/lib/report-view/effective-items';
 import { wasMfaEnrollmentDenied } from '@/lib/capability-denial';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { summarizeInvoice, type InvoiceStatus } from '@/lib/invoice-ledger';
@@ -276,19 +277,16 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
 /** Accounts, negative items, disputes and the parser-derived dispute lists. Returns no contact data, so no sensitive read. */
 export async function loadClientCreditDataFor(clientId: string) {
   const id = clientId;
-  // Get all credit accounts
-  const accountsResult = await db
+  // Get all credit accounts, with staff corrections applied (effective values)
+  const accountsResult = await withLiveCorrections('credit_account', (await db
     .select()
     .from(creditAccounts)
     .where(eq(creditAccounts.clientId, id))
-    .orderBy(desc(creditAccounts.createdAt));
+    .orderBy(desc(creditAccounts.createdAt)))
+    .map(account => ({ ...account, creditorName: String(decryptCreditAccountData({ creditorName: account.creditorName }).creditorName ?? '') })));
 
-  // Get negative items (full list)
-  const negativeItemsResult = await db
-    .select()
-    .from(negativeItems)
-    .where(eq(negativeItems.clientId, id))
-    .orderBy(desc(negativeItems.createdAt));
+  // Get negative items (full list, not-disputing included so the wizard can show them), effective values
+  const negativeItemsResult = await loadEffectiveNegativeItems({ clientId: id }, { includeNotDisputing: true });
 
   // Get disputes
   const disputesResult = await db
@@ -315,11 +313,6 @@ export async function loadClientCreditDataFor(clientId: string) {
       const onBureau = (bureau: string) => a.bureau === bureau;
       const bureaus = ['transunion', 'experian', 'equifax'].filter(onBureau);
 
-      // Decrypt credit account data
-      const decrypted = decryptCreditAccountData({
-        creditorName: a.creditorName,
-      });
-
       let paymentHistoryGrid: Record<string, Record<string, string>> | null = null;
       if (a.paymentHistoryGrid) {
         try {
@@ -331,7 +324,7 @@ export async function loadClientCreditDataFor(clientId: string) {
 
       return {
         id: a.id,
-        creditor_name: decrypted.creditorName,
+        creditor_name: a.creditorName,
         account_number: a.accountNumber,
         account_type: a.accountType,
         account_status: a.accountStatus,
@@ -356,6 +349,7 @@ export async function loadClientCreditDataFor(clientId: string) {
         equifax_balance: onBureau('equifax') ? a.balance : null,
         is_negative: a.isNegative,
         risk_level: a.riskLevel,
+        corrected_fields: a.correctedFields,
       };
     }),
     negative_items: negativeItemsResult.map(n => {
@@ -364,11 +358,6 @@ export async function loadClientCreditDataFor(clientId: string) {
       if (n.onTransunion) bureaus.push('transunion');
       if (n.onExperian) bureaus.push('experian');
       if (n.onEquifax) bureaus.push('equifax');
-
-      // Decrypt negative item data
-      const decrypted = decryptNegativeItemData({
-        creditorName: n.creditorName,
-      });
 
       let linkedPaymentHistoryGrid: Record<string, Record<string, string>> | null = null;
       let linkedAccountType: string | null = null;
@@ -387,7 +376,7 @@ export async function loadClientCreditDataFor(clientId: string) {
       return {
         id: n.id,
         item_type: n.itemType,
-        creditor_name: decrypted.creditorName,
+        creditor_name: n.creditorName,
         original_creditor: n.originalCreditor,
         account_number: null,
         amount: n.amount,
@@ -411,6 +400,9 @@ export async function loadClientCreditDataFor(clientId: string) {
         recommended_action: n.recommendedAction,
         dispute_reason: n.disputeReason,
         notes: n.notes,
+        disposition: n.disposition,
+        source: n.source,
+        corrected_fields: n.correctedFields,
       };
     }),
     negative_items_count: negativeItemsResult.length,

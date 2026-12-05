@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
-import { disputes, negativeItems, clients } from '@/db/schema';
+import { disputes, clients } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
@@ -15,6 +15,7 @@ import { getResponseReviewRecommendation } from '@/lib/response-review-recommend
 import { citedInChain, loadNewFacts } from '@/lib/new-facts';
 import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
 import { logServerEvent } from '@/lib/server-logger';
+import { loadEffectiveNegativeItems } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 
 export async function POST(
@@ -80,7 +81,7 @@ export async function POST(
 
     const [client] = await db.select().from(clients).where(eq(clients.id, currentDispute.clientId)).limit(1);
     const [negativeItem] = currentDispute.negativeItemId
-      ? await db.select().from(negativeItems).where(eq(negativeItems.id, currentDispute.negativeItemId)).limit(1)
+      ? await loadEffectiveNegativeItems({ ids: [currentDispute.negativeItemId] }, { includeNotDisputing: true })
       : [];
 
     if (!client || !negativeItem) {

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({
   select: vi.fn(),
@@ -72,7 +73,9 @@ describe('runDisputeEscalationAutomation', () => {
     dbMock.select
       .mockReturnValueOnce(query([candidate]))
       .mockReturnValueOnce(limitedQuery([]))
-      .mockReturnValueOnce(limitedQuery([{ id: 'item-1', creditAccountId: null, creditorName: 'Example Bank', originalCreditor: null, itemType: 'collection', amount: 100, dateReported: null }]))
+      .mockReturnValueOnce(queryChain([{ id: 'item-1', creditAccountId: null, creditorName: 'Example Bank', originalCreditor: null, itemType: 'collection', amount: 100, dateReported: null }]))
+      // loadEffectiveNegativeItemsWithAccounts: no linked account, no live corrections
+      .mockReturnValueOnce(queryChain([]))
       // The item's evidence packets: none, so the high-risk plan has no client confirmation.
       .mockReturnValueOnce(query([]));
     buildEscalationPlanMock.mockReturnValue({
@@ -111,7 +114,9 @@ describe('runDisputeEscalationAutomation', () => {
     dbMock.select
       .mockReturnValueOnce(query([candidate]))
       .mockReturnValueOnce(limitedQuery([]))
-      .mockReturnValueOnce(limitedQuery([{ id: 'item-1', creditAccountId: null, creditorName: 'Example Bank', originalCreditor: null, itemType: 'collection', amount: 100, dateReported: null }]))
+      .mockReturnValueOnce(queryChain([{ id: 'item-1', creditAccountId: null, creditorName: 'Example Bank', originalCreditor: null, itemType: 'collection', amount: 100, dateReported: null }]))
+      // loadEffectiveNegativeItemsWithAccounts: no linked account, no live corrections
+      .mockReturnValueOnce(queryChain([]))
       .mockReturnValueOnce(limitedQuery([{ firstName: 'Jane', lastName: 'Client', streetAddress: null, city: null, state: null, zipCode: null, dateOfBirth: null, ssnLast4: null }]));
     buildEscalationPlanMock.mockReturnValue({
       nextRound: 2,
@@ -167,7 +172,9 @@ describe('runDisputeEscalationAutomation', () => {
     dbMock.select
       .mockReturnValueOnce(query([candidate]))
       .mockReturnValueOnce(limitedQuery([]))
-      .mockReturnValueOnce(limitedQuery([{ id: 'item-1', creditAccountId: null, creditorName: 'Example Bank', originalCreditor: null, itemType: 'collection', amount: 100, dateReported: null }]));
+      .mockReturnValueOnce(queryChain([{ id: 'item-1', creditAccountId: null, creditorName: 'Example Bank', originalCreditor: null, itemType: 'collection', amount: 100, dateReported: null }]))
+      // loadEffectiveNegativeItemsWithAccounts: no linked account, no live corrections
+      .mockReturnValueOnce(queryChain([]));
     decideEscalationMock.mockReturnValue({
       kind: 'blocked',
       message: 'CFPB complaint is not yet eligible',

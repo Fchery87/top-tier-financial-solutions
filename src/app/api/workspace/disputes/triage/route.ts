@@ -2,13 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
-import { creditAccounts, disputeOutcomes, negativeItems } from '@/db/schema';
-import { and, eq, inArray } from 'drizzle-orm';
+import { disputeOutcomes } from '@/db/schema';
 import { triageItems } from '@/lib/dispute-triage';
 import { buildCreditorStrategyInsights } from '@/lib/creditor-strategy-insights';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadItemCrossBureauFindings } from '@/lib/cross-bureau-loader';
 import { loadTimelineFindings } from '@/lib/item-timeline-loader';
+import { loadEffectiveNegativeItemsWithAccounts } from '@/lib/report-view/effective-items';
 
 export async function POST(request: NextRequest) {
   const admin = await requireCapability('disputes:write');
@@ -24,39 +24,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'clientId is required' }, { status: 400 });
     }
 
-    const where = itemIds && itemIds.length > 0
-      ? and(eq(negativeItems.clientId, clientId), inArray(negativeItems.id, itemIds))
-      : eq(negativeItems.clientId, clientId);
-
-    const items = await db
-      .select({
-        id: negativeItems.id,
-        creditReportId: negativeItems.creditReportId,
-        creditAccountId: negativeItems.creditAccountId,
-        creditorName: negativeItems.creditorName,
-        originalCreditor: negativeItems.originalCreditor,
-        accountNumber: creditAccounts.accountNumber,
-        itemType: negativeItems.itemType,
-        amount: negativeItems.amount,
-        dateReported: negativeItems.dateReported,
-        dateOfFirstDelinquency: negativeItems.dateOfFirstDelinquency,
-        bureauStatedRemovalDate: negativeItems.bureauStatedRemovalDate,
-        dateOfLastActivity: negativeItems.dateOfLastActivity,
-        riskSeverity: negativeItems.riskSeverity,
-        recommendedAction: negativeItems.recommendedAction,
-        onTransunion: negativeItems.onTransunion,
-        onExperian: negativeItems.onExperian,
-        onEquifax: negativeItems.onEquifax,
-        bureau: negativeItems.bureau,
-        transunionStatus: negativeItems.transunionStatus,
-        experianStatus: negativeItems.experianStatus,
-        equifaxStatus: negativeItems.equifaxStatus,
-        accountType: creditAccounts.accountType,
-        paymentHistoryGrid: creditAccounts.paymentHistoryGrid,
-      })
-      .from(negativeItems)
-      .leftJoin(creditAccounts, eq(negativeItems.creditAccountId, creditAccounts.id))
-      .where(where);
+    // Effective values; not-disputing items are left out of triage suggestions.
+    const loaded = itemIds && itemIds.length > 0
+      ? (await loadEffectiveNegativeItemsWithAccounts({ ids: itemIds })).filter((item) => item.clientId === clientId)
+      : await loadEffectiveNegativeItemsWithAccounts({ clientId });
+    const items = loaded.map((item) => ({
+      ...item,
+      accountNumber: item.account?.accountNumber ?? null,
+      accountType: item.account?.accountType ?? null,
+      paymentHistoryGrid: item.account?.paymentHistoryGrid ?? null,
+    }));
 
     const triageReady = items.map((item) => {
       let paymentHistoryGrid: Record<string, Record<string, string>> | null = null;

@@ -3,6 +3,7 @@ import { db } from '@/db/client';
 import { creditAccounts, creditReports } from '@/db/schema';
 import { decryptCreditAccountData } from '@/lib/db-encryption';
 import { findCrossBureauMismatches, type CrossBureauFinding, type CrossBureauRow } from '@/lib/cross-bureau-findings';
+import { withLiveCorrections } from '@/lib/report-view/effective-items';
 
 const COMPARABLE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const SPECIFIC_BUREAUS = ['transunion', 'experian', 'equifax'];
@@ -46,7 +47,9 @@ export async function loadComparableTradelines(clientId: string, anchorReportId:
     .select()
     .from(creditAccounts)
     .where(and(eq(creditAccounts.clientId, clientId), inArray(creditAccounts.creditReportId, comparableReportIds(anchor, reports))));
-  return rows.map(row => ({ ...row, creditorName: String(decryptCreditAccountData({ creditorName: row.creditorName }).creditorName) }));
+  // Effective values: staff corrections apply to letter findings (deletion matching reads its own raw rows).
+  const effective = await withLiveCorrections('credit_account', rows.map(row => ({ ...row, creditorName: String(decryptCreditAccountData({ creditorName: row.creditorName }).creditorName) })));
+  return effective.map(({ correctedFields: _correctedFields, ...row }) => row);
 }
 
 interface ItemRef {

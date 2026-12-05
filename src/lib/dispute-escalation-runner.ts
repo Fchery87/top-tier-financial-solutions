@@ -12,6 +12,7 @@ import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-dec
 import { tryLoadLetterConsumerIdentity, type LetterConsumerIdentity, type LetterIdentityField } from '@/lib/letter-consumer-identity';
 import { logServerEvent } from '@/lib/server-logger';
 import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
+import { loadEffectiveNegativeItemsWithAccounts } from '@/lib/report-view/effective-items';
 
 export const ESCALATION_LAST_RUN_SETTING_KEY = 'automation.dispute_escalations.last_run';
 
@@ -119,19 +120,9 @@ export async function runDisputeEscalationAutomation(
       continue;
     }
 
-    const [negativeItem] = await db
-      .select()
-      .from(negativeItems)
-      .where(eq(negativeItems.id, dispute.negativeItemId))
-      .limit(1);
-
-    const [creditAccount] = negativeItem?.creditAccountId
-      ? await db
-          .select({ accountNumber: creditAccounts.accountNumber })
-          .from(creditAccounts)
-          .where(eq(creditAccounts.id, negativeItem.creditAccountId))
-          .limit(1)
-      : [null];
+    // Effective values (staff corrections applied) for the item and its account, whatever its disposition.
+    const [negativeItem] = await loadEffectiveNegativeItemsWithAccounts({ ids: [dispute.negativeItemId] }, { includeNotDisputing: true });
+    const creditAccount = negativeItem?.account ? { accountNumber: negativeItem.account.accountNumber } : null;
 
     if (!negativeItem) {
       skippedCount += 1;

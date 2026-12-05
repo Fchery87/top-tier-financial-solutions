@@ -3,6 +3,7 @@ import { db } from '@/db/client';
 import { creditAccounts, creditReports, disputes, negativeItems } from '@/db/schema';
 import { decryptCreditAccountData } from '@/lib/db-encryption';
 import { findTimelineFindings, type TimelineDispute, type TimelineFinding } from '@/lib/item-timeline';
+import { withLiveCorrections } from '@/lib/report-view/effective-items';
 
 /** Item Timeline findings across every pull in the anchor report's Service Engagement. */
 export async function loadTimelineFindings(clientId: string, anchorReportId: string): Promise<TimelineFinding[]> {
@@ -23,10 +24,12 @@ export async function loadTimelineFindings(clientId: string, anchorReportId: str
     ));
   if (reports.length < 2) return [];
 
-  const rows = await db
+  // Effective values: staff corrections apply to letter findings.
+  const rows = await withLiveCorrections('credit_account', (await db
     .select()
     .from(creditAccounts)
-    .where(and(eq(creditAccounts.clientId, clientId), inArray(creditAccounts.creditReportId, reports.map(report => report.id))));
+    .where(and(eq(creditAccounts.clientId, clientId), inArray(creditAccounts.creditReportId, reports.map(report => report.id)))))
+    .map(row => ({ ...row, creditorName: String(decryptCreditAccountData({ creditorName: row.creditorName }).creditorName) })));
 
   const disputeRows = await db
     .select({
@@ -55,7 +58,7 @@ export async function loadTimelineFindings(clientId: string, anchorReportId: str
 
   return findTimelineFindings({
     pulls: reports.map(report => ({ id: report.id, bureau: report.bureau, pulledAt: (report.reportDate ?? report.createdAt) as Date })).filter(pull => pull.pulledAt),
-    rows: rows.map(row => ({ ...row, creditorName: String(decryptCreditAccountData({ creditorName: row.creditorName }).creditorName) })),
+    rows,
     disputes: timelineDisputes,
   });
 }

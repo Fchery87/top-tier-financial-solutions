@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clients, negativeItems } from '@/db/schema';
+import { clients } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
 import { generateUniqueDisputeLetter, generateMultiItemDisputeLetter, DISPUTE_REASON_CODES } from '@/lib/ai-letter-generator';
@@ -14,6 +14,7 @@ import { persistGeneratedDisputeDraft, type DraftItemSnapshotInput } from '@/lib
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
+import { loadEffectiveNegativeItems, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 
@@ -32,6 +33,22 @@ interface DisputeItemPayload {
   inquiryDate?: string | null;
   dateReported?: string | null;
   riskSeverity?: string | null;
+}
+
+/** A stored negative item as a letter item, from its effective (staff-corrected) values. */
+function itemPayloadFrom(item: EffectiveNegativeItem, bureau: string): DisputeItemPayload {
+  return {
+    id: item.id,
+    kind: 'tradeline',
+    bureau,
+    creditorName: item.creditorName,
+    originalCreditor: item.originalCreditor,
+    accountNumber: item.id?.slice(-4),
+    itemType: item.itemType,
+    amount: item.amount,
+    dateReported: item.dateReported?.toISOString(),
+    riskSeverity: item.riskSeverity,
+  };
 }
 
 /** The items the letter will be about, as the two branches below choose them. */
@@ -250,28 +267,15 @@ export async function POST(request: NextRequest) {
       // Use provided dispute items if available, otherwise fetch legacy negative items
       const itemPayloads: DisputeItemPayload[] = disputeItems && disputeItems.length > 0
         ? disputeItems
-        : (await Promise.all(
-            (negativeItemIds || []).map(async (itemId: string) => {
-              const [item] = await db
-                .select()
-                .from(negativeItems)
-                .where(eq(negativeItems.id, itemId))
-                .limit(1);
-              if (!item) return null;
-              return {
-                id: item.id,
-                kind: 'tradeline',
-                bureau: bureau,
-                creditorName: item.creditorName,
-                originalCreditor: item.originalCreditor,
-                accountNumber: item.id?.slice(-4),
-                itemType: item.itemType,
-                amount: item.amount,
-                dateReported: item.dateReported?.toISOString(),
-                riskSeverity: item.riskSeverity,
-              } satisfies DisputeItemPayload;
-            })
-          )).filter(Boolean) as DisputeItemPayload[];
+        : await (async () => {
+            // Effective values: staff corrections apply. Staff picked these items, so not-disputing ones stay in.
+            const ids: string[] = negativeItemIds || [];
+            const byId = new Map((await loadEffectiveNegativeItems({ ids }, { includeNotDisputing: true })).map((item) => [item.id, item]));
+            return ids
+              .map((itemId) => byId.get(itemId))
+              .filter((item): item is EffectiveNegativeItem => Boolean(item))
+              .map((item) => itemPayloadFrom(item, bureau));
+          })();
 
       const validItems = itemPayloads.filter(Boolean) as DisputeItemPayload[];
 
@@ -351,25 +355,8 @@ export async function POST(request: NextRequest) {
     if (disputeItems && disputeItems.length > 0) {
       itemPayload = disputeItems[0];
     } else if (negativeItemId) {
-      const [item] = await db
-        .select()
-        .from(negativeItems)
-        .where(eq(negativeItems.id, negativeItemId))
-        .limit(1);
-      if (item) {
-        itemPayload = {
-          id: item.id,
-          kind: 'tradeline',
-          bureau: bureau,
-          creditorName: item.creditorName,
-          originalCreditor: item.originalCreditor,
-          accountNumber: item.id?.slice(-4),
-          itemType: item.itemType,
-          amount: item.amount,
-          dateReported: item.dateReported?.toISOString(),
-          riskSeverity: item.riskSeverity,
-        };
-      }
+      const [item] = await loadEffectiveNegativeItems({ ids: [negativeItemId] }, { includeNotDisputing: true });
+      if (item) itemPayload = itemPayloadFrom(item, bureau);
     }
 
     // Generate the letter using AI
