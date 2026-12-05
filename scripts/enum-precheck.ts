@@ -11,6 +11,7 @@ const CHECKS = [
   { table: 'dispute_outcomes', column: 'outcome', allowed: ['deleted', 'verified', 'updated', 'no_response', 'frivolous'] },
   { table: 'client_billing_profiles', column: 'billing_status', allowed: ['active', 'paused', 'cancelled'] },
   { table: 'service_engagements', column: 'lifecycle_stage', allowed: ['lead', 'consultation_scheduled', 'qualified', 'agreement_sent', 'agreement_signed', 'cancellation_window', 'onboarding_documents_required', 'ready_for_first_work', 'active_dispute_cycle', 'awaiting_response', 'results_review', 'next_round_or_completed', 'maintenance_monitoring', 'closed'] },
+  { table: 'dispute_cycles', column: 'status', allowed: ['draft', 'ready', 'sent', 'closed'] },
 ] as const;
 
 // Pre-migration check for text columns being converted to Postgres enums (billing and engagement lifecycle),
@@ -27,8 +28,20 @@ async function main() {
     console.log(`${check.table}.${check.column}: ${unknown.length === 0 ? 'ok' : `UNKNOWN ${JSON.stringify(unknown)}`}`);
     if (unknown.length > 0) failed = true;
   }
+  if (await reportDuplicateDraftCycles(db)) failed = true;
   await reportLegacyDocuments(db);
   process.exit(failed ? 1 : 0);
+}
+
+// The partial unique index dispute_cycles_one_draft_per_engagement cannot build while an engagement has
+// more than one draft cycle. Prints counts only. Returns true when any engagement has duplicates.
+async function reportDuplicateDraftCycles(db: typeof import('../db/client').db) {
+  const result = await db.execute(sql.raw(
+    `SELECT service_engagement_id, count(*) AS draft_count FROM dispute_cycles WHERE status = 'draft' AND service_engagement_id IS NOT NULL GROUP BY 1 HAVING count(*) > 1`,
+  ));
+  const rows = result.rows as Array<Record<string, string | number>>;
+  console.log(`dispute_cycles engagements with more than one draft: ${rows.length === 0 ? 'ok' : `${rows.length} (UNIQUE INDEX WOULD FAIL)`}`);
+  return rows.length > 0;
 }
 
 // Migration 0059 copies client_documents into client_identity_documents, resolving the client by

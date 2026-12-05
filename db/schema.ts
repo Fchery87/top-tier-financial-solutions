@@ -7,6 +7,15 @@ export const negativeItemTypeEnum = pgEnum('negative_item_type', [
   'bankruptcy', 'judgment', 'tax_lien', 'inquiry', 'other',
 ]);
 export type NegativeItemType = (typeof negativeItemTypeEnum.enumValues)[number];
+export const correctionTargetKindEnum = pgEnum('correction_target_kind', ['credit_account', 'negative_item']);
+export const correctionFieldEnum = pgEnum('correction_field', [
+  'creditor_name', 'original_creditor', 'account_number', 'item_type', 'balance',
+  'date_opened', 'date_of_first_delinquency', 'on_transunion', 'on_experian', 'on_equifax',
+]);
+export type CorrectionField = (typeof correctionFieldEnum.enumValues)[number];
+export const negativeItemSourceEnum = pgEnum('negative_item_source', ['parsed', 'manual']);
+export const negativeItemDispositionEnum = pgEnum('negative_item_disposition', ['disputable', 'not_disputing']);
+export const disputeCycleStatusEnum = pgEnum('dispute_cycle_status', ['draft', 'ready', 'sent', 'closed']);
 export const disputeOutcomeEnum = pgEnum('dispute_outcome', ['deleted', 'verified', 'updated', 'no_response', 'frivolous']);
 export const billingStatusEnum = pgEnum('billing_status', ['active', 'paused', 'cancelled']);
 export const consultationStatusEnum = pgEnum('consultationstatus', ['new', 'contacted', 'qualified', 'archived']);
@@ -632,6 +641,8 @@ export const creditReports = pgTable('credit_reports', {
   parserConfidence: integer('parser_confidence'),
   parserReviewStatus: text('parser_review_status').default('needs_review'), // needs_review | approved | rejected
   parseError: text('parse_error'),
+  connectorId: text('connector_id').default('file_upload').notNull(),
+  sourceProvider: text('source_provider'),
   rawData: text('raw_data'), // JSON string of parsed raw data
   uploadedAt: timestamp('uploaded_at').defaultNow(),
   createdAt: timestamp('created_at').defaultNow(),
@@ -709,6 +720,13 @@ export const negativeItems = pgTable('negative_items', {
   disputeReason: text('dispute_reason'),
   creditAccountMatchConfidence: integer('credit_account_match_confidence'),
   notes: text('notes'),
+  source: negativeItemSourceEnum('source').default('parsed').notNull(),
+  createdById: text('created_by_id').references(() => user.id, { onDelete: 'set null' }),
+  manualReason: text('manual_reason'),
+  disposition: negativeItemDispositionEnum('disposition').default('disputable').notNull(),
+  dispositionReason: text('disposition_reason'),
+  dispositionById: text('disposition_by_id').references(() => user.id, { onDelete: 'set null' }),
+  dispositionAt: timestamp('disposition_at'),
   createdAt: timestamp('created_at').defaultNow(),
 }, (table) => [
   index("negative_items_creditReportId_idx").on(table.creditReportId),
@@ -900,14 +918,35 @@ export const disputeCycles = pgTable('dispute_cycles', {
   clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
   serviceEngagementId: text('service_engagement_id').references(() => serviceEngagements.id, { onDelete: 'set null' }),
   cycleNumber: integer('cycle_number').notNull(),
-  status: text('status').default('draft').notNull(),
+  status: disputeCycleStatusEnum('status').default('draft').notNull(),
   itemSelection: text('item_selection').default('[]').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => [
   index('dispute_cycles_clientId_idx').on(table.clientId),
   index('dispute_cycles_serviceEngagementId_idx').on(table.serviceEngagementId),
+  uniqueIndex('dispute_cycles_one_draft_per_engagement').on(table.serviceEngagementId).where(sql`${table.status} = 'draft'`),
 ]);
+
+export const itemCorrections = pgTable('item_corrections', {
+  id: text('id').primaryKey(),
+  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
+  creditReportId: text('credit_report_id').notNull().references(() => creditReports.id, { onDelete: 'cascade' }),
+  targetKind: correctionTargetKindEnum('target_kind').notNull(),
+  targetId: text('target_id').notNull(),
+  field: correctionFieldEnum('field').notNull(),
+  originalValue: text('original_value'),
+  correctedValue: text('corrected_value'),
+  reason: text('reason').notNull(),
+  createdById: text('created_by_id').references(() => user.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  supersededAt: timestamp('superseded_at'),
+}, (table) => [
+  index('item_corrections_report_idx').on(table.creditReportId),
+  index('item_corrections_target_idx').on(table.targetKind, table.targetId),
+  uniqueIndex('item_corrections_one_live').on(table.targetKind, table.targetId, table.field).where(sql`${table.supersededAt} is null`),
+]);
+export type ItemCorrection = typeof itemCorrections.$inferSelect;
 
 // Disputes (action plan / tracking)
 export const disputes = pgTable('disputes', {
@@ -916,6 +955,7 @@ export const disputes = pgTable('disputes', {
   serviceEngagementId: text('service_engagement_id').references(() => serviceEngagements.id, { onDelete: 'set null' }),
   batchId: text('batch_id').references(() => disputeBatches.id, { onDelete: 'set null' }),
   negativeItemId: text('negative_item_id').references(() => negativeItems.id, { onDelete: 'set null' }),
+  disputeCycleId: text('dispute_cycle_id').references(() => disputeCycles.id, { onDelete: 'set null' }),
   bureau: text('bureau').notNull(), // 'transunion' | 'experian' | 'equifax' | secondary CRAs: 'lexisnexis' | 'innovis' | 'chexsystems' | 'ews'
   disputeReason: text('dispute_reason').notNull(),
   disputeType: text('dispute_type').default('standard'), // 'standard' | 'method_of_verification' | 'direct_creditor' | 'goodwill'
