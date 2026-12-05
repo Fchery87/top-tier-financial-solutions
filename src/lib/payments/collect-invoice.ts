@@ -12,7 +12,7 @@ import { uniqueViolationConstraint } from '@/lib/unique-violation';
 
 type Executor = Pick<typeof db, 'select'>;
 
-export type CollectRefusal = { result: 'refused'; code: CollectionRefusalCode | 'NOT_FOUND'; reason: string };
+export type CollectRefusal = { result: 'refused'; code: CollectionRefusalCode | 'NOT_FOUND' | 'INVOICE_CHANGED'; reason: string };
 export type CollectResult =
   | { result: 'created'; attemptId: string; method: PaymentMethodKind; amountCents: number; status: 'pending'; holdUntil: Date }
   | CollectRefusal;
@@ -27,6 +27,17 @@ type InvoiceRow = {
   issuedAt: Date | null;
   invoiceNumber: string;
 };
+
+/** True when the locked invoice differs from the row the compliance facts were loaded for. */
+export function invoiceChangedSinceRead(first: InvoiceRow, locked: InvoiceRow): boolean {
+  const time = (d: Date | null) => (d ? d.getTime() : null);
+  return (
+    first.serviceEngagementId !== locked.serviceEngagementId ||
+    first.status !== locked.status ||
+    first.amount !== locked.amount ||
+    time(first.issuedAt) !== time(locked.issuedAt)
+  );
+}
 
 const NOT_FOUND: CollectRefusal = { result: 'refused', code: 'NOT_FOUND', reason: 'Invoice not found' };
 
@@ -105,7 +116,9 @@ const invoiceColumns = {
   invoiceNumber: invoices.invoiceNumber,
 };
 
-/** The same decision as collectInvoice, with no writes. The staff panel uses it to disable Collect and say why. */
+/**
+ * The same decision as collectInvoice. It opens no transaction and inserts no attempt or audit row.
+ * (The compliance-gate sync inside loadPayableFacts is an idempotent upsert.) The staff panel uses it to disable Collect and say why. */
 export async function previewCollection(input: { invoiceId: string; clientId: string; method: PaymentMethodKind; now: Date }): Promise<PreviewResult> {
   const [invoice] = await db
     .select(invoiceColumns)
@@ -142,14 +155,20 @@ export async function collectInvoice(input: {
   try {
     return await db.transaction(async (tx): Promise<CollectResult> => {
       // Lock the invoice so two clicks serialise; the partial unique index is the backstop if they do not.
-      const [locked] = await tx.select(invoiceColumns).from(invoices).where(eq(invoices.id, found.id)).limit(1).for('update');
+      const [locked] = await tx.select(invoiceColumns).from(invoices).where(and(eq(invoices.id, found.id), eq(invoices.clientId, input.clientId))).limit(1).for('update');
       if (!locked) return NOT_FOUND;
 
-      const { decision, authorizationId } = await evaluate(tx, { invoice: locked, method: input.method, now: input.now, config, ...facts });
+      const changed = invoiceChangedSinceRead(found, locked);
+      const { decision, authorizationId } = changed
+        ? { decision: null, authorizationId: null }
+        : await evaluate(tx, { invoice: locked, method: input.method, now: input.now, config, ...facts });
 
-      if (!decision.ok || !authorizationId) {
-        const code = decision.ok ? 'NO_AUTHORIZATION' : decision.code;
-        const reason = decision.ok ? 'The client has no active bank authorization for this engagement' : decision.reason;
+      if (!decision || !decision.ok || !authorizationId) {
+        const { code, reason } = !decision
+          ? { code: 'INVOICE_CHANGED' as const, reason: 'The invoice changed while this was being prepared. Reload and try again' }
+          : decision.ok
+            ? { code: 'NO_AUTHORIZATION' as const, reason: 'The client has no active bank authorization for this engagement' }
+            : { code: decision.code, reason: decision.reason };
         await tx.insert(paymentAuditLog).values({
           id: randomUUID(),
           clientId: locked.clientId,

@@ -92,6 +92,44 @@ describe('collectInvoice', () => {
     txWith({});
     expect(await collectInvoice(input)).toMatchObject({ result: 'refused', code: 'DRAFT_BLOCKED_TELEMARKETING' });
   });
+
+  it('refuses INVOICE_CHANGED when the locked invoice status differs from the first read', async () => {
+    const { inserts } = txWith({ invoiceRow: { ...invoice, status: 'void' } });
+    expect(await collectInvoice(input)).toMatchObject({ result: 'refused', code: 'INVOICE_CHANGED' });
+    expect(inserts.find((row) => 'method' in row)).toBeUndefined();
+    const audit = inserts.find((row) => row.action === 'payment_collection_refused')!;
+    expect(JSON.parse(audit.details as string)).toEqual({ code: 'INVOICE_CHANGED', method: 'demand_draft' });
+  });
+
+  it('refuses INVOICE_CHANGED when the locked invoice has a different engagement', async () => {
+    const { inserts } = txWith({ invoiceRow: { ...invoice, serviceEngagementId: 'e2' } });
+    expect(await collectInvoice(input)).toMatchObject({ result: 'refused', code: 'INVOICE_CHANGED' });
+    expect(inserts.find((row) => 'method' in row)).toBeUndefined();
+  });
+
+  it('rethrows a unique violation on a different constraint', async () => {
+    txWith({ insertError: { code: '23505', constraint: 'something_else' } });
+    await expect(collectInvoice(input)).rejects.toMatchObject({ code: '23505' });
+  });
+
+  it('keeps bank fields out of both audit rows', async () => {
+    const created = txWith({});
+    await collectInvoice(input);
+    const createdAudit = created.inserts.find((row) => row.action === 'payment_attempt_created')!;
+    expect(Object.keys(JSON.parse(createdAudit.details as string)).sort()).toEqual(['amount_cents', 'attempt_id', 'attempt_number', 'authorization_id', 'method']);
+
+    readinessMock.decideInvoicePayable.mockReturnValue({ payable: false, blockers: [{ kind: 'no_services_rendered' }] });
+    const refused = txWith({});
+    await collectInvoice(input);
+    const refusedAudit = refused.inserts.find((row) => row.action === 'payment_collection_refused')!;
+    expect(Object.keys(JSON.parse(refusedAudit.details as string)).sort()).toEqual(['code', 'method']);
+  });
+
+  it('refuses NO_AUTHORIZATION when there is no active authorization row', async () => {
+    const { inserts } = txWith({ authorization: [] });
+    expect(await collectInvoice(input)).toMatchObject({ result: 'refused', code: 'NO_AUTHORIZATION' });
+    expect(inserts.find((row) => 'method' in row)).toBeUndefined();
+  });
 });
 
 describe('previewCollection', () => {
@@ -102,7 +140,7 @@ describe('previewCollection', () => {
     readinessMock.decideInvoicePayable.mockReturnValue({ payable: true });
   });
 
-  it('reports the same decision without writing anything', async () => {
+  it('reports the same decision, opening no transaction and inserting no attempt or audit row', async () => {
     dbMock.select
       .mockReturnValueOnce(queryChain([invoice]))
       .mockReturnValueOnce(queryChain([]))
