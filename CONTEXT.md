@@ -327,7 +327,17 @@ Full white-label SaaS features are deferred, including custom domains, multi-ten
 
 Invoice tracking, Services Rendered records, payment status, and payment audit logs are in near-term scope. Invoices are composed of lines (deletion, credit audit, reinsertion credit, legacy).
 
-Live payment collection is still deferred to Phase 2 and needs its own ADR. Live payment processor charging is deferred until Compliance Gate and Results-Verified Billing Lock enforcement are implemented. Payment automation must not be able to charge clients before billing compliance conditions are satisfied.
+Collection is a staff action per invoice and is never automatic. It is governed by ADR 0007 and stays behind the Compliance Gate, Services Rendered and per-charge rules. `payments_enabled` stays off until legal review.
+
+**Bank Authorization**: a client's signed, versioned authorization to debit one account for one engagement. It is superseded or revoked, never edited.
+
+**Payment Attempt**: one try to collect an invoice, with a method and a status. At most one is in flight per invoice.
+
+**Notice Hold**: the days between the invoice notice and the earliest collection. The default and the minimum are 10.
+
+**Demand Draft**: a remotely created check printed by staff from an audited print window that stays open for 15 minutes.
+
+**Return**: a payment the bank sent back, classified as retryable or not.
 
 ### Credit Report Parsing
 

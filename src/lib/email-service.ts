@@ -36,6 +36,10 @@ export type EmailTriggerType =
   | 'invoice_issued'
   | 'document_rejected'
   | 'request_reminder'
+  | 'bank_authorization_received'
+  | 'payment_settled'
+  | 'payment_returned'
+  | 'bank_authorization_revoked'
   | 'custom';
 
 export interface EmailVariables {
@@ -440,13 +444,15 @@ export async function sendCustomEmail(
 /**
  * Trigger automation for a specific event
  * This checks automation rules and sends emails accordingly
+ * Returns how many emails were sent successfully (0 when no active rule matched or every send failed).
  */
 export async function triggerAutomation(
   triggerType: EmailTriggerType,
   clientId: string,
   variables: EmailVariables = {},
   metadata?: Record<string, unknown>
-): Promise<void> {
+): Promise<number> {
+  let sent = 0;
   // Check if there are any active automation rules for this trigger
   const rules = await db
     .select()
@@ -484,8 +490,10 @@ export async function triggerAutomation(
     }
     
     // Send the email
-    await sendAutomatedEmail(clientId, triggerType, variables, metadata);
+    const result = await sendAutomatedEmail(clientId, triggerType, variables, metadata);
+    if (result.success) sent += 1;
   }
+  return sent;
 }
 
 // Default email templates (for seeding)

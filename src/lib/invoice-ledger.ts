@@ -79,7 +79,8 @@ export type LedgerRejectionCode =
   | 'REFUND_EXCEEDS_NET_PAID'
   | 'REFUND_EXCEEDS_UNCREDITED'
   | 'VOID_REQUIRES_ZERO_NET_PAID'
-  | 'VOID_REASON_REQUIRED';
+  | 'VOID_REASON_REQUIRED'
+  | 'ATTEMPT_IN_FLIGHT';
 
 export type LedgerDecision =
   | {

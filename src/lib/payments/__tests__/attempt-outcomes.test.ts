@@ -1,0 +1,256 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn(), transaction: vi.fn() }));
+const storeMock = vi.hoisted(() => ({ applyLedgerCommand: vi.fn() }));
+const authMock = vi.hoisted(() => ({ revokeBankAuthorization: vi.fn() }));
+const noticeMock = vi.hoisted(() => ({ notifyPaymentSettled: vi.fn(), notifyPaymentReturned: vi.fn() }));
+const configMock = vi.hoisted(() => ({ getPaymentsConfig: vi.fn() }));
+vi.mock('@/db/client', () => ({ db: dbMock }));
+vi.mock('@/lib/billing-store', () => storeMock);
+vi.mock('@/lib/payments/authorization-store', () => authMock);
+vi.mock('@/lib/payments/notices', () => noticeMock);
+vi.mock('@/lib/payments/config', () => configMock);
+
+import { cancelPending, markDeposited, markReturned, markSettled } from '@/lib/payments/attempt-outcomes';
+
+const NOW = new Date('2027-03-20T12:00:00.000Z');
+const actor = { actorUserId: 'u1', ipAddress: '1.2.3.4', now: NOW };
+const attemptRow = (overrides: Record<string, unknown> = {}) => ({
+  id: 'att-1', invoiceId: 'inv-1', clientId: 'c1', authorizationId: 'auth-1', method: 'demand_draft',
+  amountCents: 25000, status: 'submitted', revealOpenedAt: null, invoiceNumber: 'INV-2703-AAAA', invoiceStatus: 'pending',
+  invoiceAmount: 25000, authorizationStatus: 'active', ...overrides,
+});
+
+// Select order: 1 = attempt (joined with its invoice and its authorization, so authorizationStatus comes in the
+// same row), 2 = ledger rows: markDeposited's balance entries, markSettled's idempotency check, markReturned's guard,
+// 3 = attempt re-read after a lost settle race.
+function setup(opts: { attempt?: unknown; existingLedger?: unknown[]; updateRows?: unknown[]; reread?: unknown }) {
+  const sets: Array<Record<string, unknown>> = [];
+  const inserts: Array<Record<string, unknown>> = [];
+  dbMock.select.mockReset(); // drop any queued rows a previous setup() in the same test left unread
+  dbMock.select
+    .mockReturnValueOnce(queryChain(opts.attempt === undefined ? [attemptRow()] : [opts.attempt].filter(Boolean)))
+    .mockReturnValueOnce(queryChain(opts.existingLedger ?? []))
+    .mockReturnValueOnce(queryChain(opts.reread === undefined ? [] : [opts.reread]));
+  dbMock.update.mockImplementation(() => {
+    const chain = queryChain(opts.updateRows ?? [{ id: 'att-1' }]);
+    chain.set.mockImplementation((values: Record<string, unknown>) => { sets.push(values); return chain; });
+    return chain;
+  });
+  dbMock.insert.mockImplementation(() => {
+    const chain = queryChain(undefined);
+    chain.values.mockImplementation((values: Record<string, unknown>) => { inserts.push(values); return chain; });
+    return chain;
+  });
+  return { sets, inserts };
+}
+
+describe('attempt outcomes', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    configMock.getPaymentsConfig.mockResolvedValue({ enabled: true, holdDays: 10, payeeName: 'Top Tier' });
+  });
+
+  it('marks a pending draft deposited', async () => {
+    const { sets, inserts } = setup({ attempt: attemptRow({ status: 'pending' }) });
+    expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toEqual({ result: 'ok' });
+    expect(sets[0]).toMatchObject({ status: 'submitted', submittedAt: NOW });
+    expect(inserts.some((row) => row.action === 'payment_attempt_submitted')).toBe(true);
+  });
+
+  it('refuses to deposit an attempt that is not pending', async () => {
+    setup({ attempt: attemptRow({ status: 'settled' }) });
+    expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toMatchObject({ result: 'rejected', code: 'WRONG_STATE' });
+  });
+
+  it('refuses to deposit when the invoice is no longer open for collection', async () => {
+    const { sets } = setup({ attempt: attemptRow({ status: 'pending', invoiceStatus: 'void' }) });
+    expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toEqual({
+      result: 'rejected',
+      code: 'WRONG_STATE',
+      reason: 'The invoice is no longer open for collection',
+    });
+    expect(sets).toHaveLength(0);
+  });
+
+  it('refuses to deposit when the authorization is no longer active', async () => {
+    for (const authorizationStatus of ['revoked', 'superseded']) {
+      const { sets, inserts } = setup({ attempt: attemptRow({ status: 'pending', authorizationStatus }) });
+      expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toEqual({
+        result: 'rejected',
+        code: 'WRONG_STATE',
+        reason: 'The bank authorization for this attempt is no longer active',
+      });
+      expect(sets).toHaveLength(0);
+      expect(inserts).toHaveLength(0);
+    }
+  });
+
+  it('refuses BALANCE_CHANGED when a manual payment was recorded after the attempt was created', async () => {
+    const { sets, inserts } = setup({
+      attempt: attemptRow({ status: 'pending' }),
+      existingLedger: [{ kind: 'payment', amountCents: 5000, receivedAt: NOW }],
+    });
+    expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toEqual({
+      result: 'rejected',
+      code: 'BALANCE_CHANGED',
+      reason: 'The invoice balance changed since this attempt was created. Cancel the attempt and collect again',
+    });
+    expect(sets).toHaveLength(0);
+    expect(inserts).toHaveLength(0);
+  });
+
+  it('settles through the ledger, then marks the attempt settled and tells the client', async () => {
+    const { sets } = setup({});
+    storeMock.applyLedgerCommand.mockResolvedValue({ result: 'applied', summary: {}, entryId: 'led-1' });
+    const out = await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor });
+    expect(out).toEqual({ result: 'ok' });
+    expect(storeMock.applyLedgerCommand).toHaveBeenCalledWith(expect.objectContaining({
+      invoiceId: 'inv-1',
+      command: expect.objectContaining({ type: 'record_payment', method: 'check', amountCents: 25000, reference: 'attempt:att-1' }),
+    }));
+    expect(sets[0]).toMatchObject({ status: 'settled', ledgerEntryId: 'led-1' });
+    expect(noticeMock.notifyPaymentSettled).toHaveBeenCalled();
+  });
+
+  it('uses the bank_ach ledger method for ACH', async () => {
+    setup({ attempt: attemptRow({ method: 'ach' }) });
+    storeMock.applyLedgerCommand.mockResolvedValue({ result: 'applied', summary: {}, entryId: 'led-1' });
+    await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor });
+    expect(storeMock.applyLedgerCommand.mock.calls[0][0].command.method).toBe('bank_ach');
+  });
+
+  it('leaves the attempt submitted when the ledger rejects the payment', async () => {
+    const { sets } = setup({});
+    storeMock.applyLedgerCommand.mockResolvedValue({ result: 'rejected', decision: { ok: false, code: 'INVOICE_NOT_PAYABLE', reason: 'blocked' } });
+    expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toMatchObject({ result: 'rejected', code: 'LEDGER_REJECTED' });
+    expect(sets).toHaveLength(0);
+  });
+
+  it('finishes a settle whose ledger entry already exists without paying twice', async () => {
+    const { sets } = setup({ existingLedger: [{ id: 'led-9' }] });
+    expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toEqual({ result: 'ok' });
+    expect(storeMock.applyLedgerCommand).not.toHaveBeenCalled();
+    expect(sets[0]).toMatchObject({ status: 'settled', ledgerEntryId: 'led-9' });
+  });
+
+  it('refuses a return once the ledger holds the payment, without transition or notice', async () => {
+    const { sets, inserts } = setup({ existingLedger: [{ id: 'led-9' }] });
+    expect(await markReturned({ attemptId: 'att-1', clientId: 'c1', returnCode: 'DRAFT_NSF', ...actor })).toMatchObject({ result: 'rejected', code: 'WRONG_STATE' });
+    expect(sets).toHaveLength(0);
+    expect(inserts).toHaveLength(0);
+    expect(noticeMock.notifyPaymentReturned).not.toHaveBeenCalled();
+  });
+
+  it('reports WRONG_STATE when a settle loses the race and the attempt is not settled', async () => {
+    const { inserts } = setup({ updateRows: [], reread: attemptRow({ status: 'returned' }) });
+    storeMock.applyLedgerCommand.mockResolvedValue({ result: 'applied', summary: {}, entryId: 'led-1' });
+    expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toMatchObject({ result: 'rejected', code: 'WRONG_STATE' });
+    expect(inserts).toHaveLength(0);
+    expect(noticeMock.notifyPaymentSettled).not.toHaveBeenCalled();
+  });
+
+  it('treats a lost settle race as ok when the attempt is already settled, with no second audit or notice', async () => {
+    const { inserts } = setup({ updateRows: [], reread: attemptRow({ status: 'settled' }) });
+    storeMock.applyLedgerCommand.mockResolvedValue({ result: 'applied', summary: {}, entryId: 'led-1' });
+    expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toEqual({ result: 'ok' });
+    expect(inserts).toHaveLength(0);
+    expect(noticeMock.notifyPaymentSettled).not.toHaveBeenCalled();
+  });
+
+  it('writes no audit row when a deposit or cancel loses its update', async () => {
+    const first = setup({ attempt: attemptRow({ status: 'pending' }), updateRows: [] });
+    expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toMatchObject({ code: 'WRONG_STATE' });
+    expect(first.inserts).toHaveLength(0);
+    const second = setup({ attempt: attemptRow({ status: 'pending' }), updateRows: [] });
+    expect(await cancelPending({ attemptId: 'att-1', clientId: 'c1', reason: 'x', ...actor })).toMatchObject({ code: 'WRONG_STATE' });
+    expect(second.inserts).toHaveLength(0);
+  });
+
+  it('passes receivedAt to the ledger unchanged', async () => {
+    setup({});
+    storeMock.applyLedgerCommand.mockResolvedValue({ result: 'applied', summary: {}, entryId: 'led-1' });
+    const receivedAt = new Date('2027-03-18T09:00:00.000Z');
+    await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt, ...actor });
+    expect(storeMock.applyLedgerCommand.mock.calls[0][0].command.receivedAt).toBe(receivedAt);
+  });
+
+  it('never echoes an unknown return code to the client but audits the raw code', async () => {
+    const { sets, inserts } = setup({});
+    await markReturned({ attemptId: 'att-1', clientId: 'c1', returnCode: 'ZZZ', ...actor });
+    expect(noticeMock.notifyPaymentReturned.mock.calls[0][4]).toBe('Returned by your bank');
+    expect(sets[0]).toMatchObject({ returnCode: 'ZZZ' });
+    expect(inserts.find((row) => row.action === 'payment_attempt_returned')?.details).toContain('ZZZ');
+  });
+
+  it('records a retryable return with a retry date and keeps the authorization', async () => {
+    const { sets } = setup({});
+    expect(await markReturned({ attemptId: 'att-1', clientId: 'c1', returnCode: 'DRAFT_NSF', ...actor })).toEqual({ result: 'ok' });
+    expect(sets[0]).toMatchObject({ status: 'returned', returnCode: 'DRAFT_NSF' });
+    expect(authMock.revokeBankAuthorization).not.toHaveBeenCalled();
+    expect(noticeMock.notifyPaymentReturned).toHaveBeenCalledWith('c1', 'inv-1', 'INV-2703-AAAA', 25000, 'Insufficient funds', '2027-03-30');
+  });
+
+  it('revokes the authorization after an unauthorized return and sends no retry date', async () => {
+    setup({});
+    await markReturned({ attemptId: 'att-1', clientId: 'c1', returnCode: 'R10', ...actor });
+    expect(authMock.revokeBankAuthorization).toHaveBeenCalledWith(expect.objectContaining({ authorizationId: 'auth-1', clientId: 'c1', by: 'system' }));
+    expect(noticeMock.notifyPaymentReturned.mock.calls[0][5]).toBeNull();
+  });
+
+  it('treats an unknown return code as never retry', async () => {
+    setup({});
+    await markReturned({ attemptId: 'att-1', clientId: 'c1', returnCode: 'ZZZ', ...actor });
+    expect(authMock.revokeBankAuthorization).toHaveBeenCalled();
+  });
+
+  it('requires a return code', async () => {
+    setup({});
+    expect(await markReturned({ attemptId: 'att-1', clientId: 'c1', returnCode: ' ', ...actor })).toMatchObject({ code: 'RETURN_CODE_REQUIRED' });
+  });
+
+  it('still records a return on a voided invoice so staff can log what happened at the bank', async () => {
+    const { sets } = setup({ attempt: attemptRow({ invoiceStatus: 'void' }) });
+    expect(await markReturned({ attemptId: 'att-1', clientId: 'c1', returnCode: 'DRAFT_NSF', ...actor })).toEqual({ result: 'ok' });
+    expect(sets[0]).toMatchObject({ status: 'returned' });
+  });
+
+  it('cancels only a pending attempt', async () => {
+    const { sets } = setup({ attempt: attemptRow({ status: 'pending' }) });
+    expect(await cancelPending({ attemptId: 'att-1', clientId: 'c1', reason: 'Not deposited', ...actor })).toEqual({ result: 'ok' });
+    expect(sets[0]).toMatchObject({ status: 'failed', failedReason: 'Not deposited' });
+    setup({ attempt: attemptRow({ status: 'submitted' }) });
+    expect(await cancelPending({ attemptId: 'att-1', clientId: 'c1', reason: 'x', ...actor })).toMatchObject({ code: 'WRONG_STATE' });
+  });
+
+  it('refuses to cancel after a print file was opened unless the paper draft is confirmed destroyed', async () => {
+    const printedAt = new Date('2027-03-19T12:00:00.000Z');
+    const refused = setup({ attempt: attemptRow({ status: 'pending', revealOpenedAt: printedAt }) });
+    expect(await cancelPending({ attemptId: 'att-1', clientId: 'c1', reason: 'Not deposited', ...actor })).toEqual({
+      result: 'rejected',
+      code: 'WRONG_STATE',
+      reason: 'A print file was opened for this attempt. Confirm the printed draft was destroyed before cancelling',
+    });
+    expect(refused.sets).toHaveLength(0);
+    setup({ attempt: attemptRow({ status: 'pending', revealOpenedAt: printedAt }) });
+    expect(await cancelPending({ attemptId: 'att-1', clientId: 'c1', reason: 'x', paperDestroyed: false, ...actor })).toMatchObject({ code: 'WRONG_STATE' });
+
+    const { sets, inserts } = setup({ attempt: attemptRow({ status: 'pending', revealOpenedAt: printedAt }) });
+    expect(await cancelPending({ attemptId: 'att-1', clientId: 'c1', reason: 'Not deposited', paperDestroyed: true, ...actor })).toEqual({ result: 'ok' });
+    expect(sets[0]).toMatchObject({ status: 'failed' });
+    const audit = inserts.find((row) => row.action === 'payment_attempt_cancelled')!;
+    expect(JSON.parse(audit.details as string)).toEqual({ attempt_id: 'att-1', reason: 'Not deposited', print_file_opened: true, paper_destroyed: true });
+  });
+
+  it('still cancels a pending attempt on a voided invoice', async () => {
+    const { sets } = setup({ attempt: attemptRow({ status: 'pending', invoiceStatus: 'void' }) });
+    expect(await cancelPending({ attemptId: 'att-1', clientId: 'c1', reason: 'Invoice voided', ...actor })).toEqual({ result: 'ok' });
+    expect(sets[0]).toMatchObject({ status: 'failed' });
+  });
+
+  it('returns NOT_FOUND for another client\'s attempt', async () => {
+    setup({ attempt: null });
+    expect(await markDeposited({ attemptId: 'att-1', clientId: 'someone-else', ...actor })).toMatchObject({ code: 'NOT_FOUND' });
+  });
+});

@@ -1681,6 +1681,71 @@ export const paymentAuditLog = pgTable('payment_audit_log', {
   index("payment_audit_log_createdAt_idx").on(table.createdAt),
 ]);
 
+export const bankAccountTypeEnum = pgEnum('bank_account_type', ['checking', 'savings']);
+export const bankAuthorizationStatusEnum = pgEnum('bank_authorization_status', ['active', 'revoked', 'superseded']);
+export const paymentAttemptMethodEnum = pgEnum('payment_attempt_method', ['ach', 'demand_draft']);
+export const paymentAttemptStatusEnum = pgEnum('payment_attempt_status', ['pending', 'submitted', 'settled', 'returned', 'failed']);
+
+// A client's signed authorization to debit one bank account for one engagement. Rows are never edited
+// except to supersede or revoke them; the wording the client saw is frozen on the row.
+export const bankAuthorizations = pgTable('bank_authorizations', {
+  id: text('id').primaryKey(),
+  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'restrict' }),
+  serviceEngagementId: text('service_engagement_id').notNull().references(() => serviceEngagements.id, { onDelete: 'restrict' }),
+  routingNumber: text('routing_number').notNull(),
+  accountNumberEncrypted: text('account_number_encrypted').notNull(),
+  last4: text('last4').notNull(),
+  accountType: bankAccountTypeEnum('account_type').notNull(),
+  authorizationVersion: text('authorization_version').notNull(),
+  authorizationText: text('authorization_text').notNull(),
+  signerName: text('signer_name').notNull(),
+  signedAt: timestamp('signed_at').notNull(),
+  signedIp: text('signed_ip'),
+  signedUserAgent: text('signed_user_agent'),
+  status: bankAuthorizationStatusEnum('status').default('active').notNull(),
+  revokedAt: timestamp('revoked_at'),
+  revokedReason: text('revoked_reason'),
+  revokedByKind: text('revoked_by_kind'), // 'client' | 'staff' | 'system'
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  index('bank_authorizations_clientId_idx').on(table.clientId),
+  uniqueIndex('bank_authorizations_one_active_per_engagement')
+    .on(table.serviceEngagementId)
+    .where(sql`${table.status} = 'active'`),
+]);
+
+// One row per try to collect an invoice. The partial unique index is the double-click backstop.
+export const paymentAttempts = pgTable('payment_attempts', {
+  id: text('id').primaryKey(),
+  invoiceId: text('invoice_id').notNull().references(() => invoices.id, { onDelete: 'restrict' }),
+  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'restrict' }),
+  authorizationId: text('authorization_id').notNull().references(() => bankAuthorizations.id, { onDelete: 'restrict' }),
+  method: paymentAttemptMethodEnum('method').notNull(),
+  amountCents: integer('amount_cents').notNull(),
+  status: paymentAttemptStatusEnum('status').default('pending').notNull(),
+  attemptNumber: integer('attempt_number').notNull(),
+  noticeSentAt: timestamp('notice_sent_at').notNull(),
+  holdUntil: timestamp('hold_until').notNull(),
+  initiatedById: text('initiated_by_id').references(() => user.id, { onDelete: 'set null' }),
+  initiatedAt: timestamp('initiated_at').notNull(),
+  submittedAt: timestamp('submitted_at'),
+  settledAt: timestamp('settled_at'),
+  returnedAt: timestamp('returned_at'),
+  returnCode: text('return_code'),
+  failedReason: text('failed_reason'),
+  revealOpenedAt: timestamp('reveal_opened_at'),
+  ledgerEntryId: text('ledger_entry_id'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('payment_attempts_invoiceId_idx').on(table.invoiceId),
+  index('payment_attempts_clientId_idx').on(table.clientId),
+  uniqueIndex('payment_attempts_one_in_flight')
+    .on(table.invoiceId)
+    .where(sql`${table.status} IN ('pending', 'submitted')`),
+  check('payment_attempts_amount_positive', sql`${table.amountCents} > 0`),
+]);
+
 export const specificBureauEnum = pgEnum('specific_bureau', ['transunion', 'experian', 'equifax']);
 export const feeChargeKindEnum = pgEnum('fee_charge_kind', ['deletion', 'credit_audit']);
 export const feeScheduleStatusEnum = pgEnum('fee_schedule_status', ['draft', 'active', 'retired']);
@@ -1973,7 +2038,11 @@ export const emailTriggerTypeEnum = pgEnum('email_trigger_type', [
   'custom',
   'invoice_issued',
   'document_rejected',
-  'request_reminder'
+  'request_reminder',
+  'bank_authorization_received',
+  'payment_settled',
+  'payment_returned',
+  'bank_authorization_revoked'
 ]);
 
 // Email templates for automated communications

@@ -1,3 +1,5 @@
+import { getPaymentsConfig } from '@/lib/payments/config';
+import { holdExpiresAt } from '@/lib/payments/hold';
 import { randomUUID } from 'crypto';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
@@ -419,10 +421,26 @@ export async function issueRoundInvoice(input: {
 
   // The invoice is issued; a failed email must not undo or fail that.
   try {
-    await triggerAutomation('invoice_issued', issued.clientId, {
+    const config = await getPaymentsConfig();
+    const earliestCollectionDate = holdExpiresAt(input.now, config.holdDays).toISOString().slice(0, 10);
+    const sent = await triggerAutomation('invoice_issued', issued.clientId, {
       invoice_number: issued.invoiceNumber,
       amount: money(issued.amountCents),
+      earliest_collection_date: earliestCollectionDate,
     }, { invoice_id: input.invoiceId });
+    // Proof of the advance notice and the date it promised. Collection refuses NOTICE_MISSING without it.
+    if (sent > 0) {
+      await db.insert(paymentAuditLog).values({
+        id: randomUUID(),
+        clientId: issued.clientId,
+        invoiceId: input.invoiceId,
+        action: 'invoice_notice_sent',
+        details: JSON.stringify({ earliest_collection_date: earliestCollectionDate, hold_days: config.holdDays }),
+        performedById: input.actorUserId,
+        ipAddress: input.ipAddress,
+        createdAt: input.now,
+      });
+    }
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.lib.round_invoice.issue_email_failed', error });
   }

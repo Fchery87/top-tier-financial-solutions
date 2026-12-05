@@ -7,6 +7,7 @@ import {
   invoiceLineItems,
   invoicePayments,
   invoices,
+  paymentAttempts,
   paymentAuditLog,
   serviceEngagements,
   servicesRenderedEvents,
@@ -257,6 +258,30 @@ export async function applyLedgerCommand(input: {
       .select({ kind: invoicePayments.kind, amountCents: invoicePayments.amountCents, receivedAt: invoicePayments.receivedAt })
       .from(invoicePayments)
       .where(eq(invoicePayments.invoiceId, locked.id));
+
+    // A bank attempt froze its amount when it was created. A manual payment or a void while it is in flight
+    // would let it overcharge, so both wait until it is cancelled or finished. The attempt's own settle
+    // (a payment referenced `attempt:<id>` against the deposited attempt) is the one payment let through.
+    if (input.command.type === 'record_payment' || input.command.type === 'void') {
+      const inFlight = await tx
+        .select({ id: paymentAttempts.id, status: paymentAttempts.status })
+        .from(paymentAttempts)
+        .where(and(eq(paymentAttempts.invoiceId, locked.id), inArray(paymentAttempts.status, ['pending', 'submitted'])));
+      const command = input.command;
+      const blocking = inFlight.filter((attempt) => !(
+        command.type === 'record_payment' && attempt.status === 'submitted' && command.reference === `attempt:${attempt.id}`
+      ));
+      if (blocking.length > 0) {
+        return {
+          result: 'rejected' as const,
+          decision: {
+            ok: false as const,
+            code: 'ATTEMPT_IN_FLIGHT' as const,
+            reason: 'A bank payment attempt is in flight for this invoice. Cancel or finish it first',
+          },
+        };
+      }
+    }
 
     const decision = decideLedgerCommand({
       invoice: { amountCents: locked.amount, status: (locked.status ?? 'draft') as InvoiceStatus },

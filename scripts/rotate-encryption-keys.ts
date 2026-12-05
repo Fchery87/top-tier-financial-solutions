@@ -2,6 +2,7 @@ import { config } from 'dotenv';
 import { and, asc, eq, gt } from 'drizzle-orm';
 
 import {
+  bankAuthorizations,
   clients,
   creditAccounts,
   disputes,
@@ -129,6 +130,15 @@ class DrizzleEncryptionRotationRepository implements EncryptionRotationRepositor
           .orderBy(asc(disputes.id))
           .limit(input.limit);
         return rows.map((row) => ({ id: row.id, values: { creditorName: row.creditorName } }));
+      }
+      case 'bank_authorizations': {
+        const rows = await db
+          .select({ id: bankAuthorizations.id, accountNumberEncrypted: bankAuthorizations.accountNumberEncrypted })
+          .from(bankAuthorizations)
+          .where(input.afterId ? gt(bankAuthorizations.id, input.afterId) : undefined)
+          .orderBy(asc(bankAuthorizations.id))
+          .limit(input.limit);
+        return rows.map((row) => ({ id: row.id, values: { accountNumberEncrypted: row.accountNumberEncrypted } }));
       }
       case 'system_settings': {
         const condition = input.afterId
@@ -261,6 +271,12 @@ async function updateRotationRow(
     case 'disputes':
       await transaction.update(disputes).set(disputeRotationValues(input.values)).where(eq(disputes.id, input.rowId));
       return;
+    case 'bank_authorizations':
+      await transaction
+        .update(bankAuthorizations)
+        .set({ accountNumberEncrypted: input.values.accountNumberEncrypted })
+        .where(eq(bankAuthorizations.id, input.rowId));
+      return;
     case 'system_settings':
       await transaction
         .update(systemSettings)
@@ -330,6 +346,7 @@ function isRotationTable(value: string): value is EncryptionRotationTable {
     || value === 'credit_accounts'
     || value === 'negative_items'
     || value === 'disputes'
+    || value === 'bank_authorizations'
     || value === 'system_settings';
 }
 

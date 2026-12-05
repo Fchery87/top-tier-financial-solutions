@@ -2,12 +2,13 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, FileText, FileSignature } from 'lucide-react';
+import { LayoutDashboard, FileText, FileSignature, Landmark } from 'lucide-react';
 
 const tabs = [
   { href: '/portal', label: 'Dashboard', icon: LayoutDashboard },
   { href: '/portal/audit-report', label: 'Audit Report', icon: FileText },
   { href: '/portal/agreement', label: 'Agreement', icon: FileSignature },
+  { href: '/portal/payment-method', label: 'Payment method', icon: Landmark },
 ];
 
 export default function PortalNav() {

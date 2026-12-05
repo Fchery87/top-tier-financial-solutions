@@ -14,6 +14,9 @@ export type Capability =
   | 'content:read' | 'content:write'
   | 'settings:read' | 'settings:write'
   | 'billing:system'
+  | 'payments:collect'               // start a bank collection on an invoice
+  | 'payments:reveal_bank_details'   // open the demand-draft print file (full account number)
+  | 'payments:record_outcome'        // mark deposited, settled, returned; revoke an authorization
   // Ownership
   | 'team:manage';
 
@@ -40,6 +43,9 @@ const ADMIN: Capability[] = [
   'content:write',
   'settings:write',
   'billing:system',
+  'payments:collect',
+  'payments:reveal_bank_details',
+  'payments:record_outcome',
 ];
 
 const SUPER_ADMIN: Capability[] = [...ADMIN, 'team:manage'];
