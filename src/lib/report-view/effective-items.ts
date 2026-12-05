@@ -138,6 +138,20 @@ export async function loadEffectiveNegativeItemsWithAccounts(
   }));
 }
 
+/**
+ * Ids among these that are the client's negative items marked not disputing. One query; none when
+ * the list is empty. Ids that are not negative items (inquiries, personal info, free-form entries) never match.
+ */
+export async function findNotDisputingItemIds(clientId: string, ids: string[]): Promise<string[]> {
+  const unique = [...new Set(ids.filter((id) => typeof id === 'string' && id.length > 0))];
+  if (unique.length === 0) return [];
+  const rows = await db
+    .select({ id: negativeItems.id, disposition: negativeItems.disposition })
+    .from(negativeItems)
+    .where(and(eq(negativeItems.clientId, clientId), inArray(negativeItems.id, unique), eq(negativeItems.disposition, 'not_disputing')));
+  return rows.filter((row) => row.disposition === 'not_disputing').map((row) => row.id);
+}
+
 /** Refusal for a not-disputing item: it cannot go into a new letter, draft or round. */
 export const NOT_DISPUTABLE_BODY = {
   error: 'This item is marked not disputing. Set it back to disputable before adding it to a letter or round.',

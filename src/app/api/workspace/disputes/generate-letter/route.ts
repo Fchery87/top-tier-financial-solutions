@@ -14,7 +14,7 @@ import { persistGeneratedDisputeDraft, type DraftItemSnapshotInput } from '@/lib
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
-import { loadEffectiveNegativeItems, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
+import { findNotDisputingItemIds, loadEffectiveNegativeItems, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 
@@ -49,6 +49,25 @@ function itemPayloadFrom(item: EffectiveNegativeItem, bureau: string): DisputeIt
     dateReported: item.dateReported?.toISOString(),
     riskSeverity: item.riskSeverity,
   };
+}
+
+/**
+ * Every negative item id the request names, whichever field carries it: tradeline entries in
+ * disputeItems (their id, or a negativeItemId on the entry), negativeItemIds and negativeItemId.
+ */
+function requestedNegativeItemIds(body: { disputeItems?: unknown; negativeItemIds?: unknown; negativeItemId?: unknown }): string[] {
+  const fromPayloads = Array.isArray(body.disputeItems)
+    ? body.disputeItems.flatMap((payload) => {
+      if (!payload || typeof payload !== 'object') return [];
+      const entry = payload as { id?: unknown; kind?: unknown; negativeItemId?: unknown };
+      const ids: unknown[] = [entry.negativeItemId];
+      if (entry.kind === undefined || entry.kind === null || entry.kind === 'tradeline') ids.push(entry.id);
+      return ids.filter((id): id is string => typeof id === 'string' && id.length > 0);
+    })
+    : [];
+  const listed = Array.isArray(body.negativeItemIds) ? body.negativeItemIds.filter((id): id is string => typeof id === 'string' && id.length > 0) : [];
+  const single = typeof body.negativeItemId === 'string' && body.negativeItemId ? [body.negativeItemId] : [];
+  return [...fromPayloads, ...listed, ...single];
 }
 
 /** The items the letter will be about, as the two branches below choose them. */
@@ -115,6 +134,12 @@ export async function POST(request: NextRequest) {
         { error: 'At least one reason code is required' },
         { status: 400 }
       );
+    }
+
+    // A not-disputing item never goes into a letter, whichever way the request names it: the server
+    // does not trust the wizard to leave it out. Free-form entries match no stored item and pass.
+    if ((await findNotDisputingItemIds(clientId, requestedNegativeItemIds(body))).length > 0) {
+      return NextResponse.json(NOT_DISPUTABLE_BODY, { status: 409 });
     }
 
     // Cross-Bureau Mismatches and Item Timeline findings are decided here from stored tradelines, for this bureau only.
@@ -269,12 +294,9 @@ export async function POST(request: NextRequest) {
       if (disputeItems && disputeItems.length > 0) {
         itemPayloads = disputeItems;
       } else {
-        // Effective values: staff corrections apply. A not-disputing item cannot go into a letter.
+        // Effective values: staff corrections apply. Not-disputing items were refused above.
         const ids: string[] = negativeItemIds || [];
         const loaded = await loadEffectiveNegativeItems({ ids }, { includeNotDisputing: true });
-        if (loaded.some((item) => item.disposition === 'not_disputing')) {
-          return NextResponse.json(NOT_DISPUTABLE_BODY, { status: 409 });
-        }
         const byId = new Map(loaded.map((item) => [item.id, item]));
         itemPayloads = ids
           .map((itemId) => byId.get(itemId))
@@ -361,7 +383,6 @@ export async function POST(request: NextRequest) {
       itemPayload = disputeItems[0];
     } else if (negativeItemId) {
       const [item] = await loadEffectiveNegativeItems({ ids: [negativeItemId] }, { includeNotDisputing: true });
-      if (item?.disposition === 'not_disputing') return NextResponse.json(NOT_DISPUTABLE_BODY, { status: 409 });
       if (item) itemPayload = itemPayloadFrom(item, bureau);
     }
 

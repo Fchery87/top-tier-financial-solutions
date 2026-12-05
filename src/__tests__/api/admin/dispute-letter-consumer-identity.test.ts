@@ -74,7 +74,8 @@ function decryptByPrefix(data: Record<string, unknown>) {
 function mockClientRow(row: Record<string, unknown>) {
   dbMock.select.mockReturnValue({
     from: vi.fn().mockReturnValue({
-      where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([row]) }),
+      // Awaited without limit(): the not-disputing check, which finds nothing here.
+      where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([row]), then: (resolve: (rows: unknown[]) => unknown) => resolve([]) }),
     }),
   });
 }

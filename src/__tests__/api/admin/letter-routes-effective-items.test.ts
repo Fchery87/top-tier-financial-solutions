@@ -89,6 +89,42 @@ describe('POST /api/workspace/disputes/generate-letter', () => {
     expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
   });
 
+  it('refuses a wizard disputeItems entry that resolves to a not-disputing item, before generating or persisting', async () => {
+    arrange(item({ disposition: 'not_disputing' }));
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    const response = await POST(post(url, {
+      clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'],
+      disputeItems: [{ id: 'item-1', kind: 'tradeline', creditorName: 'Whatever the UI sent', itemType: 'collection' }],
+    }));
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({ code: 'NOT_DISPUTABLE' });
+    expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
+    expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a combined wizard letter when any entry names a not-disputing item through negativeItemId', async () => {
+    arrange(item({ disposition: 'not_disputing' }));
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    const response = await POST(post(url, {
+      clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'], combineItems: true,
+      disputeItems: [{ id: 'row-7', kind: 'tradeline', negativeItemId: 'item-1', creditorName: 'A' }, { id: 'free-1', kind: 'personal', value: 'Old address' }],
+    }));
+    expect(response.status).toBe(409);
+    expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+  });
+
+  it('still generates and persists for a disputable wizard item', async () => {
+    arrange(item());
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    const response = await POST(post(url, {
+      clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'],
+      disputeItems: [{ id: 'item-1', kind: 'tradeline', creditorName: 'Midland Funding', itemType: 'collection' }],
+    }));
+    expect(response.status).toBe(200);
+    expect(generateUniqueDisputeLetterMock).toHaveBeenCalledTimes(1);
+    expect(persistGeneratedDisputeDraftMock).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses a combined letter that includes a not-disputing item', async () => {
     arrange(item({ disposition: 'not_disputing' }));
     const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');

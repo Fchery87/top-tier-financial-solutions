@@ -108,6 +108,8 @@ function mockClientLookup() {
     from: vi.fn().mockReturnValue({
       where: vi.fn().mockReturnValue({
         limit: vi.fn().mockResolvedValue([CLIENT_ROW]),
+      // Awaited without limit(): the not-disputing check, which finds nothing here.
+        then: (resolve: (rows: unknown[]) => unknown) => resolve([]),
       }),
     }),
   });

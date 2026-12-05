@@ -50,6 +50,8 @@ describe('POST /api/workspace/disputes/drafts/generate', () => {
       from: vi.fn().mockReturnValue({
         where: vi.fn().mockReturnValue({
           limit: vi.fn().mockResolvedValue([{ id: 'client-1', firstName: 'Jane', lastName: 'Client', streetAddress: '100 Main St', city: 'Albany', state: 'NY', zipCode: '12207' }]),
+        // Awaited without limit(): the not-disputing check, which finds nothing here.
+          then: (resolve: (rows: unknown[]) => unknown) => resolve([]),
         }),
       }),
     });
