@@ -32,6 +32,10 @@ Returns are classified. Retryable codes allow up to 2 re-attempts within 180 day
 
 Settling an attempt goes through the existing invoice ledger code.
 
+Manual ledger payments and voids are blocked while a bank payment attempt is in flight for the invoice; only that attempt's own settle is recorded.
+
+Collection requires a recorded advance notice (`invoice_notice_sent`), and never starts before the date that notice promised.
+
 ## Consequences
 
 A return that arrives after settlement is handled by hand. Staff record a refund in the ledger. There is no automatic reversal.
