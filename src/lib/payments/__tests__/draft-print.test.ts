@@ -14,14 +14,16 @@ const NOW = new Date('2027-03-20T12:00:00.000Z');
 const base = { attemptId: 'att-1', clientId: 'c1', actorUserId: 'u1', ipAddress: null, now: NOW };
 const row = (overrides: Record<string, unknown> = {}) => ({
   id: 'att-1', method: 'demand_draft', status: 'pending', amountCents: 25000, revealOpenedAt: NOW,
-  invoiceNumber: 'INV-1', invoiceStatus: 'pending', authStatus: 'active', routingNumber: '021000021', accountNumberEncrypted: 'enc', signerName: 'Pat Client',
+  invoiceNumber: 'INV-1', invoiceStatus: 'pending', invoiceAmount: 25000, authStatus: 'active', routingNumber: '021000021', accountNumberEncrypted: 'enc', signerName: 'Pat Client',
   ...overrides,
 });
 
-function setup(attempt: unknown) {
+// Select order: 1 = attempt (joined with invoice and authorization), 2 = the invoice's ledger entries (balance check).
+function setup(attempt: unknown, entries: unknown[] = []) {
   const inserts: Array<Record<string, unknown>> = [];
   const sets: Array<Record<string, unknown>> = [];
-  dbMock.select.mockReturnValueOnce(queryChain(attempt ? [attempt] : []));
+  dbMock.select.mockReset();
+  dbMock.select.mockReturnValueOnce(queryChain(attempt ? [attempt] : [])).mockReturnValueOnce(queryChain(entries));
   dbMock.update.mockImplementation(() => {
     const chain = queryChain([{ id: 'att-1' }]);
     chain.set.mockImplementation((v: Record<string, unknown>) => { sets.push(v); return chain; });
@@ -83,5 +85,47 @@ describe('draft print', () => {
     setup(row({ revealOpenedAt: new Date(NOW.getTime() - REVEAL_WINDOW_MS - 1) }));
     expect(await loadDraftPrintData({ ...base, actorEmail: 'a@b.c' })).toMatchObject({ code: 'REVEAL_NOT_OPEN' });
     expect(encMock.decrypt).not.toHaveBeenCalled();
+  });
+
+  it('refuses both verbs once the attempt is deposited, so no second paper draft can be made', async () => {
+    const { sets } = setup(row({ status: 'submitted', revealOpenedAt: null }));
+    expect(await openDraftReveal(base)).toMatchObject({ result: 'refused', code: 'WRONG_STATE' });
+    expect(sets).toHaveLength(0);
+    setup(row({ status: 'submitted' }));
+    expect(await loadDraftPrintData({ ...base, actorEmail: 'a@b.c' })).toMatchObject({ result: 'refused', code: 'WRONG_STATE' });
+    expect(encMock.decrypt).not.toHaveBeenCalled();
+  });
+
+  it('refuses both verbs while payments are turned off', async () => {
+    configMock.getPaymentsConfig.mockResolvedValue({ enabled: false, holdDays: 10, payeeName: 'Top Tier' });
+    const { sets } = setup(row({ revealOpenedAt: null }));
+    expect(await openDraftReveal(base)).toEqual({ result: 'refused', code: 'PAYMENTS_DISABLED', reason: 'Payments are turned off' });
+    expect(sets).toHaveLength(0);
+    setup(row());
+    expect(await loadDraftPrintData({ ...base, actorEmail: 'a@b.c' })).toMatchObject({ result: 'refused', code: 'PAYMENTS_DISABLED' });
+    expect(encMock.decrypt).not.toHaveBeenCalled();
+  });
+
+  it('refuses BALANCE_CHANGED when a payment was recorded after the attempt froze its amount', async () => {
+    const partial = [{ kind: 'payment', amountCents: 5000, receivedAt: NOW }];
+    const { sets, inserts } = setup(row({ revealOpenedAt: null }), partial);
+    expect(await openDraftReveal(base)).toEqual({
+      result: 'refused',
+      code: 'BALANCE_CHANGED',
+      reason: 'The invoice balance changed since this attempt was created. Cancel the attempt and collect again',
+    });
+    expect(sets).toHaveLength(0);
+    expect(inserts).toHaveLength(0);
+    setup(row(), partial);
+    expect(await loadDraftPrintData({ ...base, actorEmail: 'a@b.c' })).toMatchObject({ result: 'refused', code: 'BALANCE_CHANGED' });
+    expect(encMock.decrypt).not.toHaveBeenCalled();
+  });
+
+  it('allows printing when a refunded payment leaves the balance equal to the attempt amount', async () => {
+    setup(row(), [
+      { kind: 'payment', amountCents: 5000, receivedAt: NOW },
+      { kind: 'refund', amountCents: 5000, receivedAt: NOW },
+    ]);
+    expect(await loadDraftPrintData({ ...base, actorEmail: 'a@b.c' })).toMatchObject({ result: 'ok' });
   });
 });

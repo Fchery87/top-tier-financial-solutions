@@ -40,6 +40,11 @@ export type CollectionInput = {
   achAvailable: boolean;
   holdDays: number;
   invoice: { status: InvoiceStatus; issuedAt: Date | null; engagementId: string | null };
+  /**
+   * The earliest collection date the advance notice promised (its stored date at 00:00 UTC), or null when no
+   * notice is recorded for the invoice. Collection never starts before it, even if the hold setting is lowered later.
+   */
+  noticeEarliest: Date | null;
   balanceCents: number;
   payable: PayableDecision;
   salesChannel: SalesChannel | null;
@@ -76,6 +81,9 @@ export function decideCollection(input: CollectionInput): CollectionDecision {
   if (!input.invoice.issuedAt) {
     return refuse('NOTICE_MISSING', 'The invoice has no issue date, so no advance notice was sent');
   }
+  if (!input.noticeEarliest) {
+    return refuse('NOTICE_MISSING', 'No advance notice is recorded for this invoice. Re-send the notice before collecting');
+  }
 
   const history = [...input.attempts].sort((a, b) => a.initiatedAt.getTime() - b.initiatedAt.getTime());
   const counted = history.filter((attempt) => attempt.status !== 'failed');
@@ -89,7 +97,9 @@ export function decideCollection(input: CollectionInput): CollectionDecision {
     : input.invoice.issuedAt;
   // The legal floor is enforced here, so a bad or missing holdDays can never shorten the notice period.
   const holdDays = Number.isFinite(input.holdDays) ? Math.max(input.holdDays, HOLD_DAYS_MIN) : HOLD_DAYS_MIN;
-  const holdUntil = holdExpiresAt(noticeSentAt, holdDays);
+  const computedHold = holdExpiresAt(noticeSentAt, holdDays);
+  // The later of the computed hold and the date the notice promised the client.
+  const holdUntil = input.noticeEarliest.getTime() > computedHold.getTime() ? input.noticeEarliest : computedHold;
   if (now.getTime() < holdUntil.getTime()) {
     return refuse('HOLD_ACTIVE', `Advance notice period runs until ${holdUntil.toISOString().slice(0, 10)}`);
   }

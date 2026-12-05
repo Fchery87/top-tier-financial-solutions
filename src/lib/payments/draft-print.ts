@@ -5,11 +5,12 @@ import { bankAuthorizations, invoices, paymentAttempts, paymentAuditLog } from '
 import { decrypt } from '@/lib/encryption';
 import { getPaymentsConfig } from '@/lib/payments/config';
 import type { DraftPrintData } from '@/lib/payments/draft-render';
+import { loadOutstandingBalanceCents } from '@/lib/payments/invoice-balance';
 
 export const REVEAL_WINDOW_MS = 15 * 60 * 1000;
 
 type Common = { attemptId: string; clientId: string; actorUserId: string; ipAddress: string | null; now: Date };
-type RefusedCode = 'NOT_FOUND' | 'WRONG_STATE' | 'AUTHORIZATION_NOT_ACTIVE' | 'PAYEE_NOT_CONFIGURED';
+type RefusedCode = 'NOT_FOUND' | 'WRONG_STATE' | 'AUTHORIZATION_NOT_ACTIVE' | 'PAYMENTS_DISABLED' | 'PAYEE_NOT_CONFIGURED' | 'BALANCE_CHANGED';
 
 export type RevealResult = { result: 'ok' } | { result: 'refused'; code: RefusedCode; reason: string };
 export type PrintResult =
@@ -27,6 +28,7 @@ async function load(attemptId: string, clientId: string) {
       revealOpenedAt: paymentAttempts.revealOpenedAt,
       invoiceNumber: invoices.invoiceNumber,
       invoiceStatus: invoices.status,
+      invoiceAmount: invoices.amount,
       authStatus: bankAuthorizations.status,
       routingNumber: bankAuthorizations.routingNumber,
       accountNumberEncrypted: bankAuthorizations.accountNumberEncrypted,
@@ -42,11 +44,14 @@ async function load(attemptId: string, clientId: string) {
 
 type Loaded = NonNullable<Awaited<ReturnType<typeof load>>>;
 
-/** The shared checks for opening and viewing. Returns a refusal, or null when printing is allowed. */
+/**
+ * The shared checks for opening and viewing. Returns a refusal, or null when printing is allowed.
+ * Only a pending (not yet deposited) attempt prints: once deposited, no second paper draft can be made.
+ */
 async function eligibility(row: Loaded | null): Promise<Extract<RevealResult, { result: 'refused' }> | null> {
   if (!row) return { result: 'refused', code: 'NOT_FOUND', reason: 'Attempt not found' };
-  if (row.method !== 'demand_draft' || (row.status !== 'pending' && row.status !== 'submitted')) {
-    return { result: 'refused', code: 'WRONG_STATE', reason: 'Only an open demand-draft attempt has a print file' };
+  if (row.method !== 'demand_draft' || row.status !== 'pending') {
+    return { result: 'refused', code: 'WRONG_STATE', reason: 'Only a demand-draft attempt that is not yet deposited has a print file' };
   }
   if (row.invoiceStatus !== 'pending') {
     return { result: 'refused', code: 'WRONG_STATE', reason: 'The invoice is no longer open for collection' };
@@ -55,7 +60,17 @@ async function eligibility(row: Loaded | null): Promise<Extract<RevealResult, { 
     return { result: 'refused', code: 'AUTHORIZATION_NOT_ACTIVE', reason: 'The client revoked or replaced this authorization' };
   }
   const config = await getPaymentsConfig();
+  if (!config.enabled) return { result: 'refused', code: 'PAYMENTS_DISABLED', reason: 'Payments are turned off' };
   if (!config.payeeName) return { result: 'refused', code: 'PAYEE_NOT_CONFIGURED', reason: 'Set the payee name in settings before printing drafts' };
+  // A manual payment recorded after the attempt was created would make this draft overcharge.
+  const balanceCents = await loadOutstandingBalanceCents(db, { id: row.invoiceId, amount: row.invoiceAmount, status: row.invoiceStatus });
+  if (balanceCents !== row.amountCents) {
+    return {
+      result: 'refused',
+      code: 'BALANCE_CHANGED',
+      reason: 'The invoice balance changed since this attempt was created. Cancel the attempt and collect again',
+    };
+  }
   return null;
 }
 

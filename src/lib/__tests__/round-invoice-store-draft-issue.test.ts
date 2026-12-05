@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
-const dbMock = vi.hoisted(() => ({ select: vi.fn(), transaction: vi.fn() }));
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), transaction: vi.fn(), insert: vi.fn() }));
 const factsMock = vi.hoisted(() => ({ loadFeePlan: vi.fn(), loadPayableFacts: vi.fn() }));
 const readinessMock = vi.hoisted(() => ({ decideInvoicePayable: vi.fn() }));
 const emailMock = vi.hoisted(() => ({ triggerAutomation: vi.fn() }));
@@ -242,18 +242,52 @@ describe('issueRoundInvoice', () => {
     expect(emailMock.triggerAutomation).toHaveBeenCalledWith('invoice_issued', 'client-1', { invoice_number: 'INV-2702-AAAA', amount: '$150.00', earliest_collection_date: '2027-02-11' }, { invoice_id: 'inv-1' });
   });
 
-  it('still reports issued when the payments config cannot be read', async () => {
+  /** Records rows written outside the issue transaction (the notice proof row). */
+  function noticeInserts() {
+    const rows: Array<Record<string, unknown>> = [];
+    dbMock.insert.mockImplementation(() => {
+      const chain = queryChain(undefined);
+      chain.values.mockImplementation((values: Record<string, unknown>) => { rows.push(values); return chain; });
+      return chain;
+    });
+    return rows;
+  }
+
+  it('records the notice and the date it promised once the email is sent', async () => {
     recordingTx([[locked], [line], [boundCharge]]);
+    const rows = noticeInserts();
+    emailMock.triggerAutomation.mockResolvedValue(1);
+    await expect(issueRoundInvoice(issueInput)).resolves.toEqual({ result: 'issued' });
+    expect(rows).toEqual([expect.objectContaining({
+      clientId: 'client-1', invoiceId: 'inv-1', action: 'invoice_notice_sent', performedById: 'staff-1', ipAddress: '1.2.3.4', createdAt: NOW,
+    })]);
+    expect(JSON.parse(rows[0].details as string)).toEqual({ earliest_collection_date: '2027-02-11', hold_days: 10 });
+  });
+
+  it('records no notice when no email was sent', async () => {
+    recordingTx([[locked], [line], [boundCharge]]);
+    const rows = noticeInserts();
+    emailMock.triggerAutomation.mockResolvedValue(0);
+    await expect(issueRoundInvoice(issueInput)).resolves.toEqual({ result: 'issued' });
+    expect(rows).toEqual([]);
+  });
+
+  it('still reports issued when the payments config cannot be read, and records no notice', async () => {
+    recordingTx([[locked], [line], [boundCharge]]);
+    const rows = noticeInserts();
     configMock.getPaymentsConfig.mockRejectedValue(new Error('config down'));
     await expect(issueRoundInvoice(issueInput)).resolves.toEqual({ result: 'issued' });
     expect(emailMock.triggerAutomation).not.toHaveBeenCalled();
+    expect(rows).toEqual([]);
     expect(logMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'error' }));
   });
 
-  it('still reports issued when the email fails', async () => {
+  it('still reports issued when the email fails, and records no notice', async () => {
     recordingTx([[locked], [line], [boundCharge]]);
+    const rows = noticeInserts();
     emailMock.triggerAutomation.mockRejectedValue(new Error('smtp down'));
     await expect(issueRoundInvoice(issueInput)).resolves.toEqual({ result: 'issued' });
+    expect(rows).toEqual([]);
     expect(logMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'error' }));
   });
 });

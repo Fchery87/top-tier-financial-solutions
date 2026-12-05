@@ -23,7 +23,7 @@ export type ClientPayments = {
     amountCents: number;
     balanceCents: number | null;
     issuedAt: string | null;
-    attempts: Array<{ id: string; method: PaymentMethodKind; status: string; amountCents: number; attemptNumber: number; holdUntil: string; initiatedAt: string; returnCode: string | null }>;
+    attempts: Array<{ id: string; method: PaymentMethodKind; status: string; amountCents: number; attemptNumber: number; holdUntil: string; initiatedAt: string; returnCode: string | null; printFileOpened: boolean }>;
     collect: { demand_draft: Preview; ach: Preview };
   }>;
 };
@@ -47,7 +47,7 @@ export async function loadClientPayments(clientId: string, now: Date): Promise<C
     .select({
       id: paymentAttempts.id, invoiceId: paymentAttempts.invoiceId, method: paymentAttempts.method, status: paymentAttempts.status,
       amountCents: paymentAttempts.amountCents, attemptNumber: paymentAttempts.attemptNumber, holdUntil: paymentAttempts.holdUntil,
-      initiatedAt: paymentAttempts.initiatedAt, returnCode: paymentAttempts.returnCode,
+      initiatedAt: paymentAttempts.initiatedAt, returnCode: paymentAttempts.returnCode, revealOpenedAt: paymentAttempts.revealOpenedAt,
     })
     .from(paymentAttempts)
     .where(inArray(paymentAttempts.invoiceId, ids))
@@ -82,6 +82,7 @@ export async function loadClientPayments(clientId: string, now: Date): Promise<C
           id: attempt.id, method: attempt.method, status: attempt.status, amountCents: attempt.amountCents,
           attemptNumber: attempt.attemptNumber, holdUntil: attempt.holdUntil.toISOString(),
           initiatedAt: attempt.initiatedAt.toISOString(), returnCode: attempt.returnCode,
+          printFileOpened: attempt.revealOpenedAt != null,
         })),
       collect: { demand_draft: draftPreview, ach: achPreview },
     });

@@ -11,7 +11,7 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('mark_deposited') }).strict(),
   z.object({ action: z.literal('mark_settled'), receivedAt: z.union([z.string().datetime({ offset: true }), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)]).refine((value) => !Number.isNaN(Date.parse(value)), 'receivedAt must be a date') }).strict(),
   z.object({ action: z.literal('mark_returned'), returnCode: z.string().trim().min(1).max(40) }).strict(),
-  z.object({ action: z.literal('cancel'), reason: z.string().trim().min(1).max(300) }).strict(),
+  z.object({ action: z.literal('cancel'), reason: z.string().trim().min(1).max(300), paperDestroyed: z.boolean().optional() }).strict(),
 ]);
 
 export async function POST(request: NextRequest, context: RouteContext) {
@@ -31,7 +31,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     case 'mark_deposited': outcome = await markDeposited(base); break;
     case 'mark_settled': outcome = await markSettled({ ...base, receivedAt: new Date(body.receivedAt) }); break;
     case 'mark_returned': outcome = await markReturned({ ...base, returnCode: body.returnCode }); break;
-    case 'cancel': outcome = await cancelPending({ ...base, reason: body.reason }); break;
+    case 'cancel': outcome = await cancelPending({ ...base, reason: body.reason, paperDestroyed: body.paperDestroyed }); break;
   }
 
   if (outcome.result === 'rejected') {

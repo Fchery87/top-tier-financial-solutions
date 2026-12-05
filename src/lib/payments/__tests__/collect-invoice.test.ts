@@ -18,17 +18,20 @@ const invoice = {
   id: 'inv-1', clientId: 'c1', serviceEngagementId: 'e1', status: 'pending', amount: 25000,
   issuedAt: new Date('2027-03-01T12:00:00.000Z'), invoiceNumber: 'INV-2703-AAAA',
 };
-const input = { invoiceId: 'inv-1', clientId: 'c1', method: 'demand_draft' as const, actorUserId: 'u1', ipAddress: '1.2.3.4', now: NOW };
+const input = { invoiceId: 'inv-1', clientId: 'c1', method: 'demand_draft' as const, expectedAmountCents: 25000, actorUserId: 'u1', ipAddress: '1.2.3.4', now: NOW };
+/** The invoice_notice_sent audit row written when the advance notice went out (10-day hold from 2027-03-01). */
+const noticeRow = (date = '2027-03-11', holdDays = 10) => ({ details: JSON.stringify({ earliest_collection_date: date, hold_days: holdDays }) });
 
-/** Selects answer in order: invoice (lock), entries, attempts, authorization. */
-function txWith(opts: { invoiceRow?: unknown; entries?: unknown[]; attempts?: unknown[]; authorization?: unknown[]; insertError?: unknown }) {
+/** Selects answer in order: invoice (lock), entries, attempts, authorization, latest notice row. */
+function txWith(opts: { invoiceRow?: unknown; entries?: unknown[]; attempts?: unknown[]; authorization?: unknown[]; notice?: unknown[]; insertError?: unknown }) {
   const inserts: Array<Record<string, unknown>> = [];
   const select = vi.fn();
   select
     .mockReturnValueOnce(queryChain(opts.invoiceRow === undefined ? [invoice] : [opts.invoiceRow].filter(Boolean)))
     .mockReturnValueOnce(queryChain(opts.entries ?? []))
     .mockReturnValueOnce(queryChain(opts.attempts ?? []))
-    .mockReturnValueOnce(queryChain(opts.authorization ?? [{ id: 'auth-1', engagementId: 'e1', status: 'active' }]));
+    .mockReturnValueOnce(queryChain(opts.authorization ?? [{ id: 'auth-1', engagementId: 'e1', status: 'active' }]))
+    .mockReturnValueOnce(queryChain(opts.notice ?? [noticeRow()]));
   const tx = {
     select,
     insert: vi.fn(() => {
@@ -130,6 +133,58 @@ describe('collectInvoice', () => {
     expect(await collectInvoice(input)).toMatchObject({ result: 'refused', code: 'NO_AUTHORIZATION' });
     expect(inserts.find((row) => 'method' in row)).toBeUndefined();
   });
+
+  it('refuses an audited NOTICE_MISSING when no advance notice is recorded for the invoice', async () => {
+    const { inserts } = txWith({ notice: [] });
+    expect(await collectInvoice(input)).toEqual({
+      result: 'refused',
+      code: 'NOTICE_MISSING',
+      reason: 'No advance notice is recorded for this invoice. Re-send the notice before collecting',
+    });
+    expect(inserts.find((row) => 'method' in row)).toBeUndefined();
+    const audit = inserts.find((row) => row.action === 'payment_collection_refused')!;
+    expect(JSON.parse(audit.details as string)).toEqual({ code: 'NOTICE_MISSING', method: 'demand_draft' });
+  });
+
+  it('treats an unreadable notice date as no notice', async () => {
+    txWith({ notice: [{ details: JSON.stringify({ earliest_collection_date: 'soon' }) }] });
+    expect(await collectInvoice(input)).toMatchObject({ result: 'refused', code: 'NOTICE_MISSING' });
+  });
+
+  it('blocks until the stored notice date when it is later than issue time plus the hold', async () => {
+    const { inserts } = txWith({ notice: [noticeRow('2027-03-25')] });
+    expect(await collectInvoice(input)).toMatchObject({ result: 'refused', code: 'HOLD_ACTIVE', reason: 'Advance notice period runs until 2027-03-25' });
+    expect(inserts.find((row) => 'method' in row)).toBeUndefined();
+  });
+
+  it('still waits for the promised date after the hold setting is lowered', async () => {
+    // Issued 2027-03-01 under a 14-day hold (notice promised 2027-03-15); the setting is now 10 days.
+    txWith({ notice: [noticeRow('2027-03-15', 14)] });
+    expect(await collectInvoice({ ...input, now: new Date('2027-03-13T12:00:00.000Z') })).toMatchObject({ result: 'refused', code: 'HOLD_ACTIVE' });
+
+    const { inserts } = txWith({ notice: [noticeRow('2027-03-15', 14)] });
+    const out = await collectInvoice({ ...input, now: new Date('2027-03-15T00:00:00.000Z') });
+    expect(out).toMatchObject({ result: 'created', holdUntil: new Date('2027-03-15T00:00:00.000Z') });
+    expect(inserts.find((row) => 'method' in row)).toMatchObject({ holdUntil: new Date('2027-03-15T00:00:00.000Z') });
+  });
+
+  it('refuses an audited AMOUNT_CHANGED before inserting an attempt when the balance differs from the confirmed amount', async () => {
+    const { inserts } = txWith({ entries: [{ kind: 'payment', amountCents: 5000, receivedAt: NOW }] });
+    expect(await collectInvoice(input)).toEqual({
+      result: 'refused',
+      code: 'AMOUNT_CHANGED',
+      reason: 'The amount changed since you opened this page. Reload and confirm again',
+    });
+    expect(inserts.find((row) => 'method' in row)).toBeUndefined();
+    const audit = inserts.find((row) => row.action === 'payment_collection_refused')!;
+    expect(JSON.parse(audit.details as string)).toEqual({ code: 'AMOUNT_CHANGED', method: 'demand_draft' });
+  });
+
+  it('charges the live balance after a partial payment when that is the amount confirmed', async () => {
+    const { inserts } = txWith({ entries: [{ kind: 'payment', amountCents: 5000, receivedAt: NOW }] });
+    expect(await collectInvoice({ ...input, expectedAmountCents: 20000 })).toMatchObject({ result: 'created', amountCents: 20000 });
+    expect(inserts.find((row) => 'method' in row)).toMatchObject({ amountCents: 20000 });
+  });
 });
 
 describe('previewCollection', () => {
@@ -145,9 +200,20 @@ describe('previewCollection', () => {
       .mockReturnValueOnce(queryChain([invoice]))
       .mockReturnValueOnce(queryChain([]))
       .mockReturnValueOnce(queryChain([]))
-      .mockReturnValueOnce(queryChain([{ id: 'auth-1', engagementId: 'e1', status: 'active' }]));
+      .mockReturnValueOnce(queryChain([{ id: 'auth-1', engagementId: 'e1', status: 'active' }]))
+      .mockReturnValueOnce(queryChain([noticeRow()]));
     const out = await previewCollection({ invoiceId: 'inv-1', clientId: 'c1', method: 'demand_draft', now: NOW });
     expect(out).toMatchObject({ result: 'ok', amountCents: 25000 });
     expect(dbMock.transaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses NOTICE_MISSING without a recorded notice', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([invoice]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([{ id: 'auth-1', engagementId: 'e1', status: 'active' }]))
+      .mockReturnValueOnce(queryChain([]));
+    expect(await previewCollection({ invoiceId: 'inv-1', clientId: 'c1', method: 'demand_draft', now: NOW })).toMatchObject({ result: 'refused', code: 'NOTICE_MISSING' });
   });
 });

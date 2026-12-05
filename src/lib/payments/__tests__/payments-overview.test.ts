@@ -25,7 +25,7 @@ describe('loadClientPayments', () => {
   it('previews both methods for each pending invoice and lists attempts', async () => {
     dbMock.select
       .mockReturnValueOnce(queryChain([{ id: 'inv-1', invoiceNumber: 'INV-1', status: 'pending', amount: 25000, issuedAt: new Date('2027-03-01T00:00:00.000Z') }]))
-      .mockReturnValueOnce(queryChain([{ id: 'att-1', invoiceId: 'inv-1', method: 'demand_draft', status: 'returned', amountCents: 25000, attemptNumber: 1, holdUntil: NOW, initiatedAt: NOW, returnCode: 'DRAFT_NSF' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'att-1', invoiceId: 'inv-1', method: 'demand_draft', status: 'returned', amountCents: 25000, attemptNumber: 1, holdUntil: NOW, initiatedAt: NOW, returnCode: 'DRAFT_NSF', revealOpenedAt: NOW }]))
       .mockReturnValueOnce(queryChain([]));
     previewMock.previewCollection.mockImplementation(async ({ method }: { method: string }) =>
       method === 'demand_draft' ? { result: 'ok', amountCents: 25000, holdUntil: NOW } : { result: 'refused', code: 'ACH_NOT_AVAILABLE', reason: 'no processor' });
@@ -34,7 +34,7 @@ describe('loadClientPayments', () => {
     expect(out.achAvailable).toBe(false);
     expect(out.invoices[0].collect.demand_draft).toEqual({ ok: true, holdUntil: NOW.toISOString(), amountCents: 25000 });
     expect(out.invoices[0].collect.ach).toMatchObject({ ok: false, code: 'ACH_NOT_AVAILABLE' });
-    expect(out.invoices[0].attempts[0]).toMatchObject({ id: 'att-1', returnCode: 'DRAFT_NSF' });
+    expect(out.invoices[0].attempts[0]).toMatchObject({ id: 'att-1', returnCode: 'DRAFT_NSF', printFileOpened: true });
     expect(JSON.stringify(out)).not.toMatch(/accountNumber|routing/i);
   });
 
@@ -60,9 +60,10 @@ describe('loadClientPayments', () => {
   it('excludes non-pending invoices without attempts and flags those with attempts', async () => {
     dbMock.select
       .mockReturnValueOnce(queryChain([invRow('paid-none', 'paid'), invRow('paid-att', 'paid')]))
-      .mockReturnValueOnce(queryChain([{ id: 'att-1', invoiceId: 'paid-att', method: 'ach', status: 'settled', amountCents: 25000, attemptNumber: 1, holdUntil: NOW, initiatedAt: NOW, returnCode: null }]));
+      .mockReturnValueOnce(queryChain([{ id: 'att-1', invoiceId: 'paid-att', method: 'ach', status: 'settled', amountCents: 25000, attemptNumber: 1, holdUntil: NOW, initiatedAt: NOW, returnCode: null, revealOpenedAt: null }]));
     const out = await loadClientPayments('c1', NOW);
     expect(out.invoices.map((i) => i.invoiceId)).toEqual(['paid-att']);
+    expect(out.invoices[0].attempts[0].printFileOpened).toBe(false);
     expect(out.invoices[0].balanceCents).toBeNull();
     expect(out.invoices[0].collect.ach).toMatchObject({ ok: false, code: 'INVOICE_NOT_PENDING' });
     expect(out.invoices[0].collect.demand_draft).toMatchObject({ ok: false, code: 'INVOICE_NOT_PENDING' });

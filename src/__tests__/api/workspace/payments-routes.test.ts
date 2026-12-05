@@ -19,13 +19,14 @@ import { GET as overview } from '@/app/api/workspace/clients/[id]/payments/route
 
 const json = (body: unknown, method = 'POST') => new Request('http://x', { method, body: JSON.stringify(body) }) as never;
 const admin = { id: 'u1', email: 'a@b.c', role: 'admin' };
+const collectBody = { invoiceId: 'i', method: 'demand_draft', expectedAmountCents: 25000 };
 
 describe('staff payments routes', () => {
   beforeEach(() => vi.resetAllMocks());
 
   it('collect needs payments:collect', async () => {
     sessionMock.requireCapability.mockResolvedValue(null);
-    const res = await collect(json({ invoiceId: 'i', method: 'demand_draft' }), { params: Promise.resolve({ id: 'c1' }) });
+    const res = await collect(json(collectBody), { params: Promise.resolve({ id: 'c1' }) });
     expect(res.status).toBe(403);
     expect(sessionMock.requireCapability).toHaveBeenCalledWith('payments:collect');
   });
@@ -33,17 +34,39 @@ describe('staff payments routes', () => {
   it('collect never accepts an amount from the caller', async () => {
     sessionMock.requireCapability.mockResolvedValue(admin);
     collectMock.collectInvoice.mockResolvedValue({ result: 'created', attemptId: 'att-1', method: 'demand_draft', amountCents: 25000, status: 'pending', holdUntil: new Date('2027-03-11T00:00:00.000Z') });
-    const res = await collect(json({ invoiceId: 'i', method: 'demand_draft', amountCents: 1 }), { params: Promise.resolve({ id: 'c1' }) });
+    const res = await collect(json({ ...collectBody, amountCents: 1 }), { params: Promise.resolve({ id: 'c1' }) });
     expect(res.status).toBe(400);
     expect(collectMock.collectInvoice).not.toHaveBeenCalled();
+  });
+
+  it('collect requires the confirmed amount as a positive whole number of cents', async () => {
+    sessionMock.requireCapability.mockResolvedValue(admin);
+    for (const body of [
+      { invoiceId: 'i', method: 'demand_draft' },
+      { ...collectBody, expectedAmountCents: 0 },
+      { ...collectBody, expectedAmountCents: 250.5 },
+      { ...collectBody, expectedAmountCents: '25000' },
+    ]) {
+      expect((await collect(json(body), { params: Promise.resolve({ id: 'c1' }) })).status).toBe(400);
+    }
+    expect(collectMock.collectInvoice).not.toHaveBeenCalled();
+  });
+
+  it('collect passes the confirmed amount through and maps AMOUNT_CHANGED to 409', async () => {
+    sessionMock.requireCapability.mockResolvedValue(admin);
+    collectMock.collectInvoice.mockResolvedValueOnce({ result: 'refused', code: 'AMOUNT_CHANGED', reason: 'The amount changed since you opened this page. Reload and confirm again' });
+    const res = await collect(json(collectBody), { params: Promise.resolve({ id: 'c1' }) });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ code: 'AMOUNT_CHANGED', error: 'The amount changed since you opened this page. Reload and confirm again' });
+    expect(collectMock.collectInvoice).toHaveBeenCalledWith(expect.objectContaining({ invoiceId: 'i', method: 'demand_draft', expectedAmountCents: 25000, clientId: 'c1' }));
   });
 
   it('collect maps refusals to 409 and unknown invoices to 404', async () => {
     sessionMock.requireCapability.mockResolvedValue(admin);
     collectMock.collectInvoice.mockResolvedValueOnce({ result: 'refused', code: 'HOLD_ACTIVE', reason: 'wait' });
-    expect((await collect(json({ invoiceId: 'i', method: 'demand_draft' }), { params: Promise.resolve({ id: 'c1' }) })).status).toBe(409);
+    expect((await collect(json(collectBody), { params: Promise.resolve({ id: 'c1' }) })).status).toBe(409);
     collectMock.collectInvoice.mockResolvedValueOnce({ result: 'refused', code: 'NOT_FOUND', reason: 'x' });
-    expect((await collect(json({ invoiceId: 'i', method: 'demand_draft' }), { params: Promise.resolve({ id: 'c1' }) })).status).toBe(404);
+    expect((await collect(json(collectBody), { params: Promise.resolve({ id: 'c1' }) })).status).toBe(404);
   });
 
   it('outcomes need payments:record_outcome and dispatch by action', async () => {
@@ -95,6 +118,16 @@ describe('staff payments routes', () => {
     expect((await outcome(json({ action: 'mark_settled', receivedAt: '2027-03-10' }), ctx)).status).toBe(200);
     expect((await outcome(json({ action: 'cancel', reason: 'Client asked' }), ctx)).status).toBe(200);
     expect(outcomeMock.cancelPending).toHaveBeenCalledWith(expect.objectContaining({ reason: 'Client asked' }));
+  });
+
+  it('threads paperDestroyed through a cancel and rejects a non-boolean', async () => {
+    sessionMock.requireCapability.mockResolvedValue(admin);
+    outcomeMock.cancelPending.mockResolvedValue({ result: 'ok' });
+    expect((await outcome(json({ action: 'cancel', reason: 'Shredded', paperDestroyed: true }), ctx)).status).toBe(200);
+    expect(outcomeMock.cancelPending).toHaveBeenCalledWith(expect.objectContaining({ reason: 'Shredded', paperDestroyed: true }));
+    expect((await outcome(json({ action: 'cancel', reason: 'Shredded', paperDestroyed: 'yes' }), ctx)).status).toBe(400);
+    expect((await outcome(json({ action: 'mark_deposited', paperDestroyed: true }), ctx)).status).toBe(400);
+    expect(outcomeMock.cancelPending).toHaveBeenCalledTimes(1);
   });
 
   it('maps outcome rejections to 404 and 409', async () => {

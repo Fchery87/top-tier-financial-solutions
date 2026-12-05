@@ -351,6 +351,57 @@ describe('POST /api/workspace/billing/invoices/[id]/payments', () => {
     });
   });
 
+  describe('while a bank payment attempt is in flight', () => {
+    const inFlight = (status: 'pending' | 'submitted') => ({ voidSelects: [[{ id: 'att-1', status }]] });
+
+    it.each(['pending', 'submitted'] as const)('refuses a manual payment with ATTEMPT_IN_FLIGHT while the attempt is %s', async (status) => {
+      const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+      loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
+      const { tx } = setupLedger(inFlight(status));
+      const response = await POST(postPayment({ ...payment, amountCents: 5000 }), context);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        error: 'A bank payment attempt is in flight for this invoice. Cancel or finish it first',
+        code: 'ATTEMPT_IN_FLIGHT',
+      });
+      expect(tx.insert).not.toHaveBeenCalled();
+      expect(tx.update).not.toHaveBeenCalled();
+      // The attempt read happens under the invoice lock, in the same transaction.
+      expect((tx.select.mock.results[0].value as { for: ReturnType<typeof vi.fn> }).for).toHaveBeenCalledWith('update');
+    });
+
+    it('lets the deposited attempt settle through its own attempt reference', async () => {
+      const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+      loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
+      const { tx, ledgerInsert, auditInsert } = setupLedger(inFlight('submitted'));
+      tx.insert.mockReturnValueOnce(ledgerInsert).mockReturnValueOnce(auditInsert);
+      const response = await POST(postPayment({ ...payment, method: 'check', reference: 'attempt:att-1' }), context);
+      expect(response.status).toBe(200);
+      expect(ledgerInsert.values).toHaveBeenCalledWith(expect.objectContaining({ reference: 'attempt:att-1', amountCents: 10000 }));
+    });
+
+    it('does not let a pending (undeposited) attempt reference through, nor another attempt’s reference', async () => {
+      const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+      loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
+      setupLedger(inFlight('pending'));
+      expect((await POST(postPayment({ ...payment, method: 'check', reference: 'attempt:att-1' }), context)).status).toBe(409);
+      setupLedger(inFlight('submitted'));
+      expect((await POST(postPayment({ ...payment, method: 'check', reference: 'attempt:att-2' }), context)).status).toBe(409);
+    });
+
+    it('still allows a refund', async () => {
+      const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+      loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
+      const { tx, ledgerInsert, auditInsert } = setupLedger({
+        invoice: { status: 'paid', paidAt: new Date('2026-03-01T00:00:00.000Z'), paymentMethod: 'check' },
+        entries: [{ kind: 'payment', amountCents: 10000, receivedAt: new Date('2026-03-01T00:00:00.000Z') }],
+      });
+      tx.insert.mockReturnValueOnce(ledgerInsert).mockReturnValueOnce(auditInsert);
+      const response = await POST(postPayment({ ...payment, kind: 'refund', method: 'check', amountCents: 2500, notes: 'Goodwill' }), context);
+      expect(response.status).toBe(200);
+    });
+  });
+
   it('rejects an unknown method before touching the database', async () => {
     const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
 
@@ -431,6 +482,7 @@ describe('POST /api/workspace/billing/invoices/[id]/void', () => {
     const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/void/route');
     const { tx, auditInsert, invoiceUpdate } = setupLedger({
       voidSelects: [
+        [], // no bank payment attempt in flight
         [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'dc-1' }],
         [], // id-ordered charge pre-lock
         [{ id: 'dc-1', clientId: 'client-1', status: 'invoiced', invoiceLineItemId: 'line-1', creditLineItemId: null }],
@@ -462,6 +514,18 @@ describe('POST /api/workspace/billing/invoices/[id]/void', () => {
       code: 'VOID_REQUIRES_ZERO_NET_PAID',
     });
     expect(tx.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses to void while a bank payment attempt is in flight', async () => {
+    const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/void/route');
+    const { tx } = setupLedger({ voidSelects: [[{ id: 'att-1', status: 'pending' }]] });
+
+    const response = await POST(postVoid('Wrong amount'), context);
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe('ATTEMPT_IN_FLIGHT');
+    expect(tx.update).not.toHaveBeenCalled();
+    expect(tx.insert).not.toHaveBeenCalled();
   });
 
   it('requires a reason', async () => {

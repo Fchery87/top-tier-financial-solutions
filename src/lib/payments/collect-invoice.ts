@@ -1,18 +1,19 @@
 import { randomUUID } from 'crypto';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { bankAuthorizations, invoicePayments, invoices, paymentAttempts, paymentAuditLog } from '@/db/schema';
+import { bankAuthorizations, invoices, paymentAttempts, paymentAuditLog } from '@/db/schema';
 import { loadPayableFacts } from '@/lib/billing-facts';
 import { decideInvoicePayable, type PayableDecision, type SalesChannel } from '@/lib/billing-readiness';
 import { summarizeInvoice, type InvoiceStatus } from '@/lib/invoice-ledger';
 import { achProcessor } from '@/lib/payments/ach-processor';
 import { getPaymentsConfig, type PaymentsConfig } from '@/lib/payments/config';
 import { decideCollection, type CollectionDecision, type CollectionRefusalCode, type PaymentMethodKind } from '@/lib/payments/decide-collection';
+import { loadLedgerEntries } from '@/lib/payments/invoice-balance';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
 
 type Executor = Pick<typeof db, 'select'>;
 
-export type CollectRefusal = { result: 'refused'; code: CollectionRefusalCode | 'NOT_FOUND' | 'INVOICE_CHANGED'; reason: string };
+export type CollectRefusal = { result: 'refused'; code: CollectionRefusalCode | 'NOT_FOUND' | 'INVOICE_CHANGED' | 'AMOUNT_CHANGED'; reason: string };
 export type CollectResult =
   | { result: 'created'; attemptId: string; method: PaymentMethodKind; amountCents: number; status: 'pending'; holdUntil: Date }
   | CollectRefusal;
@@ -39,6 +40,23 @@ export function invoiceChangedSinceRead(first: InvoiceRow, locked: InvoiceRow): 
   );
 }
 
+/** The action written when the advance-notice email for an invoice is sent (see issueRoundInvoice). */
+export const INVOICE_NOTICE_SENT = 'invoice_notice_sent';
+
+/** The stored notice date at 00:00 UTC, or null when the row is missing or its date cannot be read. */
+export function noticeEarliestFrom(details: string | null | undefined): Date | null {
+  if (!details) return null;
+  try {
+    const parsed: unknown = JSON.parse(details);
+    const date = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>).earliest_collection_date : null;
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+    const at = new Date(`${date}T00:00:00.000Z`);
+    return Number.isNaN(at.getTime()) || at.toISOString().slice(0, 10) !== date ? null : at;
+  } catch {
+    return null;
+  }
+}
+
 const NOT_FOUND: CollectRefusal = { result: 'refused', code: 'NOT_FOUND', reason: 'Invoice not found' };
 
 async function loadFacts(invoice: InvoiceRow, now: Date): Promise<{ payable: PayableDecision; salesChannel: SalesChannel | null }> {
@@ -60,10 +78,7 @@ async function evaluate(
   args: { invoice: InvoiceRow; method: PaymentMethodKind; now: Date; config: PaymentsConfig; payable: PayableDecision; salesChannel: SalesChannel | null },
 ): Promise<{ decision: CollectionDecision; authorizationId: string | null }> {
   const { invoice } = args;
-  const entries = await executor
-    .select({ kind: invoicePayments.kind, amountCents: invoicePayments.amountCents, receivedAt: invoicePayments.receivedAt })
-    .from(invoicePayments)
-    .where(eq(invoicePayments.invoiceId, invoice.id));
+  const entries = await loadLedgerEntries(executor, invoice.id);
   const attempts = await executor
     .select({
       status: paymentAttempts.status,
@@ -86,6 +101,13 @@ async function evaluate(
         ))
         .limit(1)
     : [];
+  // The latest recorded advance notice; without one the invoice cannot be collected.
+  const [notice] = await executor
+    .select({ details: paymentAuditLog.details })
+    .from(paymentAuditLog)
+    .where(and(eq(paymentAuditLog.invoiceId, invoice.id), eq(paymentAuditLog.action, INVOICE_NOTICE_SENT)))
+    .orderBy(desc(paymentAuditLog.createdAt))
+    .limit(1);
 
   const status = (invoice.status ?? 'draft') as InvoiceStatus;
   const summary = summarizeInvoice({ amountCents: invoice.amount, status }, entries);
@@ -97,6 +119,7 @@ async function evaluate(
     achAvailable: achProcessor.configured,
     holdDays: args.config.holdDays,
     invoice: { status, issuedAt: invoice.issuedAt, engagementId: invoice.serviceEngagementId },
+    noticeEarliest: noticeEarliestFrom(notice?.details),
     balanceCents: summary.balanceCents,
     payable: args.payable,
     salesChannel: args.salesChannel,
@@ -138,6 +161,8 @@ export async function collectInvoice(input: {
   invoiceId: string;
   clientId: string;
   method: PaymentMethodKind;
+  /** The amount the staff member saw and confirmed. Collection refuses AMOUNT_CHANGED when it differs from the live balance. */
+  expectedAmountCents: number;
   actorUserId: string;
   ipAddress: string | null;
   now: Date;
@@ -162,13 +187,16 @@ export async function collectInvoice(input: {
       const { decision, authorizationId } = changed
         ? { decision: null, authorizationId: null }
         : await evaluate(tx, { invoice: locked, method: input.method, now: input.now, config, ...facts });
+      const amountChanged = !!decision && decision.ok && decision.amountCents !== input.expectedAmountCents;
 
-      if (!decision || !decision.ok || !authorizationId) {
-        const { code, reason } = !decision
-          ? { code: 'INVOICE_CHANGED' as const, reason: 'The invoice changed while this was being prepared. Reload and try again' }
-          : decision.ok
-            ? { code: 'NO_AUTHORIZATION' as const, reason: 'The client has no active bank authorization for this engagement' }
-            : { code: decision.code, reason: decision.reason };
+      if (!decision || !decision.ok || !authorizationId || amountChanged) {
+        const { code, reason }: { code: CollectRefusal['code']; reason: string } = !decision
+          ? { code: 'INVOICE_CHANGED', reason: 'The invoice changed while this was being prepared. Reload and try again' }
+          : !decision.ok
+            ? { code: decision.code, reason: decision.reason }
+            : !authorizationId
+              ? { code: 'NO_AUTHORIZATION', reason: 'The client has no active bank authorization for this engagement' }
+              : { code: 'AMOUNT_CHANGED', reason: 'The amount changed since you opened this page. Reload and confirm again' };
         await tx.insert(paymentAuditLog).values({
           id: randomUUID(),
           clientId: locked.clientId,

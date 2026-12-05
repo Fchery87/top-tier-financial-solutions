@@ -18,10 +18,12 @@ const NOW = new Date('2027-03-20T12:00:00.000Z');
 const actor = { actorUserId: 'u1', ipAddress: '1.2.3.4', now: NOW };
 const attemptRow = (overrides: Record<string, unknown> = {}) => ({
   id: 'att-1', invoiceId: 'inv-1', clientId: 'c1', authorizationId: 'auth-1', method: 'demand_draft',
-  amountCents: 25000, status: 'submitted', invoiceNumber: 'INV-2703-AAAA', invoiceStatus: 'pending', ...overrides,
+  amountCents: 25000, status: 'submitted', revealOpenedAt: null, invoiceNumber: 'INV-2703-AAAA', invoiceStatus: 'pending',
+  invoiceAmount: 25000, authorizationStatus: 'active', ...overrides,
 });
 
-// Select order: 1 = attempt, 2 = ledger payment lookup (markSettled's idempotency check, markReturned's guard),
+// Select order: 1 = attempt (joined with its invoice and its authorization, so authorizationStatus comes in the
+// same row), 2 = ledger rows: markDeposited's balance entries, markSettled's idempotency check, markReturned's guard,
 // 3 = attempt re-read after a lost settle race.
 function setup(opts: { attempt?: unknown; existingLedger?: unknown[]; updateRows?: unknown[]; reread?: unknown }) {
   const sets: Array<Record<string, unknown>> = [];
@@ -70,6 +72,33 @@ describe('attempt outcomes', () => {
       reason: 'The invoice is no longer open for collection',
     });
     expect(sets).toHaveLength(0);
+  });
+
+  it('refuses to deposit when the authorization is no longer active', async () => {
+    for (const authorizationStatus of ['revoked', 'superseded']) {
+      const { sets, inserts } = setup({ attempt: attemptRow({ status: 'pending', authorizationStatus }) });
+      expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toEqual({
+        result: 'rejected',
+        code: 'WRONG_STATE',
+        reason: 'The bank authorization for this attempt is no longer active',
+      });
+      expect(sets).toHaveLength(0);
+      expect(inserts).toHaveLength(0);
+    }
+  });
+
+  it('refuses BALANCE_CHANGED when a manual payment was recorded after the attempt was created', async () => {
+    const { sets, inserts } = setup({
+      attempt: attemptRow({ status: 'pending' }),
+      existingLedger: [{ kind: 'payment', amountCents: 5000, receivedAt: NOW }],
+    });
+    expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toEqual({
+      result: 'rejected',
+      code: 'BALANCE_CHANGED',
+      reason: 'The invoice balance changed since this attempt was created. Cancel the attempt and collect again',
+    });
+    expect(sets).toHaveLength(0);
+    expect(inserts).toHaveLength(0);
   });
 
   it('settles through the ledger, then marks the attempt settled and tells the client', async () => {
@@ -193,6 +222,25 @@ describe('attempt outcomes', () => {
     expect(sets[0]).toMatchObject({ status: 'failed', failedReason: 'Not deposited' });
     setup({ attempt: attemptRow({ status: 'submitted' }) });
     expect(await cancelPending({ attemptId: 'att-1', clientId: 'c1', reason: 'x', ...actor })).toMatchObject({ code: 'WRONG_STATE' });
+  });
+
+  it('refuses to cancel after a print file was opened unless the paper draft is confirmed destroyed', async () => {
+    const printedAt = new Date('2027-03-19T12:00:00.000Z');
+    const refused = setup({ attempt: attemptRow({ status: 'pending', revealOpenedAt: printedAt }) });
+    expect(await cancelPending({ attemptId: 'att-1', clientId: 'c1', reason: 'Not deposited', ...actor })).toEqual({
+      result: 'rejected',
+      code: 'WRONG_STATE',
+      reason: 'A print file was opened for this attempt. Confirm the printed draft was destroyed before cancelling',
+    });
+    expect(refused.sets).toHaveLength(0);
+    setup({ attempt: attemptRow({ status: 'pending', revealOpenedAt: printedAt }) });
+    expect(await cancelPending({ attemptId: 'att-1', clientId: 'c1', reason: 'x', paperDestroyed: false, ...actor })).toMatchObject({ code: 'WRONG_STATE' });
+
+    const { sets, inserts } = setup({ attempt: attemptRow({ status: 'pending', revealOpenedAt: printedAt }) });
+    expect(await cancelPending({ attemptId: 'att-1', clientId: 'c1', reason: 'Not deposited', paperDestroyed: true, ...actor })).toEqual({ result: 'ok' });
+    expect(sets[0]).toMatchObject({ status: 'failed' });
+    const audit = inserts.find((row) => row.action === 'payment_attempt_cancelled')!;
+    expect(JSON.parse(audit.details as string)).toEqual({ attempt_id: 'att-1', reason: 'Not deposited', print_file_opened: true, paper_destroyed: true });
   });
 
   it('still cancels a pending attempt on a voided invoice', async () => {

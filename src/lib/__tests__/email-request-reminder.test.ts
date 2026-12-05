@@ -7,7 +7,7 @@ const loggerMock = vi.hoisted(() => ({ logServerEvent: vi.fn() }));
 vi.mock('@/lib/server-logger', () => loggerMock);
 vi.mock('@/lib/client-display-identity', () => ({ decryptClientName: () => ({ firstName: 'Ann', lastName: 'Lee', fullName: 'Ann Lee' }) }));
 
-import { DEFAULT_EMAIL_TEMPLATES, HTML_ESCAPED_VARIABLES, renderTemplate, sendAutomatedEmail } from '@/lib/email-service';
+import { DEFAULT_EMAIL_TEMPLATES, HTML_ESCAPED_VARIABLES, renderTemplate, sendAutomatedEmail, triggerAutomation } from '@/lib/email-service';
 
 const template = DEFAULT_EMAIL_TEMPLATES.find((t) => t.triggerType === 'request_reminder');
 
@@ -66,5 +66,37 @@ describe('sendAutomatedEmail after a delivered send', () => {
     const result = await sendAutomatedEmail('c-1', 'request_reminder', { request_label: 'x' });
     expect(result).toEqual(expect.objectContaining({ success: true, logId: '' }));
     expect(loggerMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ level: 'error', event: 'email.send_log.write_failed' }));
+  });
+});
+
+describe('triggerAutomation send count', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.stubEnv('RESEND_API_KEY', '');
+    vi.stubEnv('SENDGRID_API_KEY', '');
+    vi.stubEnv('SMTP_HOST', '');
+    vi.stubEnv('NODE_ENV', 'test');
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+  });
+
+  it('returns 0 when no active rule matches the trigger', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([]));
+    expect(await triggerAutomation('invoice_issued', 'c-1', {})).toBe(0);
+  });
+
+  it('returns the number of emails sent successfully', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'rule-1', conditions: null, delayMinutes: 0 }]))
+      .mockReturnValueOnce(queryChain([{ id: 'c-1', firstName: 'x', lastName: 'y', email: 'a@example.com' }]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([{ id: 't-1', subject: 'Invoice {{invoice_number}}', htmlContent: '<p>x</p>', textContent: null }]));
+    expect(await triggerAutomation('invoice_issued', 'c-1', { invoice_number: 'INV-1' })).toBe(1);
+  });
+
+  it('does not count a send that failed', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'rule-1', conditions: null, delayMinutes: 0 }]))
+      .mockReturnValueOnce(queryChain([]));
+    expect(await triggerAutomation('invoice_issued', 'missing-client', {})).toBe(0);
   });
 });

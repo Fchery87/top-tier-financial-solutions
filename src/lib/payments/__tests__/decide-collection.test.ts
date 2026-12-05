@@ -12,6 +12,7 @@ function input(overrides: Partial<CollectionInput> = {}): CollectionInput {
     achAvailable: false,
     holdDays: 10,
     invoice: { status: 'pending', issuedAt: ISSUED, engagementId: 'eng-1' },
+    noticeEarliest: new Date('2027-03-11T00:00:00.000Z'),
     balanceCents: 25000,
     payable: { payable: true },
     salesChannel: 'online',
@@ -177,5 +178,19 @@ describe('decideCollection', () => {
 
   it('refuses when there is nothing left to collect', () => {
     expect(decideCollection(input({ balanceCents: 0 }))).toMatchObject({ code: 'NOTHING_TO_COLLECT' });
+  });
+
+  it('refuses NOTICE_MISSING when no advance notice is recorded', () => {
+    expect(decideCollection(input({ noticeEarliest: null }))).toEqual({
+      ok: false,
+      code: 'NOTICE_MISSING',
+      reason: 'No advance notice is recorded for this invoice. Re-send the notice before collecting',
+    });
+  });
+
+  it('waits for the notice date when it is later than the computed hold', () => {
+    const noticeEarliest = new Date('2027-03-15T00:00:00.000Z');
+    expect(decideCollection(input({ noticeEarliest, now: new Date('2027-03-14T23:59:00.000Z') }))).toMatchObject({ ok: false, code: 'HOLD_ACTIVE' });
+    expect(decideCollection(input({ noticeEarliest, now: new Date('2027-03-15T00:00:00.000Z') }))).toEqual(expect.objectContaining({ ok: true, holdUntil: noticeEarliest }));
   });
 });

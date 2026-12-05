@@ -1,11 +1,12 @@
 import { randomUUID } from 'crypto';
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { invoicePayments, invoices, paymentAttempts, paymentAuditLog } from '@/db/schema';
+import { bankAuthorizations, invoicePayments, invoices, paymentAttempts, paymentAuditLog } from '@/db/schema';
 import { applyLedgerCommand } from '@/lib/billing-store';
 import { revokeBankAuthorization } from '@/lib/payments/authorization-store';
 import { getPaymentsConfig } from '@/lib/payments/config';
 import { holdExpiresAt } from '@/lib/payments/hold';
+import { loadOutstandingBalanceCents } from '@/lib/payments/invoice-balance';
 import { notifyPaymentReturned, notifyPaymentSettled } from '@/lib/payments/notices';
 import { classifyReturn, RETURN_REASONS } from '@/lib/payments/return-reasons';
 
@@ -13,7 +14,7 @@ type Actor = { actorUserId: string; ipAddress: string | null; now: Date };
 
 export type OutcomeResult =
   | { result: 'ok' }
-  | { result: 'rejected'; code: 'NOT_FOUND' | 'WRONG_STATE' | 'LEDGER_REJECTED' | 'RETURN_CODE_REQUIRED'; reason: string };
+  | { result: 'rejected'; code: 'NOT_FOUND' | 'WRONG_STATE' | 'LEDGER_REJECTED' | 'RETURN_CODE_REQUIRED' | 'BALANCE_CHANGED'; reason: string };
 
 const notFound: OutcomeResult = { result: 'rejected', code: 'NOT_FOUND', reason: 'Attempt not found' };
 const wrongState = (needed: string): OutcomeResult => ({ result: 'rejected', code: 'WRONG_STATE', reason: `This attempt must be ${needed} first` });
@@ -28,11 +29,15 @@ async function loadAttempt(attemptId: string, clientId: string) {
       method: paymentAttempts.method,
       amountCents: paymentAttempts.amountCents,
       status: paymentAttempts.status,
+      revealOpenedAt: paymentAttempts.revealOpenedAt,
       invoiceNumber: invoices.invoiceNumber,
       invoiceStatus: invoices.status,
+      invoiceAmount: invoices.amount,
+      authorizationStatus: bankAuthorizations.status,
     })
     .from(paymentAttempts)
     .innerJoin(invoices, eq(invoices.id, paymentAttempts.invoiceId))
+    .innerJoin(bankAuthorizations, eq(bankAuthorizations.id, paymentAttempts.authorizationId))
     .where(and(eq(paymentAttempts.id, attemptId), eq(paymentAttempts.clientId, clientId)))
     .limit(1);
   return attempt ?? null;
@@ -86,6 +91,19 @@ export async function markDeposited(input: { attemptId: string; clientId: string
   // Depositing a draft against a voided or paid invoice would move money the ledger cannot take.
   if (attempt.invoiceStatus !== 'pending') {
     return { result: 'rejected', code: 'WRONG_STATE', reason: 'The invoice is no longer open for collection' };
+  }
+  // A revoked or superseded authorization no longer permits taking the client's money.
+  if (attempt.authorizationStatus !== 'active') {
+    return { result: 'rejected', code: 'WRONG_STATE', reason: 'The bank authorization for this attempt is no longer active' };
+  }
+  // A manual payment recorded after the attempt was created would make this deposit overcharge.
+  const balanceCents = await loadOutstandingBalanceCents(db, { id: attempt.invoiceId, amount: attempt.invoiceAmount, status: attempt.invoiceStatus });
+  if (balanceCents !== attempt.amountCents) {
+    return {
+      result: 'rejected',
+      code: 'BALANCE_CHANGED',
+      reason: 'The invoice balance changed since this attempt was created. Cancel the attempt and collect again',
+    };
   }
   if (!(await transition(attempt, 'pending', { status: 'submitted', submittedAt: input.now }, input.now))) return wrongState('pending');
   await audit(attempt, 'payment_attempt_submitted', {}, input);
@@ -175,12 +193,25 @@ export async function markReturned(input: { attemptId: string; clientId: string;
   return { result: 'ok' };
 }
 
-/** A draft staff decided not to deposit. A failed attempt never reached the bank and does not count toward the retry limit. */
-export async function cancelPending(input: { attemptId: string; clientId: string; reason: string } & Actor): Promise<OutcomeResult> {
+/**
+ * A draft staff decided not to deposit. A failed attempt never reached the bank and does not count toward the retry limit.
+ * Once a print file was opened, a paper draft may exist, so the caller must confirm it was destroyed (`paperDestroyed`).
+ */
+export async function cancelPending(
+  input: { attemptId: string; clientId: string; reason: string; paperDestroyed?: boolean } & Actor,
+): Promise<OutcomeResult> {
   const attempt = await loadAttempt(input.attemptId, input.clientId);
   if (!attempt) return notFound;
   if (attempt.status !== 'pending') return wrongState('pending');
+  const printed = attempt.revealOpenedAt !== null;
+  if (printed && input.paperDestroyed !== true) {
+    return {
+      result: 'rejected',
+      code: 'WRONG_STATE',
+      reason: 'A print file was opened for this attempt. Confirm the printed draft was destroyed before cancelling',
+    };
+  }
   if (!(await transition(attempt, 'pending', { status: 'failed', failedReason: input.reason }, input.now))) return wrongState('pending');
-  await audit(attempt, 'payment_attempt_cancelled', { reason: input.reason }, input);
+  await audit(attempt, 'payment_attempt_cancelled', { reason: input.reason, print_file_opened: printed, paper_destroyed: input.paperDestroyed === true }, input);
   return { result: 'ok' };
 }

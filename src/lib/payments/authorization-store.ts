@@ -1,12 +1,42 @@
 import { randomUUID } from 'crypto';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { bankAuthorizations, paymentAuditLog, serviceEngagements } from '@/db/schema';
+import { bankAuthorizations, paymentAttempts, paymentAuditLog, serviceEngagements } from '@/db/schema';
 import { encrypt } from '@/lib/encryption';
 import { AUTHORIZATION_VERSION, buildAuthorizationText } from '@/lib/payments/authorization-text';
 import { isValidAccountNumber, isValidRoutingNumber } from '@/lib/payments/aba';
 import { getPaymentsConfig } from '@/lib/payments/config';
 import { notifyAuthorizationReceived, notifyAuthorizationRevoked } from '@/lib/payments/notices';
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * Fails the not-yet-deposited (pending) attempts made under these authorizations, in the caller's transaction,
+ * with one audit row each. Submitted attempts are already at the bank and are left alone. Never logs bank numbers.
+ */
+async function failPendingAttempts(
+  tx: Tx,
+  input: { authorizationIds: string[]; reason: 'authorization revoked' | 'authorization superseded'; actorUserId: string | null; ipAddress: string | null; now: Date },
+): Promise<void> {
+  if (input.authorizationIds.length === 0) return;
+  const failed = await tx
+    .update(paymentAttempts)
+    .set({ status: 'failed', failedReason: input.reason, updatedAt: input.now })
+    .where(and(inArray(paymentAttempts.authorizationId, input.authorizationIds), eq(paymentAttempts.status, 'pending')))
+    .returning({ id: paymentAttempts.id, invoiceId: paymentAttempts.invoiceId, clientId: paymentAttempts.clientId });
+  for (const attempt of failed) {
+    await tx.insert(paymentAuditLog).values({
+      id: randomUUID(),
+      clientId: attempt.clientId,
+      invoiceId: attempt.invoiceId,
+      action: 'payment_attempt_cancelled',
+      details: JSON.stringify({ attempt_id: attempt.id, reason: input.reason }),
+      performedById: input.actorUserId,
+      ipAddress: input.ipAddress,
+      createdAt: input.now,
+    });
+  }
+}
 
 export type CreateAuthorizationInput = {
   clientId: string;
@@ -61,11 +91,19 @@ export async function createBankAuthorization(input: CreateAuthorizationInput): 
   const text = buildAuthorizationText({ payeeName: config.payeeName, holdDays: config.holdDays });
 
   await db.transaction(async (tx) => {
-    // The previous authorization stops working the moment the new one exists.
-    await tx
+    // The previous authorization stops working the moment the new one exists, and its undeposited drafts with it.
+    const superseded = await tx
       .update(bankAuthorizations)
       .set({ status: 'superseded' })
-      .where(and(eq(bankAuthorizations.serviceEngagementId, input.engagementId), eq(bankAuthorizations.status, 'active')));
+      .where(and(eq(bankAuthorizations.serviceEngagementId, input.engagementId), eq(bankAuthorizations.status, 'active')))
+      .returning({ id: bankAuthorizations.id });
+    await failPendingAttempts(tx, {
+      authorizationIds: superseded.map((row) => row.id),
+      reason: 'authorization superseded',
+      actorUserId: null,
+      ipAddress: input.ipAddress,
+      now: input.now,
+    });
 
     await tx.insert(bankAuthorizations).values({
       id: authorizationId,
@@ -112,7 +150,7 @@ export type RevokeAuthorizationInput = {
 };
 export type RevokeAuthorizationResult = { result: 'revoked' } | { result: 'not_active' };
 
-/** Blocks new attempts at once. An attempt already submitted is not cancelled. */
+/** Blocks new attempts at once and fails its pending (undeposited) attempts. An attempt already submitted is not cancelled. */
 export async function revokeBankAuthorization(input: RevokeAuthorizationInput): Promise<RevokeAuthorizationResult> {
   const revoked = await db.transaction(async (tx) => {
     const rows = await tx
@@ -135,6 +173,13 @@ export async function revokeBankAuthorization(input: RevokeAuthorizationInput): 
       performedById: input.actorUserId,
       ipAddress: input.ipAddress,
       createdAt: input.now,
+    });
+    await failPendingAttempts(tx, {
+      authorizationIds: [input.authorizationId],
+      reason: 'authorization revoked',
+      actorUserId: input.actorUserId,
+      ipAddress: input.ipAddress,
+      now: input.now,
     });
     return rows[0];
   });

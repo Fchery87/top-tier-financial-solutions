@@ -5,6 +5,12 @@ const dbMock = vi.hoisted(() => ({ select: vi.fn(), transaction: vi.fn() }));
 const encMock = vi.hoisted(() => ({ encrypt: vi.fn((value: string) => `enc(${value})`) }));
 const configMock = vi.hoisted(() => ({ getPaymentsConfig: vi.fn() }));
 const noticeMock = vi.hoisted(() => ({ notifyAuthorizationReceived: vi.fn(), notifyAuthorizationRevoked: vi.fn() }));
+vi.mock('drizzle-orm', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('drizzle-orm')>()),
+  eq: (column: unknown, value: unknown) => ({ op: 'eq', column, value }),
+  inArray: (column: unknown, values: unknown) => ({ op: 'inArray', column, values }),
+  and: (...parts: unknown[]) => ({ op: 'and', parts }),
+}));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/encryption', () => encMock);
 vi.mock('@/lib/payments/config', () => configMock);
@@ -21,12 +27,17 @@ const base = {
   ipAddress: '1.2.3.4', userAgent: 'test', now: NOW,
 };
 
-function recordingTx(updateRows: unknown[] = [{ id: 'old' }]) {
+/**
+ * Updates answer in order: 1 = the authorization update (supersede or revoke), 2 = the pending attempts it fails.
+ * `attemptRows` defaults to none.
+ */
+function recordingTx(updateRows: unknown[] = [{ id: 'old' }], attemptRows: unknown[] = []) {
   const inserts: Array<Record<string, unknown>> = [];
   const sets: Array<Record<string, unknown>> = [];
+  const results = [updateRows, attemptRows];
   const tx = {
     update: vi.fn(() => {
-      const chain = queryChain(updateRows);
+      const chain = queryChain(results.shift() ?? []);
       chain.set.mockImplementation((values: Record<string, unknown>) => { sets.push(values); return chain; });
       return chain;
     }),
@@ -37,7 +48,7 @@ function recordingTx(updateRows: unknown[] = [{ id: 'old' }]) {
     }),
   };
   dbMock.transaction.mockImplementation(async (work: (t: typeof tx) => unknown) => work(tx));
-  return { inserts, sets };
+  return { inserts, sets, tx };
 }
 
 describe('createBankAuthorization', () => {
@@ -78,6 +89,24 @@ describe('createBankAuthorization', () => {
     expect(audit.details as string).not.toContain('123456789');
     expect(noticeMock.notifyAuthorizationReceived).toHaveBeenCalled();
   });
+
+  it('fails the pending attempts of the superseded authorization in the same transaction, with an audit row each', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'e1' }]));
+    const { inserts, sets } = recordingTx([{ id: 'old' }], [{ id: 'att-1', invoiceId: 'inv-1', clientId: 'c1' }]);
+    await createBankAuthorization(base);
+    expect(sets[1]).toMatchObject({ status: 'failed', failedReason: 'authorization superseded' });
+    const audit = inserts.find((row) => row.action === 'payment_attempt_cancelled')!;
+    expect(audit).toMatchObject({ clientId: 'c1', invoiceId: 'inv-1' });
+    expect(JSON.parse(audit.details as string)).toEqual({ attempt_id: 'att-1', reason: 'authorization superseded' });
+    expect(audit.details as string).not.toContain('123456789');
+  });
+
+  it('touches no attempts when there was no previous authorization', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'e1' }]));
+    const { sets } = recordingTx([]);
+    await createBankAuthorization(base);
+    expect(sets).toHaveLength(1);
+  });
 });
 
 describe('revokeBankAuthorization', () => {
@@ -89,6 +118,33 @@ describe('revokeBankAuthorization', () => {
     expect(out).toEqual({ result: 'revoked' });
     expect(sets[0]).toMatchObject({ status: 'revoked', revokedByKind: 'client', revokedReason: 'Client asked' });
     expect(inserts.some((row) => row.action === 'bank_authorization_revoked')).toBe(true);
+  });
+
+  it('fails only the pending attempts of the revoked authorization, with an audit row each', async () => {
+    const { inserts, sets, tx } = recordingTx([{ id: 'a1', last4: '6789' }], [
+      { id: 'att-1', invoiceId: 'inv-1', clientId: 'c1' },
+      { id: 'att-2', invoiceId: 'inv-2', clientId: 'c1' },
+    ]);
+    await revokeBankAuthorization({ authorizationId: 'a1', clientId: 'c1', by: 'staff', reason: 'Client called', actorUserId: 'u1', ipAddress: '1.2.3.4', now: NOW });
+    expect(sets[1]).toMatchObject({ status: 'failed', failedReason: 'authorization revoked', updatedAt: NOW });
+    // Filtered to this authorization and to pending only: a submitted (deposited) attempt is left alone.
+    const attemptsWhere = (tx.update.mock.results[1].value as { where: ReturnType<typeof vi.fn> }).where.mock.calls[0][0] as { parts: Array<{ op: string; value?: unknown; values?: unknown }> };
+    expect(attemptsWhere.parts).toEqual([
+      expect.objectContaining({ op: 'inArray', values: ['a1'] }),
+      expect.objectContaining({ op: 'eq', value: 'pending' }),
+    ]);
+    const audits = inserts.filter((row) => row.action === 'payment_attempt_cancelled');
+    expect(audits.map((row) => JSON.parse(row.details as string))).toEqual([
+      { attempt_id: 'att-1', reason: 'authorization revoked' },
+      { attempt_id: 'att-2', reason: 'authorization revoked' },
+    ]);
+    expect(audits[0]).toMatchObject({ performedById: 'u1', invoiceId: 'inv-1' });
+  });
+
+  it('fails no attempts when the authorization was not active', async () => {
+    const { sets } = recordingTx([], [{ id: 'att-1', invoiceId: 'inv-1', clientId: 'c1' }]);
+    await revokeBankAuthorization({ authorizationId: 'a1', clientId: 'c1', by: 'staff', reason: 'x', actorUserId: 'u1', ipAddress: null, now: NOW });
+    expect(sets).toHaveLength(1);
   });
 
   it('does nothing for an authorization that is not active', async () => {
