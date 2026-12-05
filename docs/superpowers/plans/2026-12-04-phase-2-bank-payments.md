@@ -1764,6 +1764,7 @@ async function evaluate(
       returnCode: paymentAttempts.returnCode,
       initiatedAt: paymentAttempts.initiatedAt,
       returnedAt: paymentAttempts.returnedAt,
+      authorizationId: paymentAttempts.authorizationId, // Task 1 fix round: never-retry is scoped to its authorization
     })
     .from(paymentAttempts)
     .where(eq(paymentAttempts.invoiceId, invoice.id))
