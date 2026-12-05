@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { disputes, clients, negativeItems, slaDefinitions, slaInstances } from '@/db/schema';
+import { disputes, clients, slaDefinitions, slaInstances } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq, and } from 'drizzle-orm';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
@@ -21,6 +21,7 @@ import {
   getDisputeSlaInstanceId,
 } from '@/lib/dispute-automation';
 import { logServerEvent } from '@/lib/server-logger';
+import { loadEffectiveNegativeItems, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity, type LetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 
 async function validateAdmin(capability: Capability) {
@@ -160,14 +161,14 @@ async function postHandler(request: NextRequest) {
     }
 
     // Get negative item info if provided
-    let negativeItem = null;
+    // Effective values (staff corrections applied, decrypted).
+    let negativeItem: EffectiveNegativeItem | null = null;
     if (negativeItemId) {
-      const [item] = await db
-        .select()
-        .from(negativeItems)
-        .where(eq(negativeItems.id, negativeItemId))
-        .limit(1);
-      negativeItem = item;
+      const [item] = await loadEffectiveNegativeItems({ ids: [negativeItemId] }, { includeNotDisputing: true });
+      negativeItem = item ?? null;
+      if (negativeItem?.disposition === 'not_disputing') {
+        return NextResponse.json(NOT_DISPUTABLE_BODY, { status: 409 });
+      }
     }
 
     if (targetRecipient === 'cfpb') {
@@ -270,7 +271,7 @@ async function postHandler(request: NextRequest) {
         : computedDeadlines?.responseDeadline || null
       : null;
 
-    // Encrypt creditor name (already encrypted if from negativeItem, so use as-is)
+    // The item's effective creditor name, as the letter states it.
     const creditorNameValue = negativeItem?.creditorName || null;
 
     const persistedDraft = await persistGeneratedDisputeDraft({

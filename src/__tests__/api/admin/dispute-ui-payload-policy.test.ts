@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 import { buildLetterGenerationPayload } from '@/components/workspace/dispute-wizard/services/buildLetterGenerationPayload';
 import type { LetterGenerationBuilderInput } from '@/components/workspace/dispute-wizard/types/letter-generation';
 import type { NegativeItem } from '@/components/workspace/dispute-wizard/types';
@@ -40,6 +41,8 @@ vi.mock('@/lib/db-encryption', () => ({
   DECRYPTION_FAILED: '[decryption-failed]',
   decryptDisputeData: (data: unknown) => data,
   decryptClientData: (data: unknown) => data,
+  decryptNegativeItemData: (data: unknown) => data,
+  decryptCreditAccountData: (data: unknown) => data,
 }));
 
 const ORDINARY_DECISION_BASE = {
@@ -223,7 +226,9 @@ describe('dispute screens -> server-decided dispute policy', () => {
       };
       dbMock.select
         .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([CLIENT_ROW]) }) }) })
-        .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'neg-1', creditorName: 'Bank One', itemType: 'collection', amount: 500 }]) }) }) })
+        .mockReturnValueOnce(queryChain([{ id: 'neg-1', creditorName: 'Bank One', itemType: 'collection', amount: 500 }]))
+        // loadEffectiveNegativeItems: no live corrections
+        .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([CLIENT_ROW]) }) }) })
         .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([createdDispute]) }) }) });
 
@@ -248,7 +253,9 @@ describe('dispute screens -> server-decided dispute policy', () => {
       const noAddress = { ...CLIENT_ROW, streetAddress: null, city: null, state: null, zipCode: null };
       dbMock.select
         .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([noAddress]) }) }) })
-        .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'neg-1', creditorName: 'Bank One', itemType: 'collection', amount: 500 }]) }) }) })
+        .mockReturnValueOnce(queryChain([{ id: 'neg-1', creditorName: 'Bank One', itemType: 'collection', amount: 500 }]))
+        // loadEffectiveNegativeItems: no live corrections
+        .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([noAddress]) }) }) });
 
       const result = await postCreateDispute(buildCreateDisputeRequestBody({

@@ -1,0 +1,125 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+import { clients, itemCorrections, negativeItems } from '@/db/schema';
+
+// The database answers by table, so these tests do not depend on each route's query order.
+const rowsByTable = vi.hoisted(() => new Map<unknown, unknown[]>());
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn() }));
+const generateUniqueDisputeLetterMock = vi.hoisted(() => vi.fn());
+const persistGeneratedDisputeDraftMock = vi.hoisted(() => vi.fn());
+
+vi.mock('@/db/client', () => ({ db: dbMock }));
+vi.mock('@/lib/admin-session', () => ({ requireCapability: vi.fn(async () => ({ id: 'admin-1', email: 'admin@example.com', role: 'super_admin' })) }));
+vi.mock('@/lib/rate-limit-middleware', () => ({ rateLimited: () => (handler: unknown) => handler }));
+vi.mock('@/lib/rate-limit', () => ({ sensitiveLimiter: {} }));
+vi.mock('@/lib/db-encryption', () => {
+  const same = (data: unknown) => data;
+  return { DECRYPTION_FAILED: '[decryption-failed]', decryptNegativeItemData: same, decryptCreditAccountData: same, decryptClientData: same, decryptDisputeData: same };
+});
+vi.mock('@/lib/letter-findings', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/letter-findings')>()),
+  loadLetterFindings: async () => [],
+}));
+vi.mock('@/lib/high-risk-claim-gate', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/high-risk-claim-gate')>()),
+  decideHighRiskClaims: vi.fn(async () => ({
+    kind: 'approved',
+    policyDecision: { approved: true, reasonCodes: ['verification_required'], requiredEvidence: [], claimRisk: 'ordinary', targetRecipient: 'bureau', violations: [] },
+    evidencePacketIds: [],
+  })),
+}));
+vi.mock('@/lib/parser-review-gate', () => ({ requireLatestApprovedReportForClient: vi.fn(async () => ({ allowed: true })) }));
+vi.mock('@/lib/letter-consumer-identity', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/letter-consumer-identity')>()),
+  tryLoadLetterConsumerIdentity: vi.fn(async () => ({ ok: true, identity: { fullName: 'Jane Client', streetAddress: '100 Main St', city: 'Albany', state: 'NY', zip: '12207' } })),
+}));
+vi.mock('@/lib/letter-generation-library', () => ({ selectLibraryForGeneration: vi.fn(async () => ({ chosen: null, score: 0, rationale: [], runnersUp: [] })) }));
+vi.mock('@/lib/ai-letter-generator', () => ({
+  DISPUTE_REASON_CODES: [],
+  generateUniqueDisputeLetter: generateUniqueDisputeLetterMock,
+  generateMultiItemDisputeLetter: vi.fn(),
+}));
+vi.mock('@/lib/dispute-draft-generator', () => ({ persistGeneratedDisputeDraft: persistGeneratedDisputeDraftMock }));
+
+const item = (o: Record<string, unknown> = {}) => ({
+  id: 'item-1', clientId: 'client-1', creditReportId: 'r1', creditAccountId: null, creditorName: 'MIDLND', originalCreditor: null,
+  itemType: 'collection', amount: 1200, dateReported: null, riskSeverity: 'medium', disposition: 'disputable', ...o,
+});
+const correction = {
+  id: 'k1', targetKind: 'negative_item', targetId: 'item-1', field: 'creditor_name', originalValue: 'MIDLND', correctedValue: 'Midland Funding',
+  reason: 'Parser misread', createdById: 'u1', createdAt: new Date('2026-12-01T00:00:00Z'), supersededAt: null,
+};
+
+function arrange(itemRow: Record<string, unknown>) {
+  rowsByTable.clear();
+  rowsByTable.set(clients, [{ id: 'client-1', userId: null, firstName: 'Jane', lastName: 'Client' }]);
+  rowsByTable.set(negativeItems, [itemRow]);
+  rowsByTable.set(itemCorrections, [correction]);
+}
+
+const post = (url: string, body: Record<string, unknown>) => new NextRequest(url, { method: 'POST', body: JSON.stringify(body) });
+const letterItemData = () => generateUniqueDisputeLetterMock.mock.calls[0][0].itemData;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  dbMock.select.mockImplementation(() => ({ from: (table: unknown) => queryChain(rowsByTable.get(table) ?? []) }));
+  dbMock.update.mockImplementation(() => queryChain(undefined));
+  dbMock.insert.mockImplementation(() => queryChain(undefined));
+  generateUniqueDisputeLetterMock.mockResolvedValue({ letter: 'Generated letter', source: 'ai' });
+  persistGeneratedDisputeDraftMock.mockResolvedValue({ disputeId: 'dispute-9', revision: 1 });
+});
+
+describe('POST /api/workspace/disputes/generate-letter', () => {
+  const url = 'http://localhost/api/workspace/disputes/generate-letter';
+
+  it('writes the letter from the staff-corrected creditor name', async () => {
+    arrange(item());
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    await POST(post(url, { clientId: 'client-1', bureau: 'experian', negativeItemId: 'item-1', reasonCodes: ['verification_required'] }));
+    expect(letterItemData()).toMatchObject({ creditorName: 'Midland Funding' });
+  });
+
+  it('refuses an item staff marked not disputing', async () => {
+    arrange(item({ disposition: 'not_disputing' }));
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    const response = await POST(post(url, { clientId: 'client-1', bureau: 'experian', negativeItemId: 'item-1', reasonCodes: ['verification_required'] }));
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({ code: 'NOT_DISPUTABLE' });
+    expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a combined letter that includes a not-disputing item', async () => {
+    arrange(item({ disposition: 'not_disputing' }));
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    const response = await POST(post(url, { clientId: 'client-1', bureau: 'experian', combineItems: true, negativeItemIds: ['item-1'], reasonCodes: ['verification_required'] }));
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({ code: 'NOT_DISPUTABLE' });
+  });
+});
+
+describe('POST /api/workspace/disputes', () => {
+  const url = 'http://localhost/api/workspace/disputes';
+  const body = { clientId: 'client-1', bureau: 'experian', negativeItemId: 'item-1', disputeReason: 'verification_required', reasonCodes: ['verification_required'] };
+
+  it('writes the letter and the dispute snapshot from the staff-corrected creditor name', async () => {
+    arrange(item());
+    const { POST } = await import('@/app/api/workspace/disputes/route');
+    await POST(post(url, body));
+    expect(letterItemData()).toMatchObject({ creditorName: 'Midland Funding' });
+    expect(persistGeneratedDisputeDraftMock).toHaveBeenCalledWith(expect.objectContaining({
+      creditorName: 'Midland Funding',
+      items: [expect.objectContaining({ creditorName: 'Midland Funding' })],
+    }));
+  });
+
+  it('refuses a new draft for an item staff marked not disputing', async () => {
+    arrange(item({ disposition: 'not_disputing' }));
+    const { POST } = await import('@/app/api/workspace/disputes/route');
+    const response = await POST(post(url, body));
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({ code: 'NOT_DISPUTABLE' });
+    expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
+    expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+  });
+});

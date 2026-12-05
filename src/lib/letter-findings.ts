@@ -1,7 +1,8 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { creditAccounts, findingReviews, negativeItems } from '@/db/schema';
+import { findingReviews } from '@/db/schema';
 import { loadItemCrossBureauFindings } from '@/lib/cross-bureau-loader';
+import { loadEffectiveCreditAccounts, loadEffectiveCreditAccountsByTradelineKey, loadEffectiveNegativeItems } from '@/lib/report-view/effective-items';
 import { loadTimelineFindings } from '@/lib/item-timeline-loader';
 import type { TimelineFindingKind } from '@/lib/item-timeline';
 import { checkSingleTradeline, type SingleTradelineFinding } from '@/lib/single-tradeline-checks';
@@ -49,10 +50,10 @@ function parseGrid(raw: string | null, bureau: string): Record<string, string> |
 /** Every Finding the server can decide for these negative items, from their stored tradelines. */
 export async function collectItemFindings(clientId: string, itemIds: string[]): Promise<ItemFinding[]> {
   if (itemIds.length === 0) return [];
-  const items = await db
-    .select({ id: negativeItems.id, creditReportId: negativeItems.creditReportId, creditAccountId: negativeItems.creditAccountId })
-    .from(negativeItems)
-    .where(and(eq(negativeItems.clientId, clientId), inArray(negativeItems.id, itemIds)));
+  // Findings cover the items asked for, whatever their disposition; callers decide what a letter may include.
+  const items = (await loadEffectiveNegativeItems({ ids: itemIds }, { includeNotDisputing: true }))
+    .filter(item => item.clientId === clientId)
+    .map(item => ({ id: item.id, creditReportId: item.creditReportId, creditAccountId: item.creditAccountId }));
   const linked = items.filter(item => item.creditAccountId);
   if (linked.length === 0) return [];
 
@@ -77,9 +78,10 @@ export async function collectItemFindings(clientId: string, itemIds: string[]): 
   }
 
   // Each bureau's own tradeline row: the linked row, plus rows of the same tradeline on other bureaus.
-  const linkedRows = await db.select().from(creditAccounts).where(inArray(creditAccounts.id, linked.map(item => item.creditAccountId as string)));
+  // Effective values, so a staff-corrected balance or date drives the checks.
+  const linkedRows = await loadEffectiveCreditAccounts(linked.map(item => item.creditAccountId as string));
   const keys = linkedRows.map(row => row.tradelineKey).filter((key): key is string => !!key);
-  const siblings = keys.length > 0 ? await db.select().from(creditAccounts).where(inArray(creditAccounts.tradelineKey, keys)) : [];
+  const siblings = await loadEffectiveCreditAccountsByTradelineKey(clientId, keys);
   for (const item of linked) {
     const own = linkedRows.find(row => row.id === item.creditAccountId);
     if (!own) continue;

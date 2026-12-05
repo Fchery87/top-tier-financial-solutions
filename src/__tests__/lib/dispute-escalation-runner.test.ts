@@ -98,6 +98,29 @@ describe('runDisputeEscalationAutomation', () => {
     expect(dbMock.update).not.toHaveBeenCalled();
   });
 
+  it('never drafts the next round for an item staff marked not disputing, and records why', async () => {
+    const candidate = {
+      id: 'dispute-5', clientId: 'client-1', negativeItemId: 'item-1', bureau: 'experian', round: 1, status: 'sent',
+      responseReceivedAt: null, escalationReadyAt: new Date('2026-08-01T00:00:00.000Z'), evidenceDocumentIds: null, outcome: null,
+    };
+    dbMock.select
+      .mockReturnValueOnce(query([candidate]))
+      .mockReturnValueOnce(limitedQuery([]))
+      .mockReturnValueOnce(queryChain([{ id: 'item-1', creditAccountId: null, creditorName: 'Example Bank', originalCreditor: null, itemType: 'collection', amount: 100, dateReported: null, disposition: 'not_disputing' }]))
+      .mockReturnValueOnce(queryChain([]));
+
+    const { runDisputeEscalationAutomation } = await import('@/lib/dispute-escalation-runner');
+    const { generateUniqueDisputeLetter } = await import('@/lib/ai-letter-generator');
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    const result = await runDisputeEscalationAutomation({ dryRun: false });
+
+    expect(result).toMatchObject({ checked: 1, escalated: 0, skipped: 1, skip_reasons: [{ dispute_id: 'dispute-5', reason: 'not_disputing' }] });
+    expect(buildEscalationPlanMock).not.toHaveBeenCalled();
+    expect(generateUniqueDisputeLetter).not.toHaveBeenCalled();
+    expect(persistGeneratedDisputeDraft).not.toHaveBeenCalled();
+    expect(dbMock.update).not.toHaveBeenCalled();
+  });
+
   it('skips a candidate whose client has no address and records why', async () => {
     const candidate = {
       id: 'dispute-4',

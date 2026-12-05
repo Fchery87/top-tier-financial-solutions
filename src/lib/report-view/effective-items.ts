@@ -102,6 +102,17 @@ export async function loadEffectiveCreditAccounts(ids: string[]): Promise<Effect
   return withLiveCorrections('credit_account', rows);
 }
 
+/** A client's credit account rows sharing any of these tradeline keys, decrypted, with live corrections applied. */
+export async function loadEffectiveCreditAccountsByTradelineKey(clientId: string, keys: string[]): Promise<EffectiveCreditAccount[]> {
+  const unique = [...new Set(keys)];
+  if (unique.length === 0) return [];
+  const rows = (await db
+    .select()
+    .from(creditAccounts)
+    .where(and(eq(creditAccounts.clientId, clientId), inArray(creditAccounts.tradelineKey, unique)))).map(decryptAccount);
+  return withLiveCorrections('credit_account', rows);
+}
+
 /**
  * Effective negative items, each with its linked credit account (also effective) or null.
  * One corrections query covers both.
@@ -126,3 +137,9 @@ export async function loadEffectiveNegativeItemsWithAccounts(
     account: item.creditAccountId ? effectiveAccounts.get(item.creditAccountId) ?? null : null,
   }));
 }
+
+/** Refusal for a not-disputing item: it cannot go into a new letter, draft or round. */
+export const NOT_DISPUTABLE_BODY = {
+  error: 'This item is marked not disputing. Set it back to disputable before adding it to a letter or round.',
+  code: 'NOT_DISPUTABLE',
+} as const;

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
@@ -52,7 +53,9 @@ describe('POST /api/workspace/disputes CFPB gate', () => {
     requireReportMock.mockResolvedValue({ allowed: true });
     dbMock.select
       .mockReturnValueOnce(query([{ id: 'client-1', firstName: 'Jane', lastName: 'Client' }]))
-      .mockReturnValueOnce(query([{ id: 'item-1', creditorName: 'Example Bank', originalCreditor: null, itemType: 'collection', amount: 100, creditAccountId: null, dateReported: null }]));
+      .mockReturnValueOnce(queryChain([{ id: 'item-1', creditorName: 'Example Bank', originalCreditor: null, itemType: 'collection', amount: 100, creditAccountId: null, dateReported: null }]))
+      // loadEffectiveNegativeItems: no live corrections
+      .mockReturnValueOnce(queryChain([]));
   });
 
   it('requires exactly one selected item', async () => {

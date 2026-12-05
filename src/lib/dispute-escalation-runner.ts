@@ -21,11 +21,10 @@ export interface RunDisputeEscalationOptions {
 }
 
 /** Why a candidate was skipped, when staff must act on it. */
-export interface EscalationSkipReason {
-  dispute_id: string;
-  reason: 'letter_identity_incomplete';
-  missing: LetterIdentityField[];
-}
+export type EscalationSkipReason =
+  | { dispute_id: string; reason: 'letter_identity_incomplete'; missing: LetterIdentityField[] }
+  /** Staff marked the item not disputing, so no next-round draft is made for it. */
+  | { dispute_id: string; reason: 'not_disputing' };
 
 export interface RunDisputeEscalationResult {
   success: true;
@@ -120,12 +119,18 @@ export async function runDisputeEscalationAutomation(
       continue;
     }
 
-    // Effective values (staff corrections applied) for the item and its account, whatever its disposition.
+    // Effective values (staff corrections applied) for the item and its account. Not-disputing items are
+    // loaded only so the skip can be recorded; they never get a next-round draft.
     const [negativeItem] = await loadEffectiveNegativeItemsWithAccounts({ ids: [dispute.negativeItemId] }, { includeNotDisputing: true });
     const creditAccount = negativeItem?.account ? { accountNumber: negativeItem.account.accountNumber } : null;
 
     if (!negativeItem) {
       skippedCount += 1;
+      continue;
+    }
+    if (negativeItem.disposition === 'not_disputing') {
+      skippedCount += 1;
+      skipReasons.push({ dispute_id: dispute.id, reason: 'not_disputing' });
       continue;
     }
 

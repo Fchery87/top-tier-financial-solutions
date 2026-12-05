@@ -15,7 +15,7 @@ import { getResponseReviewRecommendation } from '@/lib/response-review-recommend
 import { citedInChain, loadNewFacts } from '@/lib/new-facts';
 import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
 import { logServerEvent } from '@/lib/server-logger';
-import { loadEffectiveNegativeItems } from '@/lib/report-view/effective-items';
+import { loadEffectiveNegativeItems, NOT_DISPUTABLE_BODY } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 
 export async function POST(
@@ -86,6 +86,10 @@ export async function POST(
 
     if (!client || !negativeItem) {
       return NextResponse.json({ error: 'Client or negative item missing for escalation' }, { status: 400 });
+    }
+    // A not-disputing item never gets a next-round draft.
+    if (negativeItem.disposition === 'not_disputing') {
+      return NextResponse.json(NOT_DISPUTABLE_BODY, { status: 409 });
     }
 
     const reportGate = await requireLatestApprovedReportForClient(currentDispute.clientId);

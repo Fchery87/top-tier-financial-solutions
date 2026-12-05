@@ -14,7 +14,7 @@ import { persistGeneratedDisputeDraft, type DraftItemSnapshotInput } from '@/lib
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
-import { loadEffectiveNegativeItems, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
+import { loadEffectiveNegativeItems, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 
@@ -265,17 +265,22 @@ export async function POST(request: NextRequest) {
     // Handle multi-item combined letter
     if (combineItems && ((disputeItems && disputeItems.length > 0) || (negativeItemIds && negativeItemIds.length > 0))) {
       // Use provided dispute items if available, otherwise fetch legacy negative items
-      const itemPayloads: DisputeItemPayload[] = disputeItems && disputeItems.length > 0
-        ? disputeItems
-        : await (async () => {
-            // Effective values: staff corrections apply. Staff picked these items, so not-disputing ones stay in.
-            const ids: string[] = negativeItemIds || [];
-            const byId = new Map((await loadEffectiveNegativeItems({ ids }, { includeNotDisputing: true })).map((item) => [item.id, item]));
-            return ids
-              .map((itemId) => byId.get(itemId))
-              .filter((item): item is EffectiveNegativeItem => Boolean(item))
-              .map((item) => itemPayloadFrom(item, bureau));
-          })();
+      let itemPayloads: DisputeItemPayload[];
+      if (disputeItems && disputeItems.length > 0) {
+        itemPayloads = disputeItems;
+      } else {
+        // Effective values: staff corrections apply. A not-disputing item cannot go into a letter.
+        const ids: string[] = negativeItemIds || [];
+        const loaded = await loadEffectiveNegativeItems({ ids }, { includeNotDisputing: true });
+        if (loaded.some((item) => item.disposition === 'not_disputing')) {
+          return NextResponse.json(NOT_DISPUTABLE_BODY, { status: 409 });
+        }
+        const byId = new Map(loaded.map((item) => [item.id, item]));
+        itemPayloads = ids
+          .map((itemId) => byId.get(itemId))
+          .filter((item): item is EffectiveNegativeItem => Boolean(item))
+          .map((item) => itemPayloadFrom(item, bureau));
+      }
 
       const validItems = itemPayloads.filter(Boolean) as DisputeItemPayload[];
 
@@ -356,6 +361,7 @@ export async function POST(request: NextRequest) {
       itemPayload = disputeItems[0];
     } else if (negativeItemId) {
       const [item] = await loadEffectiveNegativeItems({ ids: [negativeItemId] }, { includeNotDisputing: true });
+      if (item?.disposition === 'not_disputing') return NextResponse.json(NOT_DISPUTABLE_BODY, { status: 409 });
       if (item) itemPayload = itemPayloadFrom(item, bureau);
     }
 

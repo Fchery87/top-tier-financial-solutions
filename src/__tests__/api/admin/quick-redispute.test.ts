@@ -283,6 +283,29 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
     expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
   });
 
+  it('refuses a next-round draft for an item staff marked not disputing', async () => {
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/quick-redispute/route');
+    dbMock.select
+      .mockReturnValueOnce(selectResult([{
+        id: 'dispute-1', clientId: 'client-1', negativeItemId: 'item-1', bureau: 'experian', round: 1, outcome: 'no_response',
+        responseDeadline: new Date('2026-02-01T00:00:00.000Z'), responseReceivedAt: null, responseDocumentUrl: null,
+      }]))
+      .mockReturnValueOnce(selectResult([]))
+      .mockReturnValueOnce(selectResult([{ id: 'client-1', firstName: 'Test', lastName: 'Client' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'item-1', creditorName: 'Fixture Bank', originalCreditor: null, creditAccountId: null, itemType: 'collection', amount: null, dateReported: null, disposition: 'not_disputing' }]))
+      .mockReturnValueOnce(queryChain([]));
+
+    const response = await POST(
+      new NextRequest('http://localhost/api/workspace/disputes/dispute-1/quick-redispute', { method: 'POST' }),
+      { params: Promise.resolve({ id: 'dispute-1' }) },
+    );
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({ code: 'NOT_DISPUTABLE' });
+    expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
+    expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+  });
+
   it('rejects verified drafts without recorded response evidence', async () => {
     const { POST } = await import('@/app/api/workspace/disputes/[id]/quick-redispute/route');
     dbMock.select.mockReturnValue(selectResult([{
