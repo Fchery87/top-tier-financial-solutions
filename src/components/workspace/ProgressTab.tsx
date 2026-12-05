@@ -16,12 +16,14 @@ import {
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { formatCurrency, formatItemType } from '@/lib/format';
+import { formatDate } from '@/components/workspace/client-detail/types';
+import { scoreChangeOf } from '@/lib/manual-scores';
 
 interface CreditReport {
   id: string;
   file_name: string;
   bureau: string | null;
-  uploaded_at: string;
+  uploaded_at: string | null;
   report_date: string | null;
   parse_status: string;
 }
@@ -32,7 +34,7 @@ interface ScoreHistory {
   score_experian: number | null;
   score_equifax: number | null;
   average_score: number | null;
-  recorded_at: string;
+  recorded_at: string | null;
 }
 
 interface Dispute {
@@ -126,11 +128,8 @@ export function ProgressTab({ clientId, creditReports, scoreHistory, disputes }:
   const totalWins = wins.length;
 
   // Score progress
-  const firstScore = scoreHistory.length > 0 ? scoreHistory[scoreHistory.length - 1] : null;
-  const latestScore = scoreHistory.length > 0 ? scoreHistory[0] : null;
-  const scoreChange = firstScore && latestScore 
-    ? (latestScore.average_score || 0) - (firstScore.average_score || 0)
-    : 0;
+  // History arrives oldest first; scoreChangeOf sorts by date so the sign never depends on that.
+  const scoreChange = scoreChangeOf(scoreHistory);
 
   return (
     <div className="space-y-6">
@@ -269,7 +268,7 @@ export function ProgressTab({ clientId, creditReports, scoreHistory, disputes }:
                       >
                         {creditReports.map((report) => (
                           <option key={report.id} value={report.id}>
-                            {new Date(report.uploaded_at).toLocaleDateString()} - {report.bureau || 'Combined'}
+                            {formatDate(report.uploaded_at)} - {report.bureau || 'Combined'}
                           </option>
                         ))}
                       </select>
@@ -288,7 +287,7 @@ export function ProgressTab({ clientId, creditReports, scoreHistory, disputes }:
                       >
                         {creditReports.map((report) => (
                           <option key={report.id} value={report.id}>
-                            {new Date(report.uploaded_at).toLocaleDateString()} - {report.bureau || 'Combined'}
+                            {formatDate(report.uploaded_at)} - {report.bureau || 'Combined'}
                           </option>
                         ))}
                       </select>
@@ -426,70 +425,7 @@ export function ProgressTab({ clientId, creditReports, scoreHistory, disputes }:
         </Card>
       )}
 
-      {/* Score Timeline */}
-      {scoreHistory.length > 1 && (
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.2 }}
-        >
-          <Card className="bg-card border border-border">
-            <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                <TrendingUp className="h-4 w-4 text-secondary" />
-                Score History
-              </CardTitle>
-              <CardDescription>Credit score progression over time</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-4">
-                {/* Timeline */}
-                <div className="relative">
-                  {scoreHistory.slice(0, 10).reverse().map((entry, index, arr) => {
-                    const prevEntry = index > 0 ? arr[index - 1] : null;
-                    const change = prevEntry
-                      ? (entry.average_score || 0) - (prevEntry.average_score || 0)
-                      : 0;
-
-                    return (
-                      <div key={entry.id} className="flex items-center gap-4 py-3 border-b border-border/50 last:border-0">
-                        <div className="w-24 text-xs text-muted-foreground">
-                          {new Date(entry.recorded_at).toLocaleDateString()}
-                        </div>
-                        <div className="flex-1">
-                          <div className="flex items-center gap-4">
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs text-secondary">TU</span>
-                              <span className="font-medium">{entry.score_transunion || '—'}</span>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs text-secondary">EX</span>
-                              <span className="font-medium">{entry.score_experian || '—'}</span>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs text-destructive">EQ</span>
-                              <span className="font-medium">{entry.score_equifax || '—'}</span>
-                            </div>
-                          </div>
-                        </div>
-                        <div className="w-20 text-right">
-                          {index > 0 && change !== 0 && (
-                            <span className={`text-sm font-medium ${
-                              change > 0 ? 'text-success' : 'text-destructive'
-                            }`}>
-                              {change > 0 ? '+' : ''}{change}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </motion.div>
-      )}
+      {/* The score history table and chart live in ScoresTab, so no second timeline is shown here. */}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { useRouter } from 'next/navigation';
 import {
   MessageSquare,
   Loader2,
@@ -11,14 +12,15 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import type { ClientNote } from './types';
+import { formatDate } from './types';
 
 interface NotesTabProps {
   clientId: string;
   notes: ClientNote[];
-  onNotesChanged: () => void;
 }
 
-export function NotesTab({ clientId, notes, onNotesChanged }: NotesTabProps) {
+export function NotesTab({ clientId, notes }: NotesTabProps) {
+  const router = useRouter();
   const [newNote, setNewNote] = React.useState('');
   const [addingNote, setAddingNote] = React.useState(false);
   const [pendingDeleteNoteId, setPendingDeleteNoteId] = React.useState<string | null>(null);
@@ -34,7 +36,7 @@ export function NotesTab({ clientId, notes, onNotesChanged }: NotesTabProps) {
       });
       if (response.ok) {
         setNewNote('');
-        onNotesChanged();
+        router.refresh();
       }
     } catch (error) {
       console.error('Error adding note:', error);
@@ -47,7 +49,7 @@ export function NotesTab({ clientId, notes, onNotesChanged }: NotesTabProps) {
     if (!pendingDeleteNoteId) return;
     try {
       await fetch(`/api/workspace/notes/${pendingDeleteNoteId}`, { method: 'DELETE' });
-      onNotesChanged();
+      router.refresh();
     } catch (error) {
       console.error('Error deleting note:', error);
     } finally {
@@ -91,7 +93,7 @@ export function NotesTab({ clientId, notes, onNotesChanged }: NotesTabProps) {
                         <User className="w-3 h-3" />
                         <span>{note.author_name || 'Unknown'}</span>
                         <span>•</span>
-                        <span>{new Date(note.created_at).toLocaleString()}</span>
+                        <span>{formatDate(note.created_at, undefined, true)}</span>
                       </div>
                     </div>
                     <Button variant="ghost" size="icon" className="h-6 w-6 opacity-0 group-hover:opacity-100 text-destructive hover:text-destructive transition-opacity" onClick={() => setPendingDeleteNoteId(note.id)}>

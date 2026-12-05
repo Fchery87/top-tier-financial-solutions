@@ -22,14 +22,12 @@ interface DisputesTabProps {
   clientId: string;
   negativeItems: NegativeItem[];
   disputes: Dispute[];
-  onDataChanged: () => void;
 }
 
 export function DisputesTab({
   clientId,
   negativeItems,
   disputes,
-  onDataChanged,
 }: DisputesTabProps) {
   const router = useRouter();
   const [showDisputeModal, setShowDisputeModal] = React.useState(false);
@@ -69,7 +67,7 @@ export function DisputesTab({
         setShowDisputeModal(false);
         setSelectedNegativeItem(null);
         setDisputeReason('');
-        onDataChanged();
+        router.refresh();
       } else {
         const error = await response.json();
         const violations: string[] = Array.isArray(error.violations) ? error.violations : [];
@@ -126,7 +124,10 @@ export function DisputesTab({
           </Card>
         )}
 
-        <HeldFindingsPanel clientId={clientId} />
+        <HeldFindingsPanel
+          clientId={clientId}
+          reloadToken={`${negativeItems.map((item) => item.id).join(',')}|${disputes.map((dispute) => `${dispute.id}:${dispute.status}`).join(',')}`}
+        />
 
         <Card className="bg-card border border-border">
           <CardHeader className="flex flex-row items-center justify-between">

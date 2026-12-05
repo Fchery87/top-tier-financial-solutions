@@ -33,13 +33,16 @@ export interface ClientCase {
 
 export interface Document {
   id: string;
-  case_id: string;
   file_name: string;
   file_type: string;
-  file_url: string;
+  document_type: string;
+  mime_type: string | null;
   file_size: number | null;
-  uploaded_by: string;
+  uploaded_by: 'client' | 'staff';
+  review_status: 'pending_review' | 'accepted' | 'rejected';
+  rejection_reason: string | null;
   created_at: string;
+  reviewed_at: string | null;
 }
 
 export interface PortalDispute {

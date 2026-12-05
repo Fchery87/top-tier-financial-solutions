@@ -20,6 +20,7 @@ import {
 import { eq, and } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { decryptClientName } from '@/lib/client-display-identity';
+import { logServerEvent } from '@/lib/server-logger';
 
 export type EmailTriggerType = 
   | 'welcome'
@@ -33,6 +34,8 @@ export type EmailTriggerType =
   | 'agreement_signed'
   | 'payment_received'
   | 'invoice_issued'
+  | 'document_rejected'
+  | 'request_reminder'
   | 'custom';
 
 export interface EmailVariables {
@@ -61,6 +64,12 @@ export interface EmailVariables {
   // Billing
   invoice_number?: string;
   amount?: string;
+  // Document review
+  document_type_label?: string;
+  rejection_reason?: string;
+  // Client request reminders
+  request_label?: string;
+  reminder_number?: number;
   // Custom
   [key: string]: string | number | undefined;
 }
@@ -85,7 +94,29 @@ const getCompanyInfo = () => ({
 /**
  * Render a template with variables
  */
-export function renderTemplate(template: string, variables: EmailVariables): string {
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** Variables that carry staff- or client-entered plain text and must be escaped when rendered into an HTML body. */
+export const HTML_ESCAPED_VARIABLES: ReadonlySet<string> = new Set([
+  'rejection_reason',
+  'document_type_label',
+  'request_label',
+  'client_first_name',
+  'client_name',
+]);
+
+export function renderTemplate(
+  template: string,
+  variables: EmailVariables,
+  options: { escapeKeys?: ReadonlySet<string> } = {},
+): string {
   let rendered = template;
   
   // Add company info to variables
@@ -94,7 +125,10 @@ export function renderTemplate(template: string, variables: EmailVariables): str
   // Replace {{variable_name}} patterns
   for (const [key, value] of Object.entries(allVariables)) {
     const pattern = new RegExp(`\\{\\{\\s*${key}\\s*\\}\\}`, 'g');
-    rendered = rendered.replace(pattern, String(value ?? ''));
+    const text = String(value ?? '');
+    const replacement = options.escapeKeys?.has(key) ? escapeHtml(text) : text;
+    // A replacer function, so `$&` and friends in a value are not expanded.
+    rendered = rendered.replace(pattern, () => replacement);
   }
   
   // Handle conditional blocks {{#if variable}}...{{/if}}
@@ -327,7 +361,7 @@ export async function sendAutomatedEmail(
   
   // Render template
   const renderedSubject = renderTemplate(template.subject, variables);
-  const renderedHtml = renderTemplate(template.htmlContent, variables);
+  const renderedHtml = renderTemplate(template.htmlContent, variables, { escapeKeys: HTML_ESCAPED_VARIABLES });
   const renderedText = template.textContent ? renderTemplate(template.textContent, variables) : undefined;
   
   // Send email
@@ -338,17 +372,23 @@ export async function sendAutomatedEmail(
     text: renderedText,
   });
   
-  // Log the send
-  const logId = await logEmailSend(
-    clientId,
-    template.id,
-    client.email,
-    renderedSubject,
-    triggerType,
-    result.success ? 'sent' : 'failed',
-    result.error,
-    { ...metadata, messageId: result.messageId }
-  );
+  // Log the send. The email has already gone out (or failed) at this point, so a log write failure must not
+  // turn a delivered email into a reported failure, which would make callers that retry send it twice.
+  let logId = '';
+  try {
+    logId = await logEmailSend(
+      clientId,
+      template.id,
+      client.email,
+      renderedSubject,
+      triggerType,
+      result.success ? 'sent' : 'failed',
+      result.error,
+      { ...metadata, messageId: result.messageId }
+    );
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'email.send_log.write_failed', resourceType: 'client', resourceId: clientId, error });
+  }
   
   return {
     success: result.success,
@@ -1342,5 +1382,116 @@ Questions? View terms: {{terms_url}}
 
 {{company_name}}`,
     variables: JSON.stringify(['first_name', 'reward_amount', 'referral_link', 'terms_url', 'company_name', 'company_phone']),
+  },
+  {
+    name: 'Document Rejected',
+    triggerType: 'document_rejected' as const,
+    subject: 'Please upload a new {{document_type_label}}',
+    htmlContent: `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+    .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+    .header { background: #1a1a2e; color: #d4af37; padding: 20px; text-align: center; }
+    .content { padding: 20px; }
+    .button { display: inline-block; padding: 12px 24px; background: #d4af37; color: #1a1a2e; text-decoration: none; border-radius: 5px; font-weight: bold; }
+    .notice { background: #fff3cd; border: 1px solid #ffc107; padding: 15px; border-radius: 5px; margin: 20px 0; }
+    .footer { padding: 20px; text-align: center; font-size: 12px; color: #666; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>New Document Needed</h1>
+    </div>
+    <div class="content">
+      <p>Hi {{client_first_name}},</p>
+      <p>Your {{document_type_label}} document was not accepted.</p>
+      <div class="notice">
+        <strong>Reason:</strong> {{rejection_reason}}
+      </div>
+      <p>Please upload a new {{document_type_label}} document in your portal.</p>
+      <p style="text-align: center; margin: 30px 0;">
+        <a href="{{portal_url}}/portal" class="button">Open Your Portal</a>
+      </p>
+    </div>
+    <div class="footer">
+      <p>{{company_name}}<br>{{company_phone}}</p>
+    </div>
+  </div>
+</body>
+</html>
+    `.trim(),
+    textContent: `Hi {{client_first_name}},
+
+Your {{document_type_label}} document was not accepted.
+
+Reason: {{rejection_reason}}
+
+Please upload a new {{document_type_label}} in your portal: {{portal_url}}/portal
+
+{{company_name}}
+{{company_phone}}`,
+    variables: JSON.stringify(['client_first_name', 'document_type_label', 'rejection_reason', 'portal_url', 'company_name', 'company_phone']),
+  },
+  {
+    name: 'Request Reminder',
+    triggerType: 'request_reminder' as const,
+    subject: 'Reminder: {{request_label}}',
+    htmlContent: `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+    .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+    .header { background: #1a1a2e; color: #d4af37; padding: 20px; text-align: center; }
+    .content { padding: 20px; }
+    .button { display: inline-block; padding: 12px 24px; background: #d4af37; color: #1a1a2e; text-decoration: none; border-radius: 5px; font-weight: bold; }
+    .notice { background: #f5f5f5; border: 1px solid #ddd; padding: 15px; border-radius: 5px; margin: 20px 0; }
+    .footer { padding: 20px; text-align: center; font-size: 12px; color: #666; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>A Quick Reminder</h1>
+    </div>
+    <div class="content">
+      <p>Hi {{client_first_name}},</p>
+      <p>We still need you to take one step so we can keep working on your file:</p>
+      <div class="notice">
+        <strong>What we need:</strong> {{request_label}}
+      </div>
+      <p>You can do this in your client portal.</p>
+      <p style="text-align: center; margin: 30px 0;">
+        <a href="{{portal_url}}/portal" class="button">Open Your Portal</a>
+      </p>
+      <p>If you've already done this, you can ignore this email.</p>
+    </div>
+    <div class="footer">
+      <p>{{company_name}}<br>{{company_phone}}</p>
+    </div>
+  </div>
+</body>
+</html>
+    `.trim(),
+    textContent: `Hi {{client_first_name}},
+
+We still need you to take one step so we can keep working on your file.
+
+What we need: {{request_label}}
+
+You can do this in your client portal: {{portal_url}}/portal
+
+If you've already done this, you can ignore this email.
+
+{{company_name}}
+{{company_phone}}`,
+    variables: JSON.stringify(['client_first_name', 'request_label', 'portal_url', 'company_name', 'company_phone']),
   },
 ];

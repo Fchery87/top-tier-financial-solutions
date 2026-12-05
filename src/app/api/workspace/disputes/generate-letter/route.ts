@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clients, negativeItems, clientDocuments } from '@/db/schema';
-import { eq, inArray } from 'drizzle-orm';
+import { clients, negativeItems } from '@/db/schema';
+import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
+import { eq } from 'drizzle-orm';
 import { generateUniqueDisputeLetter, generateMultiItemDisputeLetter, DISPUTE_REASON_CODES } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
@@ -81,7 +82,7 @@ export async function POST(request: NextRequest) {
       metro2Violations: requestedMetro2Violations, // NEW: Specific Metro 2 field violations
       priorDisputeDate, // NEW: For method of verification letters
       priorDisputeResult, // NEW: Result of prior dispute
-      evidenceDocumentIds, // Optional: enclosures (clientDocuments IDs); never evidence of a claim
+      evidenceDocumentIds, // Optional: enclosures (evidence document ids, either table); never evidence of a claim
       priorDisputeId,
     } = body;
 
@@ -210,11 +211,7 @@ export async function POST(request: NextRequest) {
       ? evidenceDocumentIds.filter((id: unknown): id is string => typeof id === 'string')
       : [];
     if (enclosureIds.length > 0) {
-      const evidenceDocs = (await db
-        .select()
-        .from(clientDocuments)
-        .where(inArray(clientDocuments.id, enclosureIds)))
-        .filter(doc => client.userId !== null && doc.userId === client.userId);
+      const evidenceDocs = await loadEvidenceDocuments({ id: client.id, userId: client.userId }, enclosureIds);
       const ownedIds = new Set(evidenceDocs.map(doc => doc.id));
       if (enclosureIds.some(id => !ownedIds.has(id))) {
         return NextResponse.json({ error: 'Evidence documents must belong to the client' }, { status: 400 });

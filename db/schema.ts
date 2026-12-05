@@ -442,6 +442,12 @@ export const clientStageEnum = pgEnum('client_stage', [
   'completed'
 ]);
 
+export const engagementLifecycleStageEnum = pgEnum('engagement_lifecycle_stage', [
+  'lead', 'consultation_scheduled', 'qualified', 'agreement_sent', 'agreement_signed', 'cancellation_window',
+  'onboarding_documents_required', 'ready_for_first_work', 'active_dispute_cycle', 'awaiting_response',
+  'results_review', 'next_round_or_completed', 'maintenance_monitoring', 'closed',
+]);
+
 export const serviceEngagementTypeEnum = pgEnum('service_engagement_type', [
   'credit_audit',
   'credit_restoration',
@@ -465,8 +471,16 @@ export const identityDocTypeEnum = pgEnum('identity_doc_type', [
   'ssn_card',          // Social Security card
   'proof_of_address',  // Utility bill, bank statement
   'credit_report',     // Credit report document
+  'agreement_copy',    // Copy of a signed agreement
+  'bureau_letter',     // Letter received from a credit bureau
+  'correspondence',    // Other correspondence (includes legacy dispute letters)
   'other'              // Other supporting documents
 ]);
+export type IdentityDocType = (typeof identityDocTypeEnum.enumValues)[number];
+export const documentReviewStatusEnum = pgEnum('document_review_status', ['pending_review', 'accepted', 'rejected']);
+export type DocumentReviewStatus = (typeof documentReviewStatusEnum.enumValues)[number];
+export const uploaderKindEnum = pgEnum('uploader_kind', ['client', 'staff']);
+export type UploaderKind = (typeof uploaderKindEnum.enumValues)[number];
 
 // Clients table (central client management - converted from leads)
 export const clients = pgTable('clients', {
@@ -504,7 +518,7 @@ export const serviceEngagements = pgTable('service_engagements', {
   clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
   serviceType: serviceEngagementTypeEnum('service_type').notNull(),
   status: serviceEngagementStatusEnum('status').default('active').notNull(),
-  lifecycleStage: text('lifecycle_stage').default('lead').notNull(),
+  lifecycleStage: engagementLifecycleStageEnum('lifecycle_stage').default('lead').notNull(),
   openedAt: timestamp('opened_at').defaultNow().notNull(),
   closedAt: timestamp('closed_at'),
   closureReason: text('closure_reason'),
@@ -549,11 +563,58 @@ export const clientIdentityDocuments = pgTable('client_identity_documents', {
   fileSize: integer('file_size'),
   mimeType: text('mime_type'),
   uploadedById: text('uploaded_by_id').references(() => user.id, { onDelete: 'set null' }),
+  uploadedByKind: uploaderKindEnum('uploaded_by_kind').default('staff').notNull(),
+  reviewStatus: documentReviewStatusEnum('review_status').default('accepted').notNull(),
+  reviewedById: text('reviewed_by_id').references(() => user.id, { onDelete: 'set null' }),
+  reviewedAt: timestamp('reviewed_at'),
+  rejectionReason: text('rejection_reason'),
+  clientRequestId: text('client_request_id').references((): AnyPgColumn => clientRequests.id, { onDelete: 'set null' }), // the request this document fulfils, if any
+  legacyClientDocumentId: text('legacy_client_document_id').unique(), // client_documents.id this row was copied from
+  evidenceType: text('evidence_type'), // dispute-evidence code (e.g. police_report) when finer than document_type
   notes: text('notes'),
   createdAt: timestamp('created_at').defaultNow(),
 }, (table) => [
   index("client_identity_documents_clientId_idx").on(table.clientId),
 ]);
+
+// What a client still owes (a signature, a document, a fresh credit report), reminded and escalated by cron.
+export const clientRequestKindEnum = pgEnum('client_request_kind', ['sign_agreement', 'upload_document', 'upload_credit_report']);
+export type ClientRequestKind = (typeof clientRequestKindEnum.enumValues)[number];
+export const clientRequestStatusEnum = pgEnum('client_request_status', ['open', 'fulfilled', 'cancelled', 'escalated']);
+export type ClientRequestStatus = (typeof clientRequestStatusEnum.enumValues)[number];
+
+export const clientRequests = pgTable('client_requests', {
+  id: text('id').primaryKey(),
+  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
+  serviceEngagementId: text('service_engagement_id').references(() => serviceEngagements.id, { onDelete: 'set null' }),
+  kind: clientRequestKindEnum('kind').notNull(),
+  documentType: identityDocTypeEnum('document_type'),
+  disputeRound: integer('dispute_round'),
+  status: clientRequestStatusEnum('status').default('open').notNull(),
+  requestedAt: timestamp('requested_at').notNull(),
+  requestedById: text('requested_by_id').references(() => user.id, { onDelete: 'set null' }),
+  remindersSent: integer('reminders_sent').default(0).notNull(),
+  lastReminderAt: timestamp('last_reminder_at'),
+  escalatedAt: timestamp('escalated_at'),
+  escalationTaskId: text('escalation_task_id').references((): AnyPgColumn => tasks.id, { onDelete: 'set null' }),
+  fulfilledAt: timestamp('fulfilled_at'),
+  fulfilledByKind: text('fulfilled_by_kind'),
+  // Why a request was cancelled: 'staff', 'agreement_cancelled', 'agreement_expired', 'superseded' or
+  // 'agreement_no_longer_pending' (the reminder run found nothing left to sign).
+  cancellationReason: text('cancellation_reason'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('client_requests_status_idx').on(table.status),
+  index('client_requests_clientId_idx').on(table.clientId),
+  // Escalated requests are still waiting, so they block a duplicate too. The document_type coalesce stays
+  // enum-typed: an enum-to-text cast is only STABLE and Postgres rejects it in an index expression.
+  // A null document_type only occurs on non-document kinds, so mapping it to 'other' merges no keys.
+  uniqueIndex('client_requests_one_open')
+    .on(table.clientId, table.kind, sql`coalesce(${table.documentType}, 'other'::"identity_doc_type")`, sql`coalesce(${table.disputeRound}, 0)`)
+    .where(sql`${table.status} in ('open', 'escalated')`),
+]);
+export type ClientRequest = typeof clientRequests.$inferSelect;
 
 // Credit reports (uploaded files)
 export const creditReports = pgTable('credit_reports', {
@@ -878,7 +939,9 @@ export const disputes = pgTable('disputes', {
   outcome: text('outcome'), // 'deleted' | 'verified' | 'updated' | 'pending' | 'no_response'
   responseNotes: text('response_notes'),
   // Enhanced tracking fields
-  responseDocumentId: text('response_document_id').references(() => clientDocuments.id, { onDelete: 'set null' }),
+  // A client_identity_documents id, or a legacy client_documents id for responses recorded before
+  // migration 0059. No FK because it can point at either table (see src/lib/client-documents/evidence.ts).
+  responseDocumentId: text('response_document_id'),
   responseDocumentUrl: text('response_document_url'), // URL to uploaded bureau response document
   responseChannel: text('response_channel'), // 'mail' | 'online' | 'phone' | 'email'
   scoreImpact: integer('score_impact'), // Estimated score delta in points
@@ -1908,7 +1971,9 @@ export const emailTriggerTypeEnum = pgEnum('email_trigger_type', [
   'agreement_signed',
   'payment_received',
   'custom',
-  'invoice_issued'
+  'invoice_issued',
+  'document_rejected',
+  'request_reminder'
 ]);
 
 // Email templates for automated communications

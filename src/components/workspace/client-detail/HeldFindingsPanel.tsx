@@ -17,7 +17,8 @@ interface HeldFinding {
 const BUREAU_NAMES: Record<string, string> = { transunion: 'TransUnion', experian: 'Experian', equifax: 'Equifax' };
 
 /** Interpretive Findings wait here until staff approve them into letters or drop them. */
-export function HeldFindingsPanel({ clientId }: { clientId: string }) {
+/** `reloadToken` changes when server data behind the findings changes, so the list is fetched again after router.refresh(). */
+export function HeldFindingsPanel({ clientId, reloadToken = '' }: { clientId: string; reloadToken?: string }) {
   const [findings, setFindings] = React.useState<HeldFinding[] | null>(null);
   const [saving, setSaving] = React.useState<string | null>(null);
 
@@ -33,7 +34,7 @@ export function HeldFindingsPanel({ clientId }: { clientId: string }) {
     }
   }, [clientId]);
 
-  React.useEffect(() => { void load(); }, [load]);
+  React.useEffect(() => { void load(); }, [load, reloadToken]);
 
   const decide = async (finding: HeldFinding, decision: 'approved' | 'dropped') => {
     const key = `${finding.negative_item_id}|${finding.text}`;

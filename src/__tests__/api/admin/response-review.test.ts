@@ -211,7 +211,8 @@ describe('PUT /api/workspace/disputes/[id] response review intake', () => {
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1', clientId: 'client-1', negativeItemId: null, bureau: 'experian', round: 1, responseReceivedAt: null, responseChannel: 'mail', escalationHistory: null }]) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'doc-1', userId: 'user-1', fileUrl: 'client-documents/user-1/evidence/response.pdf' }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', userId: 'user-1', fileUrl: 'client-documents/user-1/evidence/response.pdf' }]) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([updatedDispute]) }) }) });
     dbMock.update.mockReturnValue({ set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }) });
     dbMock.insert.mockReturnValue({ values: vi.fn().mockResolvedValue(undefined) });
@@ -310,9 +311,11 @@ describe('PUT /api/workspace/disputes/[id] response review intake', () => {
         responseReceivedAt: null, responseChannel: 'mail', escalationHistory: null,
       }]) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{
         id: 'doc-1', userId: 'user-1', fileUrl: 'client-documents/user-1/evidence/response.pdf',
-      }]) }) }) })
+      }]) }) })
+      // client_identity_documents: no migrated copy of doc-1.
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([updatedDispute]) }) }) });
     dbMock.update.mockReturnValue({ set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }) });
     dbMock.insert.mockReturnValue({ values: vi.fn().mockResolvedValue(undefined) });
@@ -342,5 +345,49 @@ describe('PUT /api/workspace/disputes/[id] response review intake', () => {
         response_document_url: 'client-documents/user-1/evidence/response.pdf',
       },
     });
+  });
+  it.each([
+    ['pending_review', 200],
+    ['rejected', 400],
+  ] as const)('takes a %s staff or client upload from the one documents table as the response document', async (reviewStatus, status) => {
+    const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+    const key = 'client-documents/client-1/correspondence/1-response.pdf';
+    const updatedDispute = {
+      id: 'dispute-1', clientId: 'client-1', status: 'responded', outcome: 'verified', responseNotes: null,
+      trackingNumber: null, responseChannel: 'mail', submissionMethod: null, submissionRecipient: null,
+      submissionProofDocumentUrl: null, scoreImpact: null, analysisConfidence: null, autoSelected: false,
+      sentAt: null, responseDeadline: null, responseReceivedAt: new Date('2026-02-01T00:00:00.000Z'),
+      responseDocumentId: 'new-doc', responseDocumentUrl: key, updatedAt: new Date('2026-02-01T00:00:00.000Z'),
+    };
+    dbMock.select
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{
+        id: 'dispute-1', clientId: 'client-1', negativeItemId: null, bureau: 'experian', round: 1,
+        responseReceivedAt: null, responseChannel: 'mail', escalationHistory: null,
+      }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{
+        id: 'new-doc', clientId: 'client-1', documentType: 'correspondence', evidenceType: null, fileName: 'response.pdf',
+        fileUrl: key, fileSize: 1, uploadedByKind: 'staff', reviewStatus, notes: null, createdAt: new Date('2026-02-01T00:00:00.000Z'),
+      }]) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([updatedDispute]) }) }) });
+    dbMock.update.mockReturnValue({ set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }) });
+    dbMock.insert.mockReturnValue({ values: vi.fn().mockResolvedValue(undefined) });
+
+    const response = await PUT(
+      new NextRequest('http://localhost/api/workspace/disputes/dispute-1', {
+        method: 'PUT',
+        body: JSON.stringify({ outcome: 'verified', responseReceivedAt: '2026-02-01T00:00:00.000Z', responseDocumentId: 'new-doc' }),
+      }),
+      { params: Promise.resolve({ id: 'dispute-1' }) },
+    );
+
+    expect(response.status).toBe(status);
+    if (status === 200) {
+      const updateSet = vi.mocked(dbMock.update).mock.results[0].value.set;
+      expect(updateSet).toHaveBeenCalledWith(expect.objectContaining({ responseDocumentId: 'new-doc', responseDocumentUrl: key }));
+    } else {
+      expect(dbMock.update).not.toHaveBeenCalled();
+    }
   });
 });

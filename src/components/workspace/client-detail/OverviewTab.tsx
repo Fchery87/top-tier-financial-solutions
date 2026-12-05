@@ -1,6 +1,9 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { toast } from 'sonner';
 import {
   Mail,
   Phone,
@@ -31,7 +34,11 @@ import type {
   ClientNote,
   Task,
 } from './types';
-import { statusOptions, getScoreColor } from './types';
+import type { ChecklistCardsProps } from '@/lib/client-workspace/checklist-types';
+import { ChecklistCards } from './ChecklistCards';
+import { FeedList } from './CommunicationsFeed';
+import type { FeedEntry } from '@/lib/communications-feed';
+import { statusOptions, getScoreColor, formatDate } from './types';
 
 interface OverviewTabProps {
   client: ClientDetail;
@@ -44,9 +51,10 @@ interface OverviewTabProps {
   creditReports: CreditReport[];
   clientNotes: ClientNote[];
   clientTasks: Task[];
-  onClientUpdated: () => void;
-  onSendNudge: () => void;
-  sendingNudge: boolean;
+  /** Onboarding and required-documents checklists; omitted when the page could not build them. */
+  checklists?: ChecklistCardsProps;
+  /** The latest communications (up to five), loaded on the server; omitted when they could not be loaded. */
+  recentCommunications?: FeedEntry[];
 }
 
 type TimelineEvent = {
@@ -72,7 +80,7 @@ function buildTimeline(
       type: 'report',
       icon: FileText,
       description: `Credit report uploaded (${r.bureau || 'combined'})`,
-      timestamp: r.uploaded_at,
+      timestamp: r.uploaded_at ?? '',
       color: 'text-muted-foreground',
     });
   }
@@ -83,7 +91,7 @@ function buildTimeline(
       type: 'dispute',
       icon: Scale,
       description: `Dispute created: ${d.dispute_reason?.slice(0, 60)}${d.dispute_reason?.length > 60 ? '...' : ''}`,
-      timestamp: d.created_at,
+      timestamp: d.created_at ?? '',
       color: 'text-secondary',
     });
   }
@@ -95,7 +103,7 @@ function buildTimeline(
       type: 'task',
       icon: CheckSquare,
       description: `Task ${verb}: ${t.title}`,
-      timestamp: t.created_at,
+      timestamp: t.created_at ?? '',
       color: 'text-muted-foreground',
     });
   }
@@ -106,13 +114,15 @@ function buildTimeline(
       type: 'note',
       icon: MessageSquare,
       description: `Note added by ${n.author_name || 'unknown'}`,
-      timestamp: n.created_at,
+      timestamp: n.created_at ?? '',
       color: 'text-muted-foreground',
     });
   }
 
-  events.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-  return events;
+  // Rows without a usable date cannot be placed on the timeline.
+  const dated = events.filter((event) => !Number.isNaN(new Date(event.timestamp).getTime()));
+  dated.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  return dated;
 }
 
 export function OverviewTab({
@@ -126,13 +136,19 @@ export function OverviewTab({
   creditReports,
   clientNotes,
   clientTasks,
-  onClientUpdated,
-  onSendNudge,
-  sendingNudge,
+  checklists,
+  recentCommunications,
 }: OverviewTabProps) {
+  const router = useRouter();
+  const [sendingNudge, setSendingNudge] = React.useState(false);
   const [editMode, setEditMode] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [editedClient, setEditedClient] = React.useState<Partial<ClientDetail>>(client);
+
+  // router.refresh() keeps this component mounted, so take new server data when it arrives (and drop an abandoned edit).
+  React.useEffect(() => {
+    if (!editMode) setEditedClient(client);
+  }, [client, editMode]);
 
   const timeline = React.useMemo(
     () => buildTimeline(creditReports, disputes, clientTasks, clientNotes),
@@ -140,6 +156,26 @@ export function OverviewTab({
   );
 
   const completedTasks = clientTasks.filter((t) => t.status === 'done').length;
+
+  const onSendNudge = async () => {
+    setSendingNudge(true);
+    try {
+      const response = await fetch(`/api/workspace/clients/${clientId}/nudge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'waiting_on_client' }),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        toast.error(data.error || 'Failed to send reminder');
+      }
+    } catch (error) {
+      console.error('Error sending reminder:', error);
+      toast.error('Failed to send reminder');
+    } finally {
+      setSendingNudge(false);
+    }
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -150,7 +186,7 @@ export function OverviewTab({
         body: JSON.stringify(editedClient),
       });
       if (response.ok) {
-        onClientUpdated();
+        router.refresh();
         setEditMode(false);
       }
     } catch (error) {
@@ -161,6 +197,8 @@ export function OverviewTab({
   };
 
   return (
+    <div className="space-y-6">
+    {checklists && <ChecklistCards {...checklists} />}
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
       <div className="space-y-6">
         <Card className="bg-card border border-border">
@@ -314,7 +352,7 @@ export function OverviewTab({
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-semibold">Credit Scores</CardTitle>
             <CardDescription>
-              {latestAnalysis ? `Last updated ${new Date(latestAnalysis.created_at).toLocaleDateString()}` : 'No analysis available'}
+              {latestAnalysis ? `Last updated ${formatDate(latestAnalysis.created_at)}` : 'No analysis available'}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -377,6 +415,27 @@ export function OverviewTab({
             </CardContent>
           </Card>
         </div>
+
+        {recentCommunications && (
+          <Card className="bg-card border border-border">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
+              <div>
+                <CardTitle className="text-sm font-semibold">Recent communications</CardTitle>
+                <CardDescription>The latest messages, emails and requests</CardDescription>
+              </div>
+              <Link href={`/workspace/clients/${clientId}/messages`} className="text-xs text-secondary underline-offset-4 hover:underline">
+                View all
+              </Link>
+            </CardHeader>
+            <CardContent>
+              {recentCommunications.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No communications yet.</p>
+              ) : (
+                <FeedList entries={recentCommunications} label="Recent communications" />
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         <Card className="bg-card border border-border">
           <CardHeader className="pb-2">
@@ -452,10 +511,10 @@ export function OverviewTab({
                         <div
                           className={`w-full rounded-t transition-all ${isImprovement ? 'bg-success' : score < prevScore ? 'bg-destructive' : 'bg-secondary'}`}
                           style={{ height: `${heightPercent}%`, minHeight: '4px' }}
-                          title={`${score} - ${new Date(entry.recorded_at).toLocaleDateString()}`}
+                          title={`${score} - ${formatDate(entry.recorded_at)}`}
                         />
                         <span className="text-[10px] text-muted-foreground">
-                          {new Date(entry.recorded_at).toLocaleDateString('en-US', { month: 'short' })}
+                          {formatDate(entry.recorded_at, { month: 'short' })}
                         </span>
                       </div>
                     );
@@ -486,6 +545,7 @@ export function OverviewTab({
           </Card>
         )}
       </div>
+    </div>
     </div>
   );
 }

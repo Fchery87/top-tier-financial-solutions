@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { agreementTemplates, clientAgreements, disclosureAcknowledgments } from '@/db/schema';
+import { agreementStatusEnum, agreementTemplates, clientAgreements, disclosureAcknowledgments } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
+import { onAgreementCancelled, onAgreementExpired } from '@/lib/client-requests/hooks';
+
+const AGREEMENT_STATUSES: ReadonlySet<string> = new Set(agreementStatusEnum.enumValues);
 
 // GET - Get single agreement template or client agreement
 export async function GET(
@@ -100,6 +103,18 @@ export async function PUT(
     } else {
       // Update client agreement status (e.g., cancel)
       const { status, cancellationReason } = body;
+      if (status !== undefined && status !== null && status !== '' && (typeof status !== 'string' || !AGREEMENT_STATUSES.has(status))) {
+        return NextResponse.json({ error: 'Invalid agreement status' }, { status: 400 });
+      }
+      if (status === 'signed') {
+        return NextResponse.json({
+          error: "Staff cannot mark an agreement signed. Signing happens only through the client's portal signing flow, which records the signed date and cancellation deadline.",
+        }, { status: 400 });
+      }
+      if (cancellationReason !== undefined && cancellationReason !== null
+        && (typeof cancellationReason !== 'string' || cancellationReason.length > 1000)) {
+        return NextResponse.json({ error: 'Invalid cancellation reason' }, { status: 400 });
+      }
 
       const updateData: Record<string, unknown> = {
         updatedAt: new Date(),
@@ -113,10 +128,15 @@ export async function PUT(
         }
       }
 
-      await db
+      const [updated] = await db
         .update(clientAgreements)
         .set(updateData)
-        .where(eq(clientAgreements.id, id));
+        .where(eq(clientAgreements.id, id))
+        .returning({ clientId: clientAgreements.clientId });
+
+      // After the write; the hooks log their own failures and never fail the update.
+      if (updated && status === 'cancelled') await onAgreementCancelled(updated.clientId, new Date());
+      if (updated && status === 'expired') await onAgreementExpired(updated.clientId, new Date());
 
       return NextResponse.json({ message: 'Agreement updated successfully' });
     }

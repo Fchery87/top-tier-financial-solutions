@@ -1,10 +1,8 @@
 import { randomUUID } from 'crypto';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   clientAgreements,
-  clientDocuments,
-  clientIdentityDocuments,
   clients,
   complianceGateChecks,
   disclosureAcknowledgments,
@@ -19,6 +17,7 @@ import {
   type ComplianceGateFacts,
 } from '@/lib/compliance-gate';
 import { buildDocumentChecklist } from '@/lib/document-checklist';
+import { listChecklistDocuments } from '@/lib/client-documents/store';
 import { recordAdminActivity } from '@/lib/admin-activity';
 
 export async function loadComplianceGateFacts(engagementId: string): Promise<ComplianceGateFacts | null> {
@@ -40,7 +39,7 @@ export async function loadComplianceGateFacts(engagementId: string): Promise<Com
     })
     .from(clientAgreements)
     .where(and(eq(clientAgreements.clientId, engagement.clientId), eq(clientAgreements.status, 'signed')))
-    .orderBy(desc(clientAgreements.signedAt))
+    .orderBy(sql`${clientAgreements.signedAt} desc nulls last`)
     .limit(1);
 
   const disclosures = agreement
@@ -50,17 +49,8 @@ export async function loadComplianceGateFacts(engagementId: string): Promise<Com
       .where(eq(disclosureAcknowledgments.agreementId, agreement.id))
     : [];
 
-  const portalDocuments = engagement.clientUserId
-    ? await db
-      .select({ fileType: clientDocuments.fileType })
-      .from(clientDocuments)
-      .where(eq(clientDocuments.userId, engagement.clientUserId))
-    : [];
-
-  const identityDocuments = await db
-    .select({ fileType: clientIdentityDocuments.documentType })
-    .from(clientIdentityDocuments)
-    .where(eq(clientIdentityDocuments.clientId, engagement.clientId));
+  // Only accepted documents count; legacy portal uploads were copied in as accepted (migration 0059).
+  const documents = await listChecklistDocuments(engagement.clientId);
 
   const [firstEvent] = await db
     .select({ occurredAt: servicesRenderedEvents.occurredAt })
@@ -84,7 +74,7 @@ export async function loadComplianceGateFacts(engagementId: string): Promise<Com
         disclosures: disclosures.map((row) => ({ acknowledged: row.acknowledged === true })),
       }
       : null,
-    documentChecklist: buildDocumentChecklist([...portalDocuments, ...identityDocuments]),
+    documentChecklist: buildDocumentChecklist(documents),
     firstServicesRenderedAt: firstEvent?.occurredAt ?? null,
     paymentReceivedAts: payments.map((row) => row.receivedAt),
   };

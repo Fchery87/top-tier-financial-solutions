@@ -25,6 +25,33 @@ Stages:
 
 Use this lifecycle as the backbone for onboarding, compliance gates, portal progress, staff work queues, and operational analytics.
 
+The staff stepper groups these stages into six visible steps. Each canonical stage belongs to exactly one group, and `clients.stage` always holds the group of the engagement's current stage.
+
+| Stepper group | Canonical lifecycle stages |
+|---|---|
+| Lead | `lead` |
+| Consultation | `consultation_scheduled`, `qualified` |
+| Agreement | `agreement_sent`, `agreement_signed`, `cancellation_window` |
+| Onboarding | `onboarding_documents_required`, `ready_for_first_work` |
+| Active | `active_dispute_cycle`, `awaiting_response`, `results_review`, `next_round_or_completed` |
+| Completed | `maintenance_monitoring`, `closed` |
+
+### Client Request
+
+Something the firm is waiting on from a client: a signature, a document, or a new credit report. A Client Request closes automatically when the thing arrives.
+
+### Reminder
+
+An email sent on day 2, 5, or 10 of an open Client Request.
+
+### Escalation
+
+A staff task created when Reminders have not worked.
+
+### Communications Feed
+
+Every message, email, Reminder, and document event for a client in date order, computed from existing records.
+
 ### Ready for First Work
 
 The first lifecycle stage where credit repair service work may begin.

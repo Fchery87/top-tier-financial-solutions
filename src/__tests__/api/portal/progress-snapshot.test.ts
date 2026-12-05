@@ -33,15 +33,15 @@ describe('GET /api/portal/progress-snapshot', () => {
     const { GET } = await import('@/app/api/portal/progress-snapshot/route');
 
     dbMock.select
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1' }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ orderBy: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1' }]) }) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'engagement-1', lifecycleStage: 'ready_for_first_work' }]) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([
         { status: 'todo', visibleToClient: true, isBlocking: true },
         { status: 'done', visibleToClient: true, isBlocking: false },
       ]) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([
-        { fileType: 'identity_document' },
-        { fileType: 'proof_of_address' },
+        { fileType: 'government_id', reviewStatus: 'accepted' },
+        { fileType: 'proof_of_address', reviewStatus: 'accepted' },
       ]) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([
         { status: 'sent' },

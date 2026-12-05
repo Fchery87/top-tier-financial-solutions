@@ -40,4 +40,17 @@ describe('recordSensitiveRead', () => {
 
     expect(input).toMatchObject({ disputeId: 'dispute-1' });
   });
+
+  it('files a document read under the client with the document id in the metadata', async () => {
+    const values = vi.fn(async () => undefined);
+    await recordSensitiveRead({ insert: vi.fn(() => ({ values })) }, {
+      kind: 'client_document', actorUserId: 'a', clientId: 'c1', documentId: 'd1', route: '/r', requestId: 'q',
+    });
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'client_document.viewed',
+      subjectType: 'client_record',
+      subjectId: 'c1',
+      metadata: JSON.stringify({ requestId: 'q', route: '/r', documentId: 'd1' }),
+    }));
+  });
 });

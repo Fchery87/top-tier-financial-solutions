@@ -38,7 +38,9 @@ describe('POST /api/workspace/evidence-packets', () => {
 
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', userId: 'user-1', fileUrl: 'client-documents/user-1/evidence/doc-1.pdf' }]) }) });
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', userId: 'user-1', fileUrl: 'client-documents/user-1/evidence/doc-1.pdf' }]) }) })
+      // client_identity_documents (new uploads): none here.
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) });
     dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue(created) }) });
 
     const response = await POST(new NextRequest('http://localhost/api/workspace/evidence-packets', {
@@ -83,7 +85,9 @@ describe('POST /api/workspace/evidence-packets', () => {
 
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', userId: 'user-1', fileUrl: 'client-documents/user-1/evidence/doc-1.pdf' }]) }) });
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', userId: 'user-1', fileUrl: 'client-documents/user-1/evidence/doc-1.pdf' }]) }) })
+      // client_identity_documents (new uploads): none here.
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) });
     dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue(created) }) });
 
     const response = await POST(new NextRequest('http://localhost/api/workspace/evidence-packets', {
@@ -133,7 +137,9 @@ describe('POST /api/workspace/evidence-packets', () => {
     const { POST } = await import('@/app/api/workspace/evidence-packets/route');
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-2', userId: 'user-2', fileUrl: 'client-documents/user-2/evidence/doc-2.pdf' }]) }) });
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-2', userId: 'user-2', fileUrl: 'client-documents/user-2/evidence/doc-2.pdf' }]) }) })
+      // client_identity_documents (new uploads): none here.
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) });
 
     const response = await POST(new NextRequest('http://localhost/api/workspace/evidence-packets', {
       method: 'POST',
@@ -151,6 +157,36 @@ describe('POST /api/workspace/evidence-packets', () => {
       error: 'Evidence packet documents must belong to the client',
     });
     expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['pending_review', 201],
+    ['accepted', 201],
+    ['rejected', 400],
+  ] as const)('takes a new upload from the one documents table when it is %s', async (reviewStatus, status) => {
+    const { POST } = await import('@/app/api/workspace/evidence-packets/route');
+    dbMock.select
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{
+        id: 'new-doc', clientId: 'client-1', documentType: 'correspondence', evidenceType: null, fileName: 'letter.pdf',
+        fileUrl: 'client-documents/client-1/correspondence/letter.pdf', fileSize: 1, uploadedByKind: 'client',
+        reviewStatus, notes: null, createdAt: new Date('2026-11-01T00:00:00.000Z'),
+      }]) }) });
+    dbMock.insert.mockReturnValue({ values: vi.fn().mockImplementation((row: Record<string, unknown>) => ({ returning: vi.fn().mockResolvedValue([row]) })) });
+
+    const response = await POST(new NextRequest('http://localhost/api/workspace/evidence-packets', {
+      method: 'POST',
+      body: JSON.stringify({
+        client_id: 'client-1',
+        dispute_id: 'dispute-1',
+        claim_type: 'verification_required',
+        document_ids: ['new-doc'],
+        confirmations: [{ key: 'client_authorized_review', confirmed: true }],
+      }),
+    }));
+
+    expect(response.status).toBe(status);
   });
 
   it('lists packets scoped to the requested client and dispute', async () => {
@@ -200,7 +236,9 @@ describe('POST /api/workspace/evidence-packets', () => {
     dbMock.select
       .mockReturnValueOnce(limitRows([{ id: 'client-1', userId: 'user-1' }]))
       .mockReturnValueOnce(limitRows([{ id: 'inq-1', clientId: 'client-1' }]))
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', userId: 'user-1', fileUrl: 'client-documents/user-1/evidence/doc-1.pdf' }]) }) });
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', userId: 'user-1', fileUrl: 'client-documents/user-1/evidence/doc-1.pdf' }]) }) })
+      // client_identity_documents (new uploads): none here.
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) });
     dbMock.insert.mockReturnValue({ values });
 
     const response = await POST(new NextRequest('http://localhost/api/workspace/evidence-packets', {

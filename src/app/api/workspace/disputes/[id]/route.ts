@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
-import { clientDocuments, clients, disputes, negativeItems, disputeOutcomes, slaDefinitions, slaInstances } from '@/db/schema';
+import { clients, disputes, negativeItems, disputeOutcomes, slaDefinitions, slaInstances } from '@/db/schema';
+import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { recordLibraryOutcome } from '@/lib/letter-library-effectiveness';
@@ -19,7 +20,7 @@ import {
 } from '@/lib/response-review-recommendation';
 import { citedInChain, loadNewFacts } from '@/lib/new-facts';
 import { loadDisputeChain } from '@/lib/dispute-escalation-decision';
-import { isClientOwnedEvidenceDocument } from '@/lib/evidence-documents';
+import { isControlledEvidenceDocumentKey } from '@/lib/evidence-documents';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
 import { formatLetterDate } from '@/lib/letter-rendering/letter-dates';
@@ -232,11 +233,7 @@ export async function PUT(
       return NextResponse.json({ error: 'Response Review requires a response document and outcome classification' }, { status: 400 });
     }
 
-    let selectedResponseDocument: {
-      id: string;
-      userId: string;
-      fileUrl: string;
-    } | null = null;
+    let selectedResponseDocument: { id: string; fileUrl: string } | null = null;
 
     if (outcome !== undefined) {
       if (outcome === 'no_response') {
@@ -269,20 +266,13 @@ export async function PUT(
           .from(clients)
           .where(eq(clients.id, currentDispute.clientId))
           .limit(1);
-        const [document] = await db
-          .select({
-            id: clientDocuments.id,
-            userId: clientDocuments.userId,
-            fileUrl: clientDocuments.fileUrl,
-          })
-          .from(clientDocuments)
-          .where(eq(clientDocuments.id, requestedResponseDocumentId))
-          .limit(1);
+        // Either table: a new upload or a legacy document, owned by the client and not rejected.
+        const [document] = await loadEvidenceDocuments(
+          { id: currentDispute.clientId, userId: client?.userId ?? null },
+          [requestedResponseDocumentId],
+        );
 
-        if (!document || !isClientOwnedEvidenceDocument({
-          clientUserId: client?.userId ?? null,
-          document,
-        })) {
+        if (!document || !isControlledEvidenceDocumentKey(document.fileUrl)) {
           return NextResponse.json({
             error: 'Response document must belong to the dispute client',
           }, { status: 400 });

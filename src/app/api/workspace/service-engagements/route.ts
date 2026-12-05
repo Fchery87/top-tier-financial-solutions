@@ -1,15 +1,20 @@
 import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
+import { z } from 'zod';
 import { db } from '@/db/client';
-import { clients, serviceEngagements } from '@/db/schema';
-import { getBlockingComplianceGateChecks } from '@/lib/compliance-gate';
-import { syncComplianceGate } from '@/lib/compliance-gate-sync';
+import { clients, engagementLifecycleStageEnum, serviceEngagements } from '@/db/schema';
+import { setEngagementStage } from '@/lib/client-workspace/stages';
+import { checkStageGate } from '@/lib/client-workspace/stage-gate';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
 
+const lifecycleStageSchema = z.enum(engagementLifecycleStageEnum.enumValues);
+
 const allowedServiceTypes = new Set(['credit_audit', 'credit_restoration']);
+
+const GATE_BLOCKED_ERROR = 'Compliance Gate must pass before Ready for First Work';
 
 function formatEngagement(engagement: typeof serviceEngagements.$inferSelect) {
   return {
@@ -69,6 +74,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid service type' }, { status: 400 });
     }
 
+    const parsedCreateStage = lifecycleStageSchema.safeParse(body.lifecycle_stage ?? 'lead');
+    if (!parsedCreateStage.success) {
+      return NextResponse.json({ error: 'Invalid lifecycle stage' }, { status: 400 });
+    }
+
+    // A new engagement cannot start at Ready for First Work or later: its gate has not been run, let alone passed.
+    const createGate = await checkStageGate({ engagementId: null, from: null, to: parsedCreateStage.data });
+    if (!createGate.allowed) {
+      return NextResponse.json({
+        error: `${GATE_BLOCKED_ERROR}. Create the engagement at an earlier stage, then move it once the gate passes.`,
+      }, { status: 409 });
+    }
+
     const [client] = await db
       .select({ id: clients.id })
       .from(clients)
@@ -102,13 +120,26 @@ export async function POST(request: NextRequest) {
       clientId,
       serviceType,
       status: 'active',
-      lifecycleStage: body.lifecycle_stage || 'lead',
+      lifecycleStage: 'lead',
       openedAt: now,
       createdAt: now,
       updatedAt: now,
     }).returning();
 
-    return NextResponse.json(formatEngagement(created), { status: 201 });
+    if (parsedCreateStage.data === 'lead') {
+      return NextResponse.json(formatEngagement(created), { status: 201 });
+    }
+
+    const outcome = await setEngagementStage({ engagementId: created.id, stage: parsedCreateStage.data, now });
+    if (outcome.result === 'not_found') {
+      return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
+    }
+    const [staged] = await db.select().from(serviceEngagements).where(eq(serviceEngagements.id, created.id)).limit(1);
+    if (!staged) {
+      return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
+    }
+
+    return NextResponse.json(formatEngagement(staged), { status: 201 });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.service.engagements.error', error: error });
     return NextResponse.json({ error: 'Failed to create service engagement' }, { status: 500 });
@@ -124,14 +155,19 @@ export async function PATCH(request: NextRequest) {
   try {
     const body = await request.json();
     const id = body.id;
-    const lifecycleStage = body.lifecycle_stage;
 
-    if (!id || !lifecycleStage) {
+    if (!id || !body.lifecycle_stage) {
       return NextResponse.json({ error: 'Engagement ID and lifecycle stage are required' }, { status: 400 });
     }
 
+    const parsedStage = lifecycleStageSchema.safeParse(body.lifecycle_stage);
+    if (!parsedStage.success) {
+      return NextResponse.json({ error: 'Invalid lifecycle stage' }, { status: 400 });
+    }
+    const lifecycleStage = parsedStage.data;
+
     const [engagement] = await db
-      .select({ id: serviceEngagements.id })
+      .select({ id: serviceEngagements.id, lifecycleStage: serviceEngagements.lifecycleStage })
       .from(serviceEngagements)
       .where(eq(serviceEngagements.id, id))
       .limit(1);
@@ -140,23 +176,28 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
     }
 
-    if (lifecycleStage === 'ready_for_first_work') {
-      const gateRecords = await syncComplianceGate(id);
+    const gate = await checkStageGate({ engagementId: id, from: engagement.lifecycleStage, to: lifecycleStage });
+    if (!gate.allowed) {
+      return NextResponse.json({
+        error: GATE_BLOCKED_ERROR,
+        blocking_checks: gate.reason === 'gate_blocked' ? gate.blockingChecks : [],
+      }, { status: 409 });
+    }
 
-      const blockingChecks = getBlockingComplianceGateChecks(gateRecords ?? []);
-      if (blockingChecks.length > 0) {
-        return NextResponse.json({
-          error: 'Compliance Gate must pass before Ready for First Work',
-          blocking_checks: blockingChecks,
-        }, { status: 409 });
-      }
+    const outcome = await setEngagementStage({ engagementId: id, stage: lifecycleStage, now: new Date() });
+    if (outcome.result === 'not_found') {
+      return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
     }
 
     const [updated] = await db
-      .update(serviceEngagements)
-      .set({ lifecycleStage, updatedAt: new Date() })
+      .select()
+      .from(serviceEngagements)
       .where(eq(serviceEngagements.id, id))
-      .returning();
+      .limit(1);
+
+    if (!updated) {
+      return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
+    }
 
     return NextResponse.json(formatEngagement(updated));
   } catch (error) {

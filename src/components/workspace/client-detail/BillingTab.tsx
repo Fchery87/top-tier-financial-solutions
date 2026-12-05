@@ -1,7 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { CheckCircle2, CircleDashed, CreditCard, FileText, Loader2, Receipt, ShieldCheck } from 'lucide-react';
+import Link from 'next/link';
+import { CreditCard, FileText, Loader2, Receipt, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -16,13 +17,12 @@ import { EngagementBillingPanels } from './billing/EngagementBillingPanels';
 
 type Engagement = ClientBillingView['engagements'][number];
 type Invoice = ClientBillingView['invoices'][number];
-type GateCheck = Engagement['gate']['checks'][number];
 
 type Dialog =
   | { kind: 'payment' | 'refund'; invoice: Invoice }
   | { kind: 'void'; invoice: Invoice }
-  | { kind: 'invoice'; engagement: Engagement }
-  | { kind: 'attest'; engagement: Engagement; check: GateCheck };
+  | { kind: 'invoice'; engagement: Engagement };
+
 
 const SALES_CHANNEL_OPTIONS = [
   { value: '', label: 'Not recorded' },
@@ -131,9 +131,9 @@ export function BillingTab({ clientId }: { clientId: string }) {
           <EngagementCard
             key={engagement.id}
             engagement={engagement}
+            clientId={clientId}
             reports={data.credit_reports}
             onSaved={(ok) => done(ok, 'Billing facts saved')}
-            onAttest={(check) => setDialog({ kind: 'attest', engagement, check })}
             onCreateInvoice={() => setDialog({ kind: 'invoice', engagement })}
           />
         ))
@@ -285,21 +285,6 @@ export function BillingTab({ clientId }: { clientId: string }) {
           )}
         />
       )}
-
-      {dialog?.kind === 'attest' && (
-        <AttestDialog
-          check={dialog.check}
-          onClose={() => setDialog(null)}
-          onSubmit={async (passed, notes) => done(
-            await send(`/api/workspace/service-engagements/${dialog.engagement.id}/compliance-gate`, 'POST', {
-              checkKey: dialog.check.key,
-              passed,
-              notes,
-            }),
-            'Check updated',
-          )}
-        />
-      )}
     </div>
   );
 }
@@ -355,11 +340,11 @@ function FeePlanCard({ data, clientId, onSaved }: {
   );
 }
 
-function EngagementCard({ engagement, reports, onSaved, onAttest, onCreateInvoice }: {
+function EngagementCard({ engagement, clientId, reports, onSaved, onCreateInvoice }: {
   engagement: Engagement;
+  clientId: string;
   reports: ClientBillingView['credit_reports'];
   onSaved: (ok: boolean) => void;
-  onAttest: (check: GateCheck) => void;
   onCreateInvoice: () => void;
 }) {
   const [facts, setFacts] = React.useState({
@@ -436,29 +421,11 @@ function EngagementCard({ engagement, reports, onSaved, onAttest, onCreateInvoic
           </Button>
         </div>
 
-        <div>
-          <p className="text-sm font-medium mb-2">Compliance gate</p>
-          <ul className="space-y-1">
-            {engagement.gate.checks.map((check) => (
-              <li key={check.key} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-3 py-2 text-sm">
-                <span className="flex items-center gap-2">
-                  {check.passed
-                    ? <CheckCircle2 className="h-4 w-4 text-success" />
-                    : <CircleDashed className="h-4 w-4 text-muted-foreground" />}
-                  {check.label}
-                  {!check.passed && check.notes && <span className="text-xs text-muted-foreground">({check.notes})</span>}
-                </span>
-                {check.source === 'attested' ? (
-                  <Button size="sm" variant="ghost" onClick={() => onAttest(check)}>
-                    {check.passed ? 'Revoke' : 'Attest'}
-                  </Button>
-                ) : (
-                  <span className="text-xs text-muted-foreground">From records</span>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
+        <p className="text-sm">
+          <Link href={`/workspace/clients/${clientId}/overview`} className="font-medium text-secondary underline underline-offset-2">
+            See onboarding checklist on Overview
+          </Link>
+        </p>
 
         <div className="space-y-2">
           {engagement.blockers.length > 0 && (
@@ -645,44 +612,6 @@ function CreateInvoiceDialog({ engagement, events, defaultAmountCents, onClose, 
         <Button className="flex-1" onClick={submit} disabled={!valid || submitting}>
           {submitting && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
           Create invoice
-        </Button>
-      </div>
-    </Modal>
-  );
-}
-
-function AttestDialog({ check, onClose, onSubmit }: {
-  check: GateCheck;
-  onClose: () => void;
-  onSubmit: (passed: boolean, notes: string) => Promise<void>;
-}) {
-  const passed = !check.passed;
-  const [notes, setNotes] = React.useState('');
-  const [submitting, setSubmitting] = React.useState(false);
-
-  const submit = async () => {
-    setSubmitting(true);
-    try {
-      await onSubmit(passed, notes.trim());
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <Modal
-      title={passed ? `Attest: ${check.label}` : `Revoke: ${check.label}`}
-      description="The note is saved with the check, and the change is logged under your name."
-      onClose={onClose}
-    >
-      <Field label={passed ? 'What did you confirm, and where is the record?' : 'Why is this no longer true?'}>
-        <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} />
-      </Field>
-      <div className="flex gap-2 pt-2">
-        <Button variant="outline" className="flex-1" onClick={onClose}>Cancel</Button>
-        <Button className="flex-1" onClick={submit} disabled={!notes.trim() || submitting}>
-          {submitting && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
-          {passed ? 'Attest' : 'Revoke'}
         </Button>
       </div>
     </Modal>

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getTableName, type Table } from 'drizzle-orm';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({
@@ -15,7 +16,6 @@ function queueLoad(overrides: {
   engagement?: unknown[];
   agreement?: unknown[];
   disclosures?: unknown[];
-  portalDocuments?: unknown[];
   identityDocuments?: unknown[];
   firstEvent?: unknown[];
   payments?: unknown[];
@@ -34,8 +34,10 @@ function queueLoad(overrides: {
     dbMock.select.mockReturnValueOnce(queryChain(overrides.disclosures ?? [{ acknowledged: true }]));
   }
   dbMock.select
-    .mockReturnValueOnce(queryChain(overrides.portalDocuments ?? [{ fileType: 'id_document' }]))
-    .mockReturnValueOnce(queryChain(overrides.identityDocuments ?? [{ fileType: 'proof_of_address' }]))
+    .mockReturnValueOnce(queryChain(overrides.identityDocuments ?? [
+      { fileType: 'government_id', reviewStatus: 'accepted' },
+      { fileType: 'proof_of_address', reviewStatus: 'accepted' },
+    ]))
     .mockReturnValueOnce(queryChain(overrides.firstEvent ?? []))
     .mockReturnValueOnce(queryChain(overrides.payments ?? []));
 }
@@ -43,7 +45,7 @@ function queueLoad(overrides: {
 describe('loadComplianceGateFacts', () => {
   beforeEach(() => vi.resetAllMocks());
 
-  it('combines portal and staff-uploaded documents through the document checklist', async () => {
+  it('builds the document checklist from accepted client documents', async () => {
     const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
     queueLoad();
 
@@ -62,6 +64,29 @@ describe('loadComplianceGateFacts', () => {
       firstServicesRenderedAt: null,
       paymentReceivedAts: [],
     });
+  });
+
+  it('reads documents from the one documents table only', async () => {
+    const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
+    queueLoad({ agreement: [] });
+
+    await loadComplianceGateFacts('engagement-1');
+
+    const tables = dbMock.select.mock.results
+      .map((result) => (result.value as { from: ReturnType<typeof vi.fn> }).from.mock.calls[0]?.[0])
+      .map((table) => (table ? getTableName(table as Table) : undefined));
+    expect(tables).toContain('client_identity_documents');
+    expect(tables).not.toContain('client_documents');
+  });
+
+  it('sorts agreements with no signed date after dated ones, so a dateless row never outranks a dated one', async () => {
+    const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
+    queueLoad();
+    await loadComplianceGateFacts('engagement-1');
+    const agreementQuery = dbMock.select.mock.results[1].value as { orderBy: ReturnType<typeof vi.fn> };
+    const order = agreementQuery.orderBy.mock.calls[0][0];
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    expect(new PgDialect().sqlToQuery(order).sql).toMatch(/"signed_at" desc nulls last/);
   });
 
   it('returns null for an unknown engagement', async () => {
@@ -115,6 +140,41 @@ describe('syncComplianceGate', () => {
 
     expect(await syncComplianceGate('missing', now)).toBeNull();
     expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+});
+
+describe('proof_of_address_uploaded', () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  async function proofOfAddressPassed(reviewStatus: string): Promise<boolean | undefined> {
+    const { syncComplianceGate } = await import('@/lib/compliance-gate-sync');
+    queueLoad({
+      agreement: [],
+      identityDocuments: [
+        { fileType: 'government_id', reviewStatus: 'accepted' },
+        { fileType: 'proof_of_address', reviewStatus },
+      ],
+    });
+    dbMock.select.mockReturnValueOnce(queryChain([]));
+    const insertChain = queryChain(undefined);
+    dbMock.insert.mockReturnValue(insertChain);
+
+    await syncComplianceGate('engagement-1', now);
+
+    const rows = insertChain.values.mock.calls[0][0] as Array<{ checkKey: string; passed: boolean }>;
+    return rows.find((row) => row.checkKey === 'proof_of_address_uploaded')?.passed;
+  }
+
+  it('does not pass on a proof of address still pending review', async () => {
+    expect(await proofOfAddressPassed('pending_review')).toBe(false);
+  });
+
+  it('does not pass on a rejected proof of address', async () => {
+    expect(await proofOfAddressPassed('rejected')).toBe(false);
+  });
+
+  it('passes on an accepted proof of address', async () => {
+    expect(await proofOfAddressPassed('accepted')).toBe(true);
   });
 });
 

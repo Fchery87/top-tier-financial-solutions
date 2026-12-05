@@ -1,14 +1,15 @@
 import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clientDocuments, clients, evidencePackets } from '@/db/schema';
+import { clients, evidencePackets } from '@/db/schema';
+import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { deriveEvidencePacketState, deriveItemClaimConfirmation, HIGH_RISK_CLAIM_TYPES, staffSuppliedFactualConfirmation, verifyEvidencePacket } from '@/lib/dispute-evidence';
 import { isItemOwnedByClient, type DisputeItemRef } from '@/lib/high-risk-claim-gate';
 import { isDisputeItemKind, type ItemClaimConfirmation } from '@/lib/high-risk-claim-registry';
-import { isClientOwnedEvidenceDocument } from '@/lib/evidence-documents';
+import { isControlledEvidenceDocumentKey } from '@/lib/evidence-documents';
 import { logServerEvent } from '@/lib/server-logger';
 
 function parseJsonArray(value: string | null) {
@@ -155,22 +156,12 @@ export async function POST(request: NextRequest) {
     }
 
     if (documentIds.length > 0) {
-      const ownedDocuments = await db
-        .select({
-          id: clientDocuments.id,
-          userId: clientDocuments.userId,
-          fileUrl: clientDocuments.fileUrl,
-        })
-        .from(clientDocuments)
-        .where(inArray(clientDocuments.id, documentIds));
-
+      // Owned, non-rejected documents from either table; the key must be a controlled upload key.
+      const ownedDocuments = await loadEvidenceDocuments(client, documentIds);
       const documentsById = new Map(ownedDocuments.map((document) => [document.id, document]));
       const hasUnownedDocument = documentIds.some((id) => {
         const document = documentsById.get(id);
-        return !document || !isClientOwnedEvidenceDocument({
-          clientUserId: client.userId,
-          document,
-        });
+        return !document || !isControlledEvidenceDocumentKey(document.fileUrl);
       });
       if (hasUnownedDocument) {
         return NextResponse.json({ error: 'Evidence packet documents must belong to the client' }, { status: 400 });

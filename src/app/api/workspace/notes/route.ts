@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clientNotes, clients, user } from '@/db/schema';
+import { clientNotes, clients } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
-import { desc, count, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { logServerEvent } from '@/lib/server-logger';
-import { decryptClientName } from '@/lib/client-display-identity';
+import { loadClientNotesFor } from '@/lib/client-workspace/loaders';
 
 export async function GET(request: NextRequest) {
   const adminUser = await requireCapability('clients:read');
@@ -29,48 +29,8 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const whereClause = eq(clientNotes.clientId, clientId);
-
-    const [items, totalResult] = await Promise.all([
-      db
-        .select({
-          id: clientNotes.id,
-          clientId: clientNotes.clientId,
-          authorId: clientNotes.authorId,
-          content: clientNotes.content,
-          createdAt: clientNotes.createdAt,
-          updatedAt: clientNotes.updatedAt,
-          clientFirstName: clients.firstName,
-          clientLastName: clients.lastName,
-          authorName: user.name,
-        })
-        .from(clientNotes)
-        .leftJoin(clients, eq(clientNotes.clientId, clients.id))
-        .leftJoin(user, eq(clientNotes.authorId, user.id))
-        .where(whereClause)
-        .orderBy(desc(clientNotes.createdAt))
-        .limit(limit)
-        .offset(offset),
-      db.select({ count: count() }).from(clientNotes).where(whereClause),
-    ]);
-
-    return NextResponse.json({
-      items: items.map((n) => ({
-        id: n.id,
-        client_id: n.clientId,
-        author_id: n.authorId,
-        content: n.content,
-        created_at: n.createdAt?.toISOString(),
-        updated_at: n.updatedAt?.toISOString(),
-        client_name: n.clientFirstName && n.clientLastName 
-          ? decryptClientName(n.clientFirstName, n.clientLastName).fullName 
-          : null,
-        author_name: n.authorName,
-      })),
-      total: totalResult[0].count,
-      page,
-      limit,
-    });
+    const { items, total } = await loadClientNotesFor(clientId, { limit, offset });
+    return NextResponse.json({ items, total, page, limit });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.notes.error', error: error });
     return NextResponse.json({ error: 'Failed to fetch notes' }, { status: 500 });

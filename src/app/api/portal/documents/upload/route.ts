@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clientDocuments, clientCases, clients, tasks } from '@/db/schema';
+import { clients, tasks } from '@/db/schema';
 import { auth } from '@/lib/auth';
 import { headers } from 'next/headers';
-import { and, eq, ilike, or } from 'drizzle-orm';
+import { and, asc, eq, ilike, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
-import { uploadToR2 } from '@/lib/r2-storage';
+import { uploadClientDocument } from '@/lib/client-documents/store';
+import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
+import { contentMatchesDeclaredType } from '@/lib/client-documents/file-safety';
+import { onCreditReportImported } from '@/lib/client-requests/hooks';
 import { uploadLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { logServerEvent } from '@/lib/server-logger';
@@ -21,9 +24,9 @@ const ALLOWED_DOCUMENT_TYPES = new Set([
   'correspondence',
   'other',
 ]);
+// No HTML: a client file must never be a page that could render in a staff browser.
 const ALLOWED_MIME_TYPES = new Set([
   'application/pdf',
-  'text/html',
   'text/plain',
   'image/jpeg',
   'image/png',
@@ -80,7 +83,7 @@ async function postHandler(request: NextRequest) {
     // Validate file type (allow common document types)
     if (!ALLOWED_MIME_TYPES.has(file.type)) {
       return NextResponse.json({ 
-        error: 'Invalid file type. Allowed: PDF, HTML, TXT, images, Word documents.' 
+        error: 'Invalid file type. Allowed: PDF, TXT, images, Word documents.' 
       }, { status: 400 });
     }
 
@@ -89,11 +92,19 @@ async function postHandler(request: NextRequest) {
       return NextResponse.json({ error: 'File too large. Maximum size is 10MB.' }, { status: 400 });
     }
 
-    // Find the user's client record and case (if exists)
+    // The browser-declared type is not trusted: the leading bytes must match it.
+    const buffer = Buffer.from(await file.arrayBuffer());
+    if (!contentMatchesDeclaredType(buffer, file.type)) {
+      return NextResponse.json({ error: 'The file content does not match its type.' }, { status: 400 });
+    }
+
+    // Find the user's client record; documents belong to the client, not to a legacy case.
     const [clientRecord] = await db
-      .select()
+      .select({ id: clients.id })
       .from(clients)
       .where(eq(clients.userId, user.id))
+      // Oldest client first, the same rule migration 0059 used to place legacy documents.
+      .orderBy(asc(clients.createdAt), asc(clients.id))
       .limit(1);
 
     if (!clientRecord) {
@@ -102,53 +113,35 @@ async function postHandler(request: NextRequest) {
       }, { status: 400 });
     }
 
-    const [clientCase] = await db
-      .select()
-      .from(clientCases)
-      .where(eq(clientCases.userId, user.id))
-      .limit(1);
-
-    if (!clientCase) {
-      return NextResponse.json({
-        error: 'No active case found. Please contact support.',
-      }, { status: 400 });
-    }
-
-    // Upload to R2
-    const fileBuffer = Buffer.from(await file.arrayBuffer());
-    const uploadResult = await uploadToR2(
-      fileBuffer,
-      file.name,
-      file.type,
-      `client-documents/${user.id}`
-    );
-
-    // Create database record
-    const id = randomUUID();
     const now = new Date();
-
-    await db.insert(clientDocuments).values({
-      id,
-      caseId: clientCase.id,
-      userId: user.id,
-      fileName: file.name,
-      fileType: fileType,
-      fileUrl: uploadResult.key,
-      fileSize: uploadResult.size,
-      uploadedBy: 'client',
+    const documentType = mapLegacyFileType(fileType);
+    const created = await uploadClientDocument({
+      clientId: clientRecord.id,
+      documentType,
+      file: { buffer, name: file.name, type: file.type, size: file.size },
+      uploadedByKind: 'client',
+      uploadedById: user.id,
       notes: notes || null,
-      createdAt: now,
+      now,
     });
+
+    // The client did what a re-import reminder asks: stop reminding. Staff still review and import the file.
+    // The hook catches and logs its own failure, so it can never fail the upload.
+    if (documentType === 'credit_report') {
+      await onCreditReportImported(clientRecord.id, null, now, 'client');
+    }
 
     // Automatically create an internal review task and complete any matching client-facing upload tasks
     try {
       const clientId = clientRecord.id;
 
       // Create an internal task for the team to review this document
+      // id_document and identity_document both map to government_id.
+      const isIdentityDocument = documentType === 'government_id';
       const humanType =
         fileType === 'credit_report'
           ? 'credit report'
-          : fileType === 'id_document'
+          : isIdentityDocument
             ? 'ID document'
             : fileType === 'dispute_letter'
               ? 'dispute letter'
@@ -166,7 +159,7 @@ async function postHandler(request: NextRequest) {
         title: `Review client ${humanType}`,
         description: `Automatically created when the client uploaded ${file.name}.`,
         status: 'todo',
-        priority: fileType === 'id_document' ? 'high' : 'medium',
+        priority: isIdentityDocument ? 'high' : 'medium',
         dueDate: null,
         completedAt: null,
         visibleToClient: false,
@@ -179,7 +172,7 @@ async function postHandler(request: NextRequest) {
       const uploadTitlePatterns: string[] = [];
       if (fileType === 'credit_report') {
         uploadTitlePatterns.push('%credit report%');
-      } else if (fileType === 'id_document') {
+      } else if (isIdentityDocument) {
         uploadTitlePatterns.push('%id document%', '%photo id%', '%government id%');
       }
 
@@ -212,12 +205,13 @@ async function postHandler(request: NextRequest) {
     }
 
     return NextResponse.json({
-      id,
+      id: created.id,
       file_name: file.name,
       file_type: fileType,
-      file_url: uploadResult.key,
-      file_size: uploadResult.size,
+      document_type: documentType,
+      file_size: file.size,
       uploaded_by: 'client',
+      review_status: created.reviewStatus,
       notes,
       created_at: now.toISOString(),
     }, { status: 201 });

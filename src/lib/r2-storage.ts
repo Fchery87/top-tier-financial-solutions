@@ -45,10 +45,27 @@ export async function uploadToR2(
   };
 }
 
-export async function getSignedDownloadUrl(key: string, expiresIn: number = 3600): Promise<string> {
+/** A header-safe attachment disposition: ASCII fallback plus an RFC 5987 encoded name. */
+export function attachmentDisposition(fileName: string): string {
+  const ascii = fileName.replace(/[^\w.\- ]+/g, '_').replace(/^\.+/, '').slice(0, 120) || 'document';
+  const encoded = encodeURIComponent(fileName.slice(0, 200)).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
+
+export async function getSignedDownloadUrl(
+  key: string,
+  expiresIn: number = 3600,
+  /**
+   * `downloadFileName` serves the file as an attachment under that name. `contentType` overrides the stored
+   * Content-Type for this response, so the browser never sees a type the object was uploaded with.
+   */
+  options: { downloadFileName?: string; contentType?: string } = {},
+): Promise<string> {
   const command = new GetObjectCommand({
     Bucket: R2_BUCKET_NAME,
     Key: key,
+    ...(options.downloadFileName ? { ResponseContentDisposition: attachmentDisposition(options.downloadFileName) } : {}),
+    ...(options.contentType ? { ResponseContentType: options.contentType } : {}),
   });
 
   return getSignedUrl(s3Client, command, { expiresIn });

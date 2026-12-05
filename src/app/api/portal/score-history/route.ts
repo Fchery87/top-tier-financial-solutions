@@ -5,6 +5,7 @@ import { auth } from '@/lib/auth';
 import { headers } from 'next/headers';
 import { and, eq, desc, lte } from 'drizzle-orm';
 import { releasedScoreCutoff } from '@/lib/audit-report-release';
+import { excludeManualScores } from '@/lib/client-visible-scores';
 import { logServerEvent } from '@/lib/server-logger';
 
 async function getAuthenticatedUser() {
@@ -50,7 +51,7 @@ export async function GET() {
     const history = await db
       .select()
       .from(creditScoreHistory)
-      .where(and(eq(creditScoreHistory.clientId, client.id), lte(creditScoreHistory.recordedAt, cutoff)))
+      .where(and(eq(creditScoreHistory.clientId, client.id), lte(creditScoreHistory.recordedAt, cutoff), excludeManualScores()))
       .orderBy(desc(creditScoreHistory.recordedAt))
       .limit(12);
 

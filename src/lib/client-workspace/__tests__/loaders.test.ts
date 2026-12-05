@@ -1,0 +1,175 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+
+const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
+const recordSensitiveReadMock = vi.hoisted(() => vi.fn());
+const requireCapabilityMock = vi.hoisted(() => vi.fn());
+const headersMock = vi.hoisted(() => vi.fn());
+const requestFactsMock = vi.hoisted(() => vi.fn());
+
+// React cache() only exists inside the React server runtime; pass loaders straight through here.
+vi.mock('react', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react')>()),
+  cache: <T extends (...args: never[]) => unknown>(fn: T) => fn,
+}));
+vi.mock('next/headers', () => ({ headers: headersMock }));
+vi.mock('@/db/client', () => ({ db: dbMock }));
+vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: recordSensitiveReadMock }));
+vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
+vi.mock('@/lib/client-requests/store', () => ({ loadRequestFacts: requestFactsMock }));
+vi.mock('@/lib/db-encryption', () => ({
+  decryptClientData: vi.fn(() => ({ firstName: 'Ada', lastName: 'Lovelace', phone: '555-0100' })),
+  decryptCreditAccountData: vi.fn(() => ({ creditorName: 'Creditor' })),
+  decryptNegativeItemData: vi.fn(() => ({ creditorName: 'Creditor' })),
+  decryptDisputeData: vi.fn(() => ({ creditorName: 'Creditor' })),
+}));
+
+import { recordMfaEnrollmentDenial } from '@/lib/capability-denial';
+import {
+  loadClientCoreFor,
+  loadClientCore,
+  loadClientCreditDataFor,
+  loadClientSummary,
+  WorkspaceAccessError,
+} from '@/lib/client-workspace/loaders';
+
+const clientRow = {
+  id: 'client-1', userId: null, leadId: null, firstName: 'enc', lastName: 'enc', email: 'ada@example.com', phone: 'enc',
+  status: 'active', notes: null, convertedAt: null, createdAt: new Date('2026-08-01T00:00:00Z'), updatedAt: null,
+  userName: null, userEmail: null,
+};
+const context = { clientId: 'client-1', actorUserId: 'staff-1', route: '/workspace/clients/client-1', requestId: 'req-9' };
+
+/** Hands out one result per select() call, in call order; later calls get an empty result. */
+function queueSelects(...results: unknown[][]) {
+  const queue = [...results];
+  dbMock.select.mockImplementation(() => queryChain(queue.length ? queue.shift()! : []));
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  recordSensitiveReadMock.mockResolvedValue(undefined);
+  requireCapabilityMock.mockResolvedValue({ id: 'staff-1' });
+  headersMock.mockResolvedValue(new Headers({ 'x-request-id': 'req-9' }));
+  requestFactsMock.mockResolvedValue({ openRequests: 0, openDocumentRequests: 0, openReimportRequests: 0, rejectedDocuments: 0 });
+});
+
+describe('loadClientCoreFor', () => {
+  it('records exactly one sensitive read with the given route and request id', async () => {
+    queueSelects([clientRow]);
+    const core = await loadClientCoreFor(context);
+
+    expect(recordSensitiveReadMock).toHaveBeenCalledTimes(1);
+    expect(recordSensitiveReadMock).toHaveBeenCalledWith(dbMock, {
+      kind: 'client_record', actorUserId: 'staff-1', clientId: 'client-1', route: '/workspace/clients/client-1', requestId: 'req-9',
+    });
+    expect(core?.client).toMatchObject({ id: 'client-1', first_name: 'Ada', last_name: 'Lovelace', email: 'ada@example.com' });
+    expect(core?.readiness.has_signed_agreement).toBe(false);
+  });
+
+  it('returns null for a missing client without recording a read', async () => {
+    queueSelects([]);
+    expect(await loadClientCoreFor(context)).toBeNull();
+    expect(recordSensitiveReadMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('loadClientCreditDataFor', () => {
+  it('returns the credit data and never records a sensitive read', async () => {
+    queueSelects();
+    const data = await loadClientCreditDataFor('client-1');
+    expect(data.negative_items_count).toBe(0);
+    expect(data.disputes).toEqual([]);
+    expect(recordSensitiveReadMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('cached loaders', () => {
+  it('read the actor and request id from the session and headers', async () => {
+    queueSelects([clientRow]);
+    await loadClientCore('client-1');
+    expect(recordSensitiveReadMock).toHaveBeenCalledWith(dbMock, expect.objectContaining({
+      actorUserId: 'staff-1', requestId: 'req-9', route: '/workspace/clients/client-1',
+    }));
+  });
+
+  it('throws WorkspaceAccessError when the capability is refused', async () => {
+    requireCapabilityMock.mockResolvedValue(null);
+    await expect(loadClientCore('client-1')).rejects.toBeInstanceOf(WorkspaceAccessError);
+  });
+
+  it('flags the refusal when it was caused by missing MFA enrollment', async () => {
+    const requestHeaders = new Headers();
+    headersMock.mockResolvedValue(requestHeaders);
+    requireCapabilityMock.mockImplementation(async () => {
+      recordMfaEnrollmentDenial(requestHeaders);
+      return null;
+    });
+    await expect(loadClientCore('client-1')).rejects.toMatchObject({ mfaEnrollmentRequired: true });
+  });
+
+  it('does not flag an ordinary refusal as MFA', async () => {
+    headersMock.mockResolvedValue(new Headers());
+    requireCapabilityMock.mockResolvedValue(null);
+    await expect(loadClientCore('client-1')).rejects.toMatchObject({ mfaEnrollmentRequired: false });
+  });
+});
+
+describe('loadClientSummary', () => {
+  it('builds the summary', async () => {
+    // core: client, reports, analysis, scoreHistory, anyDispute, agreements, tasks; then summary queries.
+    queueSelects(
+      [clientRow], [], [], [], [], [{ status: 'signed' }], [],
+      [{ assignedTo: 'staff-2', stage: 'active' }],
+      [{ id: 'staff-2', name: 'Sam Staff' }],
+      [{ id: 'eng-1', serviceType: 'credit_restoration', lifecycleStage: 'active_dispute_cycle' }],
+      [{ round: 1 }, { round: 3 }, { round: 2 }],
+      [{ id: 'inv-1', amount: 10000, status: 'pending' }],
+      [{ invoiceId: 'inv-1', kind: 'payment', amountCents: 2500, receivedAt: new Date() }],
+      [{ id: 'dc-1' }, { id: 'dc-2' }],
+      [],
+      [
+        { scoreTransunion: 600, scoreExperian: 610, scoreEquifax: null },
+        { scoreTransunion: 640, scoreExperian: 605, scoreEquifax: null },
+      ],
+    );
+    const summary = await loadClientSummary('client-1');
+
+    expect(summary).toMatchObject({
+      id: 'client-1', name: 'Ada Lovelace', email: 'ada@example.com',
+      assignedTo: { id: 'staff-2', name: 'Sam Staff' },
+      engagement: { id: 'eng-1', serviceType: 'credit_restoration', stage: 'active_dispute_cycle', round: 3 },
+      scores: { transunion: 640, experian: 605, equifax: null, changeSinceFirst: { transunion: 40, experian: -5, equifax: null } },
+      balanceDueCents: 7500,
+      nextAction: { label: '2 deletions to review', href: '/workspace/clients/client-1/billing' },
+      openRequestCount: 0,
+    });
+    expect(recordSensitiveReadMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts waiting requests and lets open document requests and rejections drive the next action', async () => {
+    queueSelects([clientRow], [], [], [], [], [{ status: 'signed' }], []);
+    requestFactsMock.mockResolvedValue({ openRequests: 3, openDocumentRequests: 2, openReimportRequests: 0, rejectedDocuments: 1 });
+    const summary = await loadClientSummary('client-1');
+    expect(requestFactsMock).toHaveBeenCalledWith('client-1');
+    expect(summary).toMatchObject({
+      openRequestCount: 3,
+      nextAction: { label: 'Waiting on 2 documents', href: '/workspace/clients/client-1/documents' },
+    });
+
+    requestFactsMock.mockResolvedValue({ openRequests: 0, openDocumentRequests: 0, openReimportRequests: 0, rejectedDocuments: 1 });
+    queueSelects([clientRow], [], [], [], [], [{ status: 'signed' }], []);
+    expect((await loadClientSummary('client-1'))?.nextAction?.label).toBe('1 document needs a new upload');
+  });
+
+  it('marks the re-import as due while an upload_credit_report request is waiting', async () => {
+    queueSelects([clientRow], [], [], [], [], [{ status: 'signed' }], []);
+    requestFactsMock.mockResolvedValue({ openRequests: 1, openDocumentRequests: 0, openReimportRequests: 1, rejectedDocuments: 0 });
+    expect((await loadClientSummary('client-1'))?.nextAction?.label).toBe('New credit report due');
+  });
+
+  it('returns null for a missing client', async () => {
+    queueSelects([]);
+    expect(await loadClientSummary('missing')).toBeNull();
+  });
+});

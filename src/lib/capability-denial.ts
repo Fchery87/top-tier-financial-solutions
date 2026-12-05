@@ -20,6 +20,15 @@ export function recordMfaEnrollmentDenial(requestHeaders: object): void {
   mfaEnrollmentDenials.add(requestHeaders);
 }
 
+/** True when `requireCapability` refused the current request for missing MFA enrollment. */
+export async function wasMfaEnrollmentDenied(): Promise<boolean> {
+  try {
+    return mfaEnrollmentDenials.has(await headers());
+  } catch {
+    return false;
+  }
+}
+
 export function mfaEnrollmentRequiredResponse(): NextResponse {
   return NextResponse.json(
     {

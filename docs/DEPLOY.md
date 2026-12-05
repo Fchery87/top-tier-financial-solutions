@@ -31,9 +31,18 @@ These routes reject any request whose `Authorization` header is not `Bearer $CRO
 - `POST /api/cron/dispute-escalations`
 - `POST /api/cron/nudge-stalled-clients`
 - `POST /api/cron/purge-stale-subscribers` (daily is plenty)
+- `POST /api/cron/client-reminders` (daily, morning in the business's time zone)
 
 Schedule all of them from Vercel cron or an external scheduler. A missed run is a failed check. Confirm each route returned 200 in the last interval after a production deploy. The escalation route also writes its failure into the last-run setting when the job throws.
 
 ### Stale newsletter signups
 
 `purge-stale-subscribers` cleans up newsletter signups that never confirmed (double opt-in). Rows still `pending` 30 days after their last activity are deleted, unless they were previously unsubscribed: those go back to `unsubscribed` so the opt-out is never lost. The response reports `deleted` and `restored_to_unsubscribed`. Active and unsubscribed subscribers are never touched. Until it is scheduled, stale rows simply accumulate; nothing breaks.
+
+### Client request reminders
+
+`client-reminders` works through open client requests (unsigned agreement, missing document, re-import). It emails a reminder on days 2, 5 and 10 after the request opened, at most one per run, and 3 days after the third reminder it creates a high-priority staff task for the client's assigned staff member (unassigned when the client has none) and marks the request escalated. Clients who turned email off get no reminders; their requests escalate on day 2. Every open request escalates by day 13 at the latest, even when its reminder emails kept failing. Before acting, it closes requests that no longer apply: a signature request with no pending agreement left is cancelled, and a document or credit report request already met is fulfilled. The response reports `reminded`, `escalated`, `opened`, `failed` and `deferred`.
+
+The route accepts `GET` (as Vercel Cron sends) and `POST`, both with `Authorization: Bearer $CRON_SECRET`. A run stops acting on new requests after about 50 seconds and reports the rest as `deferred`; the next run picks them up.
+
+Reminders are sent straight from the active `request_reminder` email template ("Request Reminder" in the default templates). No automation rule is needed. If no active template exists, the run logs `client_requests.reminders.no_template`, sends nothing, and escalates due requests to staff from day 2, so nothing stalls. Seed or create the template before scheduling the route if clients should get reminder emails. A run that keeps reporting `failed` means the email provider is refusing sends; those requests still escalate by day 13.

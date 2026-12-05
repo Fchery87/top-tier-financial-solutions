@@ -75,13 +75,15 @@ describe('BillingTab', () => {
     expect(screen.getByText('No fee plan. Agreements cannot be sent until one is set.')).toBeInTheDocument();
   });
 
-  it('offers attestation only on attested checks', async () => {
+  it('links to the onboarding checklist on Overview instead of listing gate checks', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => view }));
 
     render(<BillingTab clientId="client-1" />);
 
-    expect(await screen.findByRole('button', { name: 'Attest' })).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: /Attest|Revoke/ })).toHaveLength(1);
-    expect(screen.getByText('From records')).toBeInTheDocument();
+    const link = await screen.findByRole('link', { name: 'See onboarding checklist on Overview' });
+    expect(link).toHaveAttribute('href', '/workspace/clients/client-1/overview');
+    expect(screen.queryByText('Compliance gate')).not.toBeInTheDocument();
+    expect(screen.queryByText('Fee terms disclosed')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Attest|Revoke/ })).not.toBeInTheDocument();
   });
 });

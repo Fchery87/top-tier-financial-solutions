@@ -407,6 +407,48 @@
       "when": 1795849491656,
       "tag": "0057_invoice_issued_trigger",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1795914542061,
+      "tag": "0058_engagement_lifecycle_enum",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1795918299253,
+      "tag": "0059_unify_client_documents",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1795919309767,
+      "tag": "0060_dispute_evidence_on_documents",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1795920645558,
+      "tag": "0061_document_rejected_trigger",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1795932234568,
+      "tag": "0062_client_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1795933494970,
+      "tag": "0063_request_reminder_trigger",
+      "breakpoints": true
     }
   ]
 }

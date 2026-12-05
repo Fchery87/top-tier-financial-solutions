@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clientDocuments, clients, serviceEngagements } from '@/db/schema';
+import { clients, serviceEngagements } from '@/db/schema';
 import { auth } from '@/lib/auth';
 import { headers } from 'next/headers';
 import { buildComplianceGateStatus } from '@/lib/compliance-gate';
 import { syncComplianceGate } from '@/lib/compliance-gate-sync';
 import { buildDocumentChecklist } from '@/lib/document-checklist';
+import { listChecklistDocuments } from '@/lib/client-documents/store';
 import { logServerEvent } from '@/lib/server-logger';
 
 async function getAuthenticatedUser() {
@@ -32,6 +33,8 @@ export async function GET(_request: NextRequest) {
       .select({ id: clients.id })
       .from(clients)
       .where(eq(clients.userId, user.id))
+      // Oldest client first, the same rule migration 0059 used to place legacy documents.
+      .orderBy(asc(clients.createdAt), asc(clients.id))
       .limit(1);
 
     if (!client) {
@@ -58,10 +61,7 @@ export async function GET(_request: NextRequest) {
       .filter((check) => !check.passed)
       .map((check) => ({ key: check.key, label: check.label }));
 
-    const documents = await db
-      .select({ fileType: clientDocuments.fileType })
-      .from(clientDocuments)
-      .where(eq(clientDocuments.userId, user.id));
+    const documents = await listChecklistDocuments(client.id);
 
     return NextResponse.json({
       engagement_id: engagement.id,

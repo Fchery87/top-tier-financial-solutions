@@ -21,6 +21,11 @@ export type SensitiveReadInput =
     creditReportId: string;
   })
   | (SensitiveReadBase & {
+    kind: 'client_document';
+    clientId: string;
+    documentId: string;
+  })
+  | (SensitiveReadBase & {
     kind: 'dispute_letter';
     disputeId: string;
   });
@@ -51,6 +56,15 @@ export async function recordSensitiveRead(
         subjectType: 'credit_report',
         subjectId: input.creditReportId,
         metadata,
+      });
+      return;
+    case 'client_document':
+      await recordAdminActivity(executor, {
+        actorUserId: input.actorUserId,
+        action: 'client_document.viewed',
+        subjectType: 'client_record',
+        subjectId: input.clientId,
+        metadata: { ...metadata, documentId: input.documentId },
       });
       return;
     case 'dispute_letter':
