@@ -22,7 +22,7 @@ const account = {
 const engagement = [{ id: 'e1', clientId: 'c1', serviceType: 'credit_restoration' }];
 const candidateRows = [{ disputeId: 'd1', round: 1, bureau: 'experian', negativeItemId: 'n1', itemType: 'collection', creditAccountId: 'a1', sentAt: new Date('2024-01-15'), baselineReportId: 'r1' }];
 
-/** Selects in call order: engagement, disputes, existing identities (any status), legacy invoices, then the candidate loader. */
+/** Selects in call order: engagement, disputes, existing identities (any status), legacy invoices, then the candidate loader (candidate rows, baseline accounts, baseline report date, baseline corrections). */
 function arrange(disputeRows: unknown[], extra: unknown[][] = [], existing: unknown[] = [], invoiceRows: unknown[] = []) {
   dbMock.select
     .mockReturnValueOnce(queryChain(engagement))
@@ -63,7 +63,7 @@ describe('runBackfillDetection', () => {
 
   it('creates a needs_review charge without proof when no approved report follows the response', async () => {
     // loader: candidate rows, baseline accounts, baseline report date; then newest covering reports (none).
-    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], []]);
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [], []]);
     const insert = queryChain([{ id: 'x' }]);
     dbMock.insert.mockReturnValue(insert);
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
@@ -74,9 +74,23 @@ describe('runBackfillDetection', () => {
     expect(writes[1]).toMatchObject({ performedById: 'u1', ipAddress: '1.2.3.4' });
   });
 
+  it('records a live staff correction to the baseline as evidence without matching on it', async () => {
+    const correction = { id: 'k1', targetKind: 'credit_account', targetId: 'a1', field: 'account_number', originalValue: '****1234', correctedValue: '****9876', reason: 'Misread', createdById: 'u9', createdAt: new Date('2024-02-01T00:00:00Z'), supersededAt: null };
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [correction], []]);
+    const insert = queryChain([{ id: 'x' }]);
+    dbMock.insert.mockReturnValue(insert);
+    const { runBackfillDetection } = await import('@/lib/deletion-detection');
+    await expect(runBackfillDetection(input)).resolves.toMatchObject({ created: 1 });
+    const charge = insert.values.mock.calls[0][0];
+    expect(charge.accountNumberMasked).toContain('1234');
+    const signals = JSON.parse(charge.matchSignals);
+    expect(signals.accountNumberCompared).toBe('****1234');
+    expect(signals.corrections).toEqual([{ field: 'account_number', original: '****1234', corrected: '****9876', reason: 'Misread', at: '2024-02-01T00:00:00.000Z' }]);
+  });
+
   it('treats a report dated before the response as no confirming report', async () => {
     const older = [{ id: 'r2', bureau: 'combined', reportDate: new Date('2024-02-01') }];
-    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], older, [{ ...account, id: 'p1' }]]);
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [], older, [{ ...account, id: 'p1' }]]);
     dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
     await expect(runBackfillDetection(input)).resolves.toMatchObject({ created: 1 });
@@ -87,7 +101,7 @@ describe('runBackfillDetection', () => {
     const newer = [{ id: 'r2', bureau: 'combined', reportDate: new Date('2024-03-01') }];
     arrange(
       [{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }],
-      [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], newer, [account], [{ id: 'r2', reportDate: new Date('2024-03-01') }]],
+      [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [], newer, [account], [{ id: 'r2', reportDate: new Date('2024-03-01') }]],
     );
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
     await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 0, skipped: [{ disputeId: 'd1', reason: 'still_present' }] });
@@ -96,13 +110,13 @@ describe('runBackfillDetection', () => {
 
   it('skips with fee_terms_not_locked instead of guessing a price', async () => {
     pricesMock.mockResolvedValue(null);
-    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], []]);
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [], []]);
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
     await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 0, skipped: [{ disputeId: 'd1', reason: 'fee_terms_not_locked' }] });
   });
 
   it('never recreates a charge staff rejected: any existing identity, rejected included, is already_charged', async () => {
-    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], []], [{ identity: 'experian|digits:1234|2021-03' }]);
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [], []], [{ identity: 'experian|digits:1234|2021-03' }]);
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
     await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 0, skipped: [{ disputeId: 'd1', reason: 'already_charged' }] });
     expect(dbMock.insert).not.toHaveBeenCalled();
@@ -140,7 +154,7 @@ describe('runBackfillDetection', () => {
 
     it('ignores void and non-legacy round invoices', async () => {
       const round = { ...legacyInvoice, id: 'i2', invoiceNumber: 'INV-2', disputeRound: 1 };
-      arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [[], candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], []], [], [round]);
+      arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [[], candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [], []], [], [round]);
       dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
       const { runBackfillDetection } = await import('@/lib/deletion-detection');
       const result = await runBackfillDetection(input);
@@ -151,7 +165,7 @@ describe('runBackfillDetection', () => {
     it('proceeds for a later response and records only invoice numbers on the charge', async () => {
       arrange(
         [{ id: 'd1', responseReceivedAt: new Date('2024-03-10') }],
-        [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], []],
+        [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [], []],
         [],
         [legacyInvoice],
       );

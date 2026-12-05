@@ -22,7 +22,35 @@ const REVIEW_REASON_TEXT: Record<string, string> = {
   no_tradeline_identity: "This item has no date opened, so it can't be matched automatically.",
   letter_contradicted_by_report: 'A newer report still shows this item.',
   proof_report_rejected: "The report this deletion was based on was rejected in parser review. Check the item against a current report before verifying.",
+  manual_item: 'Staff added this item by hand, so there is no parsed account to match. Check it against the report before verifying.',
 };
+
+const CORRECTION_FIELD_LABEL: Record<string, string> = {
+  account_number: 'Account number',
+  creditor_name: 'Creditor name',
+  original_creditor: 'Original creditor',
+  date_opened: 'Date opened',
+};
+
+export interface CorrectionEvidence { field: string; original: string | null; corrected: string | null; reason: string | null }
+
+/** Staff corrections to matching fields. Matching used the original values; these are shown as evidence only. */
+export function correctionsOf(charge: Charge): CorrectionEvidence[] {
+  const list = charge.matchSignals?.corrections;
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((entry) => {
+    const record = asRecord(entry);
+    if (!record || typeof record.field !== 'string') return [];
+    const text = (value: unknown) => (typeof value === 'string' ? value : null);
+    return [{ field: record.field, original: text(record.original), corrected: text(record.corrected), reason: text(record.reason) }];
+  });
+}
+
+export function correctionLine(correction: CorrectionEvidence): string {
+  const label = CORRECTION_FIELD_LABEL[correction.field] ?? correction.field;
+  const line = `Corrected by staff: ${label} ${correction.original ?? '(blank)'} → ${correction.corrected ?? '(blank)'}`;
+  return correction.reason ? `${line} (${correction.reason})` : line;
+}
 
 const SIGNAL_TEXT = {
   digits: { agree: 'Account digits match', disagree: 'Account digits differ', unavailable: 'Account digits unavailable', insufficient: 'Account digits unavailable' } as Record<string, string>,
@@ -64,6 +92,7 @@ export const BACKFILL_SPECIFIC_TEXT: Record<string, string> = {
   possible_transfer: 'Debt may have been transferred to another collector, not deleted',
   no_tradeline_identity: 'Could not identify this account',
   weak_candidate: 'Something similar is still on the report',
+  manual_item: 'Added by hand, with no parsed account to match',
 };
 
 export function isProofReportRejected(charge: Charge): boolean {
@@ -116,6 +145,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
   const rejectedProof = isProofReportRejected(charge);
   const flagged = isOpenReinsertionFlag(charge);
   const signals = signalLines(charge);
+  const corrections = correctionsOf(charge);
 
   const submit = async (request: () => Promise<{ ok: true; message: string } | { ok: false; message: string; refresh: boolean; voidInvoiceId?: string }>) => {
     setBusy(true);
@@ -204,6 +234,11 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
           <p>{charge.creditorName}</p>
           <p>{charge.accountNumberMasked ?? 'No account number'}</p>
           <p>{ITEM_TYPE_LABEL[charge.itemType]} on {bureauName(charge.bureau)}</p>
+          {corrections.length > 0 && (
+            <ul className="space-y-1 text-muted-foreground" aria-label="Staff corrections">
+              {corrections.map((correction) => <li key={correction.field}>{correctionLine(correction)}</li>)}
+            </ul>
+          )}
         </section>
         <section aria-label="After" className="rounded-md bg-muted/40 p-3 space-y-1 text-sm">
           <h3 className="font-semibold">After</h3>

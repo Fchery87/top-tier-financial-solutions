@@ -6,8 +6,12 @@ import type { NegativeItemType } from '@/db/schema';
 import { loadFeePlan } from '@/lib/billing-facts';
 import { maskAccountNumber } from '@/lib/account-mask';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
+import { decryptNegativeItemData } from '@/lib/db-encryption';
 import { classifyDeletion, tradelineIdentity, type MatchRow } from '@/lib/deletion-matching';
 import { deletionPriceFor, type FeePrices } from '@/lib/fee-terms';
+import { MATCHING_FIELDS } from '@/lib/report-view/correction-fields';
+import { liveCorrections, type CorrectionRecord } from '@/lib/report-view/corrections';
+import { loadLiveCorrections } from '@/lib/report-view/effective-items';
 import { logServerEvent } from '@/lib/server-logger';
 import { reportCoversBureau, type SpecificBureau } from '@/lib/tradeline-matching';
 
@@ -22,6 +26,11 @@ export interface DetectionCandidate {
   baselineReportDate: Date | null;
   disputeSentAt: Date | null;
   disputeResponseReceivedAt: Date | null;
+  /**
+   * A staff-added item with no parsed account behind it: its baseline is the item's own values,
+   * so a charge for it always needs review.
+   */
+  manual?: boolean;
 }
 
 export interface DetectionFacts {
@@ -37,6 +46,11 @@ export interface DetectionFacts {
    * guards keep out of automatic billing.
    */
   guards: LiveBillingGuards | null;
+  /**
+   * Staff corrections keyed by the candidate's baseline row id. Matching never reads them; they are
+   * only recorded as evidence in match_signals. Absent means none.
+   */
+  corrections?: Record<string, CorrectionRecord[]>;
 }
 
 export interface LiveBillingGuards {
@@ -68,6 +82,21 @@ export interface DetectionPlan {
 }
 
 const SPECIFIC: readonly string[] = ['transunion', 'experian', 'equifax'];
+
+export type CorrectionSignal = { field: string; original: string | null; corrected: string | null; reason: string; at: string };
+
+/** Live corrections to matching fields, as recorded in match_signals.corrections (evidence only). */
+export function correctionSignals(records: CorrectionRecord[] | undefined): CorrectionSignal[] {
+  return liveCorrections(records ?? [])
+    .filter((record) => MATCHING_FIELDS.includes(record.field))
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+    .map((record) => ({ field: record.field, original: record.originalValue, corrected: record.correctedValue, reason: record.reason, at: record.createdAt.toISOString() }));
+}
+
+const correctionsEntry = (records: CorrectionRecord[] | undefined) => {
+  const corrections = correctionSignals(records);
+  return corrections.length > 0 ? { corrections } : {};
+};
 
 function canonicalBureau(value: string | null | undefined): string | null {
   const normalized = value?.trim().toLowerCase() ?? '';
@@ -122,7 +151,8 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
     const result = classifyDeletion({ baseline: candidate.baseline, bureau: candidate.bureau, newRows: facts.proofRows });
     if (result.kind === 'present') { skip('still_present'); continue; }
 
-    const detected = result.kind === 'gone' && computed && !preTerms;
+    const manual = candidate.manual === true;
+    const detected = result.kind === 'gone' && computed && !preTerms && !manual;
     plan.charges.push({
       ...candidate,
       tradelineIdentity: identity,
@@ -133,8 +163,11 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
         ...result,
         ...(result.kind === 'gone' && !computed ? { reviewReason: 'no_tradeline_identity' } : {}),
         ...(preTerms ? { ...(result.kind === 'gone' && !computed ? { priorReviewReason: 'no_tradeline_identity' } : {}), reviewReason: 'pre_terms_dispute' } : {}),
+        // A manual item has no parsed baseline; its own values stand in, so staff must check it.
+        ...(manual ? { reviewReason: 'manual_item' } : {}),
         proofReportId: facts.proofReport.id,
         accountNumberCompared: candidate.baseline.accountNumber,
+        ...correctionsEntry(facts.corrections?.[candidate.baseline.id]),
       }),
     });
     seen.add(identity);
@@ -197,6 +230,10 @@ async function loadCandidates(input: { engagementId: string; proofReportId?: str
       sentAt: disputes.sentAt,
       responseReceivedAt: disputes.responseReceivedAt,
       baselineReportId: negativeItems.creditReportId,
+      source: negativeItems.source,
+      creditorName: negativeItems.creditorName,
+      originalCreditor: negativeItems.originalCreditor,
+      amount: negativeItems.amount,
     })
     .from(disputes)
     .innerJoin(negativeItems, eq(disputes.negativeItemId, negativeItems.id))
@@ -232,9 +269,12 @@ async function loadCandidates(input: { engagementId: string; proofReportId?: str
 
     const accounts = accountsByReport.get(row.baselineReportId) ?? [];
     const linked = row.creditAccountId ? accounts.find((account) => account.id === row.creditAccountId) : undefined;
-    const baseline = accounts.find((account) =>
+    const parsedBaseline = accounts.find((account) =>
       canonicalBureau(account.bureau) === bureau
       && (account.id === row.creditAccountId || (linked?.tradelineKey && account.tradelineKey === linked.tradelineKey)));
+    // A manual item with no parsed row: its own values are the baseline (original values, never corrections).
+    const manual = !parsedBaseline && row.source === 'manual';
+    const baseline = parsedBaseline ?? (manual ? manualBaseline(row, bureau) : undefined);
     if (!baseline) {
       logServerEvent({ level: 'warn', event: 'deletion_detection.baseline_row_not_found', resourceType: 'dispute', resourceId: row.disputeId });
       skipped.push({ negativeItemId: row.negativeItemId, bureau, reason: 'baseline_row_not_found' });
@@ -259,9 +299,48 @@ async function loadCandidates(input: { engagementId: string; proofReportId?: str
       baselineReportDate: reportDates.get(row.baselineReportId) ?? null,
       disputeSentAt: row.sentAt ?? null,
       disputeResponseReceivedAt: row.responseReceivedAt ?? null,
+      ...(manual ? { manual: true } : {}),
     });
   }
   return { candidates, skipped };
+}
+
+function manualBaseline(
+  item: { negativeItemId: string; creditorName: string; originalCreditor: string | null; amount: number | null },
+  bureau: SpecificBureau,
+): MatchRow & { tradelineKey: string | null } {
+  const decrypted = decryptNegativeItemData({ creditorName: item.creditorName });
+  return {
+    id: item.negativeItemId,
+    bureau,
+    creditorName: String(decrypted.creditorName ?? ''),
+    originalCreditor: item.originalCreditor,
+    accountNumber: null,
+    accountType: null,
+    accountStatus: null,
+    dateOpened: null,
+    balance: item.amount,
+    isNegative: true,
+    tradelineKey: null,
+  };
+}
+
+/**
+ * Live corrections to each candidate's baseline row, keyed by baseline id, for match_signals
+ * evidence only. A manual item's baseline id is the item id, so its own corrections apply.
+ */
+export async function loadBaselineCorrections(candidates: DetectionCandidate[]): Promise<Record<string, CorrectionRecord[]>> {
+  if (candidates.length === 0) return {};
+  const byTarget = await loadLiveCorrections(candidates.map((candidate) => ({
+    kind: candidate.manual ? 'negative_item' as const : 'credit_account' as const,
+    id: candidate.baseline.id,
+  })));
+  const result: Record<string, CorrectionRecord[]> = {};
+  for (const candidate of candidates) {
+    const records = byTarget.get(`${candidate.manual ? 'negative_item' : 'credit_account'}:${candidate.baseline.id}`);
+    if (records && records.length > 0) result[candidate.baseline.id] = records;
+  }
+  return result;
 }
 
 /** The candidate for one dispute inside one engagement, or null when it is not a checkable disputed tradeline. */
@@ -505,6 +584,7 @@ export async function runDeletionDetection(input: { engagementId: string; proofR
   if (!report || report.clientId !== engagement.clientId) return { result: 'skipped', reason: 'report_not_found' };
 
   const { candidates, skipped: loaderSkipped } = await loadCandidates({ engagementId: input.engagementId, proofReportId: input.proofReportId });
+  const corrections = await loadBaselineCorrections(candidates);
   const supersededBureaus = await loadSupersededBureaus(engagement.clientId, report);
   const proofAccounts = await db.select(ACCOUNT_COLUMNS).from(creditAccounts).where(eq(creditAccounts.creditReportId, input.proofReportId));
   const existing = await db
@@ -531,6 +611,7 @@ export async function runDeletionDetection(input: { engagementId: string; proofR
     prices: await loadLockedPrices(input.engagementId),
     supersededBureaus,
     guards: { legacyCutoff: legacy.cutoff, termsLockedAt: terms?.lockedAt ?? null },
+    corrections,
   });
   plan.skipped.push(...loaderSkipped);
 
@@ -574,7 +655,7 @@ export function planBackfill(facts: DetectionFacts): DetectionPlan {
  * and no document, so it cannot be verified (see assertProofReportApproved) until staff rejects it
  * and records a bureau letter.
  */
-export function planBackfillWithoutReport(input: { candidate: DetectionCandidate; prices: FeePrices | null; existingIdentities: Set<string> }):
+export function planBackfillWithoutReport(input: { candidate: DetectionCandidate; prices: FeePrices | null; existingIdentities: Set<string>; corrections?: CorrectionRecord[] }):
   | { charge: BackfillCharge }
   | { skip: BackfillSkipReason } {
   if (!input.prices) return { skip: 'fee_terms_not_locked' };
@@ -595,6 +676,8 @@ export function planBackfillWithoutReport(input: { candidate: DetectionCandidate
         reviewReason: 'backfill_without_report',
         source: 'backfill',
         accountNumberCompared: input.candidate.baseline.accountNumber,
+        ...(input.candidate.manual ? { priorReviewReason: 'manual_item' } : {}),
+        ...correctionsEntry(input.corrections),
       }),
     },
   };
@@ -770,13 +853,14 @@ export async function runBackfillDetection(input: {
     if (legacy.cutoff && dispute.responseReceivedAt.getTime() <= legacy.cutoff.getTime()) { skip('covered_by_legacy_invoice'); continue; }
     const candidate = await loadDetectionCandidate(dispute.id, input.engagementId);
     if (!candidate) { skip('not_a_checkable_item'); continue; }
+    const corrections = await loadBaselineCorrections([candidate]);
 
     if (!reports.has(candidate.bureau)) reports.set(candidate.bureau, await loadNewestCoveringReport(clientId, candidate.bureau));
     const report = reports.get(candidate.bureau) ?? null;
 
     // Only a report pulled after the bureau responded can confirm the deletion.
     if (!report || report.reportDate.getTime() <= dispute.responseReceivedAt.getTime()) {
-      const planned = planBackfillWithoutReport({ candidate, prices, existingIdentities: seen });
+      const planned = planBackfillWithoutReport({ candidate, prices, existingIdentities: seen, corrections: corrections[candidate.baseline.id] });
       if ('skip' in planned) { skip(planned.skip); continue; }
       charges.push(planned.charge);
       seen.add(planned.charge.tradelineIdentity);
@@ -792,6 +876,7 @@ export async function runBackfillDetection(input: {
       prices,
       supersededBureaus: superseded.get(report.id) ?? new Set(),
       guards: null,
+      corrections,
     });
     for (const item of plan.skipped) skip(item.reason);
     for (const charge of plan.charges) {

@@ -158,6 +158,43 @@ describe('planDetection', () => {
     const plan = planDetection(facts({ candidates: [candidate({ baseline: { ...baseline, dateOpened: null } })] }));
     expect(plan.charges[0]).toMatchObject({ status: 'needs_review', tradelineIdentity: 'experian|item:n-1' });
   });
+
+  it('matches on original values and records live corrections as evidence', () => {
+    const facts1 = facts({
+      corrections: {
+        'old-1': [
+          { field: 'account_number', originalValue: '****1234', correctedValue: '****9876', reason: 'Misread', createdById: 'u-1', createdAt: new Date('2026-12-01T00:00:00Z'), supersededAt: null },
+          { field: 'balance', originalValue: '120000', correctedValue: '1000', reason: 'Not a matching field', createdById: 'u-1', createdAt: new Date('2026-12-01T00:00:00Z'), supersededAt: null },
+          { field: 'creditor_name', originalValue: 'MIDLAND', correctedValue: 'OLD', reason: 'Superseded', createdById: 'u-1', createdAt: new Date('2026-11-01T00:00:00Z'), supersededAt: new Date('2026-12-01T00:00:00Z') },
+        ],
+      },
+    });
+    const charge = planDetection(facts1).charges[0];
+    expect(charge).toMatchObject({ status: 'detected', tradelineIdentity: 'experian|digits:1234|2021-03' });
+    expect(charge.baseline.accountNumber).toBe('****1234');
+    const signals = JSON.parse(charge.matchSignals);
+    expect(signals.accountNumberCompared).toBe('****1234');
+    expect(signals.corrections).toEqual([{ field: 'account_number', original: '****1234', corrected: '****9876', reason: 'Misread', at: '2026-12-01T00:00:00.000Z' }]);
+  });
+
+  it('records no corrections entry when the baseline has none', () => {
+    const signals = JSON.parse(planDetection(facts()).charges[0].matchSignals);
+    expect(signals.corrections).toBeUndefined();
+  });
+
+  it('always sends a manual item charge to review', () => {
+    const manualBaseline = { ...baseline, id: 'n-1', accountNumber: null, dateOpened: null, accountType: null, accountStatus: null };
+    const plan = planDetection(facts({ candidates: [candidate({ baseline: manualBaseline, manual: true })] }));
+    expect(plan.charges).toHaveLength(1);
+    expect(plan.charges[0].status).toBe('needs_review');
+    expect(JSON.parse(plan.charges[0].matchSignals)).toMatchObject({ reviewReason: 'manual_item' });
+  });
+
+  it('keeps a manual item in review even when it has a tradeline identity', () => {
+    const plan = planDetection(facts({ candidates: [candidate({ manual: true })] }));
+    expect(plan.charges[0].status).toBe('needs_review');
+    expect(JSON.parse(plan.charges[0].matchSignals)).toMatchObject({ reviewReason: 'manual_item' });
+  });
 });
 
 describe('isNegativeAccountRow', () => {
@@ -201,6 +238,21 @@ describe('planBackfillWithoutReport', () => {
     if (!('charge' in planned)) throw new Error('expected a charge');
     expect(planned.charge).toMatchObject({ status: 'needs_review', amountCents: 15000, proofReportId: null });
     expect(JSON.parse(planned.charge.matchSignals)).toMatchObject({ reason: 'backfill_without_report', reviewReason: 'backfill_without_report', source: 'backfill' });
+  });
+
+  it('records live corrections to matching fields as evidence', () => {
+    const planned = planBackfillWithoutReport(input({
+      corrections: [{ field: 'creditor_name', originalValue: 'MIDLAND', correctedValue: 'MIDLAND FUNDING', reason: 'Typo', createdById: 'u-1', createdAt: new Date('2026-12-01T00:00:00Z'), supersededAt: null }],
+    }));
+    if (!('charge' in planned)) throw new Error('expected a charge');
+    expect(planned.charge.baseline.creditorName).toBe('MIDLAND');
+    expect(JSON.parse(planned.charge.matchSignals).corrections).toEqual([{ field: 'creditor_name', original: 'MIDLAND', corrected: 'MIDLAND FUNDING', reason: 'Typo', at: '2026-12-01T00:00:00.000Z' }]);
+  });
+
+  it('marks a manual item so the dialog can say why it needs review', () => {
+    const planned = planBackfillWithoutReport(input({ candidate: candidate({ manual: true }) }));
+    if (!('charge' in planned)) throw new Error('expected a charge');
+    expect(JSON.parse(planned.charge.matchSignals)).toMatchObject({ reviewReason: 'backfill_without_report', priorReviewReason: 'manual_item' });
   });
 
   it('skips without locked prices and for an identity already charged', () => {

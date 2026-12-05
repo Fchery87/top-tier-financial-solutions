@@ -248,6 +248,17 @@ describe('recordLetterProof', () => {
     expect(ins.onConflictDoNothing).toHaveBeenCalled();
   });
 
+  it('sends a manual item charge to review even with a letter', async () => {
+    detectionMock.loadDetectionCandidate.mockResolvedValue(candidate({ manual: true }));
+    const ins = queryChain([{ id: 'x' }]);
+    dbMock.insert.mockReturnValue(ins);
+    const { recordLetterProof } = await import('@/lib/deletion-charge-store');
+    await expect(recordLetterProof(base())).resolves.toMatchObject({ created: 1, needsReview: 1 });
+    const values = ins.values.mock.calls.map((call) => call[0]).find((v) => v.proofKind === 'bureau_letter');
+    expect(values.status).toBe('needs_review');
+    expect(JSON.parse(values.matchSignals)).toMatchObject({ reviewReason: 'manual_item' });
+  });
+
   it('flags needs_review when the newest approved report still shows the item', async () => {
     const c = candidate();
     detectionMock.loadNewestCoveringReport.mockResolvedValue({ id: 'r9', reportDate: new Date('2024-02-01'), rows: [{ ...c.baseline, id: 'z' }] });
@@ -307,5 +318,23 @@ describe('publicMatchSignals', () => {
     expect(publicMatchSignals({
       reviewReason: 'backfill', priorReviewReason: 'no_tradeline_identity', legacyInvoiceNumbers: ['INV-1'], source: 'backfill', accountNumberCompared: '5555111122221234',
     })).toEqual({ reviewReason: 'backfill', priorReviewReason: 'no_tradeline_identity', legacyInvoiceNumbers: ['INV-1'], source: 'backfill' });
+  });
+
+  it('passes staff corrections through with account numbers masked', async () => {
+    const { publicMatchSignals } = await import('@/lib/deletion-charge-store');
+    expect(publicMatchSignals({
+      kind: 'gone',
+      corrections: [
+        { field: 'account_number', original: '5555111122221234', corrected: '5555111122229876', reason: 'Misread', at: '2026-12-01T00:00:00.000Z' },
+        { field: 'creditor_name', original: 'MIDLND', corrected: 'MIDLAND', reason: 'Typo', at: '2026-12-02T00:00:00.000Z' },
+        'not an entry',
+      ],
+    })).toEqual({
+      kind: 'gone',
+      corrections: [
+        { field: 'account_number', original: '****1234', corrected: '****9876', reason: 'Misread', at: '2026-12-01T00:00:00.000Z' },
+        { field: 'creditor_name', original: 'MIDLND', corrected: 'MIDLAND', reason: 'Typo', at: '2026-12-02T00:00:00.000Z' },
+      ],
+    });
   });
 });

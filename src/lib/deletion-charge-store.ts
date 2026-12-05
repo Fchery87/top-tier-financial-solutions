@@ -214,7 +214,23 @@ export function publicMatchSignals(raw: Record<string, unknown> | null): Record<
     if (nested) safe.signals = nested;
     out.classification = safe;
   }
+  const corrections = publicCorrections(raw.corrections);
+  if (corrections.length > 0) out.corrections = corrections;
   return out;
+}
+
+/** Staff corrections recorded as evidence. Account numbers are masked before they leave the server. */
+function publicCorrections(value: unknown): Array<{ field: string; original: string | null; corrected: string | null; reason: string | null; at: string | null }> {
+  if (!Array.isArray(value)) return [];
+  const text = (entry: unknown) => (typeof entry === 'string' ? entry : null);
+  return value.flatMap((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+    const record = entry as Record<string, unknown>;
+    const field = text(record.field);
+    if (!field) return [];
+    const shown = (raw: unknown) => (field === 'account_number' ? maskAccountNumber(text(raw)) : text(raw));
+    return [{ field, original: shown(record.original), corrected: shown(record.corrected), reason: text(record.reason), at: text(record.at) }];
+  });
 }
 
 export interface ChargeView {
@@ -339,6 +355,11 @@ export async function recordLetterProof(input: {
         signals.contradictingReportId = report.id;
         signals.classification = result;
       }
+    }
+    if (candidate.manual && status === 'detected') {
+      // A manual item has no parsed baseline to compare; staff check it by hand.
+      status = 'needs_review';
+      signals.reviewReason = 'manual_item';
     }
     if (!computed && status === 'detected') {
       status = 'needs_review';

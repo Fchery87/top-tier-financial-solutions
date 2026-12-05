@@ -55,6 +55,25 @@ describe('DeletionChargesPanel', () => {
     expect(document.body.textContent).not.toContain('5555111122221234');
   });
 
+  it('shows staff corrections as evidence next to the original values', async () => {
+    const corrected = {
+      ...charges[0],
+      matchSignals: { kind: 'gone', corrections: [{ field: 'account_number', original: '****1234', corrected: '****9876', reason: 'Misread', at: '2026-12-01T00:00:00.000Z' }] },
+    };
+    render(<DeletionChargesPanel {...props} charges={[corrected] as never} />);
+    await userEvent.click(screen.getByRole('button', { name: /Review Midland Credit/ }));
+    const list = within(screen.getByRole('dialog')).getByRole('list', { name: 'Staff corrections' });
+    expect(list).toHaveTextContent('Corrected by staff: Account number ****1234 → ****9876 (Misread)');
+  });
+
+  it('explains why a manual item always needs review', async () => {
+    const manual = { ...charges[1], matchSignals: { kind: 'gone', reviewReason: 'manual_item' } };
+    render(<DeletionChargesPanel {...props} charges={[manual] as never} />);
+    await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Review LVNV Funding/ }));
+    expect(within(screen.getByRole('dialog')).getByText(/added this item by hand/i)).toBeInTheDocument();
+  });
+
   it('closes the dialog with Escape', async () => {
     render(<DeletionChargesPanel {...props} charges={charges as never} />);
     await userEvent.click(screen.getByRole('button', { name: /Review Midland Credit/ }));
