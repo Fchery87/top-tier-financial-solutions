@@ -12,7 +12,7 @@ const saveSchema = z.object({
   field: z.string().min(1).max(64),
   value: z.string().max(200).nullable(),
   reason: z.string().max(2000),
-});
+}).strict();
 
 /** Corrections recorded for one of the client's reports (?creditReportId=). */
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -25,7 +25,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if (!creditReportId) return NextResponse.json({ error: 'creditReportId is required' }, { status: 400 });
 
   try {
-    return NextResponse.json({ corrections: await loadCorrections(creditReportId, clientId) });
+    return NextResponse.json({ corrections: await loadCorrections(clientId, creditReportId) });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.workspace.clients.corrections.get.error', error });
     return NextResponse.json({ error: 'Failed to load corrections' }, { status: 500 });

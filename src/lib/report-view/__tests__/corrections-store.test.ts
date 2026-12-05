@@ -3,6 +3,9 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
+// Stand-in for the real helpers: a stored 'enc:' marker decrypts to plaintext.
+const unwrap = (data: Record<string, unknown>) => ({ ...data, creditorName: typeof data.creditorName === 'string' ? data.creditorName.replace(/^enc:/, '') : data.creditorName });
+vi.mock('@/lib/db-encryption', () => ({ decryptCreditAccountData: unwrap, decryptNegativeItemData: unwrap }));
 
 const now = new Date('2026-12-05T00:00:00Z');
 const base = { clientId: 'c1', creditReportId: 'r1', targetKind: 'credit_account' as const, targetId: 'a1', field: 'creditor_name', value: 'Midland Funding', reason: 'Parser misread', actorUserId: 'u1', now };
@@ -46,10 +49,19 @@ describe('corrections store', () => {
     });
 
     it('compares against the decrypted parsed value', async () => {
-      dbMock.select.mockReturnValueOnce(queryChain([{ ...account, creditorName: 'MIDLND' }])).mockReturnValueOnce(queryChain([]));
+      dbMock.select.mockReturnValueOnce(queryChain([{ ...account, creditorName: 'enc:MIDLND' }])).mockReturnValueOnce(queryChain([]));
       const { saveCorrection } = await import('@/lib/report-view/corrections-store');
       await expect(saveCorrection({ ...base, value: 'MIDLND' })).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'NO_CHANGE' });
       expect(dbMock.insert).not.toHaveBeenCalled();
+    });
+
+    it('records the decrypted parsed value, never the ciphertext, as the original', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([{ ...account, creditorName: 'enc:MIDLND' }])).mockReturnValueOnce(queryChain([]));
+      const insert = queryChain(undefined);
+      dbMock.insert.mockReturnValue(insert);
+      const { saveCorrection } = await import('@/lib/report-view/corrections-store');
+      await expect(saveCorrection(base)).resolves.toMatchObject({ result: 'saved' });
+      expect(insert.values.mock.calls[0][0]).toMatchObject({ originalValue: 'MIDLND', correctedValue: 'Midland Funding' });
     });
 
     it.each([
@@ -70,13 +82,23 @@ describe('corrections store', () => {
       await expect(saveCorrection(base)).resolves.toMatchObject({ result: 'rejected', status: 404, code: 'NOT_FOUND' });
     });
 
-    it('turns a concurrent double save into a typed 409 without throwing', async () => {
+    const failingInsert = (error: unknown) => {
       dbMock.select.mockReturnValueOnce(queryChain([account])).mockReturnValueOnce(queryChain([]));
       const insert = queryChain(undefined);
-      (insert as { then: unknown }).then = (_resolve: unknown, reject: (reason: unknown) => void) => reject({ code: '23505', constraint: 'item_corrections_one_live' });
+      (insert as { then: unknown }).then = (_resolve: unknown, reject: (reason: unknown) => void) => reject(error);
       dbMock.insert.mockReturnValue(insert);
+    };
+
+    it('turns a concurrent double save into a typed 409 without throwing', async () => {
+      failingInsert({ code: '23505', constraint: 'item_corrections_one_live' });
       const { saveCorrection } = await import('@/lib/report-view/corrections-store');
       await expect(saveCorrection(base)).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'NO_CHANGE' });
+    });
+
+    it('rethrows a generic error for any other unique violation', async () => {
+      failingInsert({ code: '23505', constraint: 'item_corrections_pkey' });
+      const { saveCorrection } = await import('@/lib/report-view/corrections-store');
+      await expect(saveCorrection(base)).rejects.toThrow('Saving an item correction failed');
     });
   });
 
@@ -145,6 +167,6 @@ describe('corrections store', () => {
   it('loadCorrections returns the report corrections', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([{ id: 'k1' }]));
     const { loadCorrections } = await import('@/lib/report-view/corrections-store');
-    await expect(loadCorrections('r1')).resolves.toEqual([{ id: 'k1' }]);
+    await expect(loadCorrections('c1', 'r1')).resolves.toEqual([{ id: 'k1' }]);
   });
 });

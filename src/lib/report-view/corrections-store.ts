@@ -4,7 +4,7 @@ import { db } from '@/db/client';
 import { creditAccounts, creditReports, itemCorrections, negativeItems, type ItemCorrection } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { decryptCreditAccountData, decryptNegativeItemData } from '@/lib/db-encryption';
-import { readField } from '@/lib/report-view/correction-fields';
+import { isCorrectionField, readField } from '@/lib/report-view/correction-fields';
 import { decideCorrection, dispositionSchema, type ManualItemInput } from '@/lib/report-view/correction-rules';
 import { logServerEvent } from '@/lib/server-logger';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
@@ -12,6 +12,7 @@ import { uniqueViolationConstraint } from '@/lib/unique-violation';
 type Rejected<S extends number> = { result: 'rejected'; status: S; code: string; error: string };
 const refuse = <S extends number>(status: S, code: string, error: string): Rejected<S> => ({ result: 'rejected', status, code, error });
 
+const LIVE_CORRECTION_INDEX = 'item_corrections_one_live';
 const CORRECTION_STATUS = { FIELD_NOT_ALLOWED: 400, INVALID_VALUE: 400, REASON_REQUIRED: 400, NO_CHANGE: 409 } as const;
 
 export async function saveCorrection(input: {
@@ -50,7 +51,7 @@ export async function saveCorrection(input: {
       const parsed = (input.targetKind === 'credit_account'
         ? decryptCreditAccountData(row as Record<string, unknown>)
         : decryptNegativeItemData(row as Record<string, unknown>));
-      const parsedValue = isFieldKnown(input.field) ? readField(input.targetKind, parsed, input.field) : null;
+      const parsedValue = isCorrectionField(input.field) ? readField(input.targetKind, parsed, input.field) : null;
 
       const decision = decideCorrection({
         kind: input.targetKind,
@@ -90,17 +91,13 @@ export async function saveCorrection(input: {
       return { result: 'saved' as const, id };
     });
   } catch (error) {
-    if (uniqueViolationConstraint(error) !== null) {
+    if (uniqueViolationConstraint(error) === LIVE_CORRECTION_INDEX) {
       return refuse(409, 'NO_CHANGE', 'Someone just changed this value; reload to see it');
     }
     // Drizzle errors echo INSERT parameters; log only the target and rethrow a plain error.
     logServerEvent({ level: 'error', event: 'server.report_view.corrections.save.error', resourceType: input.targetKind, resourceId: input.targetId });
     throw new Error('Saving an item correction failed');
   }
-}
-
-function isFieldKnown(field: string): field is ItemCorrection['field'] {
-  return (itemCorrections.field.enumValues as readonly string[]).includes(field);
 }
 
 export async function addManualItem(
@@ -192,12 +189,10 @@ export async function setDisposition(input: {
   });
 }
 
-export async function loadCorrections(creditReportId: string, clientId?: string): Promise<ItemCorrection[]> {
+export async function loadCorrections(clientId: string, creditReportId: string): Promise<ItemCorrection[]> {
   return db
     .select()
     .from(itemCorrections)
-    .where(clientId
-      ? and(eq(itemCorrections.creditReportId, creditReportId), eq(itemCorrections.clientId, clientId))
-      : eq(itemCorrections.creditReportId, creditReportId))
+    .where(and(eq(itemCorrections.creditReportId, creditReportId), eq(itemCorrections.clientId, clientId)))
     .orderBy(asc(itemCorrections.createdAt));
 }

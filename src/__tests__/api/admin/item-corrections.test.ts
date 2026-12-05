@@ -26,10 +26,19 @@ describe('item corrections routes', () => {
     const { POST: saveRoute } = await import('@/app/api/workspace/clients/[id]/corrections/route');
     const { POST: itemRoute } = await import('@/app/api/workspace/clients/[id]/negative-items/route');
     const { POST: dispositionRoute } = await import('@/app/api/workspace/clients/[id]/negative-items/[itemId]/disposition/route');
-    expect((await saveRoute(post('corrections', correction), ctx)).status).toBe(403);
-    expect((await itemRoute(post('negative-items', manual), ctx)).status).toBe(403);
-    expect((await dispositionRoute(post('negative-items/item-1/disposition', { disposition: 'disputable' }), itemCtx)).status).toBe(403);
-    expect(requireCapabilityMock).toHaveBeenCalledWith('disputes:write');
+    const { GET } = await import('@/app/api/workspace/clients/[id]/corrections/route');
+    const calls: Array<[string, () => Promise<Response>, string]> = [
+      ['save', () => saveRoute(post('corrections', correction), ctx), 'disputes:write'],
+      ['manual item', () => itemRoute(post('negative-items', manual), ctx), 'disputes:write'],
+      ['disposition', () => dispositionRoute(post('negative-items/item-1/disposition', { disposition: 'disputable' }), itemCtx), 'disputes:write'],
+      ['list', () => GET(new NextRequest('http://localhost/api/workspace/clients/client-1/corrections?creditReportId=r-1'), ctx), 'disputes:read'],
+    ];
+    for (const [, call, capability] of calls) {
+      requireCapabilityMock.mockClear();
+      expect((await call()).status).toBe(403);
+      expect(requireCapabilityMock).toHaveBeenCalledTimes(1);
+      expect(requireCapabilityMock).toHaveBeenCalledWith(capability);
+    }
     expect(storeMock.saveCorrection).not.toHaveBeenCalled();
     expect(storeMock.addManualItem).not.toHaveBeenCalled();
     expect(storeMock.setDisposition).not.toHaveBeenCalled();
@@ -41,7 +50,7 @@ describe('item corrections routes', () => {
     const response = await GET(new NextRequest('http://localhost/api/workspace/clients/client-1/corrections?creditReportId=r-1'), ctx);
     expect(response.status).toBe(200);
     expect(requireCapabilityMock).toHaveBeenCalledWith('disputes:read');
-    expect(storeMock.loadCorrections).toHaveBeenCalledWith('r-1', 'client-1');
+    expect(storeMock.loadCorrections).toHaveBeenCalledWith('client-1', 'r-1');
   });
 
   it('saves a correction, returns 201 with the id and passes the actor', async () => {
@@ -69,6 +78,18 @@ describe('item corrections routes', () => {
     const { POST } = await import('@/app/api/workspace/clients/[id]/corrections/route');
     expect((await POST(post('corrections', { ...correction, targetKind: 'dispute' }), ctx)).status).toBe(400);
     expect(storeMock.saveCorrection).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unknown key on every write body', async () => {
+    const { POST: saveRoute } = await import('@/app/api/workspace/clients/[id]/corrections/route');
+    const { POST: itemRoute } = await import('@/app/api/workspace/clients/[id]/negative-items/route');
+    const { POST: dispositionRoute } = await import('@/app/api/workspace/clients/[id]/negative-items/[itemId]/disposition/route');
+    expect((await saveRoute(post('corrections', { ...correction, clientId: 'other' }), ctx)).status).toBe(400);
+    expect((await itemRoute(post('negative-items', { ...manual, source: 'parsed' }), ctx)).status).toBe(400);
+    expect((await dispositionRoute(post('negative-items/item-1/disposition', { disposition: 'disputable', extra: 1 }), itemCtx)).status).toBe(400);
+    expect(storeMock.saveCorrection).not.toHaveBeenCalled();
+    expect(storeMock.addManualItem).not.toHaveBeenCalled();
+    expect(storeMock.setDisposition).not.toHaveBeenCalled();
   });
 
   it('adds a manual item and returns 201', async () => {

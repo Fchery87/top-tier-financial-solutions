@@ -49,11 +49,11 @@ export const manualItemSchema = z.object({
   onExperian: z.boolean(),
   onEquifax: z.boolean(),
   reason: z.string().trim().min(1).max(REASON_MAX_LENGTH),
-}).refine((value) => value.onTransunion || value.onExperian || value.onEquifax, { message: 'Choose at least one bureau', path: ['onTransunion'] });
+}).strict().refine((value) => value.onTransunion || value.onExperian || value.onEquifax, { message: 'Choose at least one bureau', path: ['onTransunion'] });
 
 export type ManualItemInput = z.infer<typeof manualItemSchema>;
 
 export const dispositionSchema = z.object({
   disposition: z.enum(['disputable', 'not_disputing']),
   reason: z.string().trim().max(REASON_MAX_LENGTH).nullish(),
-}).refine((value) => value.disposition === 'disputable' || Boolean(value.reason), { message: 'Say why this item is not being disputed', path: ['reason'] });
+}).strict().refine((value) => value.disposition === 'disputable' || Boolean(value.reason), { message: 'Say why this item is not being disputed', path: ['reason'] });
