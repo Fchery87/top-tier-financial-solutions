@@ -74,4 +74,54 @@ describe('staff payments routes', () => {
     expect((await overview(new Request('http://x') as never, { params: Promise.resolve({ id: 'c1' }) })).status).toBe(403);
     expect(sessionMock.requireCapability).toHaveBeenCalledWith('billing:client');
   });
+
+  const ctx = { params: Promise.resolve({ id: 'c1', attemptId: 'att-1' }) };
+
+  it('outcome and revoke routes return 403 without the capability', async () => {
+    sessionMock.requireCapability.mockResolvedValue(null);
+    expect((await outcome(json({ action: 'mark_deposited' }), ctx)).status).toBe(403);
+    expect((await revoke(json({ reason: 'Client called' }, 'DELETE'), { params: Promise.resolve({ id: 'c1', authId: 'a1' }) })).status).toBe(403);
+  });
+
+  it('dispatches deposited, settled (as a Date) and cancel', async () => {
+    sessionMock.requireCapability.mockResolvedValue(admin);
+    outcomeMock.markDeposited.mockResolvedValue({ result: 'ok' });
+    outcomeMock.markSettled.mockResolvedValue({ result: 'ok' });
+    outcomeMock.cancelPending.mockResolvedValue({ result: 'ok' });
+    expect((await outcome(json({ action: 'mark_deposited' }), ctx)).status).toBe(200);
+    expect(outcomeMock.markDeposited).toHaveBeenCalledWith(expect.objectContaining({ attemptId: 'att-1', clientId: 'c1' }));
+    expect((await outcome(json({ action: 'mark_settled', receivedAt: '2027-03-10T00:00:00.000Z' }), ctx)).status).toBe(200);
+    expect(outcomeMock.markSettled).toHaveBeenCalledWith(expect.objectContaining({ receivedAt: new Date('2027-03-10T00:00:00.000Z') }));
+    expect((await outcome(json({ action: 'mark_settled', receivedAt: '2027-03-10' }), ctx)).status).toBe(200);
+    expect((await outcome(json({ action: 'cancel', reason: 'Client asked' }), ctx)).status).toBe(200);
+    expect(outcomeMock.cancelPending).toHaveBeenCalledWith(expect.objectContaining({ reason: 'Client asked' }));
+  });
+
+  it('maps outcome rejections to 404 and 409', async () => {
+    sessionMock.requireCapability.mockResolvedValue(admin);
+    outcomeMock.markDeposited.mockResolvedValueOnce({ result: 'rejected', code: 'NOT_FOUND', reason: 'x' });
+    expect((await outcome(json({ action: 'mark_deposited' }), ctx)).status).toBe(404);
+    outcomeMock.markDeposited.mockResolvedValueOnce({ result: 'rejected', code: 'WRONG_STATE', reason: 'x' });
+    expect((await outcome(json({ action: 'mark_deposited' }), ctx)).status).toBe(409);
+  });
+
+  it('rejects extra keys and bad dates with a fixed message', async () => {
+    sessionMock.requireCapability.mockResolvedValue(admin);
+    expect((await outcome(json({ action: 'mark_deposited', amountCents: 1 }), ctx)).status).toBe(400);
+    for (const receivedAt of ['2027', '1']) {
+      const res = await outcome(json({ action: 'mark_settled', receivedAt }), ctx);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'Invalid request' });
+    }
+    expect(outcomeMock.markSettled).not.toHaveBeenCalled();
+  });
+
+  it('overview returns the loaded payments', async () => {
+    sessionMock.requireCapability.mockResolvedValue(admin);
+    overviewMock.loadClientPayments.mockResolvedValue({ enabled: true, invoices: [] });
+    const res = await overview(new Request('http://x') as never, { params: Promise.resolve({ id: 'c1' }) });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ enabled: true, invoices: [] });
+    expect(overviewMock.loadClientPayments).toHaveBeenCalledWith('c1', expect.any(Date));
+  });
 });

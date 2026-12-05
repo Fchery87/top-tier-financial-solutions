@@ -8,7 +8,7 @@ import { getPaymentsConfig } from '@/lib/payments/config';
 import type { PaymentMethodKind } from '@/lib/payments/decide-collection';
 import { RETURN_REASONS } from '@/lib/payments/return-reasons';
 
-type Preview = { ok: true; holdUntil: string } | { ok: false; code: string; reason: string };
+type Preview = { ok: true; holdUntil: string; amountCents: number } | { ok: false; code: string; reason: string };
 
 export type ClientPayments = {
   enabled: boolean;
@@ -21,7 +21,7 @@ export type ClientPayments = {
     invoiceNumber: string;
     status: string;
     amountCents: number;
-    balanceCents: number;
+    balanceCents: number | null;
     issuedAt: string | null;
     attempts: Array<{ id: string; method: PaymentMethodKind; status: string; amountCents: number; attemptNumber: number; holdUntil: string; initiatedAt: string; returnCode: string | null }>;
     collect: { demand_draft: Preview; ach: Preview };
@@ -30,7 +30,7 @@ export type ClientPayments = {
 
 function toPreview(result: PreviewResult): Preview {
   return result.result === 'ok'
-    ? { ok: true, holdUntil: result.holdUntil.toISOString() }
+    ? { ok: true, holdUntil: result.holdUntil.toISOString(), amountCents: result.amountCents }
     : { ok: false, code: result.code, reason: result.reason };
 }
 
@@ -61,17 +61,20 @@ export async function loadClientPayments(clientId: string, now: Date): Promise<C
     const notPending: Preview = { ok: false, code: 'INVOICE_NOT_PENDING', reason: 'Only an issued, unpaid invoice can be collected' };
     const isPending = row.status === 'pending';
     const [draft, ach] = isPending
-      ? await Promise.all([
-          previewCollection({ invoiceId: row.id, clientId, method: 'demand_draft', now }),
-          previewCollection({ invoiceId: row.id, clientId, method: 'ach', now }),
-        ])
+      ? [
+          await previewCollection({ invoiceId: row.id, clientId, method: 'demand_draft', now }),
+          await previewCollection({ invoiceId: row.id, clientId, method: 'ach', now }),
+        ]
       : [null, null];
+    const draftPreview = draft ? toPreview(draft) : notPending;
+    const achPreview = ach ? toPreview(ach) : notPending;
+    const firstOk = [draftPreview, achPreview].find((preview) => preview.ok);
     out.push({
       invoiceId: row.id,
       invoiceNumber: row.invoiceNumber,
       status: row.status ?? 'draft',
       amountCents: row.amount,
-      balanceCents: draft && draft.result === 'ok' ? draft.amountCents : row.amount,
+      balanceCents: firstOk && firstOk.ok ? firstOk.amountCents : null,
       issuedAt: row.issuedAt ? row.issuedAt.toISOString() : null,
       attempts: attemptRows
         .filter((attempt) => attempt.invoiceId === row.id)
@@ -80,7 +83,7 @@ export async function loadClientPayments(clientId: string, now: Date): Promise<C
           attemptNumber: attempt.attemptNumber, holdUntil: attempt.holdUntil.toISOString(),
           initiatedAt: attempt.initiatedAt.toISOString(), returnCode: attempt.returnCode,
         })),
-      collect: { demand_draft: draft ? toPreview(draft) : notPending, ach: ach ? toPreview(ach) : notPending },
+      collect: { demand_draft: draftPreview, ach: achPreview },
     });
   }
 

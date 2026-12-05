@@ -9,7 +9,7 @@ type RouteContext = { params: Promise<{ id: string; attemptId: string }> };
 
 const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('mark_deposited') }).strict(),
-  z.object({ action: z.literal('mark_settled'), receivedAt: z.string().refine((value) => !Number.isNaN(Date.parse(value)), 'receivedAt must be a date') }).strict(),
+  z.object({ action: z.literal('mark_settled'), receivedAt: z.union([z.string().datetime({ offset: true }), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)]).refine((value) => !Number.isNaN(Date.parse(value)), 'receivedAt must be a date') }).strict(),
   z.object({ action: z.literal('mark_returned'), returnCode: z.string().trim().min(1).max(40) }).strict(),
   z.object({ action: z.literal('cancel'), reason: z.string().trim().min(1).max(300) }).strict(),
 ]);
@@ -19,7 +19,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   if (!user) return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
 
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, { status: 400 });
+  if (!parsed.success) return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
 
   const { id: clientId, attemptId } = await context.params;
   const actor = { actorUserId: user.id, ipAddress: requestIp(request.headers), now: new Date() };
