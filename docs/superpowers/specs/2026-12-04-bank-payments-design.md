@@ -32,15 +32,16 @@ Ids are text (randomUUID), matching existing tables. Migrations are generated wi
 1. Issuing the invoice sends the existing `invoice_issued` email, which is the advance notice. The system records `noticeSentAt` and `holdUntil` (notice time plus the configured hold).
 2. After the hold, staff press Collect and choose ACH or demand draft.
 3. `collectInvoice(invoiceId, method, staffUser)` runs these guards in one transaction, in order. A failed guard creates nothing and writes the refusal reason to the audit log.
-   1. Caller holds `payments:collect`.
-   2. `decideInvoicePayable` passes (Services Rendered, Compliance Gate, per-charge rule from ADR 0006).
-   3. The hold has expired and the invoice amount equals the noticed amount. Editing an amount after notice needs a new notice and hold.
-   4. The client has an `active` authorization covering the engagement.
-   5. For a demand draft, the engagement sales channel is not `telemarketing`.
-   6. No in-flight attempt, and the retry limit is not reached.
-   7. Amount is at most the unpaid balance. No partial charges in 2a.
-   8. The `payments_enabled` setting is on.
-4. ACH: the attempt becomes `submitted` through the processor interface (a stub that only records in 2a). Demand draft: the attempt is `pending` and staff get a print file; staff mark it `submitted` once deposited.
+   1. The `payments_enabled` setting is on.
+   2. ACH is available. The ACH collector refuses until a processor is connected.
+   3. Caller holds `payments:collect`.
+   4. `decideInvoicePayable` passes (Services Rendered, Compliance Gate, per-charge rule from ADR 0006).
+   5. The hold has expired and the invoice amount equals the noticed amount. Editing an amount after notice needs a new notice and hold.
+   6. The client has an `active` authorization covering the engagement.
+   7. For a demand draft, the engagement sales channel is not `telemarketing`.
+   8. No in-flight attempt, and the retry limit is not reached.
+   9. Amount is at most the unpaid balance. No partial charges in 2a.
+4. ACH: refused with `ACH_NOT_AVAILABLE` until Phase 2b connects a processor. A stub that only recorded the attempt would show money in flight that was never sent. Demand draft: the attempt is `pending` and staff get a print file; staff mark it `submitted` once deposited.
 
 The unique index is the backstop against two simultaneous clicks.
 
@@ -54,6 +55,7 @@ Proposed defaults, for legal review.
 - Unknown codes are treated as never retry.
 - Clients can revoke in the portal at any time. Staff can revoke with a reason. Revocation blocks new attempts immediately and does not cancel an attempt already submitted.
 - Reconciliation in 2a is manual: staff mark deposited, settled or returned. Settling goes through the existing invoice ledger code. 2b adds processor webhooks.
+- A return that arrives after settlement is recorded as a ledger refund by hand in 2a.
 - Refunds and reinsertion credits stay manual.
 
 ## Demand-draft print file

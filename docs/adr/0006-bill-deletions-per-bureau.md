@@ -4,7 +4,7 @@
 
 Accepted
 
-Amends ADR 0002: for pay-per-delete invoices the engagement-level Results-Verified Billing Lock is replaced by a per-charge rule. Phase 2 (live bank-account collection) remains deferred and requires its own ADR.
+Amends ADR 0002: for pay-per-delete invoices the engagement-level Results-Verified Billing Lock is replaced by a per-charge rule. Phase 2 (live bank-account collection) is covered by ADR 0007.
 
 ## Context
 
@@ -41,7 +41,7 @@ Implemented behavior beyond the original spec:
 - Backfilling charges from past `deleted` outcomes always creates them as `needs_review`, and skips disputes responded on or before the engagement's latest non-void legacy invoice, which already billed them. A genuinely new deletion in that span must be added through a bureau letter upload.
 - Only an approved parse can prove absence, so Phase 1 adds a staff action to approve or reject a parse.
 
-Billing remains tracked, not collected. Phase 2, live bank-account collection, is deferred and needs its own ADR.
+Billing is tracked; bank collection is governed by ADR 0007.
 
 ## Rollout
 
