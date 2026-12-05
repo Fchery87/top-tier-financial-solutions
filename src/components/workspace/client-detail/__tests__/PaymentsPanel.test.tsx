@@ -19,10 +19,10 @@ const state = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const attempt = (status: string) => ({ id: 'att-1', method: 'demand_draft', status, amountCents: 25000, attemptNumber: 1, holdUntil: '2027-03-11T00:00:00.000Z', initiatedAt: '2027-03-12T00:00:00.000Z', returnCode: null });
-const withAttempt = (status: string) => {
-  const s = state();
-  (s.invoices[0] as { attempts: unknown[] }).attempts = [attempt(status)];
+const attempt = (status: string, printFileOpened = false) => ({ id: 'att-1', method: 'demand_draft', status, amountCents: 25000, attemptNumber: 1, holdUntil: '2027-03-11T00:00:00.000Z', initiatedAt: '2027-03-12T00:00:00.000Z', returnCode: null, printFileOpened });
+const withAttempt = (status: string, overrides: Record<string, unknown> = {}, printFileOpened = false) => {
+  const s = state(overrides);
+  (s.invoices[0] as { attempts: unknown[] }).attempts = [attempt(status, printFileOpened)];
   return s;
 };
 
@@ -81,7 +81,7 @@ describe('PaymentsPanel', () => {
     await waitFor(() => {
       const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST');
       expect(post?.[0]).toBe('/api/workspace/clients/c1/payments/collect');
-      expect(JSON.parse(post![1].body)).toEqual({ invoiceId: 'inv-1', method: 'demand_draft' });
+      expect(JSON.parse(post![1].body)).toEqual({ invoiceId: 'inv-1', method: 'demand_draft', expectedAmountCents: 25000 });
     });
   });
 
@@ -169,6 +169,44 @@ describe('PaymentsPanel', () => {
       const del = fetchMock.mock.calls.find(([, init]) => init?.method === 'DELETE');
       expect(del?.[0]).toBe('/api/workspace/clients/c1/payments/authorizations/a1');
       expect(JSON.parse(del![1].body)).toEqual({ reason: 'Client asked' });
+    });
+  });
+
+  it('keeps attempts and their outcome buttons visible when collection is turned off, without Collect buttons', async () => {
+    fetchMock.mockResolvedValue({ ok: true, json: async () => withAttempt('submitted', { enabled: false }) });
+    render(<PaymentsPanel clientId="c1" />);
+    expect(await screen.findByRole('button', { name: /Mark settled/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Record return/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Collect by/i })).toBeNull();
+    expect(screen.getByText(/Bank collection is turned off/i)).toBeInTheDocument();
+  });
+
+  it('cancels an unprinted attempt with just a reason', async () => {
+    fetchMock.mockResolvedValue({ ok: true, json: async () => withAttempt('pending') });
+    render(<PaymentsPanel clientId="c1" />);
+    await userEvent.click(await screen.findByRole('button', { name: /^Cancel attempt/i }));
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    await userEvent.type(await screen.findByRole('textbox'), 'Not deposited');
+    await userEvent.click(screen.getByRole('button', { name: /^Confirm/i }));
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST');
+      expect(JSON.parse(post![1].body)).toEqual({ action: 'cancel', reason: 'Not deposited' });
+    });
+  });
+
+  it('requires confirming the paper draft was destroyed before cancelling a printed attempt', async () => {
+    fetchMock.mockResolvedValue({ ok: true, json: async () => withAttempt('pending', {}, true) });
+    render(<PaymentsPanel clientId="c1" />);
+    await userEvent.click(await screen.findByRole('button', { name: /^Cancel attempt/i }));
+    await userEvent.type(await screen.findByRole('textbox'), 'Not deposited');
+    const confirm = screen.getByRole('button', { name: /^Confirm/i });
+    expect(confirm).toBeDisabled();
+    await userEvent.click(screen.getByRole('checkbox', { name: /The printed draft was destroyed or never printed/i }));
+    expect(confirm).toBeEnabled();
+    await userEvent.click(confirm);
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST');
+      expect(JSON.parse(post![1].body)).toEqual({ action: 'cancel', reason: 'Not deposited', paperDestroyed: true });
     });
   });
 });
