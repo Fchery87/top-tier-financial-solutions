@@ -1,0 +1,88 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import { adminUser } from '@/__tests__/fixtures/capability';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+
+const requireCapabilityMock = vi.hoisted(() => vi.fn());
+const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
+
+vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
+vi.mock('@/db/client', () => ({ db: dbMock }));
+vi.mock('@/lib/client-display-identity', () => ({ decryptClientName: () => ({ fullName: 'Pat Doe' }) }));
+vi.mock('@/lib/server-logger', () => ({ logServerEvent: vi.fn() }));
+
+const context = { params: Promise.resolve({ id: 'c1' }) };
+const get = () => new NextRequest('http://localhost/api/workspace/clients/c1/compare-reports');
+
+const report = (id: string, review: string | null, uploaded: string) => ({
+  id, clientId: 'c1', parserReviewStatus: review, uploadedAt: new Date(uploaded), bureau: null, reportDate: null,
+});
+const item = (id: string, creditorName: string, extra: Record<string, unknown> = {}) => ({
+  id, creditorName, itemType: 'collection', bureau: 'transunion', amount: 1000, riskSeverity: 'high',
+  experianStatus: null, equifaxStatus: null, transunionStatus: 'open', ...extra,
+});
+const account = (id: string, creditorName: string, balance = 1000) => ({ id, creditorName, accountType: 'collection', balance });
+
+function load(olderReview: string | null, newerReview: string | null) {
+  const older = report('old', olderReview, '2026-01-01T00:00:00Z');
+  const newer = report('new', newerReview, '2026-03-01T00:00:00Z');
+  const results: unknown[] = [
+    [{ id: 'c1', firstName: 'x', lastName: 'y' }],
+    [newer, older],
+    [older],
+    [newer],
+    [item('o1', 'Midland'), item('o2', 'Portfolio'), item('o3', 'Capital One')],
+    [item('n2', 'Portfolio', { amount: 2000 }), item('n3', 'Capital One'), item('n4', 'LVNV')],
+    [account('oa1', 'Midland'), account('oa2', 'Portfolio')],
+    [account('na2', 'Portfolio', 3000), account('na3', 'LVNV')],
+    [],
+  ];
+  dbMock.select.mockImplementation(() => queryChain(results.shift()));
+}
+
+describe('compare-reports route', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    requireCapabilityMock.mockResolvedValue(adminUser);
+  });
+
+  it('refuses without clients:read', async () => {
+    requireCapabilityMock.mockResolvedValue(null);
+    const { GET } = await import('@/app/api/workspace/clients/[id]/compare-reports/route');
+    const response = await GET(get(), context);
+    expect(requireCapabilityMock).toHaveBeenCalledWith('clients:read');
+    expect(response.status).toBe(403);
+  });
+
+  it('returns 409 with the review code unless both pulls are parser-approved', async () => {
+    load('approved', 'needs_review');
+    const { GET } = await import('@/app/api/workspace/clients/[id]/compare-reports/route');
+    const response = await GET(get(), context);
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Both report pulls must be parser-approved before comparison.',
+      code: 'CREDIT_REPORT_PULL_REVIEW_REQUIRED',
+    });
+  });
+
+  it('compares the two newest pulls when both are approved', async () => {
+    load('approved', 'approved');
+    const { GET } = await import('@/app/api/workspace/clients/[id]/compare-reports/route');
+    const response = await GET(get(), context);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.older_report.id).toBe('old');
+    expect(body.newer_report.id).toBe('new');
+    expect(body.comparison).toMatchObject({
+      items_removed: [expect.objectContaining({ id: 'o1', creditor_name: 'Midland' })],
+      items_removed_count: 1,
+      items_added: [expect.objectContaining({ id: 'n4', creditor_name: 'LVNV' })],
+      items_added_count: 1,
+      accounts_removed: ['midland|collection'],
+      accounts_added: ['lvnv|collection'],
+      debt_change: 2000,
+      summary: { is_improvement: false, net_items_removed: 0, has_wins: true },
+      score_changes: null,
+    });
+  });
+});

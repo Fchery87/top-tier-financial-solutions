@@ -4,7 +4,7 @@ import { clients, creditReports, negativeItems, creditAccounts, creditScoreHisto
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { eq, desc } from 'drizzle-orm';
-import { compareApprovedCreditReportPulls } from '@/lib/credit-report-pull-comparison';
+import { compareReportData, reviewReportPulls } from '@/lib/report-comparison';
 import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
 
@@ -98,26 +98,10 @@ export async function GET(
       .where(eq(creditScoreHistory.clientId, clientId))
       .orderBy(desc(creditScoreHistory.recordedAt));
 
-    const reviewGate = compareApprovedCreditReportPulls({
-      olderPull: { parserReviewStatus: olderReport?.parserReviewStatus },
-      newerPull: { parserReviewStatus: newerReport?.parserReviewStatus },
-      olderNegativeItems: olderNegativeItems.map((item) => ({
-        id: item.id,
-        creditorName: item.creditorName,
-        itemType: item.itemType,
-        bureau: item.bureau,
-        amount: item.amount,
-        status: item.experianStatus || item.equifaxStatus || item.transunionStatus,
-      })),
-      newerNegativeItems: newerNegativeItems.map((item) => ({
-        id: item.id,
-        creditorName: item.creditorName,
-        itemType: item.itemType,
-        bureau: item.bureau,
-        amount: item.amount,
-        status: item.experianStatus || item.equifaxStatus || item.transunionStatus,
-      })),
-    });
+    const reviewGate = reviewReportPulls(
+      { report: olderReport, negativeItems: olderNegativeItems },
+      { report: newerReport, negativeItems: newerNegativeItems },
+    );
 
     if (!reviewGate.approved) {
       return NextResponse.json(
@@ -198,132 +182,6 @@ export async function GET(
       { status: 500 }
     );
   }
-}
-
-interface ReportData {
-  report: typeof creditReports.$inferSelect;
-  negativeItems: (typeof negativeItems.$inferSelect)[];
-  accounts: (typeof creditAccounts.$inferSelect)[];
-}
-
-function compareReportData(older: ReportData, newer: ReportData) {
-  // Find removed negative items (WINS!)
-  const removedItems: Array<{
-    id: string;
-    creditor_name: string;
-    item_type: string;
-    amount: number | null;
-    bureau: string | null;
-    risk_severity: string;
-  }> = [];
-
-  // Find new negative items (problems)
-  const newItems: Array<{
-    id: string;
-    creditor_name: string;
-    item_type: string;
-    amount: number | null;
-    bureau: string | null;
-    risk_severity: string;
-  }> = [];
-
-  // Compare by creditor name + type + bureau (fuzzy match)
-  const olderItemKeys = new Map(
-    older.negativeItems.map(item => [
-      normalizeItemKey(item.creditorName, item.itemType, item.bureau),
-      item
-    ])
-  );
-
-  const newerItemKeys = new Map(
-    newer.negativeItems.map(item => [
-      normalizeItemKey(item.creditorName, item.itemType, item.bureau),
-      item
-    ])
-  );
-
-  // Find removed (in older but not in newer = WIN!)
-  for (const [key, item] of olderItemKeys) {
-    if (!newerItemKeys.has(key)) {
-      removedItems.push({
-        id: item.id,
-        creditor_name: item.creditorName,
-        item_type: item.itemType,
-        amount: item.amount,
-        bureau: item.bureau,
-        risk_severity: item.riskSeverity || 'medium',
-      });
-    }
-  }
-
-  // Find new items (in newer but not in older)
-  for (const [key, item] of newerItemKeys) {
-    if (!olderItemKeys.has(key)) {
-      newItems.push({
-        id: item.id,
-        creditor_name: item.creditorName,
-        item_type: item.itemType,
-        amount: item.amount,
-        bureau: item.bureau,
-        risk_severity: item.riskSeverity || 'medium',
-      });
-    }
-  }
-
-  // Account changes
-  const accountsRemoved: string[] = [];
-  const accountsAdded: string[] = [];
-
-  const olderAccountKeys = new Set(
-    older.accounts.map(a => normalizeAccountKey(a.creditorName, a.accountType))
-  );
-
-  const newerAccountKeys = new Set(
-    newer.accounts.map(a => normalizeAccountKey(a.creditorName, a.accountType))
-  );
-
-  for (const key of olderAccountKeys) {
-    if (!newerAccountKeys.has(key)) {
-      accountsRemoved.push(key);
-    }
-  }
-
-  for (const key of newerAccountKeys) {
-    if (!olderAccountKeys.has(key)) {
-      accountsAdded.push(key);
-    }
-  }
-
-  // Calculate debt changes
-  const olderTotalDebt = older.accounts.reduce((sum, a) => sum + (a.balance || 0), 0);
-  const newerTotalDebt = newer.accounts.reduce((sum, a) => sum + (a.balance || 0), 0);
-
-  return {
-    items_removed: removedItems,
-    items_removed_count: removedItems.length,
-    items_added: newItems,
-    items_added_count: newItems.length,
-    accounts_removed: accountsRemoved,
-    accounts_added: accountsAdded,
-    debt_change: newerTotalDebt - olderTotalDebt,
-    older_total_negative_items: older.negativeItems.length,
-    newer_total_negative_items: newer.negativeItems.length,
-    older_total_accounts: older.accounts.length,
-    newer_total_accounts: newer.accounts.length,
-    summary: {
-      is_improvement: removedItems.length > newItems.length,
-      net_items_removed: removedItems.length - newItems.length,
-      has_wins: removedItems.length > 0,
-    },
-  };
-}
-
-function normalizeItemKey(creditorName: string, itemType: string, bureau: string | null): string {
-  return `${creditorName.toLowerCase().trim()}|${itemType}|${bureau || 'unknown'}`;
-}
-
-function normalizeAccountKey(creditorName: string, accountType: string | null): string {
-  return `${creditorName.toLowerCase().trim()}|${accountType || 'unknown'}`;
 }
 
 function calculateScoreChanges(
