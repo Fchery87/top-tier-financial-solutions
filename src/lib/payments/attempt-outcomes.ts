@@ -63,6 +63,22 @@ async function transition(attempt: Attempt, from: 'pending' | 'submitted', value
   return rows.length === 1;
 }
 
+/** The ledger entry that recorded this attempt's money coming in, if any. Refund rows share the reference, so filter on kind. */
+async function findLedgerPayment(attempt: Attempt): Promise<{ id: string } | null> {
+  const [row] = await db
+    .select({ id: invoicePayments.id })
+    .from(invoicePayments)
+    .where(
+      and(
+        eq(invoicePayments.invoiceId, attempt.invoiceId),
+        eq(invoicePayments.reference, `attempt:${attempt.id}`),
+        eq(invoicePayments.kind, 'payment'),
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 export async function markDeposited(input: { attemptId: string; clientId: string } & Actor): Promise<OutcomeResult> {
   const attempt = await loadAttempt(input.attemptId, input.clientId);
   if (!attempt) return notFound;
@@ -82,11 +98,7 @@ export async function markSettled(input: { attemptId: string; clientId: string; 
   if (attempt.status !== 'submitted') return wrongState('deposited');
 
   const reference = `attempt:${attempt.id}`;
-  const [existing] = await db
-    .select({ id: invoicePayments.id })
-    .from(invoicePayments)
-    .where(and(eq(invoicePayments.invoiceId, attempt.invoiceId), eq(invoicePayments.reference, reference)))
-    .limit(1);
+  const existing = await findLedgerPayment(attempt);
 
   let ledgerEntryId: string | null = existing?.id ?? null;
   if (!existing) {
@@ -110,10 +122,14 @@ export async function markSettled(input: { attemptId: string; clientId: string; 
     ledgerEntryId = applied.entryId;
   }
 
-  if (await transition(attempt, 'submitted', { status: 'settled', settledAt: input.now, ledgerEntryId }, input.now)) {
-    await audit(attempt, 'payment_attempt_settled', { ledger_entry_id: ledgerEntryId }, input);
-    await notifyPaymentSettled(attempt.clientId, attempt.invoiceId, attempt.invoiceNumber, attempt.amountCents);
+  if (!(await transition(attempt, 'submitted', { status: 'settled', settledAt: input.now, ledgerEntryId }, input.now))) {
+    // Lost a race: another click may already have settled it (harmless), or something else moved it.
+    const current = await loadAttempt(attempt.id, attempt.clientId);
+    if (current?.status === 'settled') return { result: 'ok' };
+    return { result: 'rejected', code: 'WRONG_STATE', reason: 'This attempt changed while it was being settled. Reload and check its status' };
   }
+  await audit(attempt, 'payment_attempt_settled', { ledger_entry_id: ledgerEntryId }, input);
+  await notifyPaymentSettled(attempt.clientId, attempt.invoiceId, attempt.invoiceNumber, attempt.amountCents);
   return { result: 'ok' };
 }
 
@@ -125,13 +141,22 @@ export async function markReturned(input: { attemptId: string; clientId: string;
   if (!attempt) return notFound;
   if (attempt.status !== 'submitted') return wrongState('deposited');
 
+  // Once the ledger holds the payment, marking the attempt returned would leave money recorded against a returned draft.
+  if (await findLedgerPayment(attempt)) {
+    return {
+      result: 'rejected',
+      code: 'WRONG_STATE',
+      reason: 'This payment is already recorded on the invoice. Finish settling it, then record a refund if the money came back',
+    };
+  }
+
   if (!(await transition(attempt, 'submitted', { status: 'returned', returnedAt: input.now, returnCode: code }, input.now))) {
     return wrongState('deposited');
   }
   await audit(attempt, 'payment_attempt_returned', { return_code: code }, input);
 
   const classification = classifyReturn(code);
-  const label = RETURN_REASONS.find((reason) => reason.code === code)?.label ?? code;
+  const label = RETURN_REASONS.find((reason) => reason.code === code)?.label ?? 'Returned by your bank';
   if (!classification.retryable) {
     await revokeBankAuthorization({
       authorizationId: attempt.authorizationId,

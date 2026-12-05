@@ -21,13 +21,16 @@ const attemptRow = (overrides: Record<string, unknown> = {}) => ({
   amountCents: 25000, status: 'submitted', invoiceNumber: 'INV-2703-AAAA', invoiceStatus: 'pending', ...overrides,
 });
 
-function setup(opts: { attempt?: unknown; existingLedger?: unknown[]; updateRows?: unknown[] }) {
+// Select order: 1 = attempt, 2 = ledger payment lookup (markSettled's idempotency check, markReturned's guard),
+// 3 = attempt re-read after a lost settle race.
+function setup(opts: { attempt?: unknown; existingLedger?: unknown[]; updateRows?: unknown[]; reread?: unknown }) {
   const sets: Array<Record<string, unknown>> = [];
   const inserts: Array<Record<string, unknown>> = [];
   dbMock.select.mockReset(); // drop any queued rows a previous setup() in the same test left unread
   dbMock.select
     .mockReturnValueOnce(queryChain(opts.attempt === undefined ? [attemptRow()] : [opts.attempt].filter(Boolean)))
-    .mockReturnValueOnce(queryChain(opts.existingLedger ?? []));
+    .mockReturnValueOnce(queryChain(opts.existingLedger ?? []))
+    .mockReturnValueOnce(queryChain(opts.reread === undefined ? [] : [opts.reread]));
   dbMock.update.mockImplementation(() => {
     const chain = queryChain(opts.updateRows ?? [{ id: 'att-1' }]);
     chain.set.mockImplementation((values: Record<string, unknown>) => { sets.push(values); return chain; });
@@ -101,6 +104,55 @@ describe('attempt outcomes', () => {
     expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toEqual({ result: 'ok' });
     expect(storeMock.applyLedgerCommand).not.toHaveBeenCalled();
     expect(sets[0]).toMatchObject({ status: 'settled', ledgerEntryId: 'led-9' });
+  });
+
+  it('refuses a return once the ledger holds the payment, without transition or notice', async () => {
+    const { sets, inserts } = setup({ existingLedger: [{ id: 'led-9' }] });
+    expect(await markReturned({ attemptId: 'att-1', clientId: 'c1', returnCode: 'DRAFT_NSF', ...actor })).toMatchObject({ result: 'rejected', code: 'WRONG_STATE' });
+    expect(sets).toHaveLength(0);
+    expect(inserts).toHaveLength(0);
+    expect(noticeMock.notifyPaymentReturned).not.toHaveBeenCalled();
+  });
+
+  it('reports WRONG_STATE when a settle loses the race and the attempt is not settled', async () => {
+    const { inserts } = setup({ updateRows: [], reread: attemptRow({ status: 'returned' }) });
+    storeMock.applyLedgerCommand.mockResolvedValue({ result: 'applied', summary: {}, entryId: 'led-1' });
+    expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toMatchObject({ result: 'rejected', code: 'WRONG_STATE' });
+    expect(inserts).toHaveLength(0);
+    expect(noticeMock.notifyPaymentSettled).not.toHaveBeenCalled();
+  });
+
+  it('treats a lost settle race as ok when the attempt is already settled, with no second audit or notice', async () => {
+    const { inserts } = setup({ updateRows: [], reread: attemptRow({ status: 'settled' }) });
+    storeMock.applyLedgerCommand.mockResolvedValue({ result: 'applied', summary: {}, entryId: 'led-1' });
+    expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toEqual({ result: 'ok' });
+    expect(inserts).toHaveLength(0);
+    expect(noticeMock.notifyPaymentSettled).not.toHaveBeenCalled();
+  });
+
+  it('writes no audit row when a deposit or cancel loses its update', async () => {
+    const first = setup({ attempt: attemptRow({ status: 'pending' }), updateRows: [] });
+    expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toMatchObject({ code: 'WRONG_STATE' });
+    expect(first.inserts).toHaveLength(0);
+    const second = setup({ attempt: attemptRow({ status: 'pending' }), updateRows: [] });
+    expect(await cancelPending({ attemptId: 'att-1', clientId: 'c1', reason: 'x', ...actor })).toMatchObject({ code: 'WRONG_STATE' });
+    expect(second.inserts).toHaveLength(0);
+  });
+
+  it('passes receivedAt to the ledger unchanged', async () => {
+    setup({});
+    storeMock.applyLedgerCommand.mockResolvedValue({ result: 'applied', summary: {}, entryId: 'led-1' });
+    const receivedAt = new Date('2027-03-18T09:00:00.000Z');
+    await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt, ...actor });
+    expect(storeMock.applyLedgerCommand.mock.calls[0][0].command.receivedAt).toBe(receivedAt);
+  });
+
+  it('never echoes an unknown return code to the client but audits the raw code', async () => {
+    const { sets, inserts } = setup({});
+    await markReturned({ attemptId: 'att-1', clientId: 'c1', returnCode: 'ZZZ', ...actor });
+    expect(noticeMock.notifyPaymentReturned.mock.calls[0][4]).toBe('Returned by your bank');
+    expect(sets[0]).toMatchObject({ returnCode: 'ZZZ' });
+    expect(inserts.find((row) => row.action === 'payment_attempt_returned')?.details).toContain('ZZZ');
   });
 
   it('records a retryable return with a retry date and keeps the authorization', async () => {
