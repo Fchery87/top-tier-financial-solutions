@@ -1,6 +1,6 @@
 import type { PayableDecision, SalesChannel } from '@/lib/billing-readiness';
 import type { InvoiceStatus } from '@/lib/invoice-ledger';
-import { holdExpiresAt } from '@/lib/payments/hold';
+import { HOLD_DAYS_MIN, holdExpiresAt } from '@/lib/payments/hold';
 import { classifyReturn } from '@/lib/payments/return-reasons';
 
 export type PaymentMethodKind = 'ach' | 'demand_draft';
@@ -13,6 +13,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export type AttemptHistory = {
   status: AttemptStatus;
   returnCode: string | null;
+  authorizationId: string;
   initiatedAt: Date;
   returnedAt: Date | null;
 };
@@ -86,7 +87,9 @@ export function decideCollection(input: CollectionInput): CollectionDecision {
   const noticeSentAt = lastReturnTime && lastReturnTime.getTime() > input.invoice.issuedAt.getTime()
     ? lastReturnTime
     : input.invoice.issuedAt;
-  const holdUntil = holdExpiresAt(noticeSentAt, input.holdDays);
+  // The legal floor is enforced here, so a bad or missing holdDays can never shorten the notice period.
+  const holdDays = Number.isFinite(input.holdDays) ? Math.max(input.holdDays, HOLD_DAYS_MIN) : HOLD_DAYS_MIN;
+  const holdUntil = holdExpiresAt(noticeSentAt, holdDays);
   if (now.getTime() < holdUntil.getTime()) {
     return refuse('HOLD_ACTIVE', `Advance notice period runs until ${holdUntil.toISOString().slice(0, 10)}`);
   }
@@ -105,7 +108,9 @@ export function decideCollection(input: CollectionInput): CollectionDecision {
   }
 
   if (lastReturned) {
-    if (!classifyReturn(lastReturned.returnCode ?? '').retryable) {
+    // A never-retry return only binds the authorization it came under; a new authorization clears it.
+    const boundToCurrentAuth = lastReturned.authorizationId === authorization.id;
+    if (boundToCurrentAuth && !classifyReturn(lastReturned.returnCode ?? '').retryable) {
       return refuse('RETURN_NOT_RETRYABLE', 'The last return cannot be retried; the client must give a new authorization');
     }
     if (returned.length > MAX_REATTEMPTS) {

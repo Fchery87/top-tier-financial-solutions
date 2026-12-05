@@ -24,6 +24,7 @@ function input(overrides: Partial<CollectionInput> = {}): CollectionInput {
 const attempt = (overrides: Partial<AttemptHistory>): AttemptHistory => ({
   status: 'returned',
   returnCode: 'R01',
+  authorizationId: 'auth-1',
   initiatedAt: new Date('2027-03-12T12:00:00.000Z'),
   returnedAt: new Date('2027-03-14T12:00:00.000Z'),
   ...overrides,
@@ -107,6 +108,52 @@ describe('decideCollection', () => {
     const later = new Date('2027-04-01T12:00:00.000Z');
     expect(decideCollection(input({ now: later, attempts: [attempt({ returnCode: 'R10' })] }))).toMatchObject({ code: 'RETURN_NOT_RETRYABLE' });
     expect(decideCollection(input({ now: later, attempts: [attempt({ returnCode: 'ZZZ' })] }))).toMatchObject({ code: 'RETURN_NOT_RETRYABLE' });
+  });
+
+  it('keeps a never-retry return refused under the same authorization', () => {
+    const later = new Date('2027-04-01T12:00:00.000Z');
+    expect(decideCollection(input({ now: later, attempts: [attempt({ returnCode: 'R10', authorizationId: 'auth-1' })] }))).toMatchObject({ code: 'RETURN_NOT_RETRYABLE' });
+  });
+
+  it('lets a new authorization clear a never-retry return from an older one', () => {
+    const later = new Date('2027-04-01T12:00:00.000Z');
+    const decision = decideCollection(input({ now: later, attempts: [attempt({ returnCode: 'R10', authorizationId: 'auth-old' })] }));
+    expect(decision).toMatchObject({ ok: true, attemptNumber: 2 });
+  });
+
+  it('counts retries across authorizations toward the limit', () => {
+    const base = new Date('2027-03-12T12:00:00.000Z');
+    const day = (n: number) => new Date(base.getTime() + n * 86_400_000);
+    const history = [
+      attempt({ authorizationId: 'auth-a', initiatedAt: day(0), returnedAt: day(2) }),
+      attempt({ authorizationId: 'auth-b', initiatedAt: day(14), returnedAt: day(16) }),
+      attempt({ authorizationId: 'auth-c', initiatedAt: day(28), returnedAt: day(30) }),
+    ];
+    expect(decideCollection(input({ now: day(60), attempts: history }))).toMatchObject({ code: 'RETRY_LIMIT_REACHED' });
+  });
+
+  it('starts the retry window from the first counted attempt, not a failed one', () => {
+    const base = new Date('2027-03-12T12:00:00.000Z');
+    const day = (n: number) => new Date(base.getTime() + n * 86_400_000);
+    const history = [
+      attempt({ status: 'failed', returnCode: null, returnedAt: null, initiatedAt: day(0) }),
+      attempt({ initiatedAt: day(100), returnedAt: day(102) }),
+    ];
+    expect(decideCollection(input({ now: day(200), attempts: history }))).toMatchObject({ ok: true });
+  });
+
+  it('uses a 10-day hold when holdDays is below the floor or not a number', () => {
+    const before = new Date('2027-03-10T12:00:00.000Z');
+    const atFloor = new Date('2027-03-11T12:00:00.000Z');
+    for (const holdDays of [3, 0, Number.NaN]) {
+      expect(decideCollection(input({ holdDays, now: before }))).toMatchObject({ ok: false, code: 'HOLD_ACTIVE' });
+      expect(decideCollection(input({ holdDays, now: atFloor }))).toMatchObject({ ok: true });
+    }
+  });
+
+  it('honors a hold longer than the floor', () => {
+    expect(decideCollection(input({ holdDays: 14, now: new Date('2027-03-11T12:00:00.000Z') }))).toMatchObject({ ok: false, code: 'HOLD_ACTIVE' });
+    expect(decideCollection(input({ holdDays: 14, now: new Date('2027-03-15T12:00:00.000Z') }))).toMatchObject({ ok: true });
   });
 
   it('stops after the initial attempt plus two re-attempts have all returned', () => {
