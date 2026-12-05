@@ -9,6 +9,7 @@ vi.mock('@/lib/deletion-detection', () => loadersMock);
 vi.mock('@/lib/server-logger', () => ({ logServerEvent: vi.fn() }));
 
 import { planReinsertionFlags, resolveReinsertion, runReinsertionCheck } from '@/lib/reinsertion-check';
+import { logServerEvent } from '@/lib/server-logger';
 
 const NOW = new Date('2026-05-01T12:00:00.000Z');
 const ISSUED = new Date('2026-02-01T00:00:00.000Z');
@@ -153,6 +154,20 @@ describe('runReinsertionCheck', () => {
     expect(inserts[0].values).toMatchObject({ action: 'deletion_charge_reinsertion_flagged', clientId: 'client-1', invoiceId: 'inv-1', performedById: null, ipAddress: null });
     expect(JSON.parse(inserts[0].values.details as string)).toMatchObject({ deletion_charge_id: 'dc-1', reinsertion_report_id: 'r-2', classification: 'present' });
     expect(loadersMock.loadBaselineRow).toHaveBeenCalledWith({ baselineReportId: 'r-1', negativeItemId: 'ni-1', bureau: 'experian' });
+  });
+
+  it('checks a manual-item charge against its own baseline instead of skipping it', async () => {
+    // The baseline loadBaselineRow builds for a manual item: the item's own values, no account digits or date opened.
+    const manualBaseline: MatchRow = { id: 'ni-1', bureau: 'experian', creditorName: 'Midland Credit', originalCreditor: null, accountNumber: null, accountType: null, accountStatus: null, dateOpened: null, balance: 500, isNegative: true };
+    loadersMock.loadBaselineRow.mockResolvedValue(manualBaseline);
+    dbMock.select
+      .mockReturnValueOnce(queryChain([approvedReport]))
+      .mockReturnValueOnce(queryChain([invoicedCharge]))
+      .mockReturnValueOnce(queryChain([]));
+    // Without a date opened or digits the matcher cannot call it present, so nothing is flagged automatically.
+    await expect(runReinsertionCheck({ reportId: 'r-2', now: NOW })).resolves.toEqual({ flagged: 0 });
+    expect(loadersMock.loadReportMatchRows).toHaveBeenCalledWith('r-2');
+    expect(vi.mocked(logServerEvent)).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'reinsertion_check.baseline_row_not_found' }));
   });
 
   it('does not re-flag or re-audit a charge flagged meanwhile', async () => {

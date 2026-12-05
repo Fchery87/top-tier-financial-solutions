@@ -153,6 +153,7 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
 
     const manual = candidate.manual === true;
     const detected = result.kind === 'gone' && computed && !preTerms && !manual;
+    const earlierReviewReason = preTerms ? 'pre_terms_dispute' : result.kind === 'gone' && !computed ? 'no_tradeline_identity' : null;
     plan.charges.push({
       ...candidate,
       tradelineIdentity: identity,
@@ -164,7 +165,7 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
         ...(result.kind === 'gone' && !computed ? { reviewReason: 'no_tradeline_identity' } : {}),
         ...(preTerms ? { ...(result.kind === 'gone' && !computed ? { priorReviewReason: 'no_tradeline_identity' } : {}), reviewReason: 'pre_terms_dispute' } : {}),
         // A manual item has no parsed baseline; its own values stand in, so staff must check it.
-        ...(manual ? { reviewReason: 'manual_item' } : {}),
+        ...(manual ? { ...(earlierReviewReason ? { priorReviewReason: earlierReviewReason } : {}), reviewReason: 'manual_item' } : {}),
         proofReportId: facts.proofReport.id,
         accountNumberCompared: candidate.baseline.accountNumber,
         ...correctionsEntry(facts.corrections?.[candidate.baseline.id]),
@@ -383,11 +384,24 @@ export async function loadReportMatchRows(reportId: string): Promise<MatchRow[]>
  */
 export async function loadBaselineRow(input: { baselineReportId: string; negativeItemId: string; bureau: SpecificBureau }): Promise<MatchRow | null> {
   const [item] = await db
-    .select({ creditAccountId: negativeItems.creditAccountId })
+    .select({
+      creditAccountId: negativeItems.creditAccountId,
+      source: negativeItems.source,
+      creditorName: negativeItems.creditorName,
+      originalCreditor: negativeItems.originalCreditor,
+      amount: negativeItems.amount,
+    })
     .from(negativeItems)
     .where(eq(negativeItems.id, input.negativeItemId))
     .limit(1);
-  if (!item?.creditAccountId) return null;
+  if (!item) return null;
+  if (!item.creditAccountId) {
+    // A manual item with no parsed account: its own original values are the baseline, as at detection.
+    if (item.source !== 'manual') return null;
+    const { tradelineKey: _tradelineKey, ...row } = manualBaseline({ negativeItemId: input.negativeItemId, ...item }, input.bureau);
+    void _tradelineKey;
+    return row;
+  }
   const accounts = await db.select(ACCOUNT_COLUMNS).from(creditAccounts).where(eq(creditAccounts.creditReportId, input.baselineReportId));
   const linked = accounts.find((account) => account.id === item.creditAccountId);
   const baseline = accounts.find((account) =>

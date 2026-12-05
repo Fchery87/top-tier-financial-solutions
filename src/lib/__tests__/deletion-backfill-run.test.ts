@@ -178,3 +178,25 @@ describe('runBackfillDetection', () => {
     });
   });
 });
+
+describe('loadBaselineRow', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('builds a manual item baseline from the item own values', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ creditAccountId: null, source: 'manual', creditorName: 'MIDLAND', originalCreditor: 'CAPITAL ONE', amount: 4200 }]));
+    const { loadBaselineRow } = await import('@/lib/deletion-detection');
+    await expect(loadBaselineRow({ baselineReportId: 'r1', negativeItemId: 'n1', bureau: 'equifax' })).resolves.toEqual({
+      id: 'n1', bureau: 'equifax', creditorName: 'MIDLAND', originalCreditor: 'CAPITAL ONE', accountNumber: null, accountType: null,
+      accountStatus: null, dateOpened: null, balance: 4200, isNegative: true,
+    });
+    expect(dbMock.select).toHaveBeenCalledTimes(1);
+  });
+
+  it('still returns null for a parsed item with no linked account', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ creditAccountId: null, source: 'parsed', creditorName: 'MIDLAND', originalCreditor: null, amount: null }]));
+    const { loadBaselineRow } = await import('@/lib/deletion-detection');
+    await expect(loadBaselineRow({ baselineReportId: 'r1', negativeItemId: 'n1', bureau: 'equifax' })).resolves.toBeNull();
+  });
+});

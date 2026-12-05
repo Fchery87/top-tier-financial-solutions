@@ -190,6 +190,11 @@ describe('planDetection', () => {
     expect(JSON.parse(plan.charges[0].matchSignals)).toMatchObject({ reviewReason: 'manual_item' });
   });
 
+  it('keeps the reason it would otherwise have had as the prior review reason', () => {
+    const preTermsFacts = facts({ candidates: [candidate({ manual: true, disputeSentAt: new Date('2023-12-01') })], guards: { legacyCutoff: null, termsLockedAt: new Date('2024-01-01') } });
+    expect(JSON.parse(planDetection(preTermsFacts).charges[0].matchSignals)).toMatchObject({ reviewReason: 'manual_item', priorReviewReason: 'pre_terms_dispute' });
+  });
+
   it('keeps a manual item in review even when it has a tradeline identity', () => {
     const plan = planDetection(facts({ candidates: [candidate({ manual: true })] }));
     expect(plan.charges[0].status).toBe('needs_review');
