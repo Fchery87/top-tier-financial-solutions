@@ -36,6 +36,10 @@ export type EmailTriggerType =
   | 'invoice_issued'
   | 'document_rejected'
   | 'request_reminder'
+  | 'bank_authorization_received'
+  | 'payment_settled'
+  | 'payment_returned'
+  | 'bank_authorization_revoked'
   | 'custom';
 
 export interface EmailVariables {

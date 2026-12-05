@@ -44,3 +44,16 @@ describe('can', () => {
     }
   });
 });
+
+describe('payments capabilities', () => {
+  const payments = ['payments:collect', 'payments:reveal_bank_details', 'payments:record_outcome'] as const;
+  it('keeps payment powers away from staff', () => {
+    for (const capability of payments) expect(can('staff', capability)).toBe(false);
+  });
+  it('gives admin and super admin every payment power', () => {
+    for (const capability of payments) {
+      expect(can('admin', capability)).toBe(true);
+      expect(can('super_admin', capability)).toBe(true);
+    }
+  });
+});

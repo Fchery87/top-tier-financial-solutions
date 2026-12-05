@@ -3,6 +3,7 @@ export const ENCRYPTION_ROTATION_TABLES = [
   'credit_accounts',
   'negative_items',
   'disputes',
+  'bank_authorizations',
   'system_settings',
 ] as const;
 
