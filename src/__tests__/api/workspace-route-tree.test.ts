@@ -39,6 +39,11 @@ clients/[id]/fee-terms/route.ts
 clients/[id]/feed/route.ts
 clients/[id]/held-findings/route.ts
 clients/[id]/nudge/route.ts
+clients/[id]/payments/attempts/[attemptId]/draft/route.ts
+clients/[id]/payments/attempts/[attemptId]/route.ts
+clients/[id]/payments/authorizations/[authId]/route.ts
+clients/[id]/payments/collect/route.ts
+clients/[id]/payments/route.ts
 clients/[id]/requests/[requestId]/route.ts
 clients/[id]/requests/route.ts
 clients/[id]/round-invoices/route.ts
