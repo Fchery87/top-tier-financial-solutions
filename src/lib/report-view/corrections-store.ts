@@ -6,6 +6,7 @@ import { recordAdminActivity } from '@/lib/admin-activity';
 import { decryptCreditAccountData, decryptNegativeItemData } from '@/lib/db-encryption';
 import { isCorrectionField, readField } from '@/lib/report-view/correction-fields';
 import { decideCorrection, dispositionSchema, type ManualItemInput } from '@/lib/report-view/correction-rules';
+import { loadDraftCycle, lockRoundItem, roundEngagementFor } from '@/lib/next-round-store';
 import { logServerEvent } from '@/lib/server-logger';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
 
@@ -165,14 +166,19 @@ export async function setDisposition(input: {
   if (!parsed.success) return refuse(400, 'REASON_REQUIRED', parsed.error.issues[0]?.message ?? 'Say why this item is not being disputed');
   const reason = input.disposition === 'disputable' ? null : parsed.data.reason ?? null;
 
-  // The IN_NEXT_ROUND check arrives with the round list (Task 8).
   return db.transaction(async (tx) => {
-    const [item] = await tx
-      .select({ id: negativeItems.id, disposition: negativeItems.disposition })
-      .from(negativeItems)
-      .where(and(eq(negativeItems.id, input.negativeItemId), eq(negativeItems.clientId, input.clientId)))
-      .limit(1);
+    // Same lock order as the next-round store (item row, then draft), so a concurrent
+    // "add to round" and "not disputing" cannot both succeed.
+    const item = await lockRoundItem(tx, input.clientId, input.negativeItemId);
     if (!item) return refuse(404, 'NOT_FOUND', 'Item not found');
+
+    if (input.disposition === 'not_disputing') {
+      const engagementId = await roundEngagementFor(tx, input.clientId, item.reportEngagementId);
+      const draft = engagementId ? await loadDraftCycle(engagementId, tx) : null;
+      if (draft?.selection.some((entry) => entry.negativeItemId === input.negativeItemId)) {
+        return refuse(409, 'IN_NEXT_ROUND', 'Remove it from the round list first');
+      }
+    }
 
     await tx
       .update(negativeItems)

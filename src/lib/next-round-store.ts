@@ -1,0 +1,309 @@
+import { randomUUID } from 'crypto';
+import { and, eq, inArray, max, sql } from 'drizzle-orm';
+import { db } from '@/db/client';
+import { clientIdentityDocuments, creditReports, disputeCycles, disputes, negativeItems, serviceEngagements } from '@/db/schema';
+import { recordAdminActivity } from '@/lib/admin-activity';
+import { selectPrimaryEngagement } from '@/lib/client-workspace/stage-steps';
+import { decideAddToRound, parseSelection, removeFromRound, trayCounts, type RoundRefusal, type SelectionEntry } from '@/lib/next-round';
+import { loadEffectiveNegativeItems } from '@/lib/report-view/effective-items';
+import { logServerEvent } from '@/lib/server-logger';
+import type { SpecificBureau } from '@/lib/tradeline-matching';
+
+/**
+ * The next-round list lives in the engagement's single draft `dispute_cycles` row. Every write
+ * locks the negative item row first and then the draft row (`FOR UPDATE`), always in that order,
+ * so concurrent adds, removes and disposition changes serialise without deadlocking. The partial
+ * unique index `dispute_cycles_one_draft_per_engagement` backs the one-draft rule.
+ */
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Rejected<S extends number, C extends string = string> = { result: 'rejected'; status: S; code: C; error: string };
+const refuse = <S extends number, C extends string>(status: S, code: C, error: string): Rejected<S, C> => ({ result: 'rejected', status, code, error });
+
+export type DraftCycle = { id: string; cycleNumber: number; selection: SelectionEntry[] };
+
+/** The engagement's draft cycle, or null. With `lock`, the row is locked for the caller's transaction. */
+export async function loadDraftCycle(
+  engagementId: string,
+  executor: Pick<typeof db, 'select'> = db,
+  options: { lock?: boolean } = {},
+): Promise<DraftCycle | null> {
+  const query = executor
+    .select({ id: disputeCycles.id, cycleNumber: disputeCycles.cycleNumber, itemSelection: disputeCycles.itemSelection })
+    .from(disputeCycles)
+    .where(and(eq(disputeCycles.serviceEngagementId, engagementId), eq(disputeCycles.status, 'draft')))
+    .limit(1);
+  const [row] = options.lock ? await query.for('update') : await query;
+  return row ? { id: row.id, cycleNumber: row.cycleNumber, selection: parseSelection(row.itemSelection) } : null;
+}
+
+type EngagementRow = { id: string; serviceType: string; openedAt: Date | null };
+
+/**
+ * Pure: which active engagement owns the item's round. The report's engagement when it is among the
+ * client's active engagements; otherwise the primary active credit restoration engagement; else null.
+ */
+export function resolveRoundEngagement(activeEngagements: readonly EngagementRow[], reportEngagementId: string | null): string | null {
+  if (reportEngagementId && activeEngagements.some((engagement) => engagement.id === reportEngagementId)) return reportEngagementId;
+  return selectPrimaryEngagement(activeEngagements.filter((engagement) => engagement.serviceType === 'credit_restoration'))?.id ?? null;
+}
+
+/** Locks the client's negative item row and returns it with its report's engagement id, or null. */
+export async function lockRoundItem(tx: Tx, clientId: string, negativeItemId: string) {
+  const [item] = await tx
+    .select({ id: negativeItems.id, disposition: negativeItems.disposition, reportEngagementId: creditReports.serviceEngagementId })
+    .from(negativeItems)
+    .innerJoin(creditReports, eq(creditReports.id, negativeItems.creditReportId))
+    .where(and(eq(negativeItems.id, negativeItemId), eq(negativeItems.clientId, clientId)))
+    .limit(1)
+    .for('update', { of: negativeItems });
+  return item ?? null;
+}
+
+/** The engagement whose draft holds this client's item (see `resolveRoundEngagement`). */
+export async function roundEngagementFor(tx: Tx, clientId: string, reportEngagementId: string | null): Promise<string | null> {
+  const engagements = await tx
+    .select({ id: serviceEngagements.id, serviceType: serviceEngagements.serviceType, openedAt: serviceEngagements.openedAt })
+    .from(serviceEngagements)
+    .where(and(eq(serviceEngagements.clientId, clientId), eq(serviceEngagements.status, 'active')));
+  return resolveRoundEngagement(engagements, reportEngagementId);
+}
+
+/** Next round number: one past the highest dispute round or cycle number the engagement has used. */
+async function nextCycleNumber(tx: Tx, engagementId: string): Promise<number> {
+  const [rounds] = await tx.select({ value: max(disputes.round) }).from(disputes).where(eq(disputes.serviceEngagementId, engagementId));
+  const [cycles] = await tx.select({ value: max(disputeCycles.cycleNumber) }).from(disputeCycles).where(eq(disputeCycles.serviceEngagementId, engagementId));
+  return Math.max(rounds?.value ?? 0, cycles?.value ?? 0) + 1;
+}
+
+/**
+ * Creates an empty draft directly (the empty list is valid here; evaluateDisputeCycleDraft is for
+ * the dispute-cycles route). A concurrent request may win the partial unique index: the insert
+ * then does nothing (no aborted transaction) and the winner's draft is locked and reused.
+ */
+async function lockOrCreateDraft(tx: Tx, clientId: string, engagementId: string, now: Date): Promise<DraftCycle> {
+  const existing = await loadDraftCycle(engagementId, tx, { lock: true });
+  if (existing) return existing;
+  const cycleNumber = await nextCycleNumber(tx, engagementId);
+  const [created] = await tx
+    .insert(disputeCycles)
+    .values({ id: randomUUID(), clientId, serviceEngagementId: engagementId, cycleNumber, status: 'draft', itemSelection: '[]', createdAt: now, updatedAt: now })
+    .onConflictDoNothing()
+    .returning({ id: disputeCycles.id, cycleNumber: disputeCycles.cycleNumber });
+  if (created) return { id: created.id, cycleNumber: created.cycleNumber, selection: [] };
+  const raced = await loadDraftCycle(engagementId, tx, { lock: true });
+  if (!raced) throw new Error('Draft dispute cycle could not be created');
+  return raced;
+}
+
+export type AddToNextRoundResult =
+  | { result: 'added'; cycleId: string; added: SpecificBureau[]; refused: RoundRefusal[] }
+  | (Rejected<400 | 404 | 409> & { refused?: RoundRefusal[] });
+
+export async function addToNextRound(input: {
+  clientId: string;
+  negativeItemId: string;
+  bureaus: SpecificBureau[];
+  reasonCode: string;
+  reasonText: string;
+  evidenceDocumentIds: string[];
+  actorUserId: string;
+  now: Date;
+}): Promise<AddToNextRoundResult> {
+  try {
+    return await db.transaction(async (tx): Promise<AddToNextRoundResult> => {
+      const item = await lockRoundItem(tx, input.clientId, input.negativeItemId);
+      if (!item) return refuse(404, 'NOT_FOUND', 'Item not found');
+      const engagementId = await roundEngagementFor(tx, input.clientId, item.reportEngagementId);
+      if (!engagementId) return refuse(409, 'NO_ENGAGEMENT', 'This client has no active credit restoration engagement');
+
+      const draft = await lockOrCreateDraft(tx, input.clientId, engagementId, input.now);
+
+      const evidenceIds = [...new Set(input.evidenceDocumentIds)];
+      if (evidenceIds.length > 0) {
+        const accepted = await tx
+          .select({ id: clientIdentityDocuments.id })
+          .from(clientIdentityDocuments)
+          .where(and(
+            eq(clientIdentityDocuments.clientId, input.clientId),
+            eq(clientIdentityDocuments.reviewStatus, 'accepted'),
+            inArray(clientIdentityDocuments.id, evidenceIds),
+          ));
+        if (accepted.length !== evidenceIds.length) return refuse(400, 'INVALID_VALUE', 'Supporting documents must be accepted documents of this client');
+      }
+
+      const openDisputes = await tx
+        .select({ negativeItemId: disputes.negativeItemId, bureau: disputes.bureau, status: disputes.status })
+        .from(disputes)
+        .where(and(eq(disputes.clientId, input.clientId), eq(disputes.negativeItemId, input.negativeItemId)));
+      // Effective bureau flags, so a staff correction of on_experian counts. Disposition comes from the locked row.
+      const [effective] = await loadEffectiveNegativeItems({ ids: [input.negativeItemId] }, { includeNotDisputing: true });
+      if (!effective) return refuse(404, 'NOT_FOUND', 'Item not found');
+
+      const decision = decideAddToRound({
+        item: {
+          id: item.id,
+          disposition: item.disposition,
+          onTransunion: effective.onTransunion === true,
+          onExperian: effective.onExperian === true,
+          onEquifax: effective.onEquifax === true,
+        },
+        bureaus: input.bureaus,
+        reasonCode: input.reasonCode,
+        reasonText: input.reasonText,
+        evidenceDocumentIds: evidenceIds,
+        existingSelection: draft.selection,
+        openDisputes,
+        actorUserId: input.actorUserId,
+        now: input.now,
+      });
+      if (!decision.ok) {
+        return { ...refuse(decision.code === 'NO_BUREAUS' ? 400 : 409, decision.code, decision.error), refused: decision.refused };
+      }
+
+      await tx
+        .update(disputeCycles)
+        .set({ itemSelection: JSON.stringify(decision.selection), updatedAt: input.now })
+        .where(eq(disputeCycles.id, draft.id));
+      await recordAdminActivity(tx, {
+        actorUserId: input.actorUserId,
+        action: 'next_round.item_added',
+        subjectType: 'dispute_cycle',
+        subjectId: draft.id,
+        metadata: { cycleId: draft.id, negativeItemId: input.negativeItemId, added: decision.added },
+      });
+      return { result: 'added', cycleId: draft.id, added: decision.added, refused: decision.refused };
+    });
+  } catch {
+    // Drizzle errors echo query parameters; log only the target and rethrow a plain error.
+    logServerEvent({ level: 'error', event: 'server.next_round.add.error', resourceType: 'negative_item', resourceId: input.negativeItemId });
+    throw new Error('Adding to the next round failed');
+  }
+}
+
+export async function removeFromNextRound(input: {
+  clientId: string;
+  negativeItemId: string;
+  bureaus: SpecificBureau[] | null;
+  actorUserId: string;
+  now: Date;
+}): Promise<{ result: 'removed'; cycleId: string } | Rejected<404, 'NOT_FOUND'>> {
+  const notFound = () => refuse(404, 'NOT_FOUND', 'That item is not in the next round');
+  try {
+    return await db.transaction(async (tx) => {
+      const item = await lockRoundItem(tx, input.clientId, input.negativeItemId);
+      if (!item) return notFound();
+      const engagementId = await roundEngagementFor(tx, input.clientId, item.reportEngagementId);
+      if (!engagementId) return notFound();
+      const draft = await loadDraftCycle(engagementId, tx, { lock: true });
+      const entry = draft?.selection.find((candidate) => candidate.negativeItemId === input.negativeItemId);
+      if (!draft || !entry) return notFound();
+      if (input.bureaus && !input.bureaus.some((bureau) => entry.bureaus.includes(bureau))) return notFound();
+
+      // Removing the last entry keeps the empty draft; the next add reuses it.
+      const selection = removeFromRound(draft.selection, input.negativeItemId, input.bureaus);
+      await tx
+        .update(disputeCycles)
+        .set({ itemSelection: JSON.stringify(selection), updatedAt: input.now })
+        .where(eq(disputeCycles.id, draft.id));
+      await recordAdminActivity(tx, {
+        actorUserId: input.actorUserId,
+        action: 'next_round.item_removed',
+        subjectType: 'dispute_cycle',
+        subjectId: draft.id,
+        metadata: { cycleId: draft.id, negativeItemId: input.negativeItemId, bureaus: input.bureaus },
+      });
+      return { result: 'removed' as const, cycleId: draft.id };
+    });
+  } catch {
+    logServerEvent({ level: 'error', event: 'server.next_round.remove.error', resourceType: 'negative_item', resourceId: input.negativeItemId });
+    throw new Error('Removing from the next round failed');
+  }
+}
+
+/** draft -> ready once letters are generated from the cycle. Idempotent. */
+export async function markCycleReady(cycleId: string, now: Date, executor: Pick<typeof db, 'update'> = db): Promise<void> {
+  await executor
+    .update(disputeCycles)
+    .set({ status: 'ready', updatedAt: now })
+    .where(and(eq(disputeCycles.id, cycleId), eq(disputeCycles.status, 'draft')));
+}
+
+/**
+ * ready -> sent once every dispute of the cycle has been sent. One conditional statement, so it is
+ * idempotent and never moves a cycle with no disputes or with an unsent one.
+ */
+export async function markCycleSentIfComplete(cycleId: string, now: Date, executor: Pick<typeof db, 'update'> = db): Promise<void> {
+  await executor
+    .update(disputeCycles)
+    .set({ status: 'sent', updatedAt: now })
+    .where(and(
+      eq(disputeCycles.id, cycleId),
+      eq(disputeCycles.status, 'ready'),
+      sql`exists (select 1 from ${disputes} where ${disputes.disputeCycleId} = ${cycleId})`,
+      sql`not exists (select 1 from ${disputes} where ${disputes.disputeCycleId} = ${cycleId} and ${disputes.sentAt} is null)`,
+    ));
+}
+
+export type NextRoundView = {
+  cycle_id: string | null;
+  cycle_number: number | null;
+  items: Array<{
+    negative_item_id: string;
+    creditor_name: string | null;
+    item_type: string | null;
+    bureaus: SpecificBureau[];
+    reason_code: string;
+    reason_text: string;
+    evidence_document_ids: string[];
+    added_by_id: string;
+    added_at: string;
+  }>;
+  counts: { items: number; letters: number };
+};
+
+/**
+ * The client's next-round list for the tray and panel: the draft of the primary active engagement
+ * that has one, with effective (decrypted, corrected) creditor names.
+ */
+export async function loadNextRound(clientId: string): Promise<NextRoundView> {
+  const drafts = await db
+    .select({
+      id: disputeCycles.id,
+      cycleNumber: disputeCycles.cycleNumber,
+      itemSelection: disputeCycles.itemSelection,
+      engagementId: serviceEngagements.id,
+      serviceType: serviceEngagements.serviceType,
+      openedAt: serviceEngagements.openedAt,
+    })
+    .from(disputeCycles)
+    .innerJoin(serviceEngagements, eq(serviceEngagements.id, disputeCycles.serviceEngagementId))
+    .where(and(eq(disputeCycles.clientId, clientId), eq(disputeCycles.status, 'draft'), eq(serviceEngagements.status, 'active')));
+  const chosen = selectPrimaryEngagement(drafts.map((draft) => ({ ...draft, cycleId: draft.id, id: draft.engagementId })));
+  if (!chosen) return { cycle_id: null, cycle_number: null, items: [], counts: { items: 0, letters: 0 } };
+
+  const selection = parseSelection(chosen.itemSelection);
+  const effective = selection.length === 0
+    ? []
+    : await loadEffectiveNegativeItems({ ids: selection.map((entry) => entry.negativeItemId) }, { includeNotDisputing: true });
+  const byId = new Map(effective.map((item) => [item.id, item]));
+  return {
+    cycle_id: chosen.cycleId,
+    cycle_number: chosen.cycleNumber,
+    items: selection.map((entry) => {
+      const item = byId.get(entry.negativeItemId);
+      return {
+        negative_item_id: entry.negativeItemId,
+        creditor_name: item?.creditorName ?? null,
+        item_type: item?.itemType ?? null,
+        bureaus: entry.bureaus,
+        reason_code: entry.reasonCode,
+        reason_text: entry.reasonText,
+        evidence_document_ids: entry.evidenceDocumentIds,
+        added_by_id: entry.addedById,
+        added_at: entry.addedAt,
+      };
+    }),
+    counts: trayCounts(selection),
+  };
+}

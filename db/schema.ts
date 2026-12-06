@@ -913,6 +913,9 @@ export const disputeBatches = pgTable('dispute_batches', {
   index("dispute_batches_status_idx").on(table.status),
 ]);
 
+/** Partial unique index: at most one draft dispute cycle (next-round list) per engagement. */
+export const DISPUTE_CYCLE_ONE_DRAFT_INDEX = 'dispute_cycles_one_draft_per_engagement';
+
 export const disputeCycles = pgTable('dispute_cycles', {
   id: text('id').primaryKey(),
   clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
@@ -925,7 +928,7 @@ export const disputeCycles = pgTable('dispute_cycles', {
 }, (table) => [
   index('dispute_cycles_clientId_idx').on(table.clientId),
   index('dispute_cycles_serviceEngagementId_idx').on(table.serviceEngagementId),
-  uniqueIndex('dispute_cycles_one_draft_per_engagement').on(table.serviceEngagementId).where(sql`${table.status} = 'draft'`),
+  uniqueIndex(DISPUTE_CYCLE_ONE_DRAFT_INDEX).on(table.serviceEngagementId).where(sql`${table.status} = 'draft'`),
 ]);
 
 export const itemCorrections = pgTable('item_corrections', {

@@ -41,6 +41,7 @@ clients/[id]/feed/route.ts
 clients/[id]/held-findings/route.ts
 clients/[id]/negative-items/[itemId]/disposition/route.ts
 clients/[id]/negative-items/route.ts
+clients/[id]/next-round/route.ts
 clients/[id]/nudge/route.ts
 clients/[id]/payments/attempts/[attemptId]/draft/route.ts
 clients/[id]/payments/attempts/[attemptId]/route.ts

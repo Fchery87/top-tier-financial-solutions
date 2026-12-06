@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({
   select: vi.fn(),
@@ -7,6 +8,7 @@ const dbMock = vi.hoisted(() => ({
 }));
 
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
+const logMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/db/client', () => ({
   db: dbMock,
@@ -15,6 +17,21 @@ vi.mock('@/db/client', () => ({
 vi.mock('@/lib/admin-session', () => ({
   requireCapability: requireCapabilityMock,
 }));
+
+vi.mock('@/lib/server-logger', () => ({ logServerEvent: logMock }));
+
+const entry = {
+  negativeItemId: 'item-1',
+  bureaus: ['experian'],
+  reasonCode: 'not_mine',
+  reasonText: 'Not my account',
+  evidenceDocumentIds: [],
+  addedById: 'staff-1',
+  addedAt: '2026-01-01T00:00:00.000Z',
+};
+
+const post = (body: unknown) => new NextRequest('http://localhost/api/workspace/dispute-cycles', { method: 'POST', body: JSON.stringify(body) });
+const validBody = { client_id: 'client-1', service_engagement_id: 'engagement-1', cycle_number: 1, item_selection: [entry] };
 
 describe('POST /api/workspace/dispute-cycles', () => {
   beforeEach(() => {
@@ -30,23 +47,17 @@ describe('POST /api/workspace/dispute-cycles', () => {
       serviceEngagementId: 'engagement-1',
       cycleNumber: 1,
       status: 'draft',
-      itemSelection: JSON.stringify(['item-1']),
+      itemSelection: JSON.stringify([entry]),
       createdAt: new Date('2026-01-01T00:00:00.000Z'),
       updatedAt: new Date('2026-01-01T00:00:00.000Z'),
     }];
 
-    dbMock.select.mockReturnValue({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'engagement-1', clientId: 'client-1' }]) }) }) });
-    dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue(created) }) });
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'engagement-1', clientId: 'client-1' }]))
+      .mockReturnValueOnce(queryChain([]));
+    dbMock.insert.mockReturnValue(queryChain(created));
 
-    const response = await POST(new NextRequest('http://localhost/api/workspace/dispute-cycles', {
-      method: 'POST',
-      body: JSON.stringify({
-        client_id: 'client-1',
-        service_engagement_id: 'engagement-1',
-        cycle_number: 1,
-        item_selection: ['item-1'],
-      }),
-    }));
+    const response = await POST(post(validBody));
     const body = await response.json();
 
     expect(response.status).toBe(201);
@@ -57,22 +68,14 @@ describe('POST /api/workspace/dispute-cycles', () => {
       service_engagement_id: 'engagement-1',
       cycle_number: 1,
       status: 'draft',
-      item_selection: ['item-1'],
+      item_selection: [entry],
     });
   }, 30000);
 
   it('blocks creating a Dispute Cycle draft without item selection', async () => {
     const { POST } = await import('@/app/api/workspace/dispute-cycles/route');
 
-    const response = await POST(new NextRequest('http://localhost/api/workspace/dispute-cycles', {
-      method: 'POST',
-      body: JSON.stringify({
-        client_id: 'client-1',
-        service_engagement_id: 'engagement-1',
-        cycle_number: 1,
-        item_selection: [],
-      }),
-    }));
+    const response = await POST(post({ ...validBody, item_selection: [] }));
     const body = await response.json();
 
     expect(response.status).toBe(400);
@@ -83,4 +86,56 @@ describe('POST /api/workspace/dispute-cycles', () => {
     expect(dbMock.select).not.toHaveBeenCalled();
     expect(dbMock.insert).not.toHaveBeenCalled();
   }, 30000);
+
+  it('blocks a selection entry without bureaus or reason', async () => {
+    const { POST } = await import('@/app/api/workspace/dispute-cycles/route');
+    const response = await POST(post({ ...validBody, item_selection: ['item-1'] }));
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ code: 'DISPUTE_CYCLE_ITEM_SELECTION_INVALID', error: 'A selected item is missing its bureaus or reason' });
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('returns 409 with the existing id when the engagement already has a draft', async () => {
+    const { POST } = await import('@/app/api/workspace/dispute-cycles/route');
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'engagement-1', clientId: 'client-1' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'existing-draft', cycleNumber: 1, itemSelection: '[]' }]));
+
+    const response = await POST(post(validBody));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ code: 'DISPUTE_CYCLE_DRAFT_EXISTS', error: 'This engagement already has a draft dispute cycle', id: 'existing-draft' });
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('returns 409 instead of 500 when a concurrent draft wins the unique index, without logging the driver error', async () => {
+    const { POST } = await import('@/app/api/workspace/dispute-cycles/route');
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'engagement-1', clientId: 'client-1' }]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([{ id: 'raced-draft', cycleNumber: 1, itemSelection: '[]' }]));
+    const insert = queryChain([]);
+    const driverError = Object.assign(new Error('duplicate key value: params client-1'), { code: '23505', constraint: 'dispute_cycles_one_draft_per_engagement' });
+    (insert as { then: unknown }).then = (_resolve: unknown, reject: (reason: unknown) => void) => reject(driverError);
+    dbMock.insert.mockReturnValue(insert);
+
+    const response = await POST(post(validBody));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ code: 'DISPUTE_CYCLE_DRAFT_EXISTS', error: 'This engagement already has a draft dispute cycle', id: 'raced-draft' });
+    expect(logMock).not.toHaveBeenCalled();
+  });
+
+  it('logs other failures without the driver error', async () => {
+    const { POST } = await import('@/app/api/workspace/dispute-cycles/route');
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'engagement-1', clientId: 'client-1' }]))
+      .mockReturnValueOnce(queryChain([]));
+    const insert = queryChain([]);
+    (insert as { then: unknown }).then = (_resolve: unknown, reject: (reason: unknown) => void) => reject(Object.assign(new Error('boom params'), { code: '23503' }));
+    dbMock.insert.mockReturnValue(insert);
+
+    const response = await POST(post(validBody));
+    expect(response.status).toBe(500);
+    expect(logMock).toHaveBeenCalledTimes(1);
+    expect(logMock.mock.calls[0][0]).not.toHaveProperty('error');
+  });
 });

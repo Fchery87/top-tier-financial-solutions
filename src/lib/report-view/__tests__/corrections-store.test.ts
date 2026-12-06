@@ -134,20 +134,49 @@ describe('corrections store', () => {
   describe('setDisposition', () => {
     const input = { clientId: 'c1', negativeItemId: 'n1', disposition: 'not_disputing' as const, reason: 'Client is paying it', actorUserId: 'u1', now };
 
+    const restoration = { id: 'e1', serviceType: 'credit_restoration', openedAt: new Date('2026-01-01T00:00:00Z') };
+    const roundEntry = (negativeItemId: string) => ({ negativeItemId, bureaus: ['experian'], reasonCode: 'not_mine', reasonText: 'Not mine', evidenceDocumentIds: [], addedById: 'u0', addedAt: now.toISOString() });
+
     it('updates the disposition columns and audits', async () => {
-      dbMock.select.mockReturnValueOnce(queryChain([{ id: 'n1', disposition: 'disputable' }]));
+      const itemChain = queryChain([{ id: 'n1', disposition: 'disputable', reportEngagementId: null }]);
+      dbMock.select
+        .mockReturnValueOnce(itemChain)
+        .mockReturnValueOnce(queryChain([restoration]))
+        .mockReturnValueOnce(queryChain([{ id: 'cycle-1', cycleNumber: 1, itemSelection: JSON.stringify([roundEntry('n2')]) }]));
       const update = queryChain(undefined);
       const insert = queryChain(undefined);
       dbMock.update.mockReturnValue(update);
       dbMock.insert.mockReturnValue(insert);
       const { setDisposition } = await import('@/lib/report-view/corrections-store');
       await expect(setDisposition(input)).resolves.toEqual({ result: 'updated' });
+      expect(itemChain.for).toHaveBeenCalledWith('update', expect.anything());
       expect(update.set).toHaveBeenCalledWith({ disposition: 'not_disputing', dispositionReason: 'Client is paying it', dispositionById: 'u1', dispositionAt: now });
       expect(activityOf(insert)).toMatchObject({ action: 'negative_item.disposition_changed', subjectType: 'negative_item', subjectId: 'n1' });
     });
 
+    it('refuses not disputing an item that is in the engagement\'s draft round list with 409 IN_NEXT_ROUND', async () => {
+      dbMock.select
+        .mockReturnValueOnce(queryChain([{ id: 'n1', disposition: 'disputable', reportEngagementId: null }]))
+        .mockReturnValueOnce(queryChain([restoration]))
+        .mockReturnValueOnce(queryChain([{ id: 'cycle-1', cycleNumber: 1, itemSelection: JSON.stringify([roundEntry('n1')]) }]));
+      const { setDisposition } = await import('@/lib/report-view/corrections-store');
+      await expect(setDisposition(input)).resolves.toEqual({ result: 'rejected', status: 409, code: 'IN_NEXT_ROUND', error: 'Remove it from the round list first' });
+      expect(dbMock.update).not.toHaveBeenCalled();
+      expect(dbMock.insert).not.toHaveBeenCalled();
+    });
+
+    it('allows not disputing when the client has no round engagement', async () => {
+      dbMock.select
+        .mockReturnValueOnce(queryChain([{ id: 'n1', disposition: 'disputable', reportEngagementId: null }]))
+        .mockReturnValueOnce(queryChain([]));
+      dbMock.update.mockReturnValue(queryChain(undefined));
+      dbMock.insert.mockReturnValue(queryChain(undefined));
+      const { setDisposition } = await import('@/lib/report-view/corrections-store');
+      await expect(setDisposition(input)).resolves.toEqual({ result: 'updated' });
+    });
+
     it('clears the reason when the item becomes disputable again', async () => {
-      dbMock.select.mockReturnValueOnce(queryChain([{ id: 'n1', disposition: 'not_disputing' }]));
+      dbMock.select.mockReturnValueOnce(queryChain([{ id: 'n1', disposition: 'not_disputing', reportEngagementId: null }]));
       const update = queryChain(undefined);
       dbMock.update.mockReturnValue(update);
       dbMock.insert.mockReturnValue(queryChain(undefined));

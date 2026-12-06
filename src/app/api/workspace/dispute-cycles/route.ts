@@ -2,11 +2,15 @@ import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { disputeCycles, serviceEngagements } from '@/db/schema';
+import { DISPUTE_CYCLE_ONE_DRAFT_INDEX, disputeCycles, serviceEngagements } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { evaluateDisputeCycleDraft } from '@/lib/dispute-cycle-workflow';
+import { loadDraftCycle } from '@/lib/next-round-store';
 import { logServerEvent } from '@/lib/server-logger';
+import { uniqueViolationConstraint } from '@/lib/unique-violation';
+
+const DRAFT_EXISTS = { code: 'DISPUTE_CYCLE_DRAFT_EXISTS', error: 'This engagement already has a draft dispute cycle' } as const;
 
 function parseJsonArray(value: string | null) {
   if (!value) return [];
@@ -37,6 +41,7 @@ export async function POST(request: NextRequest) {
     return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
   }
 
+  let draftEngagementId: string | null = null;
   try {
     const body = await request.json();
     const clientId = body.client_id;
@@ -65,6 +70,13 @@ export async function POST(request: NextRequest) {
     if (!engagement) {
       return NextResponse.json({ error: 'Service engagement not found for client' }, { status: 404 });
     }
+    draftEngagementId = engagement.id;
+
+    // One draft per engagement (partial unique index); the next-round list uses that draft.
+    const existing = await loadDraftCycle(serviceEngagementId);
+    if (existing) {
+      return NextResponse.json({ ...DRAFT_EXISTS, id: existing.id }, { status: 409 });
+    }
 
     const now = new Date();
     const [created] = await db.insert(disputeCycles).values({
@@ -80,7 +92,12 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(formatCycle(created), { status: 201 });
   } catch (error) {
-    logServerEvent({ level: 'error', event: 'server.app.api.admin.dispute.cycles.error', error: error });
+    if (draftEngagementId && uniqueViolationConstraint(error) === DISPUTE_CYCLE_ONE_DRAFT_INDEX) {
+      const raced = await loadDraftCycle(draftEngagementId).catch(() => null);
+      return NextResponse.json({ ...DRAFT_EXISTS, id: raced?.id ?? null }, { status: 409 });
+    }
+    // Drizzle errors echo INSERT parameters; never log the error itself.
+    logServerEvent({ level: 'error', event: 'server.app.api.admin.dispute.cycles.error' });
     return NextResponse.json({ error: 'Failed to create dispute cycle' }, { status: 500 });
   }
 }
