@@ -28,4 +28,4 @@ Storing client credentials for any provider needs its own ADR. It must use the e
 
 ## Rollout
 
-The columns arrive with migration 0065. Existing rows read `file_upload` and a blank `source_provider`. The order is in `docs/superpowers/plans/2026-12-06-phase-4-release-notes.md`.
+The columns arrive with migration 0065. Existing rows read `file_upload` and a blank `source_provider`. Run `scripts/enum-precheck.ts` and back up production before applying migration 0065.

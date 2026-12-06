@@ -1,9 +1,6 @@
 # Remaining Work Completion Program
 
 > **For Claude:** Execute one phase at a time in an isolated worktree. Use
-> `superpowers:brainstorming`, `superpowers:writing-plans`,
-> `superpowers:test-driven-development`, and
-> `superpowers:verification-before-completion` for each implementation phase.
 
 **Goal:** Complete every internally actionable item in the current planning
 set, make external prerequisites explicit and secure, and retire or reconcile

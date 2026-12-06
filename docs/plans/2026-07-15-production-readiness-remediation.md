@@ -1,6 +1,5 @@
 # Production Readiness Remediation Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Close the five launch-blocking findings from the 2026-07-15 production readiness audit, then harden the important-tier findings, so `npm run validate` + `npm audit --audit-level=high` are green and enforced by CI.
 
@@ -140,7 +139,7 @@ Expected: record pass/fail per iteration. A file that is green 5/5 in isolation 
 
 **Step 2: Diagnose with the systematic-debugging skill**
 
-Use @superpowers:systematic-debugging. The three usual culprits in this codebase's setup, in likelihood order:
+Use Shipwright `debug-loop`. The three usual culprits in this codebase's setup, in likelihood order:
 1. `fetchMock.mockResolvedValueOnce(...)` queues consumed out of order when components fire more fetches than the test queued — replace ordered `Once` queues with URL-matched mocks (`fetchMock.mockResponse((req) => ...)` switching on `req.url`).
 2. Missing `await waitFor(...)` around assertions that race a state update (the observed `act(...)` warnings).
 3. Mock/module state leaking between files — ensure `vi.restoreAllMocks()` + `fetchMock.resetMocks()` in a global `afterEach` in `src/__tests__/setup.tsx`.

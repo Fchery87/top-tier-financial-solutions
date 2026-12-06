@@ -1,6 +1,5 @@
 # Secure Evidence Documents and Evidence Packets Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Let staff upload and select controlled evidence documents for a dispute response, create attributable Evidence Packets from those documents, and remove the unsafe response-document URL paste workflow.
 

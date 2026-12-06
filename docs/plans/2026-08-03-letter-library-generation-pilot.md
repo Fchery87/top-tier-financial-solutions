@@ -1,6 +1,5 @@
 # Letter Library Generation Pilot Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Prove the `dispute_letter_library` selection, prompt-enrichment, fallback, rotation, and effectiveness contracts against synthetic scenarios and the authorized development database without sending letters by default.
 

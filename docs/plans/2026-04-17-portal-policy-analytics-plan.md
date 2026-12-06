@@ -1,6 +1,5 @@
 # Portal Collaboration, Deterministic Dispute Policy, and Operator Analytics Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Expand the client portal into a real collaboration layer, move dispute-policy decisions out of AI and into deterministic code, and add operator analytics that show the health and throughput of the credit-repair operation.
 

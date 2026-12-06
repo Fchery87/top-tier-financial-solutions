@@ -1,79 +1,107 @@
-# Top Tier Financial Solutions - Agent Development Guide
+# AGENTS.md
 
-## Project Snapshot
-Next.js 16 full-stack application for credit repair management. Features admin dashboard, client portal, and public website with AI-powered dispute generation and multi-bureau credit report analysis.
+Read this first. It is the source of truth for how to work in this repo. Keep it under 250 lines and link to `docs/` for anything longer.
 
-## Root Setup Commands
-```bash
-# Install dependencies
-npm install
+## What this is
 
-# Database setup
-npm run db:migrate
+Top Tier Financial Solutions is an internal credit repair CRM for our company, with a staff casework workspace (`/workspace`), configuration routes (`/admin`, consolidating into `/workspace/settings`), and a client collaboration portal (`/portal`). The core differentiators are deterministic CROA/FCRA dispute policy (AI only renders language), per-bureau tradeline analysis, non-destructive item corrections, and services-rendered billing gates.
 
-# Start development servers
-npm run dev                    # Next.js frontend
+## Stack
 
-# Full validation
-npm run validate              # Lint + Typecheck + Test + Build
-```
+- **Framework:** Next.js 16 (App Router, Turbopack, `src/proxy.ts` replaces `middleware.ts`), React 19, TypeScript (strict)
+- **Styling:** Tailwind CSS v4 (utility classes only; only `src/app/globals.css`)
+- **Database:** Neon PostgreSQL via `@neondatabase/serverless` WebSocket `Pool` + Drizzle ORM (`db/schema.ts`, `drizzle/`)
+- **Auth:** Better Auth (`src/lib/auth.ts`) with TOTP 2FA (`twoFactor`), roles `user`, `staff`, `admin`, `super_admin`
+- **Storage & Infra:** Cloudflare R2 (`@aws-sdk/client-s3`), Upstash Redis rate limiting (`@upstash/ratelimit`), Sentry (`@sentry/nextjs`), Pino structured logging
+- **AI Providers:** Gemini (`@google/genai`), Anthropic (`@anthropic-ai/sdk`), OpenAI (`openai`) via `src/lib/letter-rendering/provider-adapter.ts`
+- **Testing:** Vitest 5 (`jsdom`), Playwright (`e2e/`)
 
-## Universal Conventions
-- **TypeScript strict mode** - All files must pass `tsc --noEmit`
-- **ESLint with Next.js config** - Run `npm run lint` before commits
-- **Conventional Commits** - Use format: `feat:`, `fix:`, `chore:`, etc.
-- **Absolute imports** - Use `@/` for src imports, `@/db` for database
-- **Tailwind CSS** - All styling via utility classes, no CSS files except globals.css
+## Map
 
-## Security & Secrets
-- Never commit API keys or database URLs
-- Use `.env.local` for local development (copied from `env.example`)
-- All secrets must have `NEXT_PUBLIC_` prefix for client-side access
-- PII handling: All credit data stored in secure database, never in localStorage
+- `src/app/workspace/` and `src/app/admin/` -> Staff casework & config UI ([guide](src/app/workspace/AGENTS.md))
+- `src/app/portal/` -> Client collaboration portal ([guide](src/app/portal/AGENTS.md))
+- `src/app/api/` -> API routes under `/api/workspace/*`, `/api/portal/*`, `/api/cron/*`, `/api/auth/*` ([guide](src/app/api/AGENTS.md))
+- `src/components/` -> UI primitives (`ui/`), workspace (`workspace/`), portal (`portal/`) ([guide](src/components/AGENTS.md))
+- `src/lib/` -> Domain logic, parsers, letter rendering, auth, encryption, billing ([guide](src/lib/AGENTS.md))
+- `db/` -> Drizzle client (`db/client.ts`) and schema (`db/schema.ts`) ([guide](db/AGENTS.md))
+- `config/` -> Dispute strategies YAML (`config/dispute-strategies.yaml`)
+- `CONTEXT.md` -> Canonical domain glossary and compliance rules (read before changing domain logic)
 
-## Agent skills
+## Commands
 
-### Issue tracker
+Run on Windows NTFS (`C:\Coding-Projects\top-tier-financial-solutions`). Do not move to an exFAT drive.
 
-Issues are tracked in GitHub Issues for `Fchery87/top-tier-financial-solutions`. See `docs/agents/issue-tracker.md`.
+| Task | Command | Notes |
+|---|---|---|
+| Install | `npm install` | Standard npm (not run in this session) |
+| Run locally | `npm run dev` | Starts Next.js dev server (not run in this session) |
+| Type check | `npm run typecheck` | Verified passing (`tsc --noEmit`) |
+| Lint | `npm run lint` | Verified passing (`eslint`) |
+| Test (one file) | `npx vitest run <path>` | Verified passing |
+| Test (fast lane) | `npm run test:fast` | Verified passing (shard 1/2, 184 files / 1503 tests) |
+| Test (all) | `npm run test` | Sharded Vitest suite (not run in this session) |
+| Test (E2E) | `npm run test:e2e` | Playwright; never point at production `DATABASE_URL` (not run in this session) |
+| Build | `npm run build` | Production Next.js build (not run in this session) |
+| Full validation | `npm run validate` | Lint + typecheck + test + build (not run in this session) |
+| DB generate | `npm run db:generate` | Generates SQL migration in `drizzle/` (not run in this session) |
+| DB migrate | `npm run db:migrate` | Applies migrations; owner decision for production (not run in this session) |
+| Key rotation | `npm run security:rotate-encryption` | Rotates field-encrypted columns (not run in this session) |
+| Reset MFA | `npm run security:reset-mfa` | Admin MFA recovery script (not run in this session) |
 
-### Triage labels
+## Conventions
 
-Triage uses the canonical five-label vocabulary. See `docs/agents/triage-labels.md`.
+- **Canonical API namespace:** All staff endpoints live under `/api/workspace/*`. `/api/admin/*` is retired (`410 Gone`).
+- **Capability auth everywhere:** Every `/api/workspace/*` route enforces `requireCapability()` + `capabilityDeniedResponse()`. Never check raw role strings inline.
+- **Portal scoping:** Every `/api/portal/*` route resolves the client by `eq(clients.userId, session.user.id)` and scopes every read/write to that client.
+- **Secrets and PII:** Never prefix any secret with `NEXT_PUBLIC_` (client-exposed only). Encrypt PII at rest via `src/lib/encryption.ts` / `src/lib/db-encryption.ts`. Never store credit data or client PII in `localStorage`.
+- **Logging and audit:** Server errors must use `logServerEvent()` from `@/lib/server-logger` (never `console.error` or returning raw `error.message` in 500 JSON). Protected reads call `recordSensitiveRead()`.
+- **Deterministic policy first (ADR 0001):** Application code decides eligibility, reason codes, claim risk, evidence, and escalation. The LLM only renders letter prose.
+- **Original vs. Effective Values:** Staff views and letters read Effective Values (`item_corrections` applied). Deletion matching, reinsertion checks, and billing proof read original parsed values only.
+- **Imports & style:** Use `@/` for `src/` imports and `@/db` for database. Use Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`, `test:`).
+- **PowerShell on Windows:** Do not assume `rg`, `find`, or `rm -rf`; use PowerShell cmdlets (`Get-ChildItem`, `Select-String`) or Node scripts.
 
-### Domain docs
+## Boundaries
 
-This repo uses a single-context domain documentation layout. See `docs/agents/domain.md`.
+Never do these without a human's explicit yes:
 
-## JIT Index - Directory Map
+- Merge to `main` or force-push any branch.
+- Commit, push, or open a pull request.
+- Run migrations, scripts, or E2E setup against production `DATABASE_URL`.
+- Edit or delete already-shipped SQL migrations in `drizzle/`.
+- Add, remove, or upgrade dependencies without running Shipwright `vet-dependency`.
+- Enable `payments_enabled` or relax CROA Compliance Gate / Cancellation Window / billing lock rules.
+- Commit `.env*` files, secrets, credentials, or real client credit reports.
 
-### Package Structure
-- Staff Workspace (casework) and admin config routes: `src/app/workspace/` and `src/app/admin/` → [see src/app/workspace/AGENTS.md](src/app/workspace/AGENTS.md)
-- Client Portal: `src/app/portal/` → [see src/app/portal/AGENTS.md](src/app/portal/AGENTS.md)
-- API Routes: `src/app/api/` → [see src/app/api/AGENTS.md](src/app/api/AGENTS.md)
-- React Components: `src/components/` → [see src/components/AGENTS.md](src/components/AGENTS.md)
-- Core Logic: `src/lib/` → [see src/lib/AGENTS.md](src/lib/AGENTS.md)
-- Database: `db/` → [see db/AGENTS.md](db/AGENTS.md)
+## Decisions
 
-### Quick Find Commands
-- Search for a function: `rg -n "functionName" src/`
-- Find a React component: `rg -n "export.*Component" src/components`
-- Find API routes: `rg -n "export (GET|POST|PUT|DELETE)" src/app/api`
-- Find database schema: `rg -n "pgTable" db/`
-- Find test files: `find src -name "*.test.{ts,tsx}"`
-- Find parser fixtures/routing tests: `rg -n "source-routing|detect-source|report-date|fixtures" src/lib/parsers/__tests__`
+Architecture Decision Records live in `docs/adr/`:
 
-### Domain-Specific Searches
-- Credit dispute logic: `rg -n "dispute" src/lib/`
-- AI letter generation: `rg -n "ai.*letter|generate.*letter" src/lib/`
-- Credit report parsing: `rg -n "parse.*report|credit.*analysis|parserReviewStatus|paymentHistoryGrid" src/lib/parsers/ src/lib/ src/app/api/workspace/`
-- Authentication: `rg -n "auth|session" src/lib/auth.ts`
+- [ADR 0001](docs/adr/0001-ai-renders-deterministic-dispute-policy.md): AI renders deterministic dispute policy
+- [ADR 0002](docs/adr/0002-gate-billing-by-services-rendered.md): Gate billing by Services Rendered
+- [ADR 0003](docs/adr/0003-fcra-clock-source-of-truth.md): FCRA obsolescence clock source of truth
+- [ADR 0004](docs/adr/0004-no-default-direct-disputes-to-furnishers.md): No default direct disputes to furnishers
+- [ADR 0005](docs/adr/0005-per-bureau-tradeline-records.md): Per-bureau tradeline records
+- [ADR 0006](docs/adr/0006-bill-deletions-per-bureau.md): Bill deletions per bureau
+- [ADR 0007](docs/adr/0007-collect-invoices-from-bank-accounts.md): Collect invoices from bank accounts
+- [ADR 0008](docs/adr/0008-credit-report-connectors.md): Credit report connectors
 
-## Definition of Done
-- All TypeScript checks pass (`npm run typecheck`)
-- All linting passes (`npm run lint`)
-- Tests pass (`npm run test`)
-- Build succeeds (`npm run build`)
-- Database migrations applied if schema changes
-- No console errors in browser
-- Responsive design verified on mobile/desktop
+## Shipwright settings
+
+This repo runs strictly on the Shipwright workflow (`context-file` -> `sharpen` -> `write-spec` -> `cut-tickets` -> `build-ticket` / `run-lanes` -> `verify-live` -> `review-change` + `security-pass` -> `ship-it` -> `log-lesson` / `retro`).
+
+- Specs live in: `docs/specs/`
+- Tickets live in: `docs/tickets/` (and GitHub Issues for `Fchery87/top-tier-financial-solutions`; see `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md`)
+- Decisions live in: `docs/adr/`
+- Glossary: `CONTEXT.md` (see `docs/agents/domain.md`)
+- Handoffs and retros: `docs/handoffs/`, `docs/retros/`
+- Main branch: `main`
+- Sync style: rebase
+- Agents may merge their own PRs: no
+- Parallel lanes: up to 3
+
+## Lessons
+
+- Keep this repo on NTFS (`C:`), not exFAT, because Turbopack junctions and Git fsmonitor break on exFAT. (2026-11-25)
+- Always qualify columns and use `FOR UPDATE OF <table>` in raw SQL `LEFT JOIN` locks, and verify queries against real Postgres via `verify-live`, because mocked DB tests hide Postgres `42702` and `0A000` errors. (2026-12-06)
+- Never sanitize user-supplied HTML with regex or interpolate unescaped inputs into `new RegExp()` or HTML report strings, because tag-boundary bypasses (`<svg/onload=...>`) and RegExp metacharacters cause stored XSS and contract tampering. (2026-12-06)
+- Check both server enforcement and UI wiring before marking a phase done, because Phases 2 through 4 passed mocked tests while leaving core flows (`service_engagements`, CROA dispute gates, portal `client_cases` fallback) uncallable in real use. (2026-12-06)

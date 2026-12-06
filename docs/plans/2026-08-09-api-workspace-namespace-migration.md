@@ -1,6 +1,5 @@
 # API Workspace Namespace Migration Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use `superpowers:executing-plans` to implement this plan task-by-task.
 
 **Goal:** Make `/api/workspace/*` the canonical authenticated-team API while preserving `/api/admin/*` responses through November 7, 2026.
 

@@ -1,6 +1,5 @@
 # Envelope Encryption and Key Rotation Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use `superpowers:executing-plans` to
 > implement this plan task-by-task.
 
 **Goal:** Replace malleable, single-key AES-CBC PII storage with versioned

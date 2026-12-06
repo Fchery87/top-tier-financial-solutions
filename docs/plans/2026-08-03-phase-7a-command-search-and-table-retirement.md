@@ -1,6 +1,5 @@
 # Phase 7A Command Search and Deprecated Table Retirement Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Make the workspace command palette search real clients and disputes while safely removing active dependencies on the deprecated `dispute_letter_templates` model.
 

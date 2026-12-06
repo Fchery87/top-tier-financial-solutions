@@ -1,6 +1,5 @@
 # Response Review and Next-Cycle Work Queue Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Give staff a deadline-prioritized response-review queue and require an explicit staff decision before the system creates any next-cycle dispute draft.
 

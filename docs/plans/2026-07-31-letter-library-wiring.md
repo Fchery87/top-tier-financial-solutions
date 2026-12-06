@@ -1,6 +1,5 @@
 # Letter Library Wiring Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 >
 > **Companion plan:** `docs/plans/2026-07-31-workspace-portal-restructure-and-letter-studio.md`. That plan moves routes and adds per-dispute letter editing; this one connects the dormant letter library to letter generation. They are independent — but read "Cross-plan interactions" below before running them concurrently.
 

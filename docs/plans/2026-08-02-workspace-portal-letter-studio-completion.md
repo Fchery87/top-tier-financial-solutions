@@ -1,6 +1,5 @@
 # Workspace, Portal, and Letter Studio Completion Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Close every scheduled gap in the workspace/portal restructure and letter-library wiring plans so authorization, team administration, portal navigation, Letter Studio, compliance escalation, attribution, audit history, and verification all meet the original definition of done.
 
@@ -724,7 +723,7 @@ If `next build` stalls again:
 1. Confirm no `next dev`, `next build`, or stale server process owns `.next`.
 2. Move the existing `.next` directory to a task-specific temporary backup or remove only `.next` after confirming the target.
 3. Rerun `npm run build` with a bounded 10-minute timeout and capture the complete log.
-4. If it still stalls, isolate whether compilation, type generation, or page-data collection is the last completed stage. Treat the stall as a bug and use `superpowers:systematic-debugging`; do not mark this plan complete with an interrupted build.
+4. If it still stalls, isolate whether compilation, type generation, or page-data collection is the last completed stage. Treat the stall as a bug and use Shipwright `debug-loop`; do not mark this plan complete with an interrupted build.
 
 The plan is not complete until `npm run validate` exits 0 and Playwright passes.
 

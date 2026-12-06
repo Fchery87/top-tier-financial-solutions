@@ -1,6 +1,5 @@
 # Post-Workspace Architecture and UX Refresh Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Reduce regression risk in the post-workspace application by replacing its largest volatile modules with deep, deterministic seams and finishing targeted workspace UX and test-reliability improvements.
 
@@ -20,7 +19,7 @@
 ## Completion rules for every task
 
 1. Start from a clean, current integration baseline in a dedicated worktree.
-2. Use `superpowers:test-driven-development`: write the focused failing test first, observe its failure, then implement the smallest change that passes it.
+2. Use Shipwright `test-first`: write the focused failing test first, observe its failure, then implement the smallest change that passes it.
 3. Run `npm run typecheck`, `npm run lint`, focused Vitest suites, `npm run test`, and the configured production build. For FastAPI work, also run its targeted Python test/lint command if present.
 4. Preserve safe failure behavior: no fabricated credit facts, no silent parser coercion, no PII/prompt/letter text in logs, and no privilege expansion.
 5. Commit a single, conventional, reviewable slice; integration verification is separate evidence, not implied by feature-branch success.

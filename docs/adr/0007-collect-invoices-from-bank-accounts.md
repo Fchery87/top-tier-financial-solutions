@@ -50,4 +50,4 @@ ACH needs Phase 2b and a processor that accepts credit repair.
 
 ## Rollout
 
-Apply migration 0064 after a production backup. Set the settings and create the email templates. The order is in `docs/superpowers/plans/2026-12-04-phase-2-release-notes.md`.
+Apply migration 0064 after a production backup. Set the settings (`payments_payee_name`, `payments_notice_hold_days`, leaving `payments_enabled` false until legal review) and create the four payment email templates plus active automation rules.

@@ -1,6 +1,5 @@
 # Production Rate-Limit Hardening Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Enforce real production rate limiting and protect authentication, upload, and public-write endpoints from abuse.
 

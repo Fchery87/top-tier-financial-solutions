@@ -1,6 +1,5 @@
 # Workspace/Portal Restructure & Letter Studio Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Split the single `/admin` surface into a role-appropriate `/workspace` (casework) and `/admin` (business configuration), enforce authorization server-side through a capability model, fix the client portal's navigation dead ends, and add per-dispute letter editing with AI-assisted rewriting.
 

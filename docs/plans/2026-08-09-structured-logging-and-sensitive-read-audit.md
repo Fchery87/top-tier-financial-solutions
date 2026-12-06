@@ -1,6 +1,5 @@
 # Structured Logging and Sensitive-Read Audit Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use `superpowers:executing-plans` to implement this plan task-by-task.
 
 **Goal:** Add request-correlated structured server logs and durable, PII-minimized audit records for protected client, report, and letter reads.
 

@@ -1,6 +1,5 @@
 # API Boundary Validation Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use `superpowers:executing-plans` to implement this plan task-by-task.
 
 **Goal:** Replace unbounded and unsafe request-body parsing on the highest-risk
 write endpoints with compatible Zod validation before database, storage, or
