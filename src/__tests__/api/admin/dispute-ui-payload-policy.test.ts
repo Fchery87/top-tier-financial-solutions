@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 import { buildLetterGenerationPayload } from '@/components/workspace/dispute-wizard/services/buildLetterGenerationPayload';
@@ -44,6 +44,21 @@ vi.mock('@/lib/db-encryption', () => ({
   decryptNegativeItemData: (data: unknown) => data,
   decryptCreditAccountData: (data: unknown) => data,
 }));
+
+// The wizard letter tests stub the database with a fixed client row, so the item-ownership check is
+// stubbed for them only: every item the request names is treated as this client's own. The Disputes tab
+// tests feed real item rows, so they run the real check. Ownership itself is covered in
+// letter-routes-effective-items.test.ts.
+const ownershipStub = vi.hoisted(() => ({ on: false }));
+vi.mock('@/lib/report-view/effective-items', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/report-view/effective-items')>();
+  return {
+    ...actual,
+    loadClientNegativeItems: (clientId: string, ids: string[]) => (
+      ownershipStub.on ? Promise.resolve(new Map(ids.map((id) => [id, { id }]))) : actual.loadClientNegativeItems(clientId, ids)
+    ),
+  };
+});
 
 const ORDINARY_DECISION_BASE = {
   approved: true,
@@ -143,6 +158,9 @@ describe('dispute screens -> server-decided dispute policy', () => {
   });
 
   describe('wizard -> POST /api/workspace/disputes/generate-letter', () => {
+    beforeEach(() => { ownershipStub.on = true; });
+    afterEach(() => { ownershipStub.on = false; });
+
     it('accepts the AI-mode combined request and persists the server decision', async () => {
       const plan = buildLetterGenerationPayload(wizardInput({ generationMethod: 'ai', combineItemsPerBureau: true }));
       expect(plan.requests).toHaveLength(1);

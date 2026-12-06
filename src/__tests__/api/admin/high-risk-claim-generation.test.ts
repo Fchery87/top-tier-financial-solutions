@@ -233,6 +233,14 @@ function packetLinks() {
   return fake.updates.filter(update => update.table === evidencePackets).map(update => update.values.disputeId);
 }
 
+// These suites stub the database with a fixed client row, so the item-ownership check is stubbed too:
+// every item the request names is treated as this client's own. Ownership itself is covered in
+// letter-routes-effective-items.test.ts.
+vi.mock('@/lib/report-view/effective-items', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/report-view/effective-items')>()),
+  loadClientNegativeItems: async (_clientId: string, ids: string[]) => new Map(ids.map((id) => [id, { id }])),
+}));
+
 describe('high-risk claims are gated by the client confirmation stored in evidence_packets', () => {
   beforeEach(() => {
     generateUniqueDisputeLetterMock.mockReset().mockResolvedValue({ letter: 'Generated single-item letter', source: 'ai' });

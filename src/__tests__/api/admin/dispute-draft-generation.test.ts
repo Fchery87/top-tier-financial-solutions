@@ -33,6 +33,14 @@ vi.mock('@/lib/letter-generation-library', () => ({ selectLibraryForGeneration: 
 vi.mock('@/lib/parser-review-gate', () => ({ requireLatestApprovedReportForClient: requireLatestApprovedReportForClientMock }));
 vi.mock('@/lib/dispute-escalation-decision', () => ({ decideEscalation: decideEscalationMock, loadDisputeChain: loadDisputeChainMock }));
 
+// These suites stub the database with a fixed client row, so the item-ownership check is stubbed too:
+// every item the request names is treated as this client's own. Ownership itself is covered in
+// letter-routes-effective-items.test.ts.
+vi.mock('@/lib/report-view/effective-items', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/report-view/effective-items')>()),
+  loadClientNegativeItems: async (_clientId: string, ids: string[]) => new Map(ids.map((id) => [id, { id }])),
+}));
+
 describe('POST /api/workspace/disputes/drafts/generate', () => {
   beforeEach(() => {
     vi.resetAllMocks();

@@ -100,6 +100,14 @@ const SINGLE_ITEM_BODY = {
   disputeItems: [{ id: 'neg-1', kind: 'tradeline', creditorName: 'Example Bank', accountNumber: '99887766', itemType: 'collection', dateReported: '2026-05-01' }],
 };
 
+// These suites stub the database with a fixed client row, so the item-ownership check is stubbed too:
+// every item the request names is treated as this client's own. Ownership itself is covered in
+// letter-routes-effective-items.test.ts.
+vi.mock('@/lib/report-view/effective-items', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/report-view/effective-items')>()),
+  loadClientNegativeItems: async (_clientId: string, ids: string[]) => new Map(ids.map((id) => [id, { id }])),
+}));
+
 describe('POST /api/workspace/disputes/generate-letter consumer identity', () => {
   beforeEach(() => {
     vi.resetAllMocks();
