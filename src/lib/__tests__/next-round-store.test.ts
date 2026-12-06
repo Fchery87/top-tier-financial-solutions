@@ -331,6 +331,60 @@ describe('next-round store', () => {
       expect(update.where).toHaveBeenCalledTimes(1);
       expect(dbMock.select).not.toHaveBeenCalled();
     });
+
+    it('moveCycleToReady audits the move in the same transaction, only when the cycle moved', async () => {
+      const update = queryChain([{ id: 'cycle-1' }]);
+      const insert = queryChain(undefined);
+      dbMock.update.mockReturnValue(update);
+      dbMock.insert.mockReturnValue(insert);
+      const { moveCycleToReady } = await import('@/lib/next-round-store');
+      await expect(moveCycleToReady({ cycleId: 'cycle-1', actorUserId: 'u1', now })).resolves.toBe(true);
+      expect(dbMock.transaction).toHaveBeenCalledTimes(1);
+      expect(update.set).toHaveBeenCalledWith({ status: 'ready', updatedAt: now });
+      expect(activityOf(insert)).toMatchObject({ actorUserId: 'u1', action: 'dispute_cycle.ready', subjectType: 'dispute_cycle', subjectId: 'cycle-1' });
+      // The move touches only the cycle row: no negative item is locked after it.
+      expect(dbMock.select).not.toHaveBeenCalled();
+    });
+
+    it('moveCycleToReady writes no activity when the cycle was already past draft', async () => {
+      dbMock.update.mockReturnValue(queryChain([]));
+      const { moveCycleToReady } = await import('@/lib/next-round-store');
+      await expect(moveCycleToReady({ cycleId: 'cycle-1', actorUserId: 'u1', now })).resolves.toBe(false);
+      expect(dbMock.insert).not.toHaveBeenCalled();
+    });
+
+    it('moveCycleToSentIfComplete audits the move in the same transaction, only when the cycle moved', async () => {
+      const insert = queryChain(undefined);
+      dbMock.update.mockReturnValueOnce(queryChain([{ id: 'cycle-1' }])).mockReturnValueOnce(queryChain([]));
+      dbMock.insert.mockReturnValue(insert);
+      const { moveCycleToSentIfComplete } = await import('@/lib/next-round-store');
+      await expect(moveCycleToSentIfComplete({ cycleId: 'cycle-1', actorUserId: 'u1', now })).resolves.toBe(true);
+      expect(activityOf(insert)).toMatchObject({ action: 'dispute_cycle.sent', subjectType: 'dispute_cycle', subjectId: 'cycle-1' });
+      await expect(moveCycleToSentIfComplete({ cycleId: 'cycle-1', actorUserId: 'u1', now })).resolves.toBe(false);
+      expect(dbMock.insert).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('loadDisputeCycle', () => {
+    it('returns the cycle with its parsed selection and the client display name', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([{
+        id: 'cycle-1', clientId: 'c1', serviceEngagementId: 'e1', cycleNumber: 2, status: 'draft',
+        itemSelection: JSON.stringify([entry('n1', ['experian']), { junk: true }]),
+        firstName: 'Jane', lastName: 'Client', email: 'jane@example.com', clientStatus: 'active',
+      }]));
+      const { loadDisputeCycle } = await import('@/lib/next-round-store');
+      await expect(loadDisputeCycle('cycle-1')).resolves.toEqual({
+        id: 'cycle-1', clientId: 'c1', serviceEngagementId: 'e1', cycleNumber: 2, status: 'draft',
+        selection: [entry('n1', ['experian'])],
+        client: { id: 'c1', first_name: 'Jane', last_name: 'Client', email: 'jane@example.com', phone: null, status: 'active' },
+      });
+    });
+
+    it('returns null for an unknown cycle', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([]));
+      const { loadDisputeCycle } = await import('@/lib/next-round-store');
+      await expect(loadDisputeCycle('nope')).resolves.toBeNull();
+    });
   });
 
   describe('loadNextRound', () => {

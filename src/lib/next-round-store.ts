@@ -1,8 +1,9 @@
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, max, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clientIdentityDocuments, creditReports, disputeCycles, disputes, negativeItems, serviceEngagements } from '@/db/schema';
+import { clientIdentityDocuments, clients, creditReports, disputeCycles, disputes, negativeItems, serviceEngagements } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
+import { decryptClientName } from '@/lib/client-display-identity';
 import { selectPrimaryEngagement } from '@/lib/client-workspace/stage-steps';
 import { decideAddToRound, parseSelection, removeFromRound, trayCounts, type RoundRefusal, type SelectionEntry } from '@/lib/next-round';
 import { loadEffectiveNegativeItems } from '@/lib/report-view/effective-items';
@@ -225,20 +226,22 @@ export async function removeFromNextRound(input: {
   }
 }
 
-/** draft -> ready once letters are generated from the cycle. Idempotent. */
-export async function markCycleReady(cycleId: string, now: Date, executor: Pick<typeof db, 'update'> = db): Promise<void> {
-  await executor
+/** draft -> ready once letters are generated from the cycle. Idempotent; true when the row moved. */
+export async function markCycleReady(cycleId: string, now: Date, executor: Pick<typeof db, 'update'> = db): Promise<boolean> {
+  const moved = await executor
     .update(disputeCycles)
     .set({ status: 'ready', updatedAt: now })
-    .where(and(eq(disputeCycles.id, cycleId), eq(disputeCycles.status, 'draft')));
+    .where(and(eq(disputeCycles.id, cycleId), eq(disputeCycles.status, 'draft')))
+    .returning({ id: disputeCycles.id });
+  return (moved ?? []).length > 0;
 }
 
 /**
  * ready -> sent once every dispute of the cycle has been sent. One conditional statement, so it is
- * idempotent and never moves a cycle with no disputes or with an unsent one.
+ * idempotent and never moves a cycle with no disputes or with an unsent one. True when the row moved.
  */
-export async function markCycleSentIfComplete(cycleId: string, now: Date, executor: Pick<typeof db, 'update'> = db): Promise<void> {
-  await executor
+export async function markCycleSentIfComplete(cycleId: string, now: Date, executor: Pick<typeof db, 'update'> = db): Promise<boolean> {
+  const moved = await executor
     .update(disputeCycles)
     .set({ status: 'sent', updatedAt: now })
     .where(and(
@@ -246,7 +249,81 @@ export async function markCycleSentIfComplete(cycleId: string, now: Date, execut
       eq(disputeCycles.status, 'ready'),
       sql`exists (select 1 from ${disputes} where ${disputes.disputeCycleId} = ${cycleId})`,
       sql`not exists (select 1 from ${disputes} where ${disputes.disputeCycleId} = ${cycleId} and ${disputes.sentAt} is null)`,
-    ));
+    ))
+    .returning({ id: disputeCycles.id });
+  return (moved ?? []).length > 0;
+}
+
+type CycleMoveInput = { cycleId: string; actorUserId: string; now: Date };
+
+/**
+ * The status moves with their admin activity row in one transaction. The transaction touches only
+ * the cycle row (no negative item lock after it), so it cannot invert the store's lock order
+ * "negative item, then cycle" used by add, remove and disposition changes.
+ */
+async function moveCycle(input: CycleMoveInput, to: 'ready' | 'sent'): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const moved = to === 'ready'
+      ? await markCycleReady(input.cycleId, input.now, tx)
+      : await markCycleSentIfComplete(input.cycleId, input.now, tx);
+    if (moved) {
+      await recordAdminActivity(tx, {
+        actorUserId: input.actorUserId,
+        action: `dispute_cycle.${to}`,
+        subjectType: 'dispute_cycle',
+        subjectId: input.cycleId,
+        metadata: { cycleId: input.cycleId, status: to },
+      });
+    }
+    return moved;
+  });
+}
+
+/** Letters were generated from the cycle: draft -> ready, audited. */
+export const moveCycleToReady = (input: CycleMoveInput) => moveCycle(input, 'ready');
+/** A cycle dispute was sent: ready -> sent once all are, audited. */
+export const moveCycleToSentIfComplete = (input: CycleMoveInput) => moveCycle(input, 'sent');
+
+export type DisputeCycleDetail = {
+  id: string;
+  clientId: string;
+  serviceEngagementId: string | null;
+  cycleNumber: number;
+  status: string;
+  selection: SelectionEntry[];
+  client: { id: string; first_name: string | null; last_name: string | null; email: string | null; phone: null; status: string | null };
+};
+
+/** One cycle with its parsed selection and its client's display name, or null. */
+export async function loadDisputeCycle(cycleId: string): Promise<DisputeCycleDetail | null> {
+  const [row] = await db
+    .select({
+      id: disputeCycles.id,
+      clientId: disputeCycles.clientId,
+      serviceEngagementId: disputeCycles.serviceEngagementId,
+      cycleNumber: disputeCycles.cycleNumber,
+      status: disputeCycles.status,
+      itemSelection: disputeCycles.itemSelection,
+      firstName: clients.firstName,
+      lastName: clients.lastName,
+      email: clients.email,
+      clientStatus: clients.status,
+    })
+    .from(disputeCycles)
+    .innerJoin(clients, eq(clients.id, disputeCycles.clientId))
+    .where(eq(disputeCycles.id, cycleId))
+    .limit(1);
+  if (!row) return null;
+  const name = decryptClientName(row.firstName, row.lastName);
+  return {
+    id: row.id,
+    clientId: row.clientId,
+    serviceEngagementId: row.serviceEngagementId,
+    cycleNumber: row.cycleNumber,
+    status: row.status,
+    selection: parseSelection(row.itemSelection),
+    client: { id: row.clientId, first_name: name.firstName || null, last_name: name.lastName || null, email: row.email, phone: null, status: row.clientStatus },
+  };
 }
 
 export type NextRoundView = {
