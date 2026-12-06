@@ -344,13 +344,14 @@ export type NextRoundView = {
   counts: { items: number; letters: number };
 };
 
-async function buildView(engagementId: string | null, draft: DraftCycle | null): Promise<NextRoundView> {
+async function buildView(clientId: string, engagementId: string | null, draft: DraftCycle | null): Promise<NextRoundView> {
   if (!draft) return { engagement_id: engagementId, cycle_id: null, cycle_number: null, items: [], counts: { items: 0, letters: 0 } };
   const { selection } = draft;
   const effective = selection.length === 0
     ? []
     : await loadEffectiveNegativeItems({ ids: selection.map((entry) => entry.negativeItemId) }, { includeNotDisputing: true });
-  const byId = new Map(effective.map((item) => [item.id, item]));
+  // Only the client's own items lend their names; an entry naming another client's item shows none.
+  const byId = new Map(effective.filter((item) => item.clientId === clientId).map((item) => [item.id, item]));
   return {
     engagement_id: engagementId,
     cycle_id: draft.id,
@@ -391,7 +392,7 @@ export async function loadNextRound(
       .limit(1);
     if (!report) return refuse(404, 'NOT_FOUND', 'Report not found');
     const engagementId = await roundEngagementFor(db, clientId, report.serviceEngagementId);
-    return buildView(engagementId, engagementId ? await loadDraftCycle(engagementId) : null);
+    return buildView(clientId, engagementId, engagementId ? await loadDraftCycle(engagementId) : null);
   }
 
   const drafts = await db
@@ -407,6 +408,6 @@ export async function loadNextRound(
     .innerJoin(serviceEngagements, eq(serviceEngagements.id, disputeCycles.serviceEngagementId))
     .where(and(eq(disputeCycles.clientId, clientId), eq(disputeCycles.status, 'draft'), eq(serviceEngagements.status, 'active')));
   const chosen = selectPrimaryEngagement(drafts.map((draft) => ({ ...draft, cycleId: draft.id, id: draft.engagementId })));
-  if (!chosen) return buildView(null, null);
-  return buildView(chosen.id, { id: chosen.cycleId, cycleNumber: chosen.cycleNumber, selection: parseSelection(chosen.itemSelection) });
+  if (!chosen) return buildView(clientId, null, null);
+  return buildView(clientId, chosen.id, { id: chosen.cycleId, cycleNumber: chosen.cycleNumber, selection: parseSelection(chosen.itemSelection) });
 }

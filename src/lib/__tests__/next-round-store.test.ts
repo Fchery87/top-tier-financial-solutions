@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 import type { SelectionEntry } from '@/lib/next-round';
 
@@ -15,8 +17,11 @@ const entry = (negativeItemId: string, bureaus: SelectionEntry['bureaus']): Sele
   negativeItemId, bureaus, reasonCode: 'not_mine', reasonText: 'Not mine', evidenceDocumentIds: [], addedById: 'u0', addedAt: opened.toISOString(),
 });
 const draftRow = (selection: SelectionEntry[] = []) => ({ id: 'cycle-1', cycleNumber: 2, itemSelection: JSON.stringify(selection) });
-const effectiveItem = (overrides: Record<string, unknown> = {}) => ({ id: 'n1', creditorName: 'Midland', itemType: 'collection', disposition: 'disputable', onTransunion: true, onExperian: true, onEquifax: false, ...overrides });
+const effectiveItem = (overrides: Record<string, unknown> = {}) => ({ id: 'n1', clientId: 'c1', creditorName: 'Midland', itemType: 'collection', disposition: 'disputable', onTransunion: true, onExperian: true, onEquifax: false, ...overrides });
 const addInput = { clientId: 'c1', negativeItemId: 'n1', bureaus: ['transunion', 'experian'] as SelectionEntry['bureaus'], reasonCode: 'not_mine', reasonText: 'Not my account', evidenceDocumentIds: [] as string[], actorUserId: 'u1', now };
+
+/** The rendered WHERE of a query chain's first where() call. */
+const renderedWhere = (chain: ReturnType<typeof queryChain>) => new PgDialect().sqlToQuery(chain.where.mock.calls[0][0] as SQL);
 
 function activityOf(insert: ReturnType<typeof queryChain>) {
   return insert.values.mock.calls.map((call) => call[0]).find((value) => value && 'action' in value);
@@ -138,9 +143,14 @@ describe('next-round store', () => {
     });
 
     it('returns 404 for an item that is not the client\'s', async () => {
-      dbMock.select.mockReturnValueOnce(queryChain([]));
+      const itemChain = queryChain([]);
+      dbMock.select.mockReturnValueOnce(itemChain);
       const { addToNextRound } = await import('@/lib/next-round-store');
       await expect(addToNextRound(addInput)).resolves.toMatchObject({ result: 'rejected', status: 404, code: 'NOT_FOUND' });
+      // The lock reads the item by id AND client, so another client's item is not found.
+      const where = renderedWhere(itemChain);
+      expect(where.sql).toContain('"negative_items"."client_id" = $');
+      expect(where.params).toEqual(expect.arrayContaining(['n1', 'c1']));
       expect(dbMock.update).not.toHaveBeenCalled();
       expect(dbMock.insert).not.toHaveBeenCalled();
     });
@@ -415,6 +425,23 @@ describe('next-round store', () => {
       });
     });
 
+    it('shows no creditor name for a selection entry naming another client\'s item', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([
+        { ...draftRow([entry('n1', ['experian']), entry('foreign', ['experian'])]), engagementId: 'e1', serviceType: 'credit_restoration', openedAt: opened },
+      ]));
+      effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([
+        effectiveItem({ creditorName: 'Midland Funding' }),
+        effectiveItem({ id: 'foreign', clientId: 'c2', creditorName: 'Someone Elses Bank', itemType: 'charge_off' }),
+      ]);
+      const { loadNextRound } = await import('@/lib/next-round-store');
+      const result = await loadNextRound('c1');
+      expect(result).toMatchObject({ items: [
+        { negative_item_id: 'n1', creditor_name: 'Midland Funding' },
+        { negative_item_id: 'foreign', creditor_name: null, item_type: null },
+      ] });
+      expect(JSON.stringify(result)).not.toContain('Someone Elses Bank');
+    });
+
     describe('with more than one active engagement', () => {
       // E1 credit restoration (the primary), E2 credit audit; the report is linked to E2.
       const e1 = restoration;
@@ -461,9 +488,14 @@ describe('next-round store', () => {
       });
 
       it('refuses a report that belongs to another client', async () => {
-        dbMock.select.mockReturnValueOnce(queryChain([]));
+        const reportChain = queryChain([]);
+        dbMock.select.mockReturnValueOnce(reportChain);
         const { loadNextRound } = await import('@/lib/next-round-store');
         await expect(loadNextRound('c1', { reportId: 'someone-elses' })).resolves.toEqual({ result: 'rejected', status: 404, code: 'NOT_FOUND', error: 'Report not found' });
+        // The report is read by id AND client, so another client's report is not found.
+        const where = renderedWhere(reportChain);
+        expect(where.sql).toContain('"credit_reports"."client_id" = $');
+        expect(where.params).toEqual(expect.arrayContaining(['someone-elses', 'c1']));
         expect(dbMock.select).toHaveBeenCalledTimes(1);
         expect(effectiveMock.loadEffectiveNegativeItems).not.toHaveBeenCalled();
       });
