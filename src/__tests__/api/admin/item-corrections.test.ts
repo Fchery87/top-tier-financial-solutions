@@ -53,6 +53,24 @@ describe('item corrections routes', () => {
     expect(storeMock.loadCorrections).toHaveBeenCalledWith('client-1', 'r-1');
   });
 
+  it('masks account numbers in listed corrections and leaves other fields unchanged', async () => {
+    const createdAt = new Date('2026-11-01T00:00:00Z');
+    const other = { id: 'k2', clientId: 'client-1', creditReportId: 'r-1', targetKind: 'credit_account', targetId: 'a-1', field: 'creditor_name', originalValue: 'Midlnd', correctedValue: 'Midland Funding', reason: 'Parser misread', createdById: 'staff-1', createdAt };
+    storeMock.loadCorrections.mockResolvedValue([
+      { ...other, id: 'k1', field: 'account_number', originalValue: '4111222233334444', correctedValue: '5555666677778888', reason: 'Wrong number' },
+      other,
+    ]);
+    const { GET } = await import('@/app/api/workspace/clients/[id]/corrections/route');
+    const response = await GET(new NextRequest('http://localhost/api/workspace/clients/client-1/corrections?creditReportId=r-1'), ctx);
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).not.toContain('4111222233334444');
+    expect(text).not.toContain('5555666677778888');
+    const { corrections } = JSON.parse(text);
+    expect(corrections[0]).toEqual({ ...other, id: 'k1', field: 'account_number', originalValue: '****4444', correctedValue: '****8888', reason: 'Wrong number', createdAt: createdAt.toISOString() });
+    expect(corrections[1]).toEqual({ ...other, createdAt: createdAt.toISOString() });
+  });
+
   it('saves a correction, returns 201 with the id and passes the actor', async () => {
     storeMock.saveCorrection.mockResolvedValue({ result: 'saved', id: 'k-1' });
     const { POST } = await import('@/app/api/workspace/clients/[id]/corrections/route');

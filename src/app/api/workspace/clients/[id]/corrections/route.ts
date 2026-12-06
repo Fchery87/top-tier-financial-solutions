@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { maskCorrectionValues } from '@/lib/account-mask';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { loadCorrections, saveCorrection } from '@/lib/report-view/corrections-store';
@@ -25,7 +26,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if (!creditReportId) return NextResponse.json({ error: 'creditReportId is required' }, { status: 400 });
 
   try {
-    return NextResponse.json({ corrections: await loadCorrections(clientId, creditReportId) });
+    const corrections = await loadCorrections(clientId, creditReportId);
+    return NextResponse.json({ corrections: corrections.map(maskCorrectionValues) });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.workspace.clients.corrections.get.error', error });
     return NextResponse.json({ error: 'Failed to load corrections' }, { status: 500 });

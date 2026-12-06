@@ -14,3 +14,11 @@ export function lastFour(masked: string | null | undefined): string | null {
   const tail = visible.slice(-4);
   return /^[0-9A-Za-z]{4}$/.test(tail) && !/^[xX]{4}$/.test(tail) ? tail : null;
 }
+
+type CorrectionValues = { field: string; originalValue: string | null; correctedValue: string | null };
+
+/** A correction safe to send to a browser: account number values are masked, every other field is kept. */
+export function maskCorrectionValues<T extends CorrectionValues>(correction: T): T {
+  if (correction.field !== 'account_number') return correction;
+  return { ...correction, originalValue: maskAccountNumber(correction.originalValue), correctedValue: maskAccountNumber(correction.correctedValue) };
+}
