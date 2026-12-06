@@ -1,8 +1,8 @@
 import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { DISPUTE_CYCLE_ONE_DRAFT_INDEX, disputeCycles, serviceEngagements } from '@/db/schema';
+import { DISPUTE_CYCLE_ONE_DRAFT_INDEX, disputeCycles, negativeItems, serviceEngagements } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { evaluateDisputeCycleDraft } from '@/lib/dispute-cycle-workflow';
@@ -76,6 +76,17 @@ export async function POST(request: NextRequest) {
     const existing = await loadDraftCycle(serviceEngagementId);
     if (existing) {
       return NextResponse.json({ ...DRAFT_EXISTS, id: existing.id }, { status: 409 });
+    }
+
+    // Every selected item must be one of this client's negative items.
+    const selectedIds = [...new Set((itemSelection as Array<{ negativeItemId: string }>).map((entry) => entry.negativeItemId))];
+    const ownItems = await db
+      .select({ id: negativeItems.id })
+      .from(negativeItems)
+      .where(and(eq(negativeItems.clientId, clientId), inArray(negativeItems.id, selectedIds)));
+    const ownIds = new Set(ownItems.map((item) => item.id));
+    if (selectedIds.some((id) => !ownIds.has(id))) {
+      return NextResponse.json({ error: 'A selected item does not belong to this client', code: 'INVALID_VALUE' }, { status: 400 });
     }
 
     const now = new Date();

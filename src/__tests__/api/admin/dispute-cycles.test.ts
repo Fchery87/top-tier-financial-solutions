@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({
@@ -54,7 +56,8 @@ describe('POST /api/workspace/dispute-cycles', () => {
 
     dbMock.select
       .mockReturnValueOnce(queryChain([{ id: 'engagement-1', clientId: 'client-1' }]))
-      .mockReturnValueOnce(queryChain([]));
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([{ id: 'item-1' }]));
     dbMock.insert.mockReturnValue(queryChain(created));
 
     const response = await POST(post(validBody));
@@ -112,6 +115,7 @@ describe('POST /api/workspace/dispute-cycles', () => {
     dbMock.select
       .mockReturnValueOnce(queryChain([{ id: 'engagement-1', clientId: 'client-1' }]))
       .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([{ id: 'item-1' }]))
       .mockReturnValueOnce(queryChain([{ id: 'raced-draft', cycleNumber: 1, itemSelection: '[]' }]));
     const insert = queryChain([]);
     const driverError = Object.assign(new Error('duplicate key value: params client-1'), { code: '23505', constraint: 'dispute_cycles_one_draft_per_engagement' });
@@ -129,6 +133,7 @@ describe('POST /api/workspace/dispute-cycles', () => {
     dbMock.select
       .mockReturnValueOnce(queryChain([{ id: 'engagement-1', clientId: 'client-1' }]))
       .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([{ id: 'item-1' }]))
       .mockReturnValueOnce(queryChain([]));
     const insert = queryChain([]);
     (insert as { then: unknown }).then = (_resolve: unknown, reject: (reason: unknown) => void) => reject({ code: '23505', constraint: 'dispute_cycles_one_draft_per_engagement' });
@@ -144,7 +149,8 @@ describe('POST /api/workspace/dispute-cycles', () => {
     const { POST } = await import('@/app/api/workspace/dispute-cycles/route');
     dbMock.select
       .mockReturnValueOnce(queryChain([{ id: 'engagement-1', clientId: 'client-1' }]))
-      .mockReturnValueOnce(queryChain([]));
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([{ id: 'item-1' }]));
     const insert = queryChain([]);
     (insert as { then: unknown }).then = (_resolve: unknown, reject: (reason: unknown) => void) => reject(Object.assign(new Error('boom params'), { code: '23503' }));
     dbMock.insert.mockReturnValue(insert);
@@ -153,5 +159,24 @@ describe('POST /api/workspace/dispute-cycles', () => {
     expect(response.status).toBe(500);
     expect(logMock).toHaveBeenCalledTimes(1);
     expect(logMock.mock.calls[0][0]).not.toHaveProperty('error');
+  });
+
+  it('refuses a selection naming another client\'s item with 400 INVALID_VALUE and inserts nothing', async () => {
+    const { POST } = await import('@/app/api/workspace/dispute-cycles/route');
+    const items = queryChain([{ id: 'item-1' }]);
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'engagement-1', clientId: 'client-1' }]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(items);
+
+    const response = await POST(post({ ...validBody, item_selection: [entry, { ...entry, negativeItemId: 'foreign-item' }] }));
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ code: 'INVALID_VALUE', error: 'A selected item does not belong to this client' });
+    expect(dbMock.insert).not.toHaveBeenCalled();
+
+    const where = new PgDialect().sqlToQuery(items.where.mock.calls[0][0] as SQL);
+    expect(where.sql).toContain('"negative_items"."client_id" = $');
+    expect(where.params).toContain('client-1');
+    expect(where.params).toEqual(expect.arrayContaining(['item-1', 'foreign-item']));
   });
 });
