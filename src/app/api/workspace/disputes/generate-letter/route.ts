@@ -126,12 +126,25 @@ async function checkDisputeCycle(body: Record<string, unknown>, clientId: string
     return { ok: false, response: NextResponse.json({ error: 'This round list was already used', code: 'DISPUTE_CYCLE_NOT_OPEN' }, { status: 409 }) };
   }
 
+  // The cycle covers only letters about its own items. A request with no round item would consume
+  // the list or attach an unrelated letter to it; a request mixing round and other items would put
+  // those other items in the round. The wizard sends round items in their own letters.
+  const entries = new Map(cycle.selection.map((entry) => [entry.negativeItemId, entry]));
+  const refs = letterItemRefs(body);
+  const roundIds = [...new Set(refs.filter((ref) => ref.kind === 'tradeline' && entries.has(ref.id)).map((ref) => ref.id))];
+  if (roundIds.length === 0) {
+    return { ok: false, response: NextResponse.json({ error: 'None of these items is in the round list', code: 'NOT_IN_ROUND' }, { status: 409 }) };
+  }
+  if (refs.some((ref) => ref.kind !== 'tradeline' || !entries.has(ref.id))) {
+    return { ok: false, response: NextResponse.json({
+      error: 'Items outside the round list must be sent in their own letter',
+      code: 'MIXED_ROUND_REQUEST',
+    }, { status: 409 }) };
+  }
+
   const bureauKey = bureau.toLowerCase();
   if ((body.targetRecipient ?? 'bureau') !== 'bureau' || !(bureauKey in BUREAU_FLAGS)) return { ok: true, cycle };
   const flag = BUREAU_FLAGS[bureauKey as keyof typeof BUREAU_FLAGS];
-  const entries = new Map(cycle.selection.map((entry) => [entry.negativeItemId, entry]));
-  const roundIds = [...new Set(requestedNegativeItemIds(body))].filter((id) => entries.has(id));
-  if (roundIds.length === 0) return { ok: true, cycle };
 
   const notInEntry = roundIds.filter((id) => !entries.get(id)?.bureaus.includes(bureauKey as never));
   if (notInEntry.length > 0) {

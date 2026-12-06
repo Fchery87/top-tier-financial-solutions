@@ -8,7 +8,7 @@ import { clients, disputes, itemCorrections, negativeItems } from '@/db/schema';
 // move the cycle draft -> ready, and sending the last one moves it to sent.
 
 const rowsByTable = vi.hoisted(() => new Map<unknown, unknown[]>());
-const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn() }));
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn(), delete: vi.fn() }));
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const generateUniqueDisputeLetterMock = vi.hoisted(() => vi.fn());
 const generateMultiItemDisputeLetterMock = vi.hoisted(() => vi.fn());
@@ -94,6 +94,7 @@ beforeEach(() => {
   dbMock.select.mockImplementation(() => ({ from: (table: unknown) => queryChain(rowsByTable.get(table) ?? []) }));
   dbMock.update.mockImplementation(() => queryChain(undefined));
   dbMock.insert.mockImplementation(() => queryChain(undefined));
+  dbMock.delete.mockImplementation(() => queryChain(undefined));
   decideHighRiskClaimsMock.mockResolvedValue(APPROVED);
   generateUniqueDisputeLetterMock.mockResolvedValue({ letter: 'Generated letter', source: 'ai' });
   generateMultiItemDisputeLetterMock.mockResolvedValue({ letter: 'Combined letter', source: 'ai' });
@@ -225,6 +226,45 @@ describe('POST generate-letter with a dispute cycle', () => {
     expect(result.body.dispute_id).toBe('dispute-9');
   });
 
+  it('a pure round request (every item in the round list) is lettered with the cycle', async () => {
+    const result = await generate(generateBody({ combineItems: true }));
+    expect(result.status).toBe(200);
+    expect(persistGeneratedDisputeDraftMock.mock.calls[0][0].disputeCycleId).toBe('cycle-1');
+  });
+
+  it('refuses a cycle id on a request with no round item, before generating or persisting', async () => {
+    arrange(item({ id: 'other-9' }));
+    const result = await generate(generateBody({ disputeItems: [{ id: 'other-9', kind: 'tradeline', creditorName: 'Other', itemType: 'collection' }] }));
+    expect(result.status).toBe(409);
+    expect(result.body).toMatchObject({ code: 'NOT_IN_ROUND' });
+    expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
+    expect(generateMultiItemDisputeLetterMock).not.toHaveBeenCalled();
+    expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+    expect(storeMock.moveCycleToReady).not.toHaveBeenCalled();
+  });
+
+  it('refuses a cycle id on a request with no items at all', async () => {
+    const result = await generate(generateBody({ disputeItems: undefined }));
+    expect(result.status).toBe(409);
+    expect(result.body).toMatchObject({ code: 'NOT_IN_ROUND' });
+    expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a tradeline outside the round', { id: 'other-9', kind: 'tradeline', creditorName: 'Other', itemType: 'collection' }],
+    ['a personal information item', { id: 'pi-1', kind: 'personal', value: 'Old address' }],
+  ])('refuses a request that mixes round items with %s (the wizard sends those in their own letter)', async (_label, extra) => {
+    const result = await generate(generateBody({
+      combineItems: true,
+      disputeItems: [{ id: 'item-1', kind: 'tradeline', creditorName: 'Midland', itemType: 'collection' }, extra],
+    }));
+    expect(result.status).toBe(409);
+    expect(result.body).toMatchObject({ code: 'MIXED_ROUND_REQUEST' });
+    expect(generateMultiItemDisputeLetterMock).not.toHaveBeenCalled();
+    expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+    expect(storeMock.moveCycleToReady).not.toHaveBeenCalled();
+  });
+
   it('without a cycle, persists no cycle id and moves nothing', async () => {
     const result = await generate(generateBody({ disputeCycleId: undefined }));
     expect(result.status).toBe(200);
@@ -271,5 +311,32 @@ describe('PUT /api/workspace/disputes/[id] moves the cycle when a letter is sent
     rowsByTable.set(disputes, [current()]);
     storeMock.moveCycleToSentIfComplete.mockRejectedValue(new Error('db down'));
     expect((await put(sentBody)).status).toBe(200);
+  });
+});
+
+describe('DELETE /api/workspace/disputes/[id] completes the cycle when the last unsent letter goes', () => {
+  const ctx = { params: Promise.resolve({ id: 'dispute-1' }) };
+  async function del() {
+    const { DELETE } = await import('@/app/api/workspace/disputes/[id]/route');
+    return DELETE(new NextRequest('http://localhost/api/workspace/disputes/dispute-1', { method: 'DELETE' }), ctx);
+  }
+
+  it('asks the cycle to move to sent after deleting a cycle dispute', async () => {
+    rowsByTable.set(disputes, [{ id: 'dispute-1', clientId: 'client-1', disputeCycleId: 'cycle-1' }]);
+    expect((await del()).status).toBe(200);
+    expect(storeMock.moveCycleToSentIfComplete).toHaveBeenCalledWith({ cycleId: 'cycle-1', actorUserId: staffUser.id, now: expect.any(Date) });
+    expect(storeMock.moveCycleToSentIfComplete.mock.invocationCallOrder[0]).toBeGreaterThan(dbMock.delete.mock.invocationCallOrder[0]);
+  });
+
+  it('does nothing for a dispute outside any cycle', async () => {
+    rowsByTable.set(disputes, [{ id: 'dispute-1', clientId: 'client-1', disputeCycleId: null }]);
+    expect((await del()).status).toBe(200);
+    expect(storeMock.moveCycleToSentIfComplete).not.toHaveBeenCalled();
+  });
+
+  it('keeps the delete when the cycle move fails', async () => {
+    rowsByTable.set(disputes, [{ id: 'dispute-1', clientId: 'client-1', disputeCycleId: 'cycle-1' }]);
+    storeMock.moveCycleToSentIfComplete.mockRejectedValue(new Error('db down'));
+    expect((await del()).status).toBe(200);
   });
 });

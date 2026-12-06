@@ -35,6 +35,20 @@ const STRUCTURED_RESPONSE_OUTCOMES: ReadonlySet<string> = new Set([
   'frivolous',
 ]);
 
+/**
+ * A cycle dispute was sent or deleted: the cycle moves ready -> sent once every remaining letter
+ * is sent (audited in the store's transaction). A failure leaves the dispute change in place; the
+ * next change retries the idempotent move.
+ */
+async function moveCycleAfterSentChange(cycleId: string | null, actorUserId: string): Promise<void> {
+  if (!cycleId) return;
+  try {
+    await moveCycleToSentIfComplete({ cycleId, actorUserId, now: new Date() });
+  } catch {
+    logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.cycle_sent.error', resourceType: 'dispute_cycle', resourceId: cycleId });
+  }
+}
+
 function isResponseReviewOutcome(value: unknown): value is ResponseReviewOutcome {
   return typeof value === 'string' && STRUCTURED_RESPONSE_OUTCOMES.has(value);
 }
@@ -396,13 +410,7 @@ export async function PUT(
 
     // A letter of a next-round list was mailed: the cycle moves ready -> sent once all of its
     // letters are. A failure leaves the dispute update in place; the next send retries the move.
-    if (markingSent && currentDispute.disputeCycleId) {
-      try {
-        await moveCycleToSentIfComplete({ cycleId: currentDispute.disputeCycleId, actorUserId: adminUser.id, now: new Date() });
-      } catch {
-        logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.cycle_sent.error', resourceType: 'dispute_cycle', resourceId: currentDispute.disputeCycleId });
-      }
-    }
+    if (markingSent) await moveCycleAfterSentChange(currentDispute.disputeCycleId, adminUser.id);
 
     if (sentAt !== undefined) {
       const slaDefinitionId = getDisputeSlaDefinitionId();
@@ -632,6 +640,9 @@ export async function DELETE(
     }
 
     await db.delete(disputes).where(eq(disputes.id, id));
+
+    // Deleting the cycle's last unsent letter can complete the cycle (ready -> sent).
+    await moveCycleAfterSentChange(dispute.disputeCycleId, adminUser.id);
 
     return NextResponse.json({ success: true, message: 'Dispute deleted' });
   } catch (error) {
