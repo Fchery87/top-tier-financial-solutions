@@ -9,7 +9,9 @@ const loaders = vi.hoisted(() => ({
   loadTimelineFindings: vi.fn(),
   loadClientResidenceState: vi.fn(),
 }));
+const round = vi.hoisted(() => ({ roundEngagementFor: vi.fn(), loadDraftCycle: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
+vi.mock('@/lib/next-round-store', () => round);
 vi.mock('@/lib/report-view/corrections-store', () => ({ loadCorrections: loaders.loadCorrections }));
 vi.mock('@/lib/cross-bureau-loader', () => ({ loadComparableTradelines: loaders.loadComparableTradelines }));
 vi.mock('@/lib/item-timeline-loader', () => ({ loadTimelineFindings: loaders.loadTimelineFindings }));
@@ -25,6 +27,8 @@ describe('loadBureauGrid', () => {
     loaders.loadComparableTradelines.mockResolvedValue([]);
     loaders.loadTimelineFindings.mockResolvedValue([]);
     loaders.loadClientResidenceState.mockResolvedValue(null);
+    round.roundEngagementFor.mockResolvedValue(null);
+    round.loadDraftCycle.mockResolvedValue(null);
   });
 
   it('returns null when the report is not the client\'s', async () => {
@@ -67,5 +71,33 @@ describe('loadBureauGrid', () => {
     expect(row.negativeItems[0].suggestedReasonCode).toBe('balance_discrepancy');
     expect(row.inNextRound).toEqual([]);
     expect(grid!.summary).toEqual({ negativesByBureau: { transunion: 1, experian: 0, equifax: 0 }, disputed: 1, deleted: 1, inNextRound: 0 });
+  });
+
+  it('marks items in the draft round of the engagement that adds from this report go into', async () => {
+    const tu = accountRow({ id: 'a-tu' });
+    const item = negativeRow({ id: 'n-1', creditAccountId: 'a-tu', onTransunion: true });
+    round.roundEngagementFor.mockResolvedValue('e-1');
+    round.loadDraftCycle.mockResolvedValue({
+      id: 'cy-1',
+      cycleNumber: 2,
+      selection: [
+        { negativeItemId: 'n-1', bureaus: ['transunion'], reasonCode: 'verification_required', reasonText: 'x', evidenceDocumentIds: [], addedById: 'u-1', addedAt: '2026-12-01T00:00:00.000Z' },
+        { negativeItemId: 'n-other-report', bureaus: ['equifax'], reasonCode: 'verification_required', reasonText: 'x', evidenceDocumentIds: [], addedById: 'u-1', addedAt: '2026-12-01T00:00:00.000Z' },
+      ],
+    });
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'r-1', serviceEngagementId: 'e-report' }]))
+      .mockReturnValueOnce(queryChain([tu]))
+      .mockReturnValueOnce(queryChain([item]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([]));
+
+    const { loadBureauGrid } = await import('@/lib/report-view/bureau-grid');
+    const grid = await loadBureauGrid('c-1', 'r-1');
+
+    expect(round.roundEngagementFor).toHaveBeenCalledWith(dbMock, 'c-1', 'e-report');
+    expect(round.loadDraftCycle).toHaveBeenCalledWith('e-1');
+    expect(grid!.accounts[0].inNextRound).toEqual([{ negativeItemId: 'n-1', bureaus: ['transunion'] }]);
+    expect(grid!.summary.inNextRound).toBe(1);
   });
 });

@@ -8,6 +8,7 @@ import { findCrossBureauMismatches } from '@/lib/cross-bureau-findings';
 import { decryptCreditAccountData, decryptNegativeItemData } from '@/lib/db-encryption';
 import { loadTimelineFindings } from '@/lib/item-timeline-loader';
 import { loadClientResidenceState } from '@/lib/letter-consumer-identity';
+import { loadDraftCycle, roundEngagementFor } from '@/lib/next-round-store';
 import {
   buildBureauGrid,
   crossBureauFindingInput,
@@ -68,20 +69,26 @@ function suggestReasonCodes(
   return suggestions;
 }
 
+/** The draft round that adds from this report go into (resolved as `addToNextRound` does), as grid entries. */
+async function loadReportRound(clientId: string, reportEngagementId: string | null): Promise<BureauGridInput['nextRound']> {
+  const engagementId = await roundEngagementFor(db, clientId, reportEngagementId);
+  const draft = engagementId ? await loadDraftCycle(engagementId) : null;
+  return (draft?.selection ?? []).map((entry) => ({ negativeItemId: entry.negativeItemId, bureaus: entry.bureaus }));
+}
+
 /**
  * The side-by-side bureau grid for one of the client's reports, on effective (corrected) values.
- * Null when the report is not the client's. The draft round list is not wired yet (Task 8), so
- * no account is shown in the next round.
+ * Null when the report is not the client's.
  */
 export const loadBureauGrid = cache(async (clientId: string, reportId: string): Promise<{ accounts: BureauGridAccount[]; summary: GridSummary } | null> => {
   const [report] = await db
-    .select({ id: creditReports.id })
+    .select({ id: creditReports.id, serviceEngagementId: creditReports.serviceEngagementId })
     .from(creditReports)
     .where(and(eq(creditReports.id, reportId), eq(creditReports.clientId, clientId)))
     .limit(1);
   if (!report) return null;
 
-  const [accountRows, itemRows, corrections, comparableRows, timelineFindings, clientState] = await Promise.all([
+  const [accountRows, itemRows, corrections, comparableRows, timelineFindings, clientState, nextRound] = await Promise.all([
     db.select().from(creditAccounts)
       .where(and(eq(creditAccounts.clientId, clientId), eq(creditAccounts.creditReportId, reportId)))
       .orderBy(asc(creditAccounts.createdAt), asc(creditAccounts.id)),
@@ -92,6 +99,7 @@ export const loadBureauGrid = cache(async (clientId: string, reportId: string): 
     loadComparableTradelines(clientId, reportId),
     loadTimelineFindings(clientId, reportId),
     loadClientResidenceState(clientId),
+    loadReportRound(clientId, report.serviceEngagementId),
   ]);
   const accounts = accountRows.map(decryptAccount);
   const items = itemRows.map(decryptItem);
@@ -130,8 +138,8 @@ export const loadBureauGrid = cache(async (clientId: string, reportId: string): 
     ...base,
     crossBureauFindings: findCrossBureauMismatches(comparableRows).map(crossBureauFindingInput),
     timelineFindings: timelineFindings.map(timelineFindingInput),
-    // Task 8 supplies the draft cycle's selection.
-    nextRound: [],
+    // Entries for items of other reports simply match no row here.
+    nextRound,
     deletionCharges: chargeRows,
     suggestedReasonCodes: suggestReasonCodes(base, clientState),
     actorNames: Object.fromEntries(actorRows.map((row) => [row.id, row.name])),
