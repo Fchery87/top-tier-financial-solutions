@@ -36,6 +36,11 @@ interface UseWizardValidationOptions {
   priorDisputeId: string;
   discrepancySummary: DiscrepancySummary | null;
   generatedLetters: GeneratedLetter[];
+  /**
+   * The wizard opened past earlier steps (round list prefill): the Configure step also carries the
+   * Client and Items checks, so jumping ahead never skips their validation.
+   */
+  requirePriorSteps?: boolean;
 }
 
 export function useWizardValidation({
@@ -52,6 +57,7 @@ export function useWizardValidation({
   priorDisputeId,
   discrepancySummary,
   generatedLetters,
+  requirePriorSteps = false,
 }: UseWizardValidationOptions) {
   const [validationErrors, setValidationErrors] = React.useState<Record<number, string[]>>({});
   const [validationWarnings, setValidationWarnings] = React.useState<Record<number, string[]>>({});
@@ -61,30 +67,42 @@ export function useWizardValidation({
     const errors: string[] = [];
     const warnings: string[] = [];
 
+    const itemStepErrors = () => {
+      const stepErrors: string[] = [];
+      const stepWarnings: string[] = [];
+      const totalSelected = selectedItems.length + selectedPersonalItems.length + selectedInquiryItems.length;
+      if (totalSelected === 0) {
+        stepErrors.push('Please select at least one item to dispute');
+      }
+
+      if (generationMethod === 'template' && selectedItems.length > 0) {
+        // A custom instruction counts only when it has text and the staff
+        // member chose its reason code; free text is never a reason code.
+        const itemReasonCodes = Object.fromEntries(selectedItems.map(itemId => {
+          const instruction = itemDisputeInstructions.get(itemId);
+          if (instruction?.instructionType === 'custom' && !instruction.customText?.trim()) return [itemId, []];
+          const reasonCode = getInstructionReasonCode(instruction);
+          return [itemId, reasonCode ? [reasonCode] : []];
+        }));
+        const templateValidation = validateStep2(selectedItems, itemReasonCodes);
+        stepErrors.push(...templateValidation.errors);
+        stepWarnings.push(...templateValidation.warnings);
+      }
+      return { errors: stepErrors, warnings: stepWarnings };
+    };
+
     switch (step) {
       case 1: validationResult = validateStep1(selectedClient?.id ?? null); break;
       case 2: {
-        const totalSelected = selectedItems.length + selectedPersonalItems.length + selectedInquiryItems.length;
-        if (totalSelected === 0) {
-          errors.push('Please select at least one item to dispute');
-        }
-
-        if (generationMethod === 'template' && selectedItems.length > 0) {
-          // A custom instruction counts only when it has text and the staff
-          // member chose its reason code; free text is never a reason code.
-          const itemReasonCodes = Object.fromEntries(selectedItems.map(itemId => {
-            const instruction = itemDisputeInstructions.get(itemId);
-            if (instruction?.instructionType === 'custom' && !instruction.customText?.trim()) return [itemId, []];
-            const reasonCode = getInstructionReasonCode(instruction);
-            return [itemId, reasonCode ? [reasonCode] : []];
-          }));
-          const templateValidation = validateStep2(selectedItems, itemReasonCodes);
-          errors.push(...templateValidation.errors);
-          warnings.push(...templateValidation.warnings);
-        }
+        const itemStep = itemStepErrors();
+        errors.push(...itemStep.errors);
+        warnings.push(...itemStep.warnings);
         break;
       }
       case 3:
+        if (requirePriorSteps) {
+          errors.push(...validateStep1(selectedClient?.id ?? null).errors, ...itemStepErrors().errors);
+        }
         validationResult = validateStep3(selectedBureaus, disputeRound);
         if (discrepancySummary?.highSeverity && discrepancySummary.highSeverity > 0) errors.push('Unable to proceed with high-severity discrepancies detected');
         if (targetRecipient === 'cfpb') {
@@ -105,6 +123,7 @@ export function useWizardValidation({
     generationMethod,
     itemDisputeInstructions,
     priorDisputeId,
+    requirePriorSteps,
     selectedBureaus,
     selectedClient,
     selectedInquiryItems.length,

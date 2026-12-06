@@ -46,4 +46,23 @@ describe('useWizardValidation', () => {
     expect(result.current.canProceed()).toBe(false);
     expect(result.current.getStepValidation(3).errors).toContain('A prior CRA dispute is required before CFPB generation');
   });
+  it('keeps the Items checks on the Configure step when the wizard opened there from a round list', () => {
+    const atConfigure = { ...validationInput('template'), currentStep: 3 };
+    const prefilled = renderHook(() => useWizardValidation({ ...atConfigure, requirePriorSteps: true }));
+    expect(prefilled.result.current.canProceed()).toBe(false);
+    expect(prefilled.result.current.getStepValidation(3).errors).toContain('Item item-1: Please select at least one dispute reason code');
+
+    const reached = renderHook(() => useWizardValidation(atConfigure));
+    expect(reached.result.current.canProceed()).toBe(true);
+  });
+
+  it('passes the Configure step from a round list once every round item has its reason', () => {
+    const { result } = renderHook(() => useWizardValidation({
+      ...validationInput('template'),
+      currentStep: 3,
+      requirePriorSteps: true,
+      itemDisputeInstructions: new Map([['item-1', { itemId: 'item-1', instructionType: 'custom' as const, presetCode: 'custom', customText: 'Not mine', reasonCode: 'not_mine' }]]),
+    }));
+    expect(result.current.canProceed()).toBe(true);
+  });
 });

@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { motion } from 'framer-motion';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, ArrowRight, CheckCircle } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -10,6 +10,7 @@ import { AdminPageHeader } from '@/components/workspace/AdminPageHeader';
 import { DisputeWizardProgressBar } from '@/components/workspace/DisputeWizardProgressBar';
 import { WizardProvider, useWizardContext } from '@/components/workspace/dispute-wizard/WizardContext';
 import { WizardModals } from '@/components/workspace/dispute-wizard/WizardModals';
+import { WizardPrefillNotice } from '@/components/workspace/dispute-wizard/WizardPrefillNotice';
 import { StepClientSelect } from '@/components/workspace/dispute-wizard/StepClientSelect';
 import { StepItemSelect } from '@/components/workspace/dispute-wizard/StepItemSelect';
 import { StepConfigure } from '@/components/workspace/dispute-wizard/StepConfigure';
@@ -41,6 +42,8 @@ function DisputeWizardContent() {
           </Button>
         }
       />
+
+      <WizardPrefillNotice />
 
       {/* Progress Steps */}
       <Card className="bg-card border border-border">
@@ -89,10 +92,24 @@ function DisputeWizardContent() {
   );
 }
 
-export default function DisputeWizardPage() {
+/** `?client=<id>&cycle=<cycleId>` (the round tray link) opens the wizard with the round list preselected. */
+function DisputeWizardWithPrefill() {
+  const searchParams = useSearchParams();
+  const clientId = searchParams.get('client');
+  const cycleId = searchParams.get('cycle');
+  const prefill = React.useMemo(() => (clientId && cycleId ? { clientId, cycleId } : null), [clientId, cycleId]);
+
   return (
-    <WizardProvider>
+    <WizardProvider prefill={prefill}>
       <DisputeWizardContent />
     </WizardProvider>
+  );
+}
+
+export default function DisputeWizardPage() {
+  return (
+    <React.Suspense fallback={null}>
+      <DisputeWizardWithPrefill />
+    </React.Suspense>
   );
 }

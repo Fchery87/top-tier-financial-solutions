@@ -18,7 +18,8 @@ import { useLetterExportActions } from './hooks/useLetterExportActions';
 import { useWizardValidation } from './hooks/useWizardValidation';
 import { useWizardDraftRecovery } from './hooks/useWizardDraftRecovery';
 import { useWizardOperationError } from './hooks/useWizardOperationError';
-import { useWizardInitialLoad } from './hooks/useWizardInitialLoad';
+import { useWizardInitialLoad, type PrefillCycle, type WizardPrefill } from './hooks/useWizardInitialLoad';
+import { planCyclePrefill } from './services/cyclePrefill';
 import { useSelectedClientDataLoad } from './hooks/useSelectedClientDataLoad';
 import { useGenerateDisputeLetters, type GenerateLettersAnalysis, type GenerateLettersOptions } from './hooks/useGenerateDisputeLetters';
 import { useWizardKeyboardNavigation } from './hooks/useWizardKeyboardNavigation';
@@ -230,6 +231,14 @@ interface WizardContextValue {
   wizardDraft: ReturnType<typeof useWizardDraft>;
   reasonCodes: ReasonCode[];
   customReason: string;
+
+  /** Round list prefill: the dispute cycle the letters are generated from, or null. */
+  disputeCycleId: string | null;
+  /** Round list prefill: why the list was not used, or which parts were left out. */
+  prefillNotices: string[];
+  dismissPrefillNotices: () => void;
+  /** Opens the wizard on the Configure step with the round list preselected. */
+  preselectFromCycle: (cycle: PrefillCycle) => Promise<void>;
 }
 
 const WizardContext = React.createContext<WizardContextValue | null>(null);
@@ -240,7 +249,7 @@ export function useWizardContext() {
   return ctx;
 }
 
-export function WizardProvider({ children }: { children: React.ReactNode }) {
+export function WizardProvider({ children, prefill = null }: { children: React.ReactNode; prefill?: WizardPrefill | null }) {
   const {
     currentStep,
     setCurrentStep,
@@ -298,6 +307,13 @@ export function WizardProvider({ children }: { children: React.ReactNode }) {
   const [confidenceThreshold, setConfidenceThreshold] = React.useState(0.5);
   const [showLowConfidenceItems, setShowLowConfidenceItems] = React.useState(false);
 
+  // Round list prefill (`?client=&cycle=`): only preselection; every step check and server gate still runs.
+  const [disputeCycleId, setDisputeCycleId] = React.useState<string | null>(null);
+  const [itemBureaus, setItemBureaus] = React.useState<Record<string, string[]> | undefined>(undefined);
+  const [prefillNotices, setPrefillNotices] = React.useState<string[]>([]);
+  const [pendingCycle, setPendingCycle] = React.useState<PrefillCycle | null>(null);
+  const dismissPrefillNotices = React.useCallback(() => setPrefillNotices([]), []);
+
   const getGenerationMethodForItems = React.useCallback(() => generationMethod, [generationMethod]);
   const {
     negativeItems,
@@ -321,7 +337,7 @@ export function WizardProvider({ children }: { children: React.ReactNode }) {
     selectedReportId,
     setSelectedReportId,
     fetchNegativeItems,
-    handleSelectClient,
+    handleSelectClient: selectClientResettingItems,
     handleToggleItem,
   } = useDisputeItems({
     getGenerationMethod: getGenerationMethodForItems,
@@ -531,6 +547,8 @@ export function WizardProvider({ children }: { children: React.ReactNode }) {
     hasItemInstruction,
     getItemReasonCode,
     itemAppearsOnBureau,
+    itemBureaus,
+    disputeCycleId,
     generateLettersFromPlan,
     setCurrentStep,
     reviewStepId,
@@ -561,9 +579,69 @@ export function WizardProvider({ children }: { children: React.ReactNode }) {
     priorDisputeId,
     discrepancySummary,
     generatedLetters,
+    requirePriorSteps: disputeCycleId !== null,
   });
 
-  useWizardInitialLoad({ fetchClients, fetchReasonCodes, fetchMethodologies });
+  const clearCycle = React.useCallback(() => {
+    setDisputeCycleId(null);
+    setItemBureaus(undefined);
+  }, []);
+
+  /** Choosing a client by hand leaves the round list behind. */
+  const handleSelectClient = React.useCallback((client: Client) => {
+    clearCycle();
+    setPrefillNotices([]);
+    selectClientResettingItems(client);
+  }, [clearCycle, selectClientResettingItems]);
+
+  /**
+   * Selects the cycle's client, waits for its items to load (a load that finishes later keeps the
+   * selection, because the loaded-client ref is then already set), and only then preselects.
+   */
+  const preselectFromCycle = React.useCallback(async (cycle: PrefillCycle) => {
+    const client: Client = cycle.client
+      ? { ...cycle.client, status: cycle.client.status ?? 'active' }
+      : { id: cycle.clientId, first_name: null, last_name: null, email: null, phone: null, status: 'active' };
+    clearCycle();
+    selectClientResettingItems(client);
+    await fetchNegativeItems(client.id);
+    setPendingCycle(cycle);
+  }, [clearCycle, fetchNegativeItems, selectClientResettingItems]);
+
+  React.useEffect(() => {
+    if (!pendingCycle) return;
+    setPendingCycle(null);
+    const plan = planCyclePrefill(pendingCycle, negativeItems, itemAppearsOnBureau);
+    setShowDraftRecovery(false);
+    setPrefillNotices(plan.notices);
+    if (plan.selectedItems.length === 0) {
+      setPrefillNotices([...plan.notices, 'Nothing in this round list can be sent now. Choose items to dispute.']);
+      setCurrentStep(2);
+      return;
+    }
+    // The round's reasons are staff-chosen per item, which template mode sends as written.
+    setGenerationMethod('template');
+    setItemDisputeInstructions(new Map());
+    for (const reason of plan.reasons) {
+      updateItemInstruction(reason.itemId, 'custom', reason.reasonText);
+      updateItemCustomReasonCode(reason.itemId, reason.reasonCode);
+    }
+    setSelectedItems(plan.selectedItems);
+    setSelectedBureaus(plan.selectedBureaus);
+    setSelectedEvidenceIds(plan.selectedEvidenceIds);
+    if (pendingCycle.cycleNumber) setDisputeRound(pendingCycle.cycleNumber);
+    setItemBureaus(plan.itemBureaus);
+    setDisputeCycleId(pendingCycle.id);
+    setCurrentStep(3);
+  }, [
+    pendingCycle, negativeItems, setShowDraftRecovery, setCurrentStep, setGenerationMethod, setItemDisputeInstructions,
+    updateItemInstruction, updateItemCustomReasonCode, setSelectedItems, setSelectedBureaus, setSelectedEvidenceIds, setDisputeRound,
+  ]);
+
+  const applyPrefill = React.useCallback((cycle: PrefillCycle) => { void preselectFromCycle(cycle); }, [preselectFromCycle]);
+  const onPrefillUnavailable = React.useCallback((message: string) => setPrefillNotices([message]), []);
+
+  useWizardInitialLoad({ fetchClients, fetchReasonCodes, fetchMethodologies, prefill, applyPrefill, onPrefillUnavailable });
 
   useSelectedClientDataLoad({
     selectedClientId: selectedClient?.id,
@@ -606,6 +684,7 @@ export function WizardProvider({ children }: { children: React.ReactNode }) {
     handleUploadEvidence, handleRemoveEvidence, handleBulkMarkAsSent,
     validateCurrentStep, canProceed, getStepValidation, updateItemInstruction, updateItemCustomReasonCode, getInstructionText, copyToClipboard, downloadLetter,
     buildStepStatuses, handleStepClick, renderValidationMessages, saveAnalysisPreferences, wizardDraft, reasonCodes, customReason,
+    disputeCycleId, prefillNotices, dismissPrefillNotices, preselectFromCycle,
   };
 
   return <WizardContext.Provider value={value}>{children}</WizardContext.Provider>;

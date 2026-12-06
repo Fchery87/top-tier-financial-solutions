@@ -34,6 +34,8 @@ export interface NegativeItem {
   payment_history_grid?: Record<string, Record<string, string>> | null;
   risk_severity: string;
   recommended_action: string | null;
+  /** `not_disputing` items stay visible but are never sent (the server refuses them too). */
+  disposition?: string | null;
 }
 
 export interface PersonalInfoItem {
