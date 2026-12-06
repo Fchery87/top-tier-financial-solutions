@@ -16,7 +16,7 @@ A `CreditReportConnector` interface has two entry points, `ingestUpload` and `pu
 
 Every import goes through `importCreditReport`. It checks the connector id, stores the file, and inserts a `credit_reports` row with `parse_status` set to `pending`. It does not start parsing. Parsing is started separately, as it was before.
 
-`credit_reports` records `connector_id` (default `file_upload`) and `source_provider`. For file upload, `source_provider` is detected from the file content for HTML and TXT files only. A PDF, or a file whose source cannot be identified, stores no `source_provider`. A failed detection never fails the import.
+`credit_reports` records `connector_id` (default `file_upload`) and `source_provider`. For file upload, `source_provider` is detected from the file content at upload time for HTML and TXT files, and backfilled after PDF text extraction when a supported provider (IdentityIQ or SmartCredit) is detected. An unrecognised file stores no `source_provider`. A failed detection never fails the import.
 
 ## Consequences
 

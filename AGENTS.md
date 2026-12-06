@@ -84,6 +84,8 @@ Architecture Decision Records live in `docs/adr/`:
 - [ADR 0006](docs/adr/0006-bill-deletions-per-bureau.md): Bill deletions per bureau
 - [ADR 0007](docs/adr/0007-collect-invoices-from-bank-accounts.md): Collect invoices from bank accounts
 - [ADR 0008](docs/adr/0008-credit-report-connectors.md): Credit report connectors
+- [ADR 0009](docs/adr/0009-mail-dispatch-connectors-and-pdf-packets.md): Mail-dispatch connectors and merged PDF dispute packets
+- [ADR 0010](docs/adr/0010-invite-only-portal-single-billing-and-cms-retirement.md): Invite-only portal, single pay-per-deletion billing model, and retirement of legacy CMS and case tables
 
 ## Shipwright settings
 

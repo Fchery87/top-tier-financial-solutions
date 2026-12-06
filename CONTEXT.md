@@ -25,7 +25,7 @@ Stages:
 
 Use this lifecycle as the backbone for onboarding, compliance gates, portal progress, staff work queues, and operational analytics.
 
-The staff stepper groups these stages into six visible steps. Each canonical stage belongs to exactly one group, and `clients.stage` always holds the group of the engagement's current stage.
+The staff stepper groups these stages into six visible steps derived directly from `service_engagements.lifecycle_stage`. Legacy `clients.stage` is retired so the engagement lifecycle is the single source of truth.
 
 | Stepper group | Canonical lifecycle stages |
 |---|---|
@@ -342,6 +342,18 @@ Collection is a staff action per invoice and is never automatic. It is governed 
 ### Credit Report Connector
 
 A way credit reports enter the system. Today the only one is file upload. Every import goes through `importCreditReport` and records the connector and, when known, the source provider. It is governed by ADR 0008.
+
+### Mail Dispatch Connector
+
+A way finished Dispute Packets leave the system for physical delivery. `manual_pdf` is the default connector and generates a print-ready merged PDF for staff to print and mail. Future connectors (such as Lob, PostGrid, DocuPost, or LetterStream) implement the same dispatch interface and write delivery tracking back to Submission Tracking. Governed by ADR 0009.
+
+### Dispute Packet
+
+A print-ready PDF merging a rendered dispute letter with its required enclosures (accepted government ID, accepted proof of address, and any claim-specific Evidence Packet attachments), formatted for window envelopes and downloadable per dispute or per round. Governed by ADR 0009.
+
+### Portal Invite
+
+A single-use, expiring staff-issued invitation link tied to one Client record. Accepting a Portal Invite creates the client's User login, links `clients.userId` atomically, and lands the client in the Client Collaboration Workspace without allowing open public self-registration. Governed by ADR 0010.
 
 ### Item Correction
 
