@@ -18,7 +18,7 @@ import { useLetterExportActions } from './hooks/useLetterExportActions';
 import { useWizardValidation } from './hooks/useWizardValidation';
 import { useWizardDraftRecovery } from './hooks/useWizardDraftRecovery';
 import { useWizardOperationError } from './hooks/useWizardOperationError';
-import { useWizardInitialLoad, type PrefillCycle, type WizardPrefill } from './hooks/useWizardInitialLoad';
+import { PREFILL_UNAVAILABLE, useWizardInitialLoad, type PrefillCycle, type WizardPrefill } from './hooks/useWizardInitialLoad';
 import { planCyclePrefill } from './services/cyclePrefill';
 import { useSelectedClientDataLoad } from './hooks/useSelectedClientDataLoad';
 import { useGenerateDisputeLetters, type GenerateLettersAnalysis, type GenerateLettersOptions } from './hooks/useGenerateDisputeLetters';
@@ -200,7 +200,7 @@ interface WizardContextValue {
   setBulkSentSuccess: React.Dispatch<React.SetStateAction<boolean>>;
 
   fetchClients: () => void;
-  fetchNegativeItems: (clientId: string) => Promise<void>;
+  fetchNegativeItems: (clientId: string) => Promise<boolean>;
   fetchDiscrepancies: (clientId: string, reportId?: string | null) => Promise<void>;
   fetchTriage: (clientId: string) => Promise<void>;
   fetchEvidence: (clientId: string) => Promise<void>;
@@ -604,7 +604,11 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
       : { id: cycle.clientId, first_name: null, last_name: null, email: null, phone: null, status: 'active' };
     clearCycle();
     selectClientResettingItems(client);
-    await fetchNegativeItems(client.id);
+    if (!(await fetchNegativeItems(client.id))) {
+      // Without the client's items nothing can be checked, so nothing is preselected.
+      setPrefillNotices([PREFILL_UNAVAILABLE]);
+      return;
+    }
     setPendingCycle(cycle);
   }, [clearCycle, fetchNegativeItems, selectClientResettingItems]);
 
@@ -629,7 +633,12 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     setSelectedItems(plan.selectedItems);
     setSelectedBureaus(plan.selectedBureaus);
     setSelectedEvidenceIds(plan.selectedEvidenceIds);
-    if (pendingCycle.cycleNumber) setDisputeRound(pendingCycle.cycleNumber);
+    // Letters go out as round 1-3; a later round list number is left for staff to map (owner's call).
+    if (pendingCycle.cycleNumber && pendingCycle.cycleNumber <= 3) {
+      setDisputeRound(pendingCycle.cycleNumber);
+    } else if (pendingCycle.cycleNumber) {
+      setPrefillNotices([...plan.notices, `Round list ${pendingCycle.cycleNumber}: choose the round (1-3) for these letters`]);
+    }
     setItemBureaus(plan.itemBureaus);
     setDisputeCycleId(pendingCycle.id);
     setCurrentStep(3);

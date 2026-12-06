@@ -3,7 +3,7 @@ import * as React from 'react';
 interface UseSelectedClientDataLoadOptions {
   selectedClientId?: string;
   selectedReportId?: string | null;
-  fetchNegativeItems: (clientId: string) => Promise<void>;
+  fetchNegativeItems: (clientId: string) => Promise<unknown>;
   fetchDiscrepancies: (clientId: string, reportId?: string | null) => Promise<void>;
   fetchTriage: (clientId: string) => Promise<void>;
   fetchEvidence: (clientId: string) => Promise<void>;

@@ -27,7 +27,8 @@ export function useDisputeItems({ getGenerationMethod, setSelectedClient, setIte
   const [selectedReportId, setSelectedReportId] = React.useState<string | null>(null);
   const loadedClientIdRef = React.useRef<string | null>(null);
 
-  const fetchNegativeItems = React.useCallback(async (clientId: string) => {
+  /** Loads the client's items; resolves true when they loaded. */
+  const fetchNegativeItems = React.useCallback(async (clientId: string): Promise<boolean> => {
     setLoadingItems(true);
     try {
       const response = await fetch(`/api/workspace/clients/${clientId}`);
@@ -45,9 +46,12 @@ export function useDisputeItems({ getGenerationMethod, setSelectedClient, setIte
         const nextCreditReports: CreditReportSummary[] = data.credit_reports || [];
         setCreditReports(nextCreditReports);
         setSelectedReportId(prev => prev ?? nextCreditReports[0]?.id ?? null);
+        return true;
       }
+      return false;
     } catch (error) {
       console.error('Error fetching negative items:', error);
+      return false;
     } finally {
       setLoadingItems(false);
     }

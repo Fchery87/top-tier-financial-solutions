@@ -20,6 +20,7 @@ const negativeItem = (id: string, overrides: Record<string, unknown> = {}) => ({
 
 let cycleBody: Record<string, unknown>;
 let clientItems: unknown[];
+let clientDetailOk: boolean;
 
 function route(url: string) {
   if (url.startsWith('/api/workspace/dispute-cycles/')) return cycleBody;
@@ -67,7 +68,11 @@ describe('dispute wizard prefill from a round list', () => {
       items: [roundEntry('n-1', ['experian'], ['doc-1']), roundEntry('n-2', ['transunion', 'experian'], ['doc-2'])],
     };
     clientItems = [negativeItem('n-1'), negativeItem('n-2'), negativeItem('n-3')];
-    global.fetch = vi.fn(async (input: RequestInfo | URL) => ({ ok: true, status: 200, json: async () => route(String(input)) })) as never;
+    clientDetailOk = true;
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const ok = clientDetailOk || String(input) !== '/api/workspace/clients/c-1';
+      return { ok, status: ok ? 200 : 500, json: async () => route(String(input)) };
+    }) as never;
   });
 
   afterEach(() => {
@@ -109,5 +114,21 @@ describe('dispute wizard prefill from a round list', () => {
     renderWizard();
     await waitFor(() => expect(screen.getByTestId('wizard-prefill-notice').textContent).toContain('This round list was already used'));
     expect(probe()).toMatchObject({ step: 1, client: null, cycle: null, items: [] });
+  });
+  it('says the round list could not be loaded when the client items fail to load', async () => {
+    clientDetailOk = false;
+    renderWizard();
+    await waitFor(() => expect(screen.getByTestId('wizard-prefill-notice').textContent).toContain('That round list could not be loaded'));
+    expect(screen.getByTestId('wizard-prefill-notice').textContent).not.toContain('no longer on the client');
+    expect(probe()).toMatchObject({ cycle: null, items: [] });
+    expect(probe().step).not.toBe(3);
+  });
+
+  it('leaves the round to staff when the round list number is above 3', async () => {
+    cycleBody = { ...cycleBody, cycleNumber: 4 };
+    renderWizard();
+    await waitFor(() => expect(probe().step).toBe(3));
+    expect(probe()).toMatchObject({ round: 1, cycle: 'cy-1', items: ['n-1', 'n-2'] });
+    expect(screen.getByTestId('wizard-prefill-notice').textContent).toContain('Round list 4: choose the round (1-3) for these letters');
   });
 });
