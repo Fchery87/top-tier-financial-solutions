@@ -154,11 +154,33 @@ describe('BureauGrid', () => {
     await userEvent.click(within(details).getByRole('button', { name: 'Not disputing' }));
     await userEvent.click(screen.getByRole('button', { name: 'Add missing item' }));
     expect(onAction.mock.calls).toEqual([
-      ['dispute', accounts[0]],
-      ['correct', accounts[0]],
-      ['not_disputing', accounts[0]],
-      ['add_item', null],
+      [{ kind: 'dispute', account: accounts[0] }],
+      [{ kind: 'correct', account: accounts[0] }],
+      [{ kind: 'not_disputing', account: accounts[0] }],
+      [{ kind: 'add_item' }],
     ]);
+  });
+
+  it('offers only the row actions it is told to', async () => {
+    const onAction = vi.fn<GridActionHandler>();
+    render(
+      <BureauGrid clientId="c1" reportId="r1" accounts={[midland(0)]} summary={summary} onAction={onAction} actions={['correct', 'not_disputing']} />,
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Details for Midland Credit' }));
+    const details = screen.getByRole('region', { name: 'Midland Credit details' });
+    expect(within(details).queryByRole('button', { name: 'Dispute this' })).toBeNull();
+    expect(within(details).getByRole('button', { name: 'Correct' })).toBeInTheDocument();
+    expect(within(details).getByRole('button', { name: 'Not disputing' })).toBeInTheDocument();
+  });
+
+  it('labels the disposition action Dispute again when every item is not being disputed', async () => {
+    const base = midland(0);
+    const notDisputing = { ...base, negativeItems: base.negativeItems.map((item) => ({ ...item, disposition: 'not_disputing' as const })) };
+    renderGrid({ accounts: [notDisputing], onAction: vi.fn() });
+    await userEvent.click(screen.getByRole('button', { name: 'Details for Midland Credit' }));
+    const details = screen.getByRole('region', { name: 'Midland Credit details' });
+    expect(within(details).getByRole('button', { name: 'Dispute again' })).toBeInTheDocument();
+    expect(within(details).queryByRole('button', { name: 'Not disputing' })).toBeNull();
   });
 
   it('hides row actions when no handler is given', async () => {

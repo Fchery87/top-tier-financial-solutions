@@ -112,6 +112,28 @@ describe('ReportsTab bureau grid', () => {
     expect(screen.getByText('Comparison needs both reports approved')).toBeInTheDocument();
   });
 
+  it('opens the correction, not-disputing and add-item dialogs from the grid actions', async () => {
+    const withItem = grid('a');
+    withItem.accounts[0].negativeItems = [{
+      id: 'ni1', itemType: 'collection', bureaus: ['transunion'], disposition: 'disputable', source: 'parsed',
+      corrected: [], values: {}, suggestedReasonCode: null,
+    }];
+    setup([report('a', 'approved')], undefined, { grid: withItem });
+    await userEvent.click(screen.getByRole('button', { name: 'Add missing item' }));
+    expect(screen.getByRole('dialog', { name: 'Add missing item' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Details for Midland Credit' }));
+    const details = screen.getByRole('region', { name: 'Midland Credit details' });
+    expect(within(details).queryByRole('button', { name: 'Dispute this' })).toBeNull();
+    await userEvent.click(within(details).getByRole('button', { name: 'Correct' }));
+    expect(screen.getByRole('dialog', { name: 'Correct Midland Credit' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(within(details).getByRole('button', { name: 'Not disputing' }));
+    expect(screen.getByRole('dialog', { name: 'Not disputing Midland Credit' })).toBeInTheDocument();
+  });
+
   it('asks for an analyzed report when there is no grid', () => {
     setup([{ ...report('a', null), parse_status: 'pending' }]);
     expect(screen.getByText('Analyze a report to see its accounts by bureau.')).toBeInTheDocument();

@@ -132,9 +132,11 @@ function Items({ account }: { account: BureauGridAccount }) {
 interface ExpandedAccountProps {
   account: BureauGridAccount;
   onAction?: (kind: GridActionKind, account: BureauGridAccount) => void;
+  actions?: readonly GridActionKind[];
 }
 
-export function ExpandedAccount({ account, onAction }: ExpandedAccountProps) {
+export function ExpandedAccount({ account, onAction, actions }: ExpandedAccountProps) {
+  const offers = (kind: GridActionKind) => !actions || actions.includes(kind);
   const hasItems = account.negativeItems.length > 0;
   const allNotDisputing = hasItems && account.negativeItems.every((item) => item.disposition === 'not_disputing');
   return (
@@ -160,12 +162,12 @@ export function ExpandedAccount({ account, onAction }: ExpandedAccountProps) {
       )}
       {onAction && (
         <div className="flex flex-wrap gap-2">
-          {hasItems && !allNotDisputing && (
+          {offers('dispute') && hasItems && !allNotDisputing && (
             <Button size="sm" className="min-h-11" onClick={() => onAction('dispute', account)}>Dispute this</Button>
           )}
-          <Button size="sm" variant="outline" className="min-h-11" onClick={() => onAction('correct', account)}>Correct</Button>
-          {hasItems && (
-            <Button size="sm" variant="outline" className="min-h-11" onClick={() => onAction('not_disputing', account)}>Not disputing</Button>
+          {offers('correct') && <Button size="sm" variant="outline" className="min-h-11" onClick={() => onAction('correct', account)}>Correct</Button>}
+          {offers('not_disputing') && hasItems && (
+            <Button size="sm" variant="outline" className="min-h-11" onClick={() => onAction('not_disputing', account)}>{allNotDisputing ? 'Dispute again' : 'Not disputing'}</Button>
           )}
         </div>
       )}

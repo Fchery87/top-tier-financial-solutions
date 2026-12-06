@@ -10,8 +10,7 @@ export const BUREAU_COLUMNS: ReadonlyArray<{ id: SpecificBureau; label: string }
 /** Row actions. Tasks 7 and 9 open their dialogs from these. */
 export type GridActionKind = 'dispute' | 'correct' | 'not_disputing';
 
-/**
- * Called with a row action and its account, or with 'add_item' and null for the grid-level
- * "Add missing item" button.
- */
-export type GridActionHandler = (kind: GridActionKind | 'add_item', account: BureauGridAccount | null) => void;
+/** A row action carries its account; the grid-level "Add missing item" button has none. */
+export type GridAction = { kind: 'add_item' } | { kind: GridActionKind; account: BureauGridAccount };
+
+export type GridActionHandler = (action: GridAction) => void;

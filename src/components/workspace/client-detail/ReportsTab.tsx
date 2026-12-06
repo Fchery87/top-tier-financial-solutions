@@ -22,6 +22,10 @@ import { describeError, reviewParse } from './billing/api';
 import { AuditReportsPanel } from './AuditReportsPanel';
 import { AUDIT_REPORT_SAVED_EVENT, OPEN_REPORT_UPLOAD_EVENT } from './events';
 import { BureauGridSection, type ReportGrid } from './report-grid/BureauGridSection';
+import type { GridAction, GridActionKind } from './report-grid/types';
+import { CorrectionDialog } from './CorrectionDialog';
+import { ManualItemDialog } from './ManualItemDialog';
+import { NotDisputingDialog } from './NotDisputingDialog';
 import type { GridComparison } from '@/lib/report-comparison';
 
 interface ReportsTabProps {
@@ -33,6 +37,9 @@ interface ReportsTabProps {
   comparison?: GridComparison | null;
   compare?: boolean;
 }
+
+/** Row actions this tab handles. 'dispute' arrives with the next-round panel. */
+const GRID_ACTIONS: readonly GridActionKind[] = ['correct', 'not_disputing'];
 
 export function ReportsTab({
   clientId,
@@ -50,6 +57,8 @@ export function ReportsTab({
     return () => window.removeEventListener(AUDIT_REPORT_SAVED_EVENT, bump);
   }, []);
   const onOpenUploadModal = () => window.dispatchEvent(new Event(OPEN_REPORT_UPLOAD_EVENT));
+  const [gridAction, setGridAction] = React.useState<GridAction | null>(null);
+  const closeGridAction = React.useCallback(() => setGridAction(null), []);
   const [reviewing, setReviewing] = React.useState<string | null>(null);
   const [pendingRejectReportId, setPendingRejectReportId] = React.useState<string | null>(null);
   const [rejectError, setRejectError] = React.useState<string | null>(null);
@@ -191,7 +200,7 @@ export function ReportsTab({
 
         <AuditReportsPanel clientId={clientId} reloadToken={`${auditReportsVersion}|${creditReports.map((report) => `${report.id}:${report.parse_status}:${report.parser_review_status ?? ''}`).join(',')}`} />
 
-        <BureauGridSection clientId={clientId} creditReports={creditReports} grid={grid} comparison={comparison ?? null} compare={compare ?? false} />
+        <BureauGridSection clientId={clientId} creditReports={creditReports} grid={grid} comparison={comparison ?? null} compare={compare ?? false} onAction={grid ? setGridAction : undefined} actions={GRID_ACTIONS} />
       </div>
 
       {pendingRejectReportId && (
@@ -220,6 +229,16 @@ export function ReportsTab({
         onConfirm={confirmDeleteReport}
         variant="danger"
       />
+
+      {grid && gridAction?.kind === 'correct' && (
+        <CorrectionDialog key={gridAction.account.key} open clientId={clientId} reportId={grid.reportId} account={gridAction.account} onClose={closeGridAction} />
+      )}
+      {grid && gridAction?.kind === 'add_item' && (
+        <ManualItemDialog open clientId={clientId} reportId={grid.reportId} onClose={closeGridAction} />
+      )}
+      {gridAction?.kind === 'not_disputing' && (
+        <NotDisputingDialog key={gridAction.account.key} open clientId={clientId} account={gridAction.account} onClose={closeGridAction} />
+      )}
     </>
   );
 }

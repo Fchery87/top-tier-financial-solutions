@@ -10,7 +10,7 @@ import type { GridComparison } from '@/lib/report-comparison';
 import type { CreditReport } from '../types';
 import { formatDate } from '../types';
 import { BureauGrid } from './BureauGrid';
-import type { GridActionHandler } from './types';
+import type { GridActionHandler, GridActionKind } from './types';
 
 export interface ReportGrid {
   reportId: string;
@@ -25,13 +25,14 @@ interface BureauGridSectionProps {
   comparison: GridComparison | null;
   compare: boolean;
   onAction?: GridActionHandler;
+  actions?: readonly GridActionKind[];
 }
 
 const reportLabel = (report: CreditReport) =>
   `${report.file_name} · ${formatDate(report.uploaded_at)}${report.parser_review_status ? ` · ${report.parser_review_status.replace(/_/g, ' ')}` : ''}`;
 
 /** Report picker, "Compare with previous" and the bureau grid. Both controls are URL state (?report=, ?compare=1). */
-export function BureauGridSection({ clientId, creditReports, grid, comparison, compare, onAction }: BureauGridSectionProps) {
+export function BureauGridSection({ clientId, creditReports, grid, comparison, compare, onAction, actions }: BureauGridSectionProps) {
   const router = useRouter();
   const pickerId = React.useId();
   const completed = creditReports.filter((report) => report.parse_status === 'completed');
@@ -76,6 +77,7 @@ export function BureauGridSection({ clientId, creditReports, grid, comparison, c
             summary={grid.summary}
             comparison={compare ? comparison : null}
             onAction={onAction}
+            actions={actions}
           />
         ) : (
           <p className="py-6 text-center text-sm text-muted-foreground">

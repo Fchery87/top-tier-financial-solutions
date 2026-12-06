@@ -16,9 +16,10 @@ interface GridRowProps {
   onToggle: (key: string) => void;
   comparisonBadge: 'new' | 'changed' | null;
   onAction?: (kind: GridActionKind, account: BureauGridAccount) => void;
+  actions?: readonly GridActionKind[];
 }
 
-export const GridRow = React.memo(function GridRow({ account, expanded, onToggle, comparisonBadge, onAction }: GridRowProps) {
+export const GridRow = React.memo(function GridRow({ account, expanded, onToggle, comparisonBadge, onAction, actions }: GridRowProps) {
   const name = account.creditorName || 'Unnamed creditor';
   const detailsId = `grid-row-${React.useId().replace(/:/g, '')}`;
   const itemTypes = [...new Set(account.negativeItems.map((item) => item.itemType))];
@@ -55,7 +56,7 @@ export const GridRow = React.memo(function GridRow({ account, expanded, onToggle
         </button>
       </div>
       <div id={detailsId} hidden={!expanded}>
-        {expanded && <ExpandedAccount account={account} onAction={onAction} />}
+        {expanded && <ExpandedAccount account={account} onAction={onAction} actions={actions} />}
       </div>
     </li>
   );
