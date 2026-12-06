@@ -337,7 +337,7 @@ describe('next-round store', () => {
     it('returns an empty list when the client has no draft', async () => {
       dbMock.select.mockReturnValueOnce(queryChain([]));
       const { loadNextRound } = await import('@/lib/next-round-store');
-      await expect(loadNextRound('c1')).resolves.toEqual({ cycle_id: null, cycle_number: null, items: [], counts: { items: 0, letters: 0 } });
+      await expect(loadNextRound('c1')).resolves.toEqual({ engagement_id: null, cycle_id: null, cycle_number: null, items: [], counts: { items: 0, letters: 0 } });
     });
 
     it('joins the primary engagement draft to effective creditor names and counts letters', async () => {
@@ -350,6 +350,7 @@ describe('next-round store', () => {
       const result = await loadNextRound('c1');
       expect(effectiveMock.loadEffectiveNegativeItems).toHaveBeenCalledWith({ ids: ['n1', 'gone'] }, { includeNotDisputing: true });
       expect(result).toEqual({
+        engagement_id: 'e1',
         cycle_id: 'cycle-1',
         cycle_number: 2,
         items: [
@@ -357,6 +358,60 @@ describe('next-round store', () => {
           { negative_item_id: 'gone', creditor_name: null, item_type: null, bureaus: ['experian'], reason_code: 'not_mine', reason_text: 'Not mine', evidence_document_ids: [], added_by_id: 'u0', added_at: opened.toISOString() },
         ],
         counts: { items: 2, letters: 2 },
+      });
+    });
+
+    describe('with more than one active engagement', () => {
+      // E1 credit restoration (the primary), E2 credit audit; the report is linked to E2.
+      const e1 = restoration;
+      const e2 = { id: 'e2', serviceType: 'credit_audit', openedAt: new Date('2026-06-01T00:00:00Z') };
+      const e1Draft = { id: 'cycle-e1', cycleNumber: 1, itemSelection: JSON.stringify([entry('n1', ['experian'])]) };
+      const e2Draft = { id: 'cycle-e2', cycleNumber: 1, itemSelection: JSON.stringify([entry('n2', ['equifax'])]) };
+
+      it('shows the report engagement draft, where adds from that report go, when given report_id', async () => {
+        const reportChain = queryChain([{ serviceEngagementId: 'e2' }]);
+        dbMock.select
+          .mockReturnValueOnce(reportChain)
+          .mockReturnValueOnce(queryChain([e1, e2]))
+          .mockReturnValueOnce(queryChain([e2Draft]));
+        effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem({ id: 'n2', creditorName: 'Portfolio' })]);
+        const { loadNextRound } = await import('@/lib/next-round-store');
+        await expect(loadNextRound('c1', { reportId: 'r-e2' })).resolves.toMatchObject({
+          engagement_id: 'e2', cycle_id: 'cycle-e2', items: [{ negative_item_id: 'n2', creditor_name: 'Portfolio' }], counts: { items: 1, letters: 1 },
+        });
+        expect(reportChain.where).toHaveBeenCalledTimes(1);
+      });
+
+      it('agrees with addToNextRound on the engagement for the same report', async () => {
+        const { resolveRoundEngagement } = await import('@/lib/next-round-store');
+        expect(resolveRoundEngagement([e1, e2], 'e2')).toBe('e2');
+      });
+
+      it('shows the primary (credit restoration) draft without report_id', async () => {
+        dbMock.select.mockReturnValueOnce(queryChain([
+          { ...e2Draft, engagementId: 'e2', serviceType: 'credit_audit', openedAt: e2.openedAt },
+          { ...e1Draft, engagementId: 'e1', serviceType: 'credit_restoration', openedAt: e1.openedAt },
+        ]));
+        effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
+        const { loadNextRound } = await import('@/lib/next-round-store');
+        await expect(loadNextRound('c1')).resolves.toMatchObject({ engagement_id: 'e1', cycle_id: 'cycle-e1', items: [{ negative_item_id: 'n1' }] });
+      });
+
+      it('returns the resolved engagement with an empty list when that engagement has no draft yet', async () => {
+        dbMock.select
+          .mockReturnValueOnce(queryChain([{ serviceEngagementId: 'e2' }]))
+          .mockReturnValueOnce(queryChain([e1, e2]))
+          .mockReturnValueOnce(queryChain([]));
+        const { loadNextRound } = await import('@/lib/next-round-store');
+        await expect(loadNextRound('c1', { reportId: 'r-e2' })).resolves.toEqual({ engagement_id: 'e2', cycle_id: null, cycle_number: null, items: [], counts: { items: 0, letters: 0 } });
+      });
+
+      it('refuses a report that belongs to another client', async () => {
+        dbMock.select.mockReturnValueOnce(queryChain([]));
+        const { loadNextRound } = await import('@/lib/next-round-store');
+        await expect(loadNextRound('c1', { reportId: 'someone-elses' })).resolves.toEqual({ result: 'rejected', status: 404, code: 'NOT_FOUND', error: 'Report not found' });
+        expect(dbMock.select).toHaveBeenCalledTimes(1);
+        expect(effectiveMock.loadEffectiveNegativeItems).not.toHaveBeenCalled();
       });
     });
   });

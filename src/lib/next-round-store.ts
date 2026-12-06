@@ -61,8 +61,12 @@ export async function lockRoundItem(tx: Tx, clientId: string, negativeItemId: st
 }
 
 /** The engagement whose draft holds this client's item (see `resolveRoundEngagement`). */
-export async function roundEngagementFor(tx: Tx, clientId: string, reportEngagementId: string | null): Promise<string | null> {
-  const engagements = await tx
+export async function roundEngagementFor(
+  executor: Pick<typeof db, 'select'>,
+  clientId: string,
+  reportEngagementId: string | null,
+): Promise<string | null> {
+  const engagements = await executor
     .select({ id: serviceEngagements.id, serviceType: serviceEngagements.serviceType, openedAt: serviceEngagements.openedAt })
     .from(serviceEngagements)
     .where(and(eq(serviceEngagements.clientId, clientId), eq(serviceEngagements.status, 'active')));
@@ -246,6 +250,7 @@ export async function markCycleSentIfComplete(cycleId: string, now: Date, execut
 }
 
 export type NextRoundView = {
+  engagement_id: string | null;
   cycle_id: string | null;
   cycle_number: number | null;
   items: Array<{
@@ -262,34 +267,17 @@ export type NextRoundView = {
   counts: { items: number; letters: number };
 };
 
-/**
- * The client's next-round list for the tray and panel: the draft of the primary active engagement
- * that has one, with effective (decrypted, corrected) creditor names.
- */
-export async function loadNextRound(clientId: string): Promise<NextRoundView> {
-  const drafts = await db
-    .select({
-      id: disputeCycles.id,
-      cycleNumber: disputeCycles.cycleNumber,
-      itemSelection: disputeCycles.itemSelection,
-      engagementId: serviceEngagements.id,
-      serviceType: serviceEngagements.serviceType,
-      openedAt: serviceEngagements.openedAt,
-    })
-    .from(disputeCycles)
-    .innerJoin(serviceEngagements, eq(serviceEngagements.id, disputeCycles.serviceEngagementId))
-    .where(and(eq(disputeCycles.clientId, clientId), eq(disputeCycles.status, 'draft'), eq(serviceEngagements.status, 'active')));
-  const chosen = selectPrimaryEngagement(drafts.map((draft) => ({ ...draft, cycleId: draft.id, id: draft.engagementId })));
-  if (!chosen) return { cycle_id: null, cycle_number: null, items: [], counts: { items: 0, letters: 0 } };
-
-  const selection = parseSelection(chosen.itemSelection);
+async function buildView(engagementId: string | null, draft: DraftCycle | null): Promise<NextRoundView> {
+  if (!draft) return { engagement_id: engagementId, cycle_id: null, cycle_number: null, items: [], counts: { items: 0, letters: 0 } };
+  const { selection } = draft;
   const effective = selection.length === 0
     ? []
     : await loadEffectiveNegativeItems({ ids: selection.map((entry) => entry.negativeItemId) }, { includeNotDisputing: true });
   const byId = new Map(effective.map((item) => [item.id, item]));
   return {
-    cycle_id: chosen.cycleId,
-    cycle_number: chosen.cycleNumber,
+    engagement_id: engagementId,
+    cycle_id: draft.id,
+    cycle_number: draft.cycleNumber,
     items: selection.map((entry) => {
       const item = byId.get(entry.negativeItemId);
       return {
@@ -306,4 +294,42 @@ export async function loadNextRound(clientId: string): Promise<NextRoundView> {
     }),
     counts: trayCounts(selection),
   };
+}
+
+/**
+ * The client's next-round list for the tray and panel, with effective (decrypted, corrected)
+ * creditor names. With `reportId`, the engagement is resolved exactly as `addToNextRound` resolves
+ * it for that report's items (404 when the report is not the client's). Without it, the draft of
+ * the primary active engagement that has one.
+ */
+export async function loadNextRound(
+  clientId: string,
+  options: { reportId?: string } = {},
+): Promise<NextRoundView | Rejected<404, 'NOT_FOUND'>> {
+  if (options.reportId) {
+    const [report] = await db
+      .select({ serviceEngagementId: creditReports.serviceEngagementId })
+      .from(creditReports)
+      .where(and(eq(creditReports.id, options.reportId), eq(creditReports.clientId, clientId)))
+      .limit(1);
+    if (!report) return refuse(404, 'NOT_FOUND', 'Report not found');
+    const engagementId = await roundEngagementFor(db, clientId, report.serviceEngagementId);
+    return buildView(engagementId, engagementId ? await loadDraftCycle(engagementId) : null);
+  }
+
+  const drafts = await db
+    .select({
+      id: disputeCycles.id,
+      cycleNumber: disputeCycles.cycleNumber,
+      itemSelection: disputeCycles.itemSelection,
+      engagementId: serviceEngagements.id,
+      serviceType: serviceEngagements.serviceType,
+      openedAt: serviceEngagements.openedAt,
+    })
+    .from(disputeCycles)
+    .innerJoin(serviceEngagements, eq(serviceEngagements.id, disputeCycles.serviceEngagementId))
+    .where(and(eq(disputeCycles.clientId, clientId), eq(disputeCycles.status, 'draft'), eq(serviceEngagements.status, 'active')));
+  const chosen = selectPrimaryEngagement(drafts.map((draft) => ({ ...draft, cycleId: draft.id, id: draft.engagementId })));
+  if (!chosen) return buildView(null, null);
+  return buildView(chosen.id, { id: chosen.cycleId, cycleNumber: chosen.cycleNumber, selection: parseSelection(chosen.itemSelection) });
 }

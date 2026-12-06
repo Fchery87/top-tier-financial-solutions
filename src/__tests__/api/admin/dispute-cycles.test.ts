@@ -124,6 +124,22 @@ describe('POST /api/workspace/dispute-cycles', () => {
     expect(logMock).not.toHaveBeenCalled();
   });
 
+  it('still returns 409 DISPUTE_CYCLE_DRAFT_EXISTS with id null when the raced draft cannot be re-read', async () => {
+    const { POST } = await import('@/app/api/workspace/dispute-cycles/route');
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'engagement-1', clientId: 'client-1' }]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([]));
+    const insert = queryChain([]);
+    (insert as { then: unknown }).then = (_resolve: unknown, reject: (reason: unknown) => void) => reject({ code: '23505', constraint: 'dispute_cycles_one_draft_per_engagement' });
+    dbMock.insert.mockReturnValue(insert);
+
+    const response = await POST(post(validBody));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ code: 'DISPUTE_CYCLE_DRAFT_EXISTS', error: 'This engagement already has a draft dispute cycle', id: null });
+    expect(logMock).not.toHaveBeenCalled();
+  });
+
   it('logs other failures without the driver error', async () => {
     const { POST } = await import('@/app/api/workspace/dispute-cycles/route');
     dbMock.select

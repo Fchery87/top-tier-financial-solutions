@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
+import { isDisputeReasonCode } from '@/lib/dispute-reason-codes';
 import { addToNextRound, loadNextRound, removeFromNextRound } from '@/lib/next-round-store';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -24,14 +25,20 @@ type Params = { params: Promise<{ id: string }> };
 const denied = () => capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 403 }));
 const invalid = (error: z.ZodError) => NextResponse.json({ error: error.issues[0]?.message ?? 'Invalid request' }, { status: 400 });
 
-/** The client's next-round list (the engagement's draft dispute cycle). */
-export async function GET(_request: NextRequest, { params }: Params) {
+/**
+ * The client's next-round list (the engagement's draft dispute cycle). `?report_id=` shows the
+ * draft that adds from that report go into; without it, the primary engagement's draft.
+ */
+export async function GET(request: NextRequest, { params }: Params) {
   const adminUser = await requireCapability('disputes:read');
   if (!adminUser) return denied();
   const { id: clientId } = await params;
+  const reportId = request.nextUrl.searchParams.get('report_id');
 
   try {
-    return NextResponse.json(await loadNextRound(clientId));
+    const view = await loadNextRound(clientId, reportId ? { reportId } : {});
+    if ('result' in view) return NextResponse.json({ error: view.error, code: view.code }, { status: view.status });
+    return NextResponse.json(view);
   } catch {
     logServerEvent({ level: 'error', event: 'server.app.api.workspace.clients.next_round.get.error', resourceType: 'client', resourceId: clientId });
     return NextResponse.json({ error: 'Failed to load the next round' }, { status: 500 });
@@ -46,6 +53,9 @@ export async function POST(request: NextRequest, { params }: Params) {
 
   const parsed = addSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return invalid(parsed.error);
+  if (!isDisputeReasonCode(parsed.data.reason_code)) {
+    return NextResponse.json({ error: 'Choose a reason from the list', code: 'INVALID_VALUE' }, { status: 400 });
+  }
 
   try {
     const result = await addToNextRound({

@@ -38,13 +38,39 @@ describe('next-round route', () => {
   });
 
   it('returns the client\'s list', async () => {
-    const list = { cycle_id: 'cycle-1', cycle_number: 2, items: [], counts: { items: 0, letters: 0 } };
+    const list = { engagement_id: 'e1', cycle_id: 'cycle-1', cycle_number: 2, items: [], counts: { items: 0, letters: 0 } };
     storeMock.loadNextRound.mockResolvedValue(list);
     const { GET } = await import('@/app/api/workspace/clients/[id]/next-round/route');
     const response = await GET(request('GET'), ctx);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(list);
-    expect(storeMock.loadNextRound).toHaveBeenCalledWith('client-1');
+    expect(storeMock.loadNextRound).toHaveBeenCalledWith('client-1', {});
+  });
+
+  it('scopes the list to a report\'s engagement with ?report_id=', async () => {
+    const list = { engagement_id: 'e2', cycle_id: 'cycle-e2', cycle_number: 1, items: [], counts: { items: 0, letters: 0 } };
+    storeMock.loadNextRound.mockResolvedValue(list);
+    const { GET } = await import('@/app/api/workspace/clients/[id]/next-round/route');
+    const response = await GET(new NextRequest(`${url}?report_id=r-e2`), ctx);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(list);
+    expect(storeMock.loadNextRound).toHaveBeenCalledWith('client-1', { reportId: 'r-e2' });
+  });
+
+  it('returns 404 for a report_id that is not the client\'s', async () => {
+    storeMock.loadNextRound.mockResolvedValue({ result: 'rejected', status: 404, code: 'NOT_FOUND', error: 'Report not found' });
+    const { GET } = await import('@/app/api/workspace/clients/[id]/next-round/route');
+    const response = await GET(new NextRequest(`${url}?report_id=other`), ctx);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Report not found', code: 'NOT_FOUND' });
+  });
+
+  it('refuses a reason code that is not in the wizard list with 400 INVALID_VALUE', async () => {
+    const { POST } = await import('@/app/api/workspace/clients/[id]/next-round/route');
+    const response = await POST(request('POST', { ...addBody, reason_code: 'made_up' }), ctx);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Choose a reason from the list', code: 'INVALID_VALUE' });
+    expect(storeMock.addToNextRound).not.toHaveBeenCalled();
   });
 
   it.each([
