@@ -58,11 +58,33 @@ const view: ClientBillingView = {
   credit_reports: [],
 };
 
+function mockBillingFetch() {
+  return vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith('/payments')) {
+      return {
+        ok: true,
+        json: async () => ({
+          enabled: false,
+          achAvailable: false,
+          authorizations: [],
+          invoices: [],
+          returnReasons: [],
+        }),
+      };
+    }
+    if (url.endsWith('/billing')) {
+      return { ok: true, json: async () => view };
+    }
+    return { ok: true, json: async () => ({ items: [], charges: [], invoices: [], terms: null }) };
+  });
+}
+
 describe('BillingTab', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('shows payable blockers beside disabled invoice and payment buttons', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => view });
+    const fetchMock = mockBillingFetch();
     vi.stubGlobal('fetch', fetchMock);
 
     render(<BillingTab clientId="client-1" />);
@@ -76,7 +98,7 @@ describe('BillingTab', () => {
   });
 
   it('links to the onboarding checklist on Overview instead of listing gate checks', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => view }));
+    vi.stubGlobal('fetch', mockBillingFetch());
 
     render(<BillingTab clientId="client-1" />);
 

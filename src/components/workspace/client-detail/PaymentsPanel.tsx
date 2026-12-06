@@ -121,7 +121,7 @@ export function PaymentsPanel({ clientId }: { clientId: string }) {
   if (loadError || !data) {
     return <p role="alert" className="py-4 text-center text-sm text-muted-foreground">Could not load payments for this client.</p>;
   }
-  const hasAttempts = (data.invoices ?? []).some((invoice) => invoice.attempts.length > 0);
+  const hasAttempts = (data.invoices ?? []).some((invoice) => (invoice.attempts ?? []).length > 0);
   // Turned off with nothing in flight: nothing to show. Turned off with attempts: keep them visible so staff can
   // record what happened at the bank, but offer no new collection.
   if (!data.enabled && !hasAttempts) {
