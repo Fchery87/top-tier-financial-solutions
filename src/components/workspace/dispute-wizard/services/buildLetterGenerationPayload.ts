@@ -125,8 +125,18 @@ function itemAppliesToBureau(input: LetterGenerationBuilderInput, entry: Selecte
   return entry.payload.bureau?.toLowerCase() === bureau.toLowerCase();
 }
 
-function cycleField(input: LetterGenerationBuilderInput): { disputeCycleId?: string } {
-  return input.disputeCycleId ? { disputeCycleId: input.disputeCycleId } : {};
+/** A tradeline from the round list (prefill). Only letters made of these carry the cycle id. */
+function isRoundEntry(input: LetterGenerationBuilderInput, entry: SelectedDisputeItemEntry): boolean {
+  return entry.kind === 'tradeline' && Boolean(input.itemBureaus?.[entry.payload.id]);
+}
+
+/**
+ * The cycle id goes only on a letter whose items are all round items: the server refuses a cycle
+ * id on a letter with no round item, or with round and other items mixed.
+ */
+function cycleField(input: LetterGenerationBuilderInput, entries: SelectedDisputeItemEntry[]): { disputeCycleId?: string } {
+  if (!input.disputeCycleId || entries.length === 0 || !entries.every(entry => isRoundEntry(input, entry))) return {};
+  return { disputeCycleId: input.disputeCycleId };
 }
 
 function evidenceDocumentIds(input: LetterGenerationBuilderInput): string[] | undefined {
@@ -176,7 +186,7 @@ function combinedRequests(
         metro2Violations: input.generationMethod === 'ai' ? input.effectiveSummary?.allMetro2Violations : undefined,
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
-        ...cycleField(input),
+        ...cycleField(input, entriesForThisBureau),
       },
     };
   });
@@ -224,7 +234,7 @@ function singleRequests(
           : undefined,
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
-        ...cycleField(input),
+        ...cycleField(input, [entry]),
       },
     };
   });
@@ -258,8 +268,12 @@ export function buildLetterGenerationPayload(input: LetterGenerationBuilderInput
   if (input.combineItemsPerBureau && input.targetRecipient === 'bureau') {
     const highRisk = selectedDisputeItems.filter(entry => entryHasHighRiskClaim(input, entry));
     const ordinary = selectedDisputeItems.filter(entry => !entryHasHighRiskClaim(input, entry));
+    // Round items and other items never share a combined letter (see cycleField).
+    const roundItems = input.disputeCycleId ? ordinary.filter(entry => isRoundEntry(input, entry)) : [];
+    const otherItems = input.disputeCycleId ? ordinary.filter(entry => !isRoundEntry(input, entry)) : ordinary;
     const requests = [
-      ...combinedRequests(input, ordinary, context),
+      ...combinedRequests(input, roundItems, context),
+      ...combinedRequests(input, otherItems, context),
       ...singleRequests(input, highRisk, context),
     ];
     return { selectedDisputeItems, reasonCodesToUse, methodologyToUse, requests };

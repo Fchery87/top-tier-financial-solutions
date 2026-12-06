@@ -313,12 +313,14 @@ describe('buildLetterGenerationPayload', () => {
 describe('buildLetterGenerationPayload from a round list', () => {
   const secondItem: NegativeItem = { ...tradeline, id: 'neg-2', creditor_name: 'Bank Two', on_transunion: true, on_experian: true };
 
-  it('puts the dispute cycle id on every combined and single request body', () => {
-    const combined = buildLetterGenerationPayload(baseInput({ disputeCycleId: 'cycle-1' }));
+  const roundOnly = { 'neg-1': ['transunion', 'experian'] };
+
+  it('puts the dispute cycle id on every combined and single request body of round items', () => {
+    const combined = buildLetterGenerationPayload(baseInput({ disputeCycleId: 'cycle-1', itemBureaus: roundOnly }));
     expect(combined.requests.length).toBeGreaterThan(0);
     for (const request of combined.requests) expect(request.body.disputeCycleId).toBe('cycle-1');
 
-    const single = buildLetterGenerationPayload(baseInput({ disputeCycleId: 'cycle-1', combineItemsPerBureau: false }));
+    const single = buildLetterGenerationPayload(baseInput({ disputeCycleId: 'cycle-1', itemBureaus: roundOnly, combineItemsPerBureau: false }));
     expect(single.requests.length).toBeGreaterThan(0);
     for (const request of single.requests) expect(request.body.disputeCycleId).toBe('cycle-1');
   });
@@ -362,5 +364,38 @@ describe('buildLetterGenerationPayload from a round list', () => {
       'single-experian-neg-2',
       'single-transunion-neg-2',
     ]);
+  });
+  it('sends items outside the round list in their own combined letters, without the cycle id', () => {
+    const plan = buildLetterGenerationPayload(baseInput({
+      negativeItems: [tradeline, secondItem],
+      selectedItems: ['neg-1', 'neg-2'],
+      personalInfoItems: [personalItem],
+      selectedPersonalItems: ['pi-1'],
+      itemBureaus: { 'neg-1': ['experian'] },
+      disputeCycleId: 'cycle-1',
+    }));
+    const summary = plan.requests.map(request => ({ bureau: request.bureau, items: request.items.map(entry => entry.id), cycle: request.body.disputeCycleId ?? null }));
+    expect(summary).toEqual(expect.arrayContaining([
+      { bureau: 'experian', items: ['neg-1'], cycle: 'cycle-1' },
+      { bureau: 'experian', items: ['neg-2', 'pi-1'], cycle: null },
+      { bureau: 'transunion', items: ['neg-2'], cycle: null },
+    ]));
+    expect(summary).toHaveLength(3);
+  });
+
+  it('sends single letters for items outside the round list without the cycle id', () => {
+    const plan = buildLetterGenerationPayload(baseInput({
+      negativeItems: [tradeline, secondItem],
+      selectedItems: ['neg-1', 'neg-2'],
+      itemBureaus: { 'neg-1': ['experian'] },
+      disputeCycleId: 'cycle-1',
+      combineItemsPerBureau: false,
+    }));
+    const byKey = Object.fromEntries(plan.requests.map(request => [request.key, request.body.disputeCycleId ?? null]));
+    expect(byKey).toEqual({
+      'single-experian-neg-1': 'cycle-1',
+      'single-transunion-neg-2': null,
+      'single-experian-neg-2': null,
+    });
   });
 });
