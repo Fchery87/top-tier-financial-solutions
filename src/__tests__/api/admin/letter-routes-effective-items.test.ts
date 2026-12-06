@@ -132,6 +132,35 @@ describe('POST /api/workspace/disputes/generate-letter', () => {
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toMatchObject({ code: 'NOT_DISPUTABLE' });
   });
+
+  describe('client scoping of the named negative items', () => {
+    const single = { clientId: 'client-1', bureau: 'experian', negativeItemId: 'item-1', reasonCodes: ['verification_required'] };
+    const combined = { clientId: 'client-1', bureau: 'experian', combineItems: true, negativeItemIds: ['item-1'], reasonCodes: ['verification_required'] };
+
+    it.each([
+      ['single item', single],
+      ['combined letter', combined],
+    ])('refuses another client\'s item as not found (%s), before generating or persisting', async (_label, request) => {
+      arrange(item({ clientId: 'client-2' }));
+      const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+      const response = await POST(post(url, request));
+      expect(response.status).toBe(404);
+      await expect(response.json()).resolves.toEqual({ error: 'Negative item not found', code: 'NOT_FOUND' });
+      expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
+      expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['single item', { ...single, negativeItemId: 'missing' }],
+      ['combined letter', { ...combined, negativeItemIds: ['item-1', 'missing'] }],
+    ])('refuses an id that is not found (%s) instead of dropping it', async (_label, request) => {
+      arrange(item());
+      const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+      const response = await POST(post(url, request));
+      expect(response.status).toBe(404);
+      expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('POST /api/workspace/disputes', () => {
@@ -155,6 +184,19 @@ describe('POST /api/workspace/disputes', () => {
     const response = await POST(post(url, body));
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toMatchObject({ code: 'NOT_DISPUTABLE' });
+    expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
+    expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another client\'s item', { clientId: 'client-2' }],
+    ['an unknown item', { id: 'other-item' }],
+  ])('refuses %s as not found, before generating or persisting', async (_label, override) => {
+    arrange(item(override));
+    const { POST } = await import('@/app/api/workspace/disputes/route');
+    const response = await POST(post(url, body));
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toEqual({ error: 'Negative item not found', code: 'NOT_FOUND' });
     expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
     expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
   });

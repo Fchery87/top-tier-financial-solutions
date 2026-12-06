@@ -94,6 +94,21 @@ export async function loadEffectiveNegativeItems(
   return withLiveCorrections('negative_item', rows);
 }
 
+/**
+ * The client's negative items for these ids (not-disputing included), keyed by id, or null when
+ * any id is not one of this client's negative items. Request ids are never trusted to be the
+ * client's own: an item of another client counts as not found.
+ */
+export async function loadClientNegativeItems(clientId: string, ids: string[]): Promise<Map<string, EffectiveNegativeItem> | null> {
+  const unique = [...new Set(ids)];
+  const loaded = await loadEffectiveNegativeItems({ ids: unique }, { includeNotDisputing: true });
+  const byId = new Map(loaded.filter((item) => item.clientId === clientId).map((item) => [item.id, item]));
+  return unique.every((id) => byId.has(id)) ? byId : null;
+}
+
+/** Refusal for a negative item id that is not one of the client's items. */
+export const NEGATIVE_ITEM_NOT_FOUND_BODY = { error: 'Negative item not found', code: 'NOT_FOUND' } as const;
+
 /** Credit account rows by id, decrypted, with live corrections applied. */
 export async function loadEffectiveCreditAccounts(ids: string[]): Promise<EffectiveCreditAccount[]> {
   const unique = [...new Set(ids)];

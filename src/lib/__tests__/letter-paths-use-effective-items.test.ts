@@ -48,10 +48,11 @@ describe('raw read detection', () => {
 });
 
 describe('letter and wizard paths', () => {
+  // loadClientNegativeItems is loadEffectiveNegativeItems narrowed to the client's own items.
   it.each(LETTER_PATHS)('%s reads negative items only through loadEffectiveNegativeItems', (file) => {
     const source = read(file);
     expect(source).not.toMatch(rawRead('negativeItems'));
-    expect(source).toContain('loadEffectiveNegativeItems');
+    expect(source).toMatch(/load(Effective|Client)NegativeItems/);
   });
 
   it.each(ACCOUNT_READING_PATHS)('%s reads credit accounts only through the effective loader', (file) => {

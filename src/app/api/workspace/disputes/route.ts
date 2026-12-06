@@ -21,7 +21,7 @@ import {
   getDisputeSlaInstanceId,
 } from '@/lib/dispute-automation';
 import { logServerEvent } from '@/lib/server-logger';
-import { loadEffectiveNegativeItems, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
+import { loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity, type LetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 
 async function validateAdmin(capability: Capability) {
@@ -164,9 +164,12 @@ async function postHandler(request: NextRequest) {
     // Effective values (staff corrections applied, decrypted).
     let negativeItem: EffectiveNegativeItem | null = null;
     if (negativeItemId) {
-      const [item] = await loadEffectiveNegativeItems({ ids: [negativeItemId] }, { includeNotDisputing: true });
-      negativeItem = item ?? null;
-      if (negativeItem?.disposition === 'not_disputing') {
+      // Only this client's item: another client's id is refused as not found.
+      negativeItem = (await loadClientNegativeItems(clientId, [negativeItemId]))?.get(negativeItemId) ?? null;
+      if (!negativeItem) {
+        return NextResponse.json(NEGATIVE_ITEM_NOT_FOUND_BODY, { status: 404 });
+      }
+      if (negativeItem.disposition === 'not_disputing') {
         return NextResponse.json(NOT_DISPUTABLE_BODY, { status: 409 });
       }
     }

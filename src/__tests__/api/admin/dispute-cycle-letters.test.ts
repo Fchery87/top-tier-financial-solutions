@@ -194,6 +194,16 @@ describe('POST generate-letter with a dispute cycle', () => {
     expect(storeMock.moveCycleToReady).not.toHaveBeenCalled();
   });
 
+  it('refuses a round item that belongs to another client as not found, before generating', async () => {
+    arrange(item({ clientId: 'client-2' }));
+    const result = await generate(generateBody());
+    expect(result.status).toBe(404);
+    expect(result.body).toEqual({ error: 'Negative item not found', code: 'NOT_FOUND' });
+    expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
+    expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+    expect(storeMock.moveCycleToReady).not.toHaveBeenCalled();
+  });
+
   it('refuses a round item for a bureau that is not in its round entry', async () => {
     storeMock.loadDisputeCycle.mockResolvedValue(cycle({ selection: [entry('item-1', ['transunion'])] }));
     const result = await generate(generateBody());

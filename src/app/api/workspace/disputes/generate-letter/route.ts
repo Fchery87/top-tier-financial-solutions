@@ -14,7 +14,7 @@ import { persistGeneratedDisputeDraft, type DraftItemSnapshotInput } from '@/lib
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
-import { findNotDisputingItemIds, loadEffectiveNegativeItems, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
+import { findNotDisputingItemIds, loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/lib/next-round-store';
@@ -155,8 +155,9 @@ async function checkDisputeCycle(body: Record<string, unknown>, clientId: string
     }, { status: 409 }) };
   }
 
-  const effective = await loadEffectiveNegativeItems({ ids: roundIds }, { includeNotDisputing: true });
-  const byId = new Map(effective.map((item) => [item.id, item]));
+  // Only this client's items: a round entry naming another client's item is refused, not lettered.
+  const byId = await loadClientNegativeItems(clientId, roundIds);
+  if (!byId) return { ok: false, response: NextResponse.json(NEGATIVE_ITEM_NOT_FOUND_BODY, { status: 404 }) };
   const dropped = roundIds.filter((id) => byId.get(id)?.[flag] !== true);
   if (dropped.length > 0) {
     const names = dropped.map((id) => byId.get(id)?.creditorName || 'An item').join(', ');
@@ -388,9 +389,10 @@ export async function POST(request: NextRequest) {
         itemPayloads = disputeItems;
       } else {
         // Effective values: staff corrections apply. Not-disputing items were refused above.
+        // Every id must be one of this client's items; an unknown or foreign id is refused, not dropped.
         const ids: string[] = negativeItemIds || [];
-        const loaded = await loadEffectiveNegativeItems({ ids }, { includeNotDisputing: true });
-        const byId = new Map(loaded.map((item) => [item.id, item]));
+        const byId = await loadClientNegativeItems(clientId, ids);
+        if (!byId) return NextResponse.json(NEGATIVE_ITEM_NOT_FOUND_BODY, { status: 404 });
         itemPayloads = ids
           .map((itemId) => byId.get(itemId))
           .filter((item): item is EffectiveNegativeItem => Boolean(item))
@@ -477,8 +479,9 @@ export async function POST(request: NextRequest) {
     if (disputeItems && disputeItems.length > 0) {
       itemPayload = disputeItems[0];
     } else if (negativeItemId) {
-      const [item] = await loadEffectiveNegativeItems({ ids: [negativeItemId] }, { includeNotDisputing: true });
-      if (item) itemPayload = itemPayloadFrom(item, bureau);
+      const item = (await loadClientNegativeItems(clientId, [negativeItemId]))?.get(negativeItemId);
+      if (!item) return NextResponse.json(NEGATIVE_ITEM_NOT_FOUND_BODY, { status: 404 });
+      itemPayload = itemPayloadFrom(item, bureau);
     }
 
     // Generate the letter using AI

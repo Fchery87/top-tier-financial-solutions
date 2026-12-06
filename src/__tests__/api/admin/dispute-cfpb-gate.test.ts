@@ -53,7 +53,7 @@ describe('POST /api/workspace/disputes CFPB gate', () => {
     requireReportMock.mockResolvedValue({ allowed: true });
     dbMock.select
       .mockReturnValueOnce(query([{ id: 'client-1', firstName: 'Jane', lastName: 'Client' }]))
-      .mockReturnValueOnce(queryChain([{ id: 'item-1', creditorName: 'Example Bank', originalCreditor: null, itemType: 'collection', amount: 100, creditAccountId: null, dateReported: null }]))
+      .mockReturnValueOnce(queryChain([{ id: 'item-1', clientId: 'client-1', creditorName: 'Example Bank', originalCreditor: null, itemType: 'collection', amount: 100, creditAccountId: null, dateReported: null }]))
       // loadEffectiveNegativeItems: no live corrections
       .mockReturnValueOnce(queryChain([]));
   });
