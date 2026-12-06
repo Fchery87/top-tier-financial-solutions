@@ -47,6 +47,10 @@ interface UseGenerateDisputeLettersOptions {
   hasItemInstruction: (itemId: string) => boolean;
   getItemReasonCode: (itemId: string) => string | null;
   itemAppearsOnBureau: (item: NegativeItem, bureau: string) => boolean;
+  /** Round list prefill: bureaus per round tradeline (see LetterGenerationBuilderInput). */
+  itemBureaus?: Record<string, string[]>;
+  /** Round list prefill: the dispute cycle sent with each letter request. */
+  disputeCycleId?: string | null;
   generateLettersFromPlan: (
     requests: LetterGenerationRequestPlan[],
     options?: { onError?: (error: unknown, request: LetterGenerationRequestPlan) => void },
@@ -88,6 +92,8 @@ export function useGenerateDisputeLetters({
   hasItemInstruction,
   getItemReasonCode,
   itemAppearsOnBureau,
+  itemBureaus,
+  disputeCycleId,
   generateLettersFromPlan,
   setCurrentStep,
   reviewStepId,
@@ -122,6 +128,8 @@ export function useGenerateDisputeLetters({
       hasItemInstruction,
       getItemReasonCode,
       itemAppearsOnBureau,
+      itemBureaus,
+      disputeCycleId,
     };
   }, [
     selectedClient,
@@ -149,6 +157,8 @@ export function useGenerateDisputeLetters({
     hasItemInstruction,
     getItemReasonCode,
     itemAppearsOnBureau,
+    itemBureaus,
+    disputeCycleId,
   ]);
 
   const highRiskTargets = React.useMemo(() => (builderInput ? highRiskClaimTargets(builderInput) : []), [builderInput]);

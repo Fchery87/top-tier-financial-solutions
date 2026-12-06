@@ -309,3 +309,58 @@ describe('buildLetterGenerationPayload', () => {
     expect(plan.methodologyToUse).toBe('factual');
   });
 });
+
+describe('buildLetterGenerationPayload from a round list', () => {
+  const secondItem: NegativeItem = { ...tradeline, id: 'neg-2', creditor_name: 'Bank Two', on_transunion: true, on_experian: true };
+
+  it('puts the dispute cycle id on every combined and single request body', () => {
+    const combined = buildLetterGenerationPayload(baseInput({ disputeCycleId: 'cycle-1' }));
+    expect(combined.requests.length).toBeGreaterThan(0);
+    for (const request of combined.requests) expect(request.body.disputeCycleId).toBe('cycle-1');
+
+    const single = buildLetterGenerationPayload(baseInput({ disputeCycleId: 'cycle-1', combineItemsPerBureau: false }));
+    expect(single.requests.length).toBeGreaterThan(0);
+    for (const request of single.requests) expect(request.body.disputeCycleId).toBe('cycle-1');
+  });
+
+  it('sends no cycle id without a round list', () => {
+    const plan = buildLetterGenerationPayload(baseInput());
+    for (const request of plan.requests) expect(request.body).not.toHaveProperty('disputeCycleId');
+  });
+
+  it('sends a round item only to the bureaus in its round entry', () => {
+    const plan = buildLetterGenerationPayload(baseInput({
+      negativeItems: [tradeline, secondItem],
+      selectedItems: ['neg-1', 'neg-2'],
+      itemBureaus: { 'neg-1': ['experian'], 'neg-2': ['transunion', 'experian'] },
+      combineItemsPerBureau: false,
+    }));
+    expect(plan.requests.map(request => request.key).sort()).toEqual([
+      'single-experian-neg-1',
+      'single-experian-neg-2',
+      'single-transunion-neg-2',
+    ]);
+  });
+
+  it('still requires the item to appear on the bureau (a correction may have turned it off)', () => {
+    const plan = buildLetterGenerationPayload(baseInput({
+      negativeItems: [{ ...tradeline, on_experian: false }],
+      itemBureaus: { 'neg-1': ['experian'] },
+    }));
+    expect(plan.requests).toEqual([]);
+  });
+
+  it('leaves items outside the round list on the normal bureau rule', () => {
+    const plan = buildLetterGenerationPayload(baseInput({
+      negativeItems: [tradeline, secondItem],
+      selectedItems: ['neg-1', 'neg-2'],
+      itemBureaus: { 'neg-1': ['experian'] },
+      combineItemsPerBureau: false,
+    }));
+    expect(plan.requests.map(request => request.key).sort()).toEqual([
+      'single-experian-neg-1',
+      'single-experian-neg-2',
+      'single-transunion-neg-2',
+    ]);
+  });
+});

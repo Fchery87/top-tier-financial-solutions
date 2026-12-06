@@ -45,6 +45,13 @@ export interface LetterGenerationBuilderInput {
   itemAppearsOnBureau: (item: NegativeItem, bureau: string) => boolean;
   /** Item keys (see `disputeItemKey`) to leave out, such as items still awaiting client confirmation. */
   excludedItemKeys?: ReadonlySet<string>;
+  /**
+   * Round list prefill: the bureaus each round tradeline was added for. A listed item goes only to
+   * those bureaus, and still only where it appears. Items not listed follow the normal rule.
+   */
+  itemBureaus?: Record<string, string[]>;
+  /** Round list prefill: the dispute cycle the letters are generated from. */
+  disputeCycleId?: string | null;
 }
 
 export interface LetterGenerationRequestBody {
@@ -67,6 +74,8 @@ export interface LetterGenerationRequestBody {
   itemType?: string;
   amount?: number | null;
   disputeInstruction?: string;
+  /** The round list (dispute cycle) the letter comes from; the server re-checks it. */
+  disputeCycleId?: string;
 }
 
 export interface LetterGenerationRequestPlan {

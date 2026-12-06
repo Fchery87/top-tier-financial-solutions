@@ -117,8 +117,16 @@ function buildPerItemInstructions(input: LetterGenerationBuilderInput): Record<s
 }
 
 function itemAppliesToBureau(input: LetterGenerationBuilderInput, entry: SelectedDisputeItemEntry, bureau: string): boolean {
-  if (entry.kind === 'tradeline') return input.itemAppearsOnBureau(entry.raw as NegativeItem, bureau);
+  if (entry.kind === 'tradeline') {
+    if (!input.itemAppearsOnBureau(entry.raw as NegativeItem, bureau)) return false;
+    const roundBureaus = input.itemBureaus?.[entry.payload.id];
+    return !roundBureaus || roundBureaus.includes(bureau.toLowerCase());
+  }
   return entry.payload.bureau?.toLowerCase() === bureau.toLowerCase();
+}
+
+function cycleField(input: LetterGenerationBuilderInput): { disputeCycleId?: string } {
+  return input.disputeCycleId ? { disputeCycleId: input.disputeCycleId } : {};
 }
 
 function evidenceDocumentIds(input: LetterGenerationBuilderInput): string[] | undefined {
@@ -168,6 +176,7 @@ function combinedRequests(
         metro2Violations: input.generationMethod === 'ai' ? input.effectiveSummary?.allMetro2Violations : undefined,
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
+        ...cycleField(input),
       },
     };
   });
@@ -215,6 +224,7 @@ function singleRequests(
           : undefined,
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
+        ...cycleField(input),
       },
     };
   });

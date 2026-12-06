@@ -13,11 +13,13 @@ const request = {
   body: {},
 } as unknown as LetterGenerationRequestPlan;
 
+const payloadInputs = vi.hoisted(() => [] as unknown[]);
+
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 vi.mock('../../services/buildLetterGenerationPayload', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../services/buildLetterGenerationPayload')>()),
-  buildLetterGenerationPayload: () => ({ requests: [request], selectedDisputeItems: [{ kind: 'tradeline', payload: { id: 'item-1' } }] }),
+  buildLetterGenerationPayload: (input: unknown) => (payloadInputs.push(input), { requests: [request], selectedDisputeItems: [{ kind: 'tradeline', payload: { id: 'item-1' } }] }),
 }));
 
 function options(overrides: Record<string, unknown>) {
@@ -80,5 +82,18 @@ describe('useGenerateDisputeLetters', () => {
 
     expect(setCurrentStep).toHaveBeenCalledWith(3);
     expect(result.current.generationFailure).toBeNull();
+  });
+  it('plans letters with the round list cycle and per-item bureaus', async () => {
+    payloadInputs.length = 0;
+    const generateLettersFromPlan = vi.fn(async () => ({ letters: [{ id: 'dispute-1' }] }));
+    const { result } = renderHook(() => useGenerateDisputeLetters(options({
+      generateLettersFromPlan,
+      disputeCycleId: 'cycle-1',
+      itemBureaus: { 'item-1': ['experian'] },
+    })));
+
+    await act(async () => { await result.current.generateLetters(); });
+
+    expect(payloadInputs[0]).toMatchObject({ disputeCycleId: 'cycle-1', itemBureaus: { 'item-1': ['experian'] } });
   });
 });
