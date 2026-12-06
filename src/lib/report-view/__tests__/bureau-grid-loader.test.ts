@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 import { accountRow, correction, negativeRow } from './bureau-grid-fixtures';
 
@@ -32,9 +34,14 @@ describe('loadBureauGrid', () => {
   });
 
   it('returns null when the report is not the client\'s', async () => {
-    dbMock.select.mockReturnValueOnce(queryChain([]));
+    const report = queryChain([]);
+    dbMock.select.mockReturnValueOnce(report);
     const { loadBureauGrid } = await import('@/lib/report-view/bureau-grid');
     expect(await loadBureauGrid('c-1', 'r-other')).toBeNull();
+    // The report is read by id AND client, so another client's report is not found.
+    const where = new PgDialect().sqlToQuery(report.where.mock.calls[0][0] as SQL);
+    expect(where.sql).toContain('"credit_reports"."client_id" = $');
+    expect(where.params).toEqual(expect.arrayContaining(['r-other', 'c-1']));
     expect(loaders.loadCorrections).not.toHaveBeenCalled();
   });
 

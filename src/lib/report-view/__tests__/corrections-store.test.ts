@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
@@ -10,6 +12,13 @@ vi.mock('@/lib/db-encryption', () => ({ decryptCreditAccountData: unwrap, decryp
 const now = new Date('2026-12-05T00:00:00Z');
 const base = { clientId: 'c1', creditReportId: 'r1', targetKind: 'credit_account' as const, targetId: 'a1', field: 'creditor_name', value: 'Midland Funding', reason: 'Parser misread', actorUserId: 'u1', now };
 const account = { id: 'a1', creditorName: 'MIDLND', balance: 1200 };
+
+/** Every where() condition of a query chain, rendered, with its parameters. */
+function renderedWhere(chain: ReturnType<typeof queryChain>) {
+  const dialect = new PgDialect();
+  const queries = chain.where.mock.calls.map((call) => dialect.sqlToQuery(call[0] as SQL));
+  return { sql: queries.map((query) => query.sql).join(' and '), params: queries.flatMap((query) => query.params) };
+}
 
 function activityOf(insert: ReturnType<typeof queryChain>) {
   return insert.values.mock.calls.map((call) => call[0]).find((value) => value && 'action' in value);
@@ -77,9 +86,13 @@ describe('corrections store', () => {
     });
 
     it('returns 404 when the target is not on this client report', async () => {
-      dbMock.select.mockReturnValueOnce(queryChain([]));
+      const target = queryChain([]);
+      dbMock.select.mockReturnValueOnce(target);
       const { saveCorrection } = await import('@/lib/report-view/corrections-store');
       await expect(saveCorrection(base)).resolves.toMatchObject({ result: 'rejected', status: 404, code: 'NOT_FOUND' });
+      const where = renderedWhere(target);
+      expect(where.sql).toContain('"client_id" = $');
+      expect(where.params).toContain('c1');
     });
 
     const failingInsert = (error: unknown) => {
@@ -117,9 +130,13 @@ describe('corrections store', () => {
     });
 
     it('returns 404 for a report that is not the client\'s', async () => {
-      dbMock.select.mockReturnValueOnce(queryChain([]));
+      const report = queryChain([]);
+      dbMock.select.mockReturnValueOnce(report);
       const { addManualItem } = await import('@/lib/report-view/corrections-store');
       await expect(addManualItem(manual)).resolves.toMatchObject({ result: 'rejected', status: 404 });
+      const where = renderedWhere(report);
+      expect(where.sql).toContain('"credit_reports"."client_id" = $');
+      expect(where.params).toContain('c1');
       expect(dbMock.insert).not.toHaveBeenCalled();
     });
 
@@ -186,16 +203,24 @@ describe('corrections store', () => {
     });
 
     it('returns 404 for an unknown item and 400 for a missing reason', async () => {
-      dbMock.select.mockReturnValueOnce(queryChain([]));
+      const item = queryChain([]);
+      dbMock.select.mockReturnValueOnce(item);
       const { setDisposition } = await import('@/lib/report-view/corrections-store');
       await expect(setDisposition(input)).resolves.toMatchObject({ result: 'rejected', status: 404 });
+      const where = renderedWhere(item);
+      expect(where.sql).toContain('"negative_items"."client_id" = $');
+      expect(where.params).toContain('c1');
       await expect(setDisposition({ ...input, reason: null })).resolves.toMatchObject({ result: 'rejected', status: 400, code: 'REASON_REQUIRED' });
     });
   });
 
-  it('loadCorrections returns the report corrections', async () => {
-    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'k1' }]));
+  it('loadCorrections returns the report corrections, read by report and client', async () => {
+    const chain = queryChain([{ id: 'k1' }]);
+    dbMock.select.mockReturnValueOnce(chain);
     const { loadCorrections } = await import('@/lib/report-view/corrections-store');
     await expect(loadCorrections('c1', 'r1')).resolves.toEqual([{ id: 'k1' }]);
+    const where = renderedWhere(chain);
+    expect(where.sql).toContain('"item_corrections"."client_id" = $');
+    expect(where.params).toEqual(expect.arrayContaining(['c1', 'r1']));
   });
 });
