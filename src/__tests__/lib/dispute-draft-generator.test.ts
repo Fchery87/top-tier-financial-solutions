@@ -149,4 +149,23 @@ describe('persistGeneratedDisputeDraft', () => {
     })).rejects.toThrow('An approved dispute policy decision is required');
     expect(dbMock.transaction).not.toHaveBeenCalled();
   });
+  it('stores the round list (dispute cycle) the letter was generated from', async () => {
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    await persistGeneratedDisputeDraft({
+      clientId: 'client-1', bureau: 'experian', disputeReason: 'verification_required', disputeType: 'standard', round: 2,
+      reasonCodes: ['verification_required'], policyDecision: APPROVED_DECISION, generatedByAi: false, letterContent: 'A letter',
+      items: [{ kind: 'tradeline', bureau: 'experian' }], disputeCycleId: 'cycle-1',
+    });
+    expect(txMock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]).toMatchObject({ disputeCycleId: 'cycle-1' });
+  });
+
+  it('leaves the cycle unset when the letter is not from a round list', async () => {
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    await persistGeneratedDisputeDraft({
+      clientId: 'client-1', bureau: 'experian', disputeReason: 'verification_required', disputeType: 'standard', round: 1,
+      reasonCodes: ['verification_required'], policyDecision: APPROVED_DECISION, generatedByAi: false, letterContent: 'A letter',
+      items: [{ kind: 'tradeline', bureau: 'experian' }],
+    });
+    expect(txMock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]).not.toHaveProperty('disputeCycleId');
+  });
 });

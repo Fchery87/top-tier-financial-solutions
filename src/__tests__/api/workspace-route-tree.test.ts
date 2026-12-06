@@ -68,6 +68,7 @@ deletion-charges/[id]/reinsertion/route.ts
 deletion-charges/[id]/route.ts
 disclaimers/[id]/route.ts
 disclaimers/route.ts
+dispute-cycles/[id]/route.ts
 dispute-cycles/route.ts
 disputes/[id]/cfpb-eligibility/route.ts
 disputes/[id]/letter/lint/route.ts

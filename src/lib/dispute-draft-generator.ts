@@ -23,6 +23,8 @@ export interface PersistGeneratedDisputeDraftInput {
   draftId?: string;
   clientId: string;
   serviceEngagementId?: string | null;
+  /** The next-round list (dispute cycle) the letter was generated from; omitted leaves it unchanged. */
+  disputeCycleId?: string | null;
   negativeItemId?: string | null;
   bureau: string;
   disputeReason: string;
@@ -99,6 +101,8 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
   return {
     clientId: input.clientId,
     serviceEngagementId: input.serviceEngagementId || null,
+    // Only when given: a regeneration without a cycle must not detach the dispute from its round.
+    ...(input.disputeCycleId !== undefined ? { disputeCycleId: input.disputeCycleId } : {}),
     negativeItemId: input.negativeItemId || null,
     bureau: input.bureau,
     disputeReason: input.disputeReason,

@@ -17,6 +17,7 @@ import { logServerEvent } from '@/lib/server-logger';
 import { findNotDisputingItemIds, loadEffectiveNegativeItems, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
+import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/lib/next-round-store';
 
 import type { DisputeItemKind } from '@/lib/high-risk-claim-registry';
 
@@ -90,6 +91,81 @@ function letterItemRefs(body: {
     : [];
 }
 
+const OPEN_CYCLE_STATUSES: ReadonlySet<string> = new Set(['draft', 'ready']);
+const BUREAU_FLAGS = { transunion: 'onTransunion', experian: 'onExperian', equifax: 'onEquifax' } as const;
+const BUREAU_LABELS: Record<keyof typeof BUREAU_FLAGS, string> = { transunion: 'TransUnion', experian: 'Experian', equifax: 'Equifax' };
+
+type CycleCheck = { ok: true; cycle: DisputeCycleDetail | null } | { ok: false; response: NextResponse };
+
+/**
+ * A letter generated from a next-round list (wizard prefill) names its dispute cycle. The cycle
+ * must be this client's and still open (draft, or ready while the round's other letters are
+ * generated). For a bureau letter, every round item in it must still be in its round entry for
+ * that bureau and still be reported by that bureau on its effective (staff-corrected) flags: a
+ * correction after the item was added may have turned the bureau off.
+ */
+async function checkDisputeCycle(body: Record<string, unknown>, clientId: string, bureau: string): Promise<CycleCheck> {
+  const raw = body.disputeCycleId;
+  if (raw === undefined || raw === null) return { ok: true, cycle: null };
+  if (typeof raw !== 'string' || raw.trim().length === 0 || raw.length > 200) {
+    return { ok: false, response: NextResponse.json({ error: 'disputeCycleId must be a round list id', code: 'INVALID_VALUE' }, { status: 400 }) };
+  }
+
+  let cycle: DisputeCycleDetail | null;
+  try {
+    cycle = await loadDisputeCycle(raw);
+  } catch {
+    // Drizzle errors echo query parameters; log only the target.
+    logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.generate.letter.cycle.error', resourceType: 'dispute_cycle', resourceId: raw });
+    return { ok: false, response: NextResponse.json({ error: 'Failed to load the round list' }, { status: 500 }) };
+  }
+  if (!cycle || cycle.clientId !== clientId) {
+    return { ok: false, response: NextResponse.json({ error: 'Round list not found', code: 'DISPUTE_CYCLE_NOT_FOUND' }, { status: 404 }) };
+  }
+  if (!OPEN_CYCLE_STATUSES.has(cycle.status)) {
+    return { ok: false, response: NextResponse.json({ error: 'This round list was already used', code: 'DISPUTE_CYCLE_NOT_OPEN' }, { status: 409 }) };
+  }
+
+  const bureauKey = bureau.toLowerCase();
+  if ((body.targetRecipient ?? 'bureau') !== 'bureau' || !(bureauKey in BUREAU_FLAGS)) return { ok: true, cycle };
+  const flag = BUREAU_FLAGS[bureauKey as keyof typeof BUREAU_FLAGS];
+  const entries = new Map(cycle.selection.map((entry) => [entry.negativeItemId, entry]));
+  const roundIds = [...new Set(requestedNegativeItemIds(body))].filter((id) => entries.has(id));
+  if (roundIds.length === 0) return { ok: true, cycle };
+
+  const notInEntry = roundIds.filter((id) => !entries.get(id)?.bureaus.includes(bureauKey as never));
+  if (notInEntry.length > 0) {
+    return { ok: false, response: NextResponse.json({
+      error: `This item is not in the round list for ${BUREAU_LABELS[bureauKey as keyof typeof BUREAU_FLAGS]}`,
+      code: 'BUREAU_NOT_IN_ROUND',
+      items: notInEntry.map((negativeItemId) => ({ negativeItemId, bureau: bureauKey })),
+    }, { status: 409 }) };
+  }
+
+  const effective = await loadEffectiveNegativeItems({ ids: roundIds }, { includeNotDisputing: true });
+  const byId = new Map(effective.map((item) => [item.id, item]));
+  const dropped = roundIds.filter((id) => byId.get(id)?.[flag] !== true);
+  if (dropped.length > 0) {
+    const names = dropped.map((id) => byId.get(id)?.creditorName || 'An item').join(', ');
+    return { ok: false, response: NextResponse.json({
+      error: `${names} is no longer reported by ${BUREAU_LABELS[bureauKey as keyof typeof BUREAU_FLAGS]}. Remove that bureau from the round list or correct the item first.`,
+      code: 'BUREAU_NOT_REPORTED',
+      items: dropped.map((negativeItemId) => ({ negativeItemId, bureau: bureauKey })),
+    }, { status: 409 }) };
+  }
+  return { ok: true, cycle };
+}
+
+/** draft -> ready once a letter of the round is saved. A failure leaves the saved letter in place. */
+async function markRoundLettersGenerated(cycle: DisputeCycleDetail | null, actorUserId: string): Promise<void> {
+  if (!cycle) return;
+  try {
+    await moveCycleToReady({ cycleId: cycle.id, actorUserId, now: new Date() });
+  } catch {
+    logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.generate.letter.cycle_ready.error', resourceType: 'dispute_cycle', resourceId: cycle.id });
+  }
+}
+
 async function validateAdmin() {
   return requireCapability('disputes:write');
 }
@@ -141,6 +217,10 @@ export async function POST(request: NextRequest) {
     if ((await findNotDisputingItemIds(clientId, requestedNegativeItemIds(body))).length > 0) {
       return NextResponse.json(NOT_DISPUTABLE_BODY, { status: 409 });
     }
+
+    const cycleCheck = await checkDisputeCycle(body, clientId, bureau);
+    if (!cycleCheck.ok) return cycleCheck.response;
+    const disputeCycle = cycleCheck.cycle;
 
     // Cross-Bureau Mismatches and Item Timeline findings are decided here from stored tradelines, for this bureau only.
     const crossBureau = (targetRecipient || 'bureau') === 'bureau'
@@ -357,7 +437,9 @@ export async function POST(request: NextRequest) {
         selection: combinedSelection,
         actorUserId: adminUser.id,
         evidencePacketIds,
+        disputeCycleId: disputeCycle?.id,
       });
+      await markRoundLettersGenerated(disputeCycle, adminUser.id);
 
       return NextResponse.json({
         dispute_id: persistedDraft.disputeId,
@@ -453,7 +535,9 @@ export async function POST(request: NextRequest) {
       selection,
       actorUserId: adminUser.id,
       evidencePacketIds,
+      disputeCycleId: disputeCycle?.id,
     });
+    await markRoundLettersGenerated(disputeCycle, adminUser.id);
 
     return NextResponse.json({
       dispute_id: persistedDraft.disputeId,

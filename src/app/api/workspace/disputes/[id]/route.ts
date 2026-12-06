@@ -25,6 +25,7 @@ import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
 import { formatLetterDate } from '@/lib/letter-rendering/letter-dates';
 import { decryptClientName } from '@/lib/client-display-identity';
+import { moveCycleToSentIfComplete } from '@/lib/next-round-store';
 
 const STRUCTURED_RESPONSE_OUTCOMES: ReadonlySet<string> = new Set([
   'deleted',
@@ -392,6 +393,16 @@ export async function PUT(
       .where(eq(disputes.id, id));
 
     logServerEvent({ level: 'info', event: 'server.app.api.admin.disputes.id.log', error: `[AUDIT] Dispute ${id} updated by admin ${adminUser.email}` });
+
+    // A letter of a next-round list was mailed: the cycle moves ready -> sent once all of its
+    // letters are. A failure leaves the dispute update in place; the next send retries the move.
+    if (markingSent && currentDispute.disputeCycleId) {
+      try {
+        await moveCycleToSentIfComplete({ cycleId: currentDispute.disputeCycleId, actorUserId: adminUser.id, now: new Date() });
+      } catch {
+        logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.cycle_sent.error', resourceType: 'dispute_cycle', resourceId: currentDispute.disputeCycleId });
+      }
+    }
 
     if (sentAt !== undefined) {
       const slaDefinitionId = getDisputeSlaDefinitionId();
