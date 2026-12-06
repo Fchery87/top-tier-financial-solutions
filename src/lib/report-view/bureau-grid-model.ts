@@ -1,6 +1,7 @@
 import type { CorrectionField, ItemCorrection, NegativeItemType } from '@/db/schema';
 import type { CrossBureauFinding } from '@/lib/cross-bureau-findings';
 import type { TimelineFinding } from '@/lib/item-timeline';
+import { maskAccountNumber } from '@/lib/account-mask';
 import { fieldsFor, readField } from '@/lib/report-view/correction-fields';
 import { applyCorrections, liveCorrections } from '@/lib/report-view/corrections';
 import type { CreditAccountRow, NegativeItemRow } from '@/lib/report-view/effective-items';
@@ -133,7 +134,11 @@ export function effectiveReportRows(input: Pick<BureauGridInput, 'accounts' | 'n
 
 function fieldValues(kind: 'credit_account' | 'negative_item', row: object): FieldValues {
   const record = row as Record<string, unknown>;
-  return Object.fromEntries(fieldsFor(kind).map((field) => [field, readField(kind, record, field)]));
+  // Client data never carries more than the mask; the server-side corrections logic compares real values.
+  return Object.fromEntries(fieldsFor(kind).map((field) => {
+    const value = readField(kind, record, field);
+    return [field, field === 'account_number' ? maskAccountNumber(value) : value];
+  }));
 }
 
 const isoDate = (date: Date | null): string | null => (date && !Number.isNaN(date.getTime()) ? date.toISOString().slice(0, 10) : null);
@@ -153,7 +158,7 @@ function cellFor(effective: Effective<CreditAccountRow>): BureauCell {
   const row = effective.row;
   return {
     rowId: row.id,
-    accountNumberMasked: row.accountNumber,
+    accountNumberMasked: maskAccountNumber(row.accountNumber),
     status: row.accountStatus,
     balanceCents: row.balance,
     dateOpened: isoDate(row.dateOpened),
@@ -243,8 +248,8 @@ export function buildBureauGrid(input: BureauGridInput): { accounts: BureauGridA
         targetKind: kind,
         targetId: id,
         field: record.field,
-        original: record.originalValue,
-        corrected: record.correctedValue,
+        original: record.field === 'account_number' ? maskAccountNumber(record.originalValue) : record.originalValue,
+        corrected: record.field === 'account_number' ? maskAccountNumber(record.correctedValue) : record.correctedValue,
         by: (record.createdById && input.actorNames[record.createdById]) || 'Unknown',
         at: record.createdAt.toISOString(),
         reason: record.reason,

@@ -105,6 +105,19 @@ describe('buildBureauGrid', () => {
     expect(cell).toMatchObject({ balanceCents: 900, dateOpened: '2020-03-01', dateOfFirstDelinquency: '2021-05-01', paymentHistory: { '2024-01': '30' } });
   });
 
+  it('never carries a full account number in the grid result', () => {
+    const full = '5500123456789876';
+    const grid = buildBureauGrid(gridInput({
+      accounts: [accountRow({ id: 'a-tu', bureau: 'transunion', accountNumber: full })],
+      corrections: [correction({ targetKind: 'credit_account', targetId: 'a-tu', field: 'account_number', originalValue: full, correctedValue: '4111222233334444' })],
+    }));
+    const text = JSON.stringify(grid);
+    expect(text).not.toContain(full);
+    expect(text).not.toContain('4111222233334444');
+    expect(grid.accounts[0].bureaus.transunion?.values.account_number).toBe('****4444');
+    expect(grid.accounts[0].bureaus.transunion?.accountNumberMasked).toBe('****4444');
+  });
+
   it('shows no payment history when the stored grid is not valid JSON', () => {
     const grid = buildBureauGrid(gridInput({ accounts: [accountRow({ id: 'a-tu', paymentHistoryGrid: '{oops' })] }));
     expect(grid.accounts[0].bureaus.transunion?.paymentHistory).toBeNull();

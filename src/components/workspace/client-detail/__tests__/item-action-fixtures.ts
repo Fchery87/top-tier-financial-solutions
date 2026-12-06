@@ -13,7 +13,7 @@ export const midlandAccount: BureauGridAccount = {
     transunion: cell('tu-1', {
       corrected: ['creditor_name'],
       values: {
-        creditor_name: 'Midland Credit', original_creditor: null, account_number: '5500123456789876',
+        creditor_name: 'Midland Credit', original_creditor: null, account_number: '****9876',
         balance: '50000', date_opened: '2020-03-01', date_of_first_delinquency: null,
       },
     }),

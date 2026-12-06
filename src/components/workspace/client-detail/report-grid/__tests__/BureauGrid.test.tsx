@@ -173,6 +173,16 @@ describe('BureauGrid', () => {
     expect(within(details).getByRole('button', { name: 'Not disputing' })).toBeInTheDocument();
   });
 
+  it('keeps the Not disputing label when only some items are not being disputed', async () => {
+    const base = midland(0);
+    const mixed = { ...base, negativeItems: [base.negativeItems[0], { ...base.negativeItems[0], id: 'ni-2', disposition: 'not_disputing' as const }] };
+    renderGrid({ accounts: [mixed], onAction: vi.fn() });
+    await userEvent.click(screen.getByRole('button', { name: 'Details for Midland Credit' }));
+    const details = screen.getByRole('region', { name: 'Midland Credit details' });
+    expect(within(details).getByRole('button', { name: 'Not disputing' })).toBeInTheDocument();
+    expect(within(details).queryByRole('button', { name: 'Dispute again' })).toBeNull();
+  });
+
   it('labels the disposition action Dispute again when every item is not being disputed', async () => {
     const base = midland(0);
     const notDisputing = { ...base, negativeItems: base.negativeItems.map((item) => ({ ...item, disposition: 'not_disputing' as const })) };

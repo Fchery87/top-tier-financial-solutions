@@ -12,7 +12,7 @@ import type { SpecificBureau } from '@/lib/tradeline-matching';
 import { BUREAU_COLUMNS } from './report-grid/types';
 import {
   CONTROL_CLASS, DialogActions, FieldError, LABEL_CLASS, REASON_MAX_LENGTH, TEXTAREA_CLASS,
-  centsToDollars, dollarsToCents, postJson, useSubmit,
+  MissingHint, centsToDollars, parseDollars, postJson, useSubmit,
 } from './item-action-shared';
 
 type Kind = 'credit_account' | 'negative_item';
@@ -81,8 +81,8 @@ function initialDraft(field: CorrectionField, current: string | null | undefined
 /** The string the route stores: cents for balance, 'true'/'false' for flags, null for an empty box. */
 function toWire(field: CorrectionField, draft: string): string | null {
   if (field === 'balance') {
-    const cents = dollarsToCents(draft);
-    return cents === null ? null : String(cents);
+    const parsed = parseDollars(draft);
+    return parsed.ok ? String(parsed.cents) : null;
   }
   const trimmed = draft.trim();
   return trimmed === '' ? null : trimmed;
@@ -127,7 +127,11 @@ export function CorrectionDialog({ open, clientId, reportId, account, onClose }:
   const normalize = (value: string | null) => (value === '' ? null : value);
   const changed = field === 'account_number' ? wire !== null : normalize(wire) !== normalize(current);
   const validation = validateCorrectionValue(field, wire);
-  const valueError = touched && changed && !validation.ok ? validation.error : null;
+  const amountProblem = field === 'balance' && draft.trim() !== '' ? parseDollars(draft) : null;
+  const valueError = touched && changed && !validation.ok
+    ? (amountProblem && !amountProblem.ok ? amountProblem.error : validation.error)
+    : null;
+  const reasonText = reason.trim();
   const valid = changed && validation.ok && reason.trim().length > 0 && reason.trim().length <= REASON_MAX_LENGTH;
 
   const { submit, pending, error } = useSubmit(
@@ -143,6 +147,8 @@ export function CorrectionDialog({ open, clientId, reportId, account, onClose }:
   const valueId = `${ids}-value`;
   const errorId = `${ids}-error`;
   const serverErrorId = `${ids}-server`;
+  const hintId = `${ids}-hint`;
+  const hint = !changed ? 'Change the value to enable Save.' : !validation.ok ? null : reasonText.length === 0 ? 'Enter a reason to enable Save.' : null;
   const describedBy = [valueError ? errorId : null, error ? serverErrorId : null].filter(Boolean).join(' ') || undefined;
   const fieldLabel = FIELD_LABELS[field];
 
@@ -178,7 +184,7 @@ export function CorrectionDialog({ open, clientId, reportId, account, onClose }:
       onClose={onClose}
       title={`Correct ${account.creditorName || 'account'}`}
       description="Your correction is layered over the parsed value. The parsed value is kept."
-      footer={<DialogActions label="Save correction" pendingLabel="Saving…" disabled={!valid} pending={pending} onCancel={onClose} onSubmit={submit} />}
+      footer={<DialogActions label="Save correction" pendingLabel="Saving…" disabled={!valid} pending={pending} describedBy={!valid && hint ? hintId : undefined} onCancel={onClose} onSubmit={submit} />}
     >
       <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (valid) void submit(); }}>
         <div>
@@ -217,6 +223,7 @@ export function CorrectionDialog({ open, clientId, reportId, account, onClose }:
             aria-describedby={error ? serverErrorId : undefined} onChange={(event) => setReason(event.target.value)} />
         </div>
         {error && <FieldError id={serverErrorId}>{error}</FieldError>}
+        {!valid && hint && !pending && <MissingHint id={hintId}>{hint}</MissingHint>}
       </form>
     </Dialog>
   );

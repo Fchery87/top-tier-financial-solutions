@@ -8,10 +8,9 @@ import { formatItemType } from '@/lib/format';
 import { BUREAU_COLUMNS } from './report-grid/types';
 import {
   CONTROL_CLASS, DialogActions, FieldError, LABEL_CLASS, REASON_MAX_LENGTH, TEXTAREA_CLASS,
-  dollarsToCents, postJson, useSubmit,
+  MissingHint, parseDollars, postJson, useSubmit,
 } from './item-action-shared';
 
-const MAX_CENTS = 2147483647;
 
 interface ManualItemDialogProps {
   open: boolean;
@@ -32,10 +31,19 @@ export function ManualItemDialog({ open, clientId, reportId, onClose }: ManualIt
   const [bureaus, setBureaus] = React.useState<Record<'transunion' | 'experian' | 'equifax', boolean>>({ transunion: false, experian: false, equifax: false });
   const [reason, setReason] = React.useState('');
 
-  const cents = dollarsToCents(dollars);
-  const amountError = dollars.trim() !== '' && (cents === null || cents < 0 || cents > MAX_CENTS) ? 'Enter a balance of $0 or more' : null;
+  const amount = dollars.trim() === '' ? null : parseDollars(dollars);
+  const cents = amount?.ok ? amount.cents : null;
+  const amountError = amount && !amount.ok ? amount.error : null;
   const valid = creditorName.trim().length > 0 && itemType !== '' && Object.values(bureaus).some(Boolean)
     && reason.trim().length > 0 && !amountError;
+
+  const hint = creditorName.trim().length === 0 ? 'Enter the creditor name.'
+    : itemType === '' ? 'Choose an item type.'
+    : !Object.values(bureaus).some(Boolean) ? 'Choose at least one bureau.'
+    : amountError ? null
+    : reason.trim().length === 0 ? 'Enter a reason.'
+    : null;
+  const hintId = `${ids}-hint`;
 
   const { submit, pending, error } = useSubmit(
     () => postJson(`/api/workspace/clients/${clientId}/negative-items`, {
@@ -65,7 +73,7 @@ export function ManualItemDialog({ open, clientId, reportId, onClose }: ManualIt
       onClose={onClose}
       title="Add missing item"
       description="Use this for a negative item you can see on the report that the parser missed."
-      footer={<DialogActions label="Add item" pendingLabel="Adding…" disabled={!valid} pending={pending} onCancel={onClose} onSubmit={submit} />}
+      footer={<DialogActions label="Add item" pendingLabel="Adding…" disabled={!valid} pending={pending} describedBy={!valid && hint ? hintId : undefined} onCancel={onClose} onSubmit={submit} />}
     >
       <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (valid) void submit(); }}>
         <div>
@@ -114,6 +122,7 @@ export function ManualItemDialog({ open, clientId, reportId, onClose }: ManualIt
             aria-describedby={error ? serverId : undefined} onChange={(event) => setReason(event.target.value)} />
         </div>
         {error && <FieldError id={serverId}>{error}</FieldError>}
+        {!valid && hint && !pending && <MissingHint id={hintId}>{hint}</MissingHint>}
       </form>
     </Dialog>
   );

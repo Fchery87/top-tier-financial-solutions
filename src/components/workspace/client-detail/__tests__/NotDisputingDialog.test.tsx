@@ -36,6 +36,12 @@ describe('NotDisputingDialog', () => {
     expect(save).toBeEnabled();
   });
 
+  it('points the disabled button at the missing reason', () => {
+    setup();
+    const save = screen.getByRole('button', { name: 'Mark not disputing' });
+    expect(document.getElementById(save.getAttribute('aria-describedby')!)).toHaveTextContent('Enter a reason');
+  });
+
   it('posts the disposition and reason, then refreshes and closes', async () => {
     setup();
     await userEvent.type(screen.getByLabelText(/^Reason/), 'Client confirmed the debt');

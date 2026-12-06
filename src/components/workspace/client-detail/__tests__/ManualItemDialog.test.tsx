@@ -93,4 +93,38 @@ describe('ManualItemDialog', () => {
     release(json({ id: 'ni-9' }, 201));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
+
+  it.each([['1.005', 'Use at most 2 decimal places'], ['-3', 'Enter a dollar amount'], ['99999999999', 'That amount is too large']])(
+    'refuses a balance of %s with an error the input points at', async (dollars, message) => {
+      setup();
+      await fillRequired();
+      await userEvent.type(screen.getByLabelText(/^Balance/), dollars);
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(message);
+      expect(screen.getByLabelText(/^Balance/)).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByLabelText(/^Balance/).getAttribute('aria-describedby')).toContain(alert.id);
+      expect(screen.getByRole('button', { name: 'Add item' })).toBeDisabled();
+    });
+
+  it('converts 19.99 to 1999 cents exactly', async () => {
+    setup();
+    await fillRequired();
+    await userEvent.type(screen.getByLabelText(/^Balance/), '19.99');
+    await userEvent.click(screen.getByRole('button', { name: 'Add item' }));
+    await waitFor(() => expect(calls()).toHaveLength(1));
+    expect(JSON.parse(calls()[0][1]!.body as string).amount).toBe(1999);
+  });
+
+  it('tells staff what is missing, referenced from the disabled button', async () => {
+    setup();
+    const add = screen.getByRole('button', { name: 'Add item' });
+    const hint = () => document.getElementById(add.getAttribute('aria-describedby')!);
+    expect(hint()).toHaveTextContent('Enter the creditor name');
+    await userEvent.type(screen.getByLabelText(/^Creditor name/), 'Acme');
+    expect(hint()).toHaveTextContent('Choose an item type');
+    await userEvent.selectOptions(screen.getByLabelText(/^Item type/), 'collection');
+    expect(hint()).toHaveTextContent('Choose at least one bureau');
+    await userEvent.click(screen.getByLabelText('TransUnion'));
+    expect(hint()).toHaveTextContent('Enter a reason');
+  });
 });

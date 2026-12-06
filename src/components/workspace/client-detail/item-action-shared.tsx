@@ -25,11 +25,27 @@ export async function postJson(url: string, body: unknown): Promise<{ ok: true }
   }
 }
 
-/** Dollars typed by staff to the stored unit (cents), or null when it is not a number. */
+const MAX_CENTS = 2147483647;
+
+/**
+ * Dollars typed by staff to the stored unit (cents), parsed from the decimal string so 19.99 is
+ * exactly 1999. Refuses more than 2 decimal places, negatives, non-numbers and anything past the
+ * integer column.
+ */
+export function parseDollars(dollars: string): { ok: true; cents: number } | { ok: false; error: string } {
+  const text = dollars.trim();
+  const match = /^(\d{1,12})(?:\.(\d*))?$/.exec(text);
+  if (!match) return { ok: false, error: 'Enter a dollar amount of $0 or more, like 19.99' };
+  const fraction = match[2] ?? '';
+  if (fraction.length > 2) return { ok: false, error: 'Use at most 2 decimal places' };
+  const cents = Number(match[1]) * 100 + Number(fraction.padEnd(2, '0'));
+  return cents <= MAX_CENTS ? { ok: true, cents } : { ok: false, error: 'That amount is too large' };
+}
+
+/** Cents for a valid dollar amount, otherwise null (including an empty box). */
 export function dollarsToCents(dollars: string): number | null {
-  if (dollars.trim() === '') return null;
-  const amount = Number(dollars);
-  return Number.isFinite(amount) ? Math.round(amount * 100) : null;
+  const parsed = parseDollars(dollars);
+  return parsed.ok ? parsed.cents : null;
 }
 
 export function centsToDollars(cents: string | null | undefined): string {
@@ -42,8 +58,14 @@ export function FieldError({ id, children }: { id: string; children: React.React
   return <p id={id} role="alert" className="mt-1 text-sm text-destructive">{children}</p>;
 }
 
-export function DialogActions({ label, pendingLabel, disabled, pending, onCancel, onSubmit }: {
+/** Why Save is disabled, in words, for sighted and screen reader users (the button points at it). */
+export function MissingHint({ id, children }: { id: string; children: React.ReactNode }) {
+  return <p id={id} className="text-sm text-muted-foreground">{children}</p>;
+}
+
+export function DialogActions({ label, pendingLabel, disabled, pending, describedBy, onCancel, onSubmit }: {
   label: string;
+  describedBy?: string;
   pendingLabel?: string;
   disabled: boolean;
   pending: boolean;
@@ -53,7 +75,7 @@ export function DialogActions({ label, pendingLabel, disabled, pending, onCancel
   return (
     <>
       <Button variant="outline" className="min-h-11" onClick={onCancel} disabled={pending}>Cancel</Button>
-      <Button className="min-h-11" onClick={onSubmit} disabled={disabled || pending} aria-label={label}>
+      <Button className="min-h-11" onClick={onSubmit} disabled={disabled || pending} aria-busy={pending || undefined} aria-describedby={describedBy}>
         {pending && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />}
         {pending && pendingLabel ? pendingLabel : label}
       </Button>

@@ -49,7 +49,7 @@ describe('CorrectionDialog', () => {
     setup();
     await pick(/^Field/, 'account_number');
     expect(screen.getByText(/Current value/)).toHaveTextContent('****9876');
-    expect(document.body.textContent).not.toContain('5500123456789876');
+    expect(document.body.textContent).not.toMatch(/\d{8,}/);
     expect(screen.getByLabelText(/New value/)).toHaveValue('');
   });
 
@@ -144,6 +144,73 @@ describe('CorrectionDialog', () => {
     await userEvent.click(save);
     await userEvent.click(save);
     expect(calls()).toHaveLength(1);
+    release(json({ id: 'c1' }, 201));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+  });
+
+  async function typeBalance(amount: string) {
+    await pick(/^Field/, 'balance');
+    await userEvent.clear(screen.getByLabelText(/New value/));
+    await userEvent.type(screen.getByLabelText(/New value/), amount);
+    await userEvent.type(screen.getByLabelText(/Reason/), 'Per the report');
+  }
+
+  it.each([['19.99', '1999'], ['0.07', '7'], ['1250.5', '125050'], ['300', '30000']])('converts %s dollars to %s cents exactly', async (dollars, cents) => {
+    setup();
+    await typeBalance(dollars);
+    await userEvent.click(screen.getByRole('button', { name: 'Save correction' }));
+    await waitFor(() => expect(calls()).toHaveLength(1));
+    expect(JSON.parse(calls()[0][1]!.body as string).value).toBe(cents);
+  });
+
+  it.each([
+    ['1.005', 'Use at most 2 decimal places'],
+    ['-5', 'Enter a dollar amount'],
+    ['99999999999', 'That amount is too large'],
+  ])('refuses a balance of %s with inline error text', async (dollars, message) => {
+    setup();
+    await typeBalance(dollars);
+    expect(screen.getByRole('button', { name: 'Save correction' })).toBeDisabled();
+    const input = screen.getByLabelText(/New value/);
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent(message);
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    expect(input.getAttribute('aria-describedby')).toContain(alert.id);
+    expect(calls()).toHaveLength(0);
+  });
+
+  it('saves a valid account number', async () => {
+    setup();
+    await pick(/^Field/, 'account_number');
+    await userEvent.type(screen.getByLabelText(/New value/), 'XXXX-4321');
+    await userEvent.type(screen.getByLabelText(/Reason/), 'Matches the statement');
+    await userEvent.click(screen.getByRole('button', { name: 'Save correction' }));
+    await waitFor(() => expect(calls()).toHaveLength(1));
+    expect(JSON.parse(calls()[0][1]!.body as string)).toMatchObject({ field: 'account_number', value: 'XXXX-4321' });
+  });
+
+  it('refuses an account number with characters outside digits, * and X', async () => {
+    setup();
+    await pick(/^Field/, 'account_number');
+    await userEvent.type(screen.getByLabelText(/New value/), 'AB#12');
+    await userEvent.type(screen.getByLabelText(/Reason/), 'Typo');
+    expect(screen.getByRole('button', { name: 'Save correction' })).toBeDisabled();
+    expect(screen.getByRole('alert')).toHaveTextContent('Use 4 to 30 digits');
+  });
+
+  it('says what is missing while Save is disabled and keeps the pending label visible', async () => {
+    let release: (response: Response) => void = () => {};
+    setup(() => new Promise<Response>((resolve) => { release = resolve; }));
+    await pick(/^Field/, 'creditor_name');
+    const save = screen.getByRole('button', { name: 'Save correction' });
+    expect(save.getAttribute('aria-describedby')).toBeTruthy();
+    expect(document.getElementById(save.getAttribute('aria-describedby')!)).toHaveTextContent('Change the value');
+    await userEvent.clear(screen.getByLabelText(/New value/));
+    await userEvent.type(screen.getByLabelText(/New value/), 'Midland Funding');
+    expect(document.getElementById(save.getAttribute('aria-describedby')!)).toHaveTextContent('Enter a reason');
+    await userEvent.type(screen.getByLabelText(/Reason/), 'Because');
+    await userEvent.click(save);
+    expect(await screen.findByRole('button', { name: /Saving/ })).toHaveAttribute('aria-busy', 'true');
     release(json({ id: 'c1' }, 201));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
   });

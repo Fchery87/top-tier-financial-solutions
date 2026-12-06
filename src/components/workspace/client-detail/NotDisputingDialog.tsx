@@ -8,7 +8,7 @@ import { formatItemType } from '@/lib/format';
 import { bureauName } from '@/lib/item-timeline';
 import {
   CONTROL_CLASS, DialogActions, FieldError, LABEL_CLASS, REASON_MAX_LENGTH, TEXTAREA_CLASS,
-  postJson, useSubmit,
+  MissingHint, postJson, useSubmit,
 } from './item-action-shared';
 
 interface NotDisputingDialogProps {
@@ -41,6 +41,7 @@ export function NotDisputingDialog({ open, clientId, account, onClose }: NotDisp
   );
 
   const serverId = `${ids}-server`;
+  const hintId = `${ids}-hint`;
   const label = (candidate: (typeof items)[number]) =>
     `${formatItemType(candidate.itemType)}${candidate.bureaus.length > 0 ? ` on ${candidate.bureaus.map(bureauName).join(', ')}` : ''}${candidate.disposition === 'not_disputing' ? ' (not disputing)' : ''}`;
 
@@ -52,7 +53,7 @@ export function NotDisputingDialog({ open, clientId, account, onClose }: NotDisp
       description={again
         ? 'This puts the item back in the disputable list.'
         : 'The item stays on the report but is left out of disputes and the next round.'}
-      footer={<DialogActions label={again ? 'Dispute again' : 'Mark not disputing'} pendingLabel="Saving…" disabled={!valid} pending={pending} onCancel={onClose} onSubmit={submit} />}
+      footer={<DialogActions label={again ? 'Dispute again' : 'Mark not disputing'} pendingLabel="Saving…" disabled={!valid} pending={pending} describedBy={!valid && item ? hintId : undefined} onCancel={onClose} onSubmit={submit} />}
     >
       <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (valid) void submit(); }}>
         {items.length > 1 && (
@@ -71,6 +72,7 @@ export function NotDisputingDialog({ open, clientId, account, onClose }: NotDisp
           </div>
         )}
         {error && <FieldError id={serverId}>{error}</FieldError>}
+        {!valid && item && !pending && <MissingHint id={hintId}>Enter a reason to enable Mark not disputing.</MissingHint>}
       </form>
     </Dialog>
   );
