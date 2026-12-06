@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const redirectMock = vi.hoisted(() => vi.fn((path: string) => { throw new Error(`REDIRECT:${path}`); }));
-const l = vi.hoisted(() => ({ access: vi.fn(), core: vi.fn(), grid: vi.fn(), comparison: vi.fn() }));
+const l = vi.hoisted(() => ({ access: vi.fn(), core: vi.fn(), grid: vi.fn(), comparison: vi.fn(), documents: vi.fn(), nextRound: vi.fn() }));
 
 vi.mock('next/navigation', () => ({ redirect: redirectMock }));
 vi.mock('@/lib/mfa', () => ({ MFA_ENROLLMENT_PATH: '/settings/security' }));
@@ -10,7 +10,7 @@ vi.mock('@/lib/client-workspace/loaders', () => {
     mfaEnrollmentRequired: boolean;
     constructor(o: { mfaEnrollmentRequired?: boolean } = {}) { super('denied'); this.mfaEnrollmentRequired = o.mfaEnrollmentRequired ?? false; }
   }
-  return { WorkspaceAccessError, loadClientAccess: l.access, loadClientCore: l.core };
+  return { WorkspaceAccessError, loadClientAccess: l.access, loadClientCore: l.core, loadClientDocuments: l.documents, loadNextRoundSummary: l.nextRound };
 });
 vi.mock('@/lib/report-view/bureau-grid', () => ({ loadBureauGrid: l.grid }));
 vi.mock('@/lib/report-view/report-comparison-loader', () => ({ loadGridComparison: l.comparison }));
@@ -31,6 +31,8 @@ beforeEach(() => {
   l.core.mockResolvedValue({ credit_reports: [report('pending', 'pending'), report('newest'), report('older')] });
   l.grid.mockResolvedValue({ accounts: [], summary });
   l.comparison.mockResolvedValue({ status: 'no_previous' });
+  l.documents.mockResolvedValue([]);
+  l.nextRound.mockResolvedValue(null);
 });
 
 describe('reports page', () => {
@@ -65,6 +67,27 @@ describe('reports page', () => {
     l.access.mockRejectedValue(new WorkspaceAccessError());
     await expect(render()).rejects.toThrow('REDIRECT:/workspace');
     expect(l.grid).not.toHaveBeenCalled();
+  });
+
+  it('loads the next round for the selected report and passes accepted documents only', async () => {
+    const tray = { cycleId: 'cy-1', cycleNumber: 2, counts: { items: 1, letters: 1 }, items: [] };
+    l.nextRound.mockResolvedValue(tray);
+    l.documents.mockResolvedValue([
+      { id: 'd-ok', fileName: 'id.png', documentType: 'government_id', reviewStatus: 'accepted', storageKey: 'secret/key', uploadedById: 'u-1' },
+      { id: 'd-pending', fileName: 'bill.pdf', documentType: 'utility_bill', reviewStatus: 'pending' },
+    ]);
+    const element = await render({ report: 'older' });
+    expect(l.nextRound).toHaveBeenCalledWith('c1', 'older');
+    expect(element.props.nextRound).toEqual(tray);
+    expect(element.props.evidenceDocuments).toEqual([{ id: 'd-ok', fileName: 'id.png', documentType: 'government_id', reviewStatus: 'accepted' }]);
+  });
+
+  it('loads the client-wide next round when there is no completed report', async () => {
+    l.core.mockResolvedValue({ credit_reports: [report('pending', 'pending')] });
+    const element = await render();
+    expect(l.nextRound).toHaveBeenCalledWith('c1', null);
+    expect(l.documents).not.toHaveBeenCalled();
+    expect(element.props.evidenceDocuments).toEqual([]);
   });
 
   it('redirects to the client list for a missing client', async () => {

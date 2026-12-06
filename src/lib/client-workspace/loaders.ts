@@ -27,6 +27,8 @@ import type { ChecklistCardsProps } from '@/lib/client-workspace/checklist-types
 import { isSentDispute } from '@/lib/client-requests/sent-disputes';
 import { scoreMarkers, type ScoreMarker } from '@/lib/manual-scores';
 import { listClientDocuments } from '@/lib/client-documents/store';
+import { loadNextRound } from '@/lib/next-round-store';
+import type { NextRoundSummary } from '@/lib/next-round';
 import { loadCommunicationsFeed } from '@/lib/communications-feed-loader';
 import { FEED_DEFAULT_LIMIT, FEED_MAX_LIMIT, type FeedPage } from '@/lib/communications-feed';
 import type { EngagementLifecycleStage } from '@/lib/client-workspace/stages';
@@ -743,6 +745,30 @@ export const loadClientAccess = cache(async (clientId: string, capability: Capab
 export const loadClientDocuments = cache(async (clientId: string) => {
   await actorContext(`/workspace/clients/${clientId}/documents`);
   return listClientDocuments(clientId);
+});
+
+/**
+ * The next-round tray for a tab: with a report id, the draft round that adds from that report go
+ * into; without one, the client's primary draft. Null (no tray, the tab still renders) without
+ * disputes:read, when the report is not the client's, or when there is no draft round.
+ */
+export const loadNextRoundSummary = cache(async (clientId: string, reportId: string | null): Promise<NextRoundSummary | null> => {
+  await actorContext(`/workspace/clients/${clientId}`);
+  if (!(await requireCapability('disputes:read'))) return null;
+  const view = await loadNextRound(clientId, reportId ? { reportId } : {});
+  if ('result' in view || !view.cycle_id || view.cycle_number === null) return null;
+  return {
+    cycleId: view.cycle_id,
+    cycleNumber: view.cycle_number,
+    counts: view.counts,
+    items: view.items.map((entry) => ({
+      negativeItemId: entry.negative_item_id,
+      bureaus: entry.bureaus,
+      reasonCode: entry.reason_code,
+      reasonText: entry.reason_text,
+      evidenceDocumentIds: entry.evidence_document_ids,
+    })),
+  };
 });
 
 /** Staff-opened document requests that are still waiting on the client (open or escalated). */

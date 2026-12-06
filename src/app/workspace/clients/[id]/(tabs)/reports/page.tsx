@@ -1,5 +1,5 @@
 import { redirect } from 'next/navigation';
-import { loadClientAccess, loadClientCore } from '@/lib/client-workspace/loaders';
+import { loadClientAccess, loadClientCore, loadClientDocuments, loadNextRoundSummary } from '@/lib/client-workspace/loaders';
 import { loadForTab } from '@/lib/client-workspace/tab-access';
 import { toCreditReports } from '@/lib/client-workspace/view-models';
 import { loadBureauGrid } from '@/lib/report-view/bureau-grid';
@@ -23,13 +23,22 @@ export default async function ReportsPage({ params, searchParams }: { params: Pr
   const selected = completed.find((report) => report.id === requested) ?? completed[0] ?? null;
   const compare = single(query.compare) === '1';
 
-  const [grid, comparison] = selected
-    ? await loadForTab(async () => {
-      // The grid shows dispute data, so it needs disputes:read, not only clients:read.
-      await loadClientAccess(id, 'disputes:read');
-      return Promise.all([loadBureauGrid(id, selected.id), compare ? loadGridComparison(id, selected.id) : null]);
-    })
-    : [null, null];
+  const [grid, comparison, documents, nextRound] = await loadForTab(async () => {
+    // The tray shows the draft round that adds from the selected report go into (none selected: the client's).
+    if (!selected) return Promise.all([null, null, [], loadNextRoundSummary(id, null)]);
+    // The grid shows dispute data, so it needs disputes:read, not only clients:read.
+    await loadClientAccess(id, 'disputes:read');
+    return Promise.all([
+      loadBureauGrid(id, selected.id),
+      compare ? loadGridComparison(id, selected.id) : null,
+      loadClientDocuments(id),
+      loadNextRoundSummary(id, selected.id),
+    ]);
+  });
+  // Only accepted documents can be evidence, and only these fields reach the browser.
+  const evidenceDocuments = documents
+    .filter((doc) => doc.reviewStatus === 'accepted')
+    .map((doc) => ({ id: doc.id, fileName: doc.fileName, documentType: doc.documentType, reviewStatus: doc.reviewStatus }));
 
   return (
     <ReportsTab
@@ -38,6 +47,8 @@ export default async function ReportsPage({ params, searchParams }: { params: Pr
       grid={grid && selected ? { reportId: selected.id, accounts: grid.accounts, summary: grid.summary } : null}
       comparison={comparison}
       compare={compare}
+      nextRound={nextRound}
+      evidenceDocuments={evidenceDocuments}
     />
   );
 }

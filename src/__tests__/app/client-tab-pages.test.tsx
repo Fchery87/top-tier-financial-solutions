@@ -9,6 +9,7 @@ const loaders = vi.hoisted(() => ({
   loadClientNotes: vi.fn(),
   loadOverviewChecklists: vi.fn(),
   loadClientFeed: vi.fn(),
+  loadNextRoundSummary: vi.fn(),
 }));
 
 class RedirectSignal extends Error {
@@ -63,6 +64,7 @@ describe('client tab pages', () => {
     loaders.loadClientTasks.mockResolvedValue([]);
     loaders.loadClientNotes.mockResolvedValue([]);
     loaders.loadClientAccess.mockResolvedValue(true);
+    loaders.loadNextRoundSummary.mockResolvedValue(null);
     loaders.loadClientFeed.mockResolvedValue({ entries: [{ id: 'note:1', at: '2026-12-01T10:00:00.000Z', kind: 'note', title: 'Called the client', detail: null, href: '/workspace/clients/c-1/notes' }], nextBefore: null });
     loaders.loadOverviewChecklists.mockResolvedValue({
       clientId: 'c-1', canAttest: false, canWrite: false, steps: [],
@@ -98,6 +100,14 @@ describe('client tab pages', () => {
     expect(screen.getByText('612')).toBeInTheDocument();
     expect(screen.getByText('640')).toBeInTheDocument();
     expect(screen.getByText('655')).toBeInTheDocument();
+  });
+
+  it('disputes shows the client-wide next-round tray', async () => {
+    loaders.loadNextRoundSummary.mockResolvedValue({ cycleId: 'cy-1', cycleNumber: 4, counts: { items: 3, letters: 2 }, items: [] });
+    render(await DisputesPage(props));
+    expect(loaders.loadNextRoundSummary).toHaveBeenCalledWith('c-1', null);
+    expect(screen.getByRole('region', { name: 'Next round' })).toHaveTextContent('Round 4 · 3 items · 2 letters');
+    expect(screen.getByRole('link', { name: 'Review and generate letters' })).toHaveAttribute('href', '/workspace/disputes/wizard?client=c-1&cycle=cy-1');
   });
 
   it('billing authorizes through the light access check, not the core loader', async () => {

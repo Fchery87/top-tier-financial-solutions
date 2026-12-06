@@ -6,6 +6,8 @@ import { ReportsTab } from '@/components/workspace/client-detail/ReportsTab';
 import type { CreditReport } from '@/components/workspace/client-detail/types';
 import type { ReportGrid } from '@/components/workspace/client-detail/report-grid/BureauGridSection';
 import type { GridComparison } from '@/lib/report-comparison';
+import type { NextRoundSummary } from '@/lib/next-round';
+import type { EvidenceDocumentOption } from '@/components/workspace/client-detail/DisputeThisPanel';
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 const refresh = vi.hoisted(() => vi.fn());
@@ -24,7 +26,7 @@ const reviewCalls = () => calls().filter(([url]) => url.includes('/parser-review
 function setup(
   reports: CreditReport[],
   respond?: (url: string) => Response | undefined,
-  view: { grid?: ReportGrid | null; comparison?: GridComparison | null; compare?: boolean } = {},
+  view: { grid?: ReportGrid | null; comparison?: GridComparison | null; compare?: boolean; nextRound?: NextRoundSummary | null; evidenceDocuments?: EvidenceDocumentOption[] } = {},
 ) {
   global.fetch = vi.fn(async (url: string) => {
     return respond?.(url)
@@ -32,7 +34,7 @@ function setup(
         ? new Response(JSON.stringify({ reports: [], credit_audit_engagements: [] }), { status: 200 })
         : new Response(JSON.stringify({ parser_review_status: 'approved' }), { status: 200 }));
   }) as never;
-  render(<ReportsTab clientId="c1" creditReports={reports} grid={view.grid ?? null} comparison={view.comparison} compare={view.compare} />);
+  render(<ReportsTab clientId="c1" creditReports={reports} grid={view.grid ?? null} comparison={view.comparison} compare={view.compare} nextRound={view.nextRound} evidenceDocuments={view.evidenceDocuments} />);
   return { refresh };
 }
 
@@ -126,12 +128,49 @@ describe('ReportsTab bureau grid', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Details for Midland Credit' }));
     const details = screen.getByRole('region', { name: 'Midland Credit details' });
-    expect(within(details).queryByRole('button', { name: 'Dispute this' })).toBeNull();
     await userEvent.click(within(details).getByRole('button', { name: 'Correct' }));
     expect(screen.getByRole('dialog', { name: 'Correct Midland Credit' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await userEvent.click(within(details).getByRole('button', { name: 'Not disputing' }));
     expect(screen.getByRole('dialog', { name: 'Not disputing Midland Credit' })).toBeInTheDocument();
+  });
+
+  it('opens the Dispute this panel from the grid with the accepted documents', async () => {
+    const withItem = grid('a');
+    withItem.accounts[0].negativeItems = [{
+      id: 'ni1', itemType: 'collection', bureaus: ['transunion'], disposition: 'disputable', source: 'parsed',
+      corrected: [], values: {}, suggestedReasonCode: 'verification_required',
+    }];
+    setup([report('a', 'approved')], undefined, {
+      grid: withItem,
+      evidenceDocuments: [{ id: 'doc-1', fileName: 'id.png', documentType: 'government_id', reviewStatus: 'accepted' }],
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Details for Midland Credit' }));
+    await userEvent.click(within(screen.getByRole('region', { name: 'Midland Credit details' })).getByRole('button', { name: 'Dispute this' }));
+    const dialog = screen.getByRole('dialog', { name: 'Dispute Midland Credit' });
+    expect(within(dialog).getByRole('checkbox', { name: /^TransUnion/ })).toBeChecked();
+    expect(within(dialog).getByRole('checkbox', { name: /id\.png/ })).toBeInTheDocument();
+  });
+
+  it('hides Dispute this when every item on the account is not disputing', async () => {
+    const skipped = grid('a');
+    skipped.accounts[0].negativeItems = [{
+      id: 'ni1', itemType: 'collection', bureaus: ['transunion'], disposition: 'not_disputing', source: 'parsed',
+      corrected: [], values: {}, suggestedReasonCode: null,
+    }];
+    setup([report('a', 'approved')], undefined, { grid: skipped });
+    await userEvent.click(screen.getByRole('button', { name: 'Details for Midland Credit' }));
+    const details = screen.getByRole('region', { name: 'Midland Credit details' });
+    expect(within(details).queryByRole('button', { name: 'Dispute this' })).toBeNull();
+    expect(within(details).getByRole('button', { name: 'Dispute again' })).toBeInTheDocument();
+  });
+
+  it("shows the next-round tray for the report's round", () => {
+    setup([report('a', 'approved')], undefined, {
+      grid: grid('a'),
+      nextRound: { cycleId: 'cy-1', cycleNumber: 2, counts: { items: 1, letters: 1 }, items: [] },
+    });
+    expect(screen.getByRole('region', { name: 'Next round' })).toHaveTextContent('Round 2 · 1 item · 1 letter');
   });
 
   it('asks for an analyzed report when there is no grid', () => {

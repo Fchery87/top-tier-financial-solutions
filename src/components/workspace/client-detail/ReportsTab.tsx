@@ -26,7 +26,10 @@ import type { GridAction, GridActionKind } from './report-grid/types';
 import { CorrectionDialog } from './CorrectionDialog';
 import { ManualItemDialog } from './ManualItemDialog';
 import { NotDisputingDialog } from './NotDisputingDialog';
+import { DisputeThisPanel, type EvidenceDocumentOption } from './DisputeThisPanel';
+import { NextRoundTray } from './NextRoundTray';
 import type { GridComparison } from '@/lib/report-comparison';
+import type { NextRoundSummary } from '@/lib/next-round';
 
 interface ReportsTabProps {
   clientId: string;
@@ -36,10 +39,15 @@ interface ReportsTabProps {
   /** "Compare with previous" for the selected report, loaded when the page has ?compare=1. */
   comparison?: GridComparison | null;
   compare?: boolean;
+  /** The draft round that adds from the selected report go into (the tray), or null. */
+  nextRound?: NextRoundSummary | null;
+  /** The client's accepted documents, offered as evidence in "Dispute this". */
+  evidenceDocuments?: EvidenceDocumentOption[];
 }
 
-/** Row actions this tab handles. 'dispute' arrives with the next-round panel. */
-const GRID_ACTIONS: readonly GridActionKind[] = ['correct', 'not_disputing'];
+/** Row actions this tab handles. */
+const GRID_ACTIONS: readonly GridActionKind[] = ['dispute', 'correct', 'not_disputing'];
+const NO_DOCUMENTS: EvidenceDocumentOption[] = [];
 
 export function ReportsTab({
   clientId,
@@ -47,6 +55,8 @@ export function ReportsTab({
   grid,
   comparison,
   compare,
+  nextRound = null,
+  evidenceDocuments = NO_DOCUMENTS,
 }: ReportsTabProps) {
   const router = useRouter();
   // The header saves audit drafts; it announces that so the saved-reports list reloads.
@@ -203,6 +213,8 @@ export function ReportsTab({
         <BureauGridSection clientId={clientId} creditReports={creditReports} grid={grid} comparison={comparison ?? null} compare={compare ?? false} onAction={grid ? setGridAction : undefined} actions={GRID_ACTIONS} />
       </div>
 
+      <NextRoundTray clientId={clientId} round={nextRound} />
+
       {pendingRejectReportId && (
         <Dialog
           title="Reject this parse?"
@@ -235,6 +247,10 @@ export function ReportsTab({
       )}
       {grid && gridAction?.kind === 'add_item' && (
         <ManualItemDialog open clientId={clientId} reportId={grid.reportId} onClose={closeGridAction} />
+      )}
+      {gridAction?.kind === 'dispute' && (
+        // After router.refresh() the panel reads the refreshed row (a partial add keeps it open).
+        <DisputeThisPanel key={gridAction.account.key} open clientId={clientId} account={grid?.accounts.find((account) => account.key === gridAction.account.key) ?? gridAction.account} documents={evidenceDocuments} round={nextRound} onClose={closeGridAction} />
       )}
       {gridAction?.kind === 'not_disputing' && (
         <NotDisputingDialog key={gridAction.account.key} open clientId={clientId} account={gridAction.account} onClose={closeGridAction} />

@@ -46,6 +46,21 @@ const MESSAGES = {
   OPEN_DISPUTE: 'This item already has an open dispute with that bureau',
 } as const;
 
+/** Why one bureau was refused, for the "Dispute this" panel (the route sends codes only per bureau). */
+export const ROUND_REFUSAL_MESSAGES: Readonly<Record<RoundRefusal['code'], string>> = {
+  NO_BUREAUS: 'This bureau does not report this item',
+  ALREADY_IN_ROUND: MESSAGES.ALREADY_IN_ROUND,
+  OPEN_DISPUTE: MESSAGES.OPEN_DISPUTE,
+};
+
+/** The next-round list as the tray and the "Dispute this" panel read it (camelCase, client-safe). */
+export type NextRoundSummary = {
+  cycleId: string;
+  cycleNumber: number;
+  counts: { items: number; letters: number };
+  items: Array<{ negativeItemId: string; bureaus: SpecificBureau[]; reasonCode: string; reasonText: string; evidenceDocumentIds: string[] }>;
+};
+
 export type RoundRefusal = { bureau: SpecificBureau; code: 'NO_BUREAUS' | 'ALREADY_IN_ROUND' | 'OPEN_DISPUTE' };
 
 export type AddToRoundInput = {
