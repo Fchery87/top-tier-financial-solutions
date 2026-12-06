@@ -238,11 +238,11 @@ Current production-readiness notes are tracked in the production readiness block
 
 - [Setup Guide](./docs/SETUP_GUIDE.md) - detailed local setup and environment guidance.
 - [Design System](./docs/DESIGN-SYSTEM.md) - "Midnight & Brass" tokens, shared components, admin shell pattern, typography, and motion rules.
-- [Brand Spec](./brand-spec.md) - logo, palette, and brand summary.
+- [Brand Spec](./docs/brand-spec.md) - logo, palette, and brand summary.
 - [Database & Migrations](./docs/DATABASE.md) - Drizzle workflow, migration-history notes, and why `db:push` is forbidden.
 - [Domain Context](./CONTEXT.md) - canonical project glossary and workflow language.
-- [Credit Repair Platform Roadmap](./docs/plans/credit-repair-platform-roadmap.md) - implementation sequence and acceptance criteria.
-- [Production Readiness Blockers](./docs/plans/production-readiness-blockers.md) - current release blockers, warnings, and audit status.
+- [Shipwright Specs](./docs/specs/README.md) - active specs, acceptance criteria, and execution order.
+- [Architecture Decision Records](./docs/adr/) - accepted architectural decisions (ADRs 0001 through 0010).
 - [Credit Analysis Implementation](./docs/CREDIT-ANALYSIS-IMPLEMENTATION.md) - credit report analysis implementation details.
 - [Secondary Bureaus And Creditor Analytics](./docs/SECONDARY-BUREAUS-AND-CREDITOR-ANALYTICS.md) - secondary CRA dispute support, per-creditor strategy analytics, and FCRA accuracy fixes.
 - [IdentityIQ Parser Guide](./docs/IDENTITYIQ_PARSER_GUIDE.md) - parser-specific guidance for IdentityIQ reports.
