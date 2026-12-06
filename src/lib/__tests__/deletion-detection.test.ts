@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 import { blockingIdentities, isNegativeAccountRow, planBackfill, planBackfillWithoutReport, planDetection, type DetectionCandidate, type DetectionFacts } from '@/lib/deletion-detection';
+
+// Only the candidate-loader test below reads through the database; the planners are pure.
+const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
+vi.mock('@/db/client', () => ({ db: dbMock }));
 
 const baseline = {
   id: 'old-1', bureau: 'experian', creditorName: 'MIDLAND', originalCreditor: 'CAPITAL ONE', accountNumber: '****1234',
@@ -320,5 +327,21 @@ describe('blockingIdentities', () => {
   });
   it('blocks live charges regardless of reason', () => {
     expect(blockingIdentities([row({ status: 'verified', rejectionReason: null })], new Date('2030-01-01')).size).toBe(1);
+  });
+});
+
+describe('candidate loader', () => {
+  it('joins a dispute only to a negative item of the same client', async () => {
+    const chain = queryChain([]);
+    dbMock.select.mockReturnValueOnce(chain);
+    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
+    // A dispute naming another client's item finds no joined row, so it never becomes a candidate.
+    await expect(loadDetectionCandidate('d-1', 'e-1')).resolves.toBeNull();
+    const dialect = new PgDialect();
+    const conditions = [...chain.innerJoin.mock.calls.map((call) => call[1]), ...chain.where.mock.calls.map((call) => call[0])]
+      .map((condition) => dialect.sqlToQuery(condition as SQL).sql)
+      .join(' and ');
+    expect(conditions).toContain('"disputes"."negative_item_id" = "negative_items"."id"');
+    expect(conditions).toContain('"negative_items"."client_id" = "disputes"."client_id"');
   });
 });

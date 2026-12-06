@@ -237,7 +237,8 @@ async function loadCandidates(input: { engagementId: string; proofReportId?: str
       amount: negativeItems.amount,
     })
     .from(disputes)
-    .innerJoin(negativeItems, eq(disputes.negativeItemId, negativeItems.id))
+    // Same client only: a dispute can never match another client's negative item.
+    .innerJoin(negativeItems, and(eq(disputes.negativeItemId, negativeItems.id), eq(negativeItems.clientId, disputes.clientId)))
     .where(and(
       eq(disputes.serviceEngagementId, input.engagementId),
       ...(input.disputeId ? [eq(disputes.id, input.disputeId)] : []),
