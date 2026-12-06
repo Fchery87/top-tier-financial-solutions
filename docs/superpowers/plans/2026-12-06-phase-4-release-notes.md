@@ -96,7 +96,7 @@ Database check: two concurrent adds to the round on a real database must leave o
   - The next-round list shows names only for the client's own items.
   - Deletion detection matches a dispute only to a negative item of the same client.
 
-  Still open: `POST /api/workspace/disputes/analyze-items` loads `itemIds` by id alone. `GET /api/workspace/clients/[id]/compare-reports` loads the `report1` and `report2` reports and their items and accounts by id alone. In generate-letter, a tradeline id sent inside `disputeItems` without a round list is not checked against the client, and when one item is sent it is stored as the dispute's `negative_item_id`. These need triage.
+  Still open: `POST /api/workspace/disputes/analyze-items` loads `itemIds` by id alone. `GET /api/workspace/clients/[id]/compare-reports` loads the `report1` and `report2` reports and their items and accounts by id alone. These need triage. (generate-letter now checks every stored item a request names, including `disputeItems` tradeline ids and a top-level `negativeItemId`, against the client and answers 404 otherwise.)
 - Round letters are stored without a service engagement id. Until that changes, they stay invisible to engagement-scoped deletion detection. A client's first round list is numbered from the disputes that carry the engagement id. Earlier wizard rounds with no engagement id are not counted, so the first list may be numbered 1 even when the client had earlier rounds. Staff pick the round. This is an owner decision (see section 5).
 - Partial generation can strand bureaus. If some letters of a round are saved and the rest fail, sending the saved letters moves the cycle to `sent`. The unsent bureaus can then no longer be generated from that list. Staff re-add those items to a new list.
 - Also deferred:
@@ -119,7 +119,7 @@ Decisions for the owner:
 - Policy for dispute cycle numbers above 3 (see section 4). Today staff pick the round by hand.
 - Whether manual items should be matched for reinsertion, which changes the billing matching rule.
 - Whether grid history should carry across fresh imports by tradeline identity.
-- Whether to triage and fix the cross-client item gaps still open in section 4 (analyze-items, compare-reports, `disputeItems` ids in generate-letter).
+- Whether to triage and fix the cross-client item gaps still open in section 4 (analyze-items, compare-reports).
 - Whether round letters should carry the engagement id. Setting it turns on automatic deletion detection, and so billing, for round letters. The cycle-number rule would then also need to count the earlier disputes that have no engagement id, or the numbering stays as described in section 4.
 - Whether to add a cycle warning flag for failed move-to-ready.
 

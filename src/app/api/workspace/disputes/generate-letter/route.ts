@@ -232,6 +232,13 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(NOT_DISPUTABLE_BODY, { status: 409 });
     }
 
+    // Every stored item the request names, whichever field carries it, must be this client's own: a
+    // wizard entry or a stray negativeItemId must not tie a letter to another client's item.
+    const namedItemIds = requestedNegativeItemIds(body);
+    if (namedItemIds.length > 0 && !(await loadClientNegativeItems(clientId, namedItemIds))) {
+      return NextResponse.json(NEGATIVE_ITEM_NOT_FOUND_BODY, { status: 404 });
+    }
+
     const cycleCheck = await checkDisputeCycle(body, clientId, bureau);
     if (!cycleCheck.ok) return cycleCheck.response;
     const disputeCycle = cycleCheck.cycle;

@@ -151,6 +151,18 @@ describe('POST /api/workspace/disputes/generate-letter', () => {
     });
 
     it.each([
+      ['wizard disputeItems tradeline', { clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'], disputeItems: [{ id: 'item-1', kind: 'tradeline', creditorName: 'Whatever the UI sent', itemType: 'collection' }] }],
+      ['top-level negativeItemId beside disputeItems', { clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'], negativeItemId: 'item-1', disputeItems: [{ id: 'free-form', kind: 'inquiry' }] }],
+    ])('refuses a foreign client item named through %s, before generating or persisting', async (_label, request) => {
+      arrange(item({ clientId: 'client-2' }));
+      const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+      const response = await POST(post(url, request));
+      expect(response.status).toBe(404);
+      expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
+      expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
       ['single item', { ...single, negativeItemId: 'missing' }],
       ['combined letter', { ...combined, negativeItemIds: ['item-1', 'missing'] }],
     ])('refuses an id that is not found (%s) instead of dropping it', async (_label, request) => {

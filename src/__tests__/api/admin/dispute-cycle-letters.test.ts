@@ -264,6 +264,8 @@ describe('POST generate-letter with a dispute cycle', () => {
     ['a tradeline outside the round', { id: 'other-9', kind: 'tradeline', creditorName: 'Other', itemType: 'collection' }],
     ['a personal information item', { id: 'pi-1', kind: 'personal', value: 'Old address' }],
   ])('refuses a request that mixes round items with %s (the wizard sends those in their own letter)', async (_label, extra) => {
+    // The outside tradeline is one of this client's own items, so only the round rule can refuse it.
+    rowsByTable.set(negativeItems, [item(), item({ id: 'other-9' })]);
     const result = await generate(generateBody({
       combineItems: true,
       disputeItems: [{ id: 'item-1', kind: 'tradeline', creditorName: 'Midland', itemType: 'collection' }, extra],
