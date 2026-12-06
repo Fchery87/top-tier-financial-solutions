@@ -29,8 +29,13 @@ export const fileUploadConnector: CreditReportConnector = {
     const buffer = Buffer.from(await file.arrayBuffer());
     let sourceProvider: string | null = null;
     if (fileType !== 'pdf') {
-      const detected = detectCreditReportSource(buffer.toString('utf8'));
-      if (detected.source !== 'unknown') sourceProvider = detected.source;
+      // Detection is best effort: a detector failure must never fail a valid upload.
+      try {
+        const detected = detectCreditReportSource(buffer.toString('utf8'));
+        if (detected.source !== 'unknown') sourceProvider = detected.source;
+      } catch {
+        sourceProvider = null;
+      }
     }
 
     return {
