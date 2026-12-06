@@ -339,6 +339,30 @@ Collection is a staff action per invoice and is never automatic. It is governed 
 
 **Return**: a payment the bank sent back, classified as retryable or not.
 
+### Credit Report Connector
+
+A way credit reports enter the system. Today the only one is file upload. Every import goes through `importCreditReport` and records the connector and, when known, the source provider. It is governed by ADR 0008.
+
+### Item Correction
+
+A staff fix to one field of a parsed item, stored beside the parsed value with who made it, when and why. The parsed value never changes. Reverting a correction restores the parsed value as the Effective Value.
+
+### Effective Value
+
+The parsed value with any live Item Correction applied. Staff, letters and the dispute wizard see Effective Values. Billing does not: see Reinsertion Credit.
+
+### Manual Item
+
+A negative item staff added because the parser missed it.
+
+### Not Disputing
+
+A staff decision, with a reason, to leave an item out of disputes. A Not Disputing item cannot be added to the Next-Round List.
+
+### Next-Round List
+
+The items and bureaus chosen for the coming round, held on the engagement's draft Dispute Cycle. An engagement has at most one draft Dispute Cycle.
+
 ### Credit Report Parsing
 
 Credit report parsing is deterministic-first with AI assistance.
@@ -398,6 +422,8 @@ The invoice for one dispute round, with one line per verified Deletion Charge. S
 ### Reinsertion Credit
 
 A negative invoice line, or a refund, that reverses a Deletion Charge when the item reappears on the same bureau within 6 calendar months of the invoice's issue date.
+
+Deletion matching and billing proof always use original values, never Effective Values.
 
 ## Implementation Direction
 
