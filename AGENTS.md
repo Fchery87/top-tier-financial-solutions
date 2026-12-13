@@ -64,8 +64,8 @@ Run on Windows NTFS (`C:\Coding-Projects\top-tier-financial-solutions`). Do not 
 
 Never do these without a human's explicit yes:
 
-- Merge to `main` or force-push any branch.
-- Commit, push, or open a pull request.
+- Force-push any branch or merge to `main` outside the Autopilot authorization below.
+- Commit, push, or open a pull request outside the Autopilot authorization below.
 - Run migrations, scripts, or E2E setup against production `DATABASE_URL`.
 - Edit or delete already-shipped SQL migrations in `drizzle/`.
 - Add, remove, or upgrade dependencies without running Shipwright `vet-dependency`.
@@ -89,7 +89,7 @@ Architecture Decision Records live in `docs/adr/`:
 
 ## Shipwright settings
 
-This repo runs strictly on the Shipwright workflow (`context-file` -> `sharpen` -> `write-spec` -> `cut-tickets` -> `build-ticket` / `run-lanes` -> `verify-live` -> `review-change` + `security-pass` -> `ship-it` -> `log-lesson` / `retro`).
+Follow the full Shipwright workflow from context-file and sharpen through write-spec, cut-tickets, build-ticket or run-lanes, verify-live, review-change, security-pass, ship-it and log-lesson or retro. For work involving data or several tickets, run `design-solution` after `write-spec` and before `cut-tickets`. Record the design in the spec. For changes to permissions, money, personal data, storage, public interfaces or security, get approval on a short plan before implementation and include `security-pass` in review.
 
 - Specs live in: `docs/specs/`
 - Tickets live in: `docs/tickets/` (and GitHub Issues for `Fchery87/top-tier-financial-solutions`; see `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md`)
@@ -98,8 +98,27 @@ This repo runs strictly on the Shipwright workflow (`context-file` -> `sharpen` 
 - Handoffs and retros: `docs/handoffs/`, `docs/retros/`
 - Main branch: `main`
 - Sync style: rebase
-- Agents may merge their own PRs: no
+- **UI design** — Preserve Midnight & Brass from `docs/DESIGN-SYSTEM.md` and `docs/brand-spec.md`. Record approved new screen designs in the root DESIGN.md after selection.
+- Autopilot: on
+- Autopilot cap: off
 - Parallel lanes: up to 3
+
+For new or reshaped screens, use `prototype-ui` before implementation. Honor the approved design. Inherit established patterns or follow a specific brief directly. Explore distinct clickable options when requested or the direction is undecided. Only explore pauses for selection, including in Autopilot. Record the source in the spec or ticket. Apply the modern AAA quality bar. Let the brief, approved brand and audience guide the visual style. Verify changed screens and accessibility with `ui-check`.
+
+## Autopilot
+
+For a sequential multi-ticket build, start Shipwright `autopilot` by default. Announce the scope first. A single ticket requires an explicit autopilot request. Parallel work uses `run-lanes` with human review.
+
+Starting an autopilot build authorizes commits, pushes to its ticket branches, PR creation, squash merges of eligible tickets and deletion of those branches after confirmed merge. This replaces the previous manual approval requirement only for these steps. Keep all other project boundaries and host protections. Risky changes still require plan approval and a separate merge approval.
+
+Work in dependency order from current main. Run `build-ticket`, `verify-live` as applicable, `ui-check` for screen changes, `review-change`, `security-pass` where required and `ship-it`. Mark the ticket done in its PR. Merge only when the latest reviewed commit is current with main and every check passes. Never bypass checks or force-push. If CI is absent, run the full suite on the synced branch immediately before merging and disclose that no CI ran. Verify main and post-merge checks before starting the next ticket.
+
+- "Pause autopilot" stops before the next merge. Leave the PR open. "Resume autopilot" rechecks the gates before continuing.
+- "Build these tickets with autopilot off" requires manual merge approval for this run. The next build uses the project default.
+- Record the check and observed result for each required criterion in the ticket or PR. Resolve missing checks, unexplained test coverage loss and unverified criteria before merging. Prefer a fresh reviewer for substantive work when authorized and available. Disclose self-review.
+- Follow Shipwright's Autopilot recovery instructions. Keep the temporary checkpoint in worktree-local Git metadata. On resume, reconcile it with Git, PRs and checks before repeating any action.
+- Stop for blockers, flaky checks, unresolved code conflicts or Shipwright's repair limits (three identical failing pushes, a repeated failure cycle without progress, eight unsuccessful repairs per ticket or about 45 minutes without measurable progress). Commits alone do not reset the timer. Save the build report in the handoffs folder on pause, stop or completion.
+- "Roll back the last ticket" invokes `rollback` through a revert PR. Confirm the target and follow the risk gates.
 
 ## Lessons
 
