@@ -76,8 +76,9 @@ Run on Windows NTFS (`C:\Coding-Projects\top-tier-financial-solutions`). Do not 
 
 Never do these without a human's explicit yes:
 
-- Merge to `main` or force-push any branch.
-- Commit, push, or open a pull request.
+- Force-push any branch.
+- Merge to main outside the Autopilot authorization below.
+- Commit, push, or open a pull request outside the Autopilot authorization below.
 - Run migrations, scripts, or E2E setup against production `DATABASE_URL`.
 - Edit or delete already-shipped SQL migrations in `drizzle/`.
 - Add, remove, or upgrade dependencies without running Shipwright `vet-dependency`.
@@ -110,8 +111,22 @@ Follow the full Shipwright workflow from context-file and sharpen through write-
 - Handoffs and retros: `docs/handoffs/`, `docs/retros/`
 - Main branch: `main`
 - Sync style: rebase
-- Agents may merge their own PRs: no
+- Autopilot: on
+- Autopilot cap: off
 - Parallel lanes: up to 3
+
+## Autopilot
+
+For a sequential multi-ticket build, start Shipwright `autopilot` by default. Announce the scope first. A single ticket requires an explicit autopilot request. Parallel work uses `run-lanes` with human review.
+
+Starting an autopilot build authorizes commits, pushes to its ticket branches, PR creation, squash merges of eligible tickets and deletion of those branches after confirmed merge. This replaces the previous manual approval requirement only for these steps. Keep all other project boundaries and host protections. Risky changes still require plan approval and a separate merge approval.
+
+Work in dependency order from current main. Run `build-ticket`, `verify-live` as applicable, `ui-check` for screen changes, `review-change`, `security-pass` where required and `ship-it`. Mark the ticket done in its PR. Merge only when the latest reviewed commit is current with main and every check passes. Never bypass checks or force-push. If CI is absent, run the full suite on the synced branch immediately before merging and disclose that no CI ran. Verify main and post-merge checks before starting the next ticket.
+
+- "Pause autopilot" stops before the next merge. Leave the PR open. "Resume autopilot" rechecks the gates before continuing.
+- "Build these tickets with autopilot off" requires manual merge approval for this run. The next build uses the project default.
+- Stop for blockers, flaky checks, unresolved code conflicts, three identical failures in a row or about 45 minutes without progress. Save the build report in the handoffs folder on pause, stop or completion.
+- "Roll back the last ticket" invokes `rollback` through a revert PR. Confirm the target and follow the risk gates.
 
 ## Lessons
 
