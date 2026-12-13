@@ -18,7 +18,7 @@ Enforce consistent boundary security across file uploads, cross-client API route
 - [x] `recordSensitiveRead()` runs on `GET /api/workspace/disputes/[id]` (when `letterContent` is present), `GET /api/workspace/clients/[id]/compare-reports`, and `GET /api/workspace/messages/attachments` (failing closed with 500 on audit write error); all workspace `DELETE` endpoints write an `admin_activity_log` row.
 - [x] `rateLimited(sensitiveLimiter)` guards `disputes/generate-letter`, `disputes/[id]/letter/rewrite`, `settings/llm/test`, `credit-reports/[id]/parse`, `portal/bank-authorization`, `payments/collect`, and `payments/attempts/[attemptId]/draft`; `rateLimited(uploadLimiter)` guards `clients/[id]/documents` and `deletion-charges/letter`.
 - [x] Shared pagination helper clamps `limit` to `1..100` (`clients`, `agreements`, `billing`, `tasks`); shared `src/lib/cron-auth.ts` uses `crypto.timingSafeEqual` across all cron routes; `isInternalPath()` rejects `/\` backslash paths; `src/proxy.ts` matches exact audit-report paths and derives HTTPS redirect host from `NEXT_PUBLIC_APP_URL`.
-- [ ] Tests cover each unhappy path (bad MIME/magic bytes, cross-client IDs, SSRF URLs, active vs expired ban, 429 rate limits, invalid `limit`), and the full check suite passes.
+- [x] Tests cover each unhappy path (bad MIME/magic bytes, cross-client IDs, SSRF URLs, active vs expired ban, 429 rate limits, invalid `limit`), and the full check suite passes.
 
 ## Notes
 
@@ -37,3 +37,5 @@ Enforce consistent boundary security across file uploads, cross-client API route
 
 - DNS-rebinding pinning in `src/lib/outbound-url-safety.ts`: resolving then fetching leaves a small window. Closing it needs an undici dispatcher that pins the resolved address, which would be a new direct dependency: it needs `vet-dependency` and owner approval first.
 - Collapsing the duplicate `requireCapability()` database reads (ban, role, MFA) within one request. This is a performance concern, not a security one.
+
+- Verified by PR #58 CI (run 49151195242): lint, typecheck, full Vitest suite (389 files) and `next build` passed; empty-DB migration replay passed.

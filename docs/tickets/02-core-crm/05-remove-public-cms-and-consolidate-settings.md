@@ -17,7 +17,7 @@ Strip the unused database-backed marketing CMS, newsletter stack, and dead libra
 - [x] Settings, Team, Letter Library, Email Templates, and Fee Schedules are accessible under `/workspace/settings/*` (capability-gated) and `/admin/*` redirects cleanly to the corresponding `/workspace/settings/*` routes.
 - [x] Email Templates UI supports creating and editing templates (`Create Template` and `Edit Template` wired to API) plus viewing/toggling `email_automation_rules` (including `document_rejected`, `request_reminder`, `invoice_issued`, and payment notices).
 - [x] Unhappy path handled: users without `settings:write` or `team:manage` receive 403/redirect when hitting settings mutation endpoints or routes.
-- [ ] Tests and production `next build` pass with zero dangling imports or broken routes.
+- [x] Tests and production `next build` pass with zero dangling imports or broken routes.
 
 ## Notes
 
@@ -33,3 +33,5 @@ Strip the unused database-backed marketing CMS, newsletter stack, and dead libra
 - Static copy: FAQ answers rewritten from the old fallbacks to drop timeline, money-back, and "fastest way to improve" claims. The home page's named sample testimonials were replaced by unattributed firm commitments (fabricated endorsements are not factual). Services copy drops "creditor interventions" (ADR 0004) and "score change alerts".
 - `/api/workspace/stats` no longer counts testimonials, FAQs, or pages (no consumer read those fields).
 - Not in this ticket's list, left for later tickets: `/api/workspace/cases` and `/api/portal/cases` (spec story 1 lists them; ticket 06/portal work), `content:*` capabilities, and the `src/components/admin/` folder name.
+
+- Verified by PR #58 CI (run 49151195242): lint, typecheck, full Vitest suite (389 files) and `next build` passed; empty-DB migration replay passed.
