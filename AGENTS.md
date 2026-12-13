@@ -31,6 +31,7 @@ Top Tier Financial Solutions is an internal credit repair CRM for our company, w
 
 ## Architecture and data
 
+- **UI design** — Preserve Midnight & Brass from `docs/DESIGN-SYSTEM.md` and `docs/brand-spec.md`. Record approved new screen designs in the root DESIGN.md after selection.
 - **Layers** — Route handlers (`src/app/api/**/route.ts`) check capability or portal session, validate the body with Zod, call a store, and map errors to generic JSON. Stores (`src/lib/<domain>/store.ts`) hold the Drizzle queries and transactions. Pure policy and rules (`rules.ts`, `dispute-policy-decision.ts`, `fcra-clock.ts`) take plain inputs and touch no DB. UI never queries the DB; it calls routes or server loaders (`src/lib/client-workspace/loaders.ts`).
 - **Data shapes** — Every table and enum is defined once in `db/schema.ts` (single file); row types are exported from there (`type ClientRequest`) and imported elsewhere via `@/db/schema`. Request schemas live beside their route and are separate from row types. Route responses use snake_case.
 - **Schema changes** — Edit `db/schema.ts`, run `npm run db:generate` to emit the next numbered SQL file in `drizzle/` (currently up to `0065`), review the SQL, and apply only to a local or throwaway database. Shipped migrations are never edited.
@@ -114,6 +115,8 @@ Follow the full Shipwright workflow from context-file and sharpen through write-
 - Autopilot: on
 - Autopilot cap: off
 - Parallel lanes: up to 3
+
+For new or reshaped screens outside the approved design, run `prototype-ui` after `write-spec` and before technical design or ticketing. Show two or three distinct clickable prototypes and pause for the user to choose, even during autopilot. Only then document the choice, link it from the spec and UI tickets, and implement it. For changes already covered, follow the approved design directly. Use `ui-check` to verify changed screens and accessibility before review.
 
 ## Autopilot
 
