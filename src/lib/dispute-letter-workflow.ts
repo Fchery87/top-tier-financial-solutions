@@ -119,21 +119,21 @@ const databaseRepository: DisputeLetterWorkflowRepository = {
       async lockDispute(disputeId: string) {
         const result = await tx.execute(sql`
           SELECT
-            id,
-            status,
-            sent_at,
-            letter_content,
-            reason_codes,
-            creditor_name,
+            disputes.id,
+            disputes.status,
+            disputes.sent_at,
+            disputes.letter_content,
+            disputes.reason_codes,
+            disputes.creditor_name,
             negative_items.original_creditor AS original_creditor,
-            account_number,
-            bureau,
+            disputes.account_number,
+            disputes.bureau,
             false AS identity_theft_flag,
             disputes.letter_context_snapshot
           FROM disputes
           LEFT JOIN negative_items ON negative_items.id = disputes.negative_item_id
           WHERE disputes.id = ${disputeId}
-          FOR UPDATE
+          FOR UPDATE OF disputes
         `);
         return parseLockedDispute(result.rows[0]);
       },

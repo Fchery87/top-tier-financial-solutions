@@ -80,7 +80,6 @@ disputes/[id]/route.ts
 disputes/analyze-items/route.ts
 disputes/auto-select/route.ts
 disputes/discrepancies/route.ts
-disputes/draft/route.ts
 disputes/drafts/generate/route.ts
 disputes/evidence/route.ts
 disputes/evidence/upload/route.ts

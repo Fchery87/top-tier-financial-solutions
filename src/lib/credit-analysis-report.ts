@@ -2,6 +2,7 @@
 // Comprehensive report matching the PHP Twig template format
 // Includes: Cover Page, Welcome Letter, Credit Basics, Scores Summary, Account Analysis, Process Overview, Client Role
 
+import { escapeHtml } from '@/lib/safe-html';
 import { BUSINESS_TIME_ZONE } from './letter-rendering/letter-dates';
 import type { BureauSummary, BureauPersonalInfo, DerogatoryAccount, PublicRecord, BureauCreditUtilization, PersonalInfoDisputeItem, InquiryDisputeItem } from './parsers/pdf-parser';
 
@@ -161,44 +162,44 @@ function renderPersonalInformationSection(data: CreditAnalysisReportData): strin
       <tbody>
         <tr style="${nameDiscrepancy ? 'background: #FEF3C7;' : ''}">
           <td><strong>Name</strong>${nameDiscrepancy ? ' ⚠️' : ''}</td>
-          <td class="text-center">${personalInfo.transunion.name || '-'}</td>
-          <td class="text-center">${personalInfo.experian.name || '-'}</td>
-          <td class="text-center">${personalInfo.equifax.name || '-'}</td>
+          <td class="text-center">${escapeHtml(personalInfo.transunion.name || '-')}</td>
+          <td class="text-center">${escapeHtml(personalInfo.experian.name || '-')}</td>
+          <td class="text-center">${escapeHtml(personalInfo.equifax.name || '-')}</td>
         </tr>
         <tr style="${dobDiscrepancy ? 'background: #FEF3C7;' : ''}">
           <td><strong>Date of Birth</strong>${dobDiscrepancy ? ' ⚠️' : ''}</td>
-          <td class="text-center">${personalInfo.transunion.dateOfBirth || '-'}</td>
-          <td class="text-center">${personalInfo.experian.dateOfBirth || '-'}</td>
-          <td class="text-center">${personalInfo.equifax.dateOfBirth || '-'}</td>
+          <td class="text-center">${escapeHtml(personalInfo.transunion.dateOfBirth || '-')}</td>
+          <td class="text-center">${escapeHtml(personalInfo.experian.dateOfBirth || '-')}</td>
+          <td class="text-center">${escapeHtml(personalInfo.equifax.dateOfBirth || '-')}</td>
         </tr>
         <tr style="${addressDiscrepancy ? 'background: #FEF3C7;' : ''}">
           <td><strong>Current Address</strong>${addressDiscrepancy ? ' ⚠️' : ''}</td>
-          <td class="text-center" style="font-size: 9pt;">${personalInfo.transunion.currentAddress || '-'}</td>
-          <td class="text-center" style="font-size: 9pt;">${personalInfo.experian.currentAddress || '-'}</td>
-          <td class="text-center" style="font-size: 9pt;">${personalInfo.equifax.currentAddress || '-'}</td>
+          <td class="text-center" style="font-size: 9pt;">${escapeHtml(personalInfo.transunion.currentAddress || '-')}</td>
+          <td class="text-center" style="font-size: 9pt;">${escapeHtml(personalInfo.experian.currentAddress || '-')}</td>
+          <td class="text-center" style="font-size: 9pt;">${escapeHtml(personalInfo.equifax.currentAddress || '-')}</td>
         </tr>
         ${maxPrevAddresses > 0 ? Array.from({ length: maxPrevAddresses }, (_, i) => `
         <tr>
           <td>${i === 0 ? '<strong>Previous Addresses</strong>' : ''}</td>
-          <td class="text-center" style="font-size: 9pt;">${tuPrevAddresses[i] || '-'}</td>
-          <td class="text-center" style="font-size: 9pt;">${expPrevAddresses[i] || '-'}</td>
-          <td class="text-center" style="font-size: 9pt;">${eqPrevAddresses[i] || '-'}</td>
+          <td class="text-center" style="font-size: 9pt;">${escapeHtml(tuPrevAddresses[i] || '-')}</td>
+          <td class="text-center" style="font-size: 9pt;">${escapeHtml(expPrevAddresses[i] || '-')}</td>
+          <td class="text-center" style="font-size: 9pt;">${escapeHtml(eqPrevAddresses[i] || '-')}</td>
         </tr>
         `).join('') : ''}
         ${maxEmployers > 0 ? Array.from({ length: maxEmployers }, (_, i) => `
         <tr>
           <td>${i === 0 ? '<strong>Employers</strong>' : ''}</td>
-          <td class="text-center">${tuEmployers[i] || '-'}</td>
-          <td class="text-center">${expEmployers[i] || '-'}</td>
-          <td class="text-center">${eqEmployers[i] || '-'}</td>
+          <td class="text-center">${escapeHtml(tuEmployers[i] || '-')}</td>
+          <td class="text-center">${escapeHtml(expEmployers[i] || '-')}</td>
+          <td class="text-center">${escapeHtml(eqEmployers[i] || '-')}</td>
         </tr>
         `).join('') : ''}
         ${maxAkas > 0 ? Array.from({ length: maxAkas }, (_, i) => `
         <tr>
           <td>${i === 0 ? '<strong>Also Known As</strong>' : ''}</td>
-          <td class="text-center">${tuAkas[i] || '-'}</td>
-          <td class="text-center">${expAkas[i] || '-'}</td>
-          <td class="text-center">${eqAkas[i] || '-'}</td>
+          <td class="text-center">${escapeHtml(tuAkas[i] || '-')}</td>
+          <td class="text-center">${escapeHtml(expAkas[i] || '-')}</td>
+          <td class="text-center">${escapeHtml(eqAkas[i] || '-')}</td>
         </tr>
         `).join('') : ''}
       </tbody>
@@ -243,7 +244,7 @@ function renderInquiriesSection(data: CreditAnalysisReportData): string {
       <p style="margin-top: 8px;">Under the Fair Credit Reporting Act (FCRA) Section 605, credit inquiries may only be reported for <strong>2 years</strong> from the date of inquiry. The following inquiries have exceeded this limit and should be immediately removed:</p>
       <ul style="margin-left: 20px; margin-top: 8px;">
         ${fcraViolations.slice(0, 5).map(inq => `
-        <li><strong>${inq.creditorName}</strong> - ${inq.inquiryDate ? formatDate(inq.inquiryDate) : 'Unknown Date'} (${inq.daysSinceInquiry ? Math.floor(inq.daysSinceInquiry / 365) + ' years, ' + (inq.daysSinceInquiry % 365) + ' days ago' : 'Date unknown'})${inq.bureau ? ' - ' + inq.bureau.charAt(0).toUpperCase() + inq.bureau.slice(1) : ''}</li>
+        <li><strong>${escapeHtml(inq.creditorName)}</strong> - ${inq.inquiryDate ? formatDate(inq.inquiryDate) : 'Unknown Date'} (${inq.daysSinceInquiry ? Math.floor(inq.daysSinceInquiry / 365) + ' years, ' + (inq.daysSinceInquiry % 365) + ' days ago' : 'Date unknown'})${inq.bureau ? escapeHtml(' - ' + inq.bureau.charAt(0).toUpperCase() + inq.bureau.slice(1)) : ''}</li>
         `).join('')}
         ${fcraViolationCount > 5 ? `<li>+ ${fcraViolationCount - 5} more...</li>` : ''}
       </ul>
@@ -266,10 +267,10 @@ function renderInquiriesSection(data: CreditAnalysisReportData): string {
           const isViolation = 'isPastFcraLimit' in inq && inq.isPastFcraLimit;
           return `
           <tr style="${isViolation ? 'background: #FEE2E2;' : ''}">
-            <td>${inq.creditorName}</td>
-            <td>${inq.inquiryType || '-'}</td>
+            <td>${escapeHtml(inq.creditorName)}</td>
+            <td>${escapeHtml(inq.inquiryType || '-')}</td>
             <td>${inq.inquiryDate ? formatDate(inq.inquiryDate) : '-'}</td>
-            <td>${inq.bureau ? inq.bureau.charAt(0).toUpperCase() + inq.bureau.slice(1) : '-'}</td>
+            <td>${escapeHtml(inq.bureau ? inq.bureau.charAt(0).toUpperCase() + inq.bureau.slice(1) : '-')}</td>
             <td>${isViolation ? '<span style="color: #DC2626; font-weight: 600;">⚠️ FCRA VIOLATION</span>' : '<span style="color: #059669;">Within Limit</span>'}</td>
           </tr>
           `;
@@ -309,7 +310,7 @@ export function generateCreditAnalysisReportHTML(data: CreditAnalysisReportData)
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Credit Analysis Report - ${fullName}</title>
+  <title>Credit Analysis Report - ${escapeHtml(fullName)}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -984,27 +985,27 @@ export function generateCreditAnalysisReportHTML(data: CreditAnalysisReportData)
       <div class="report-title">Credit Analysis Report</div>
       
       <p class="prepared-for">Prepared for</p>
-      <div class="client-name">${fullName}</div>
-      <p class="report-date-cover">${reportDate}</p>
+      <div class="client-name">${escapeHtml(fullName)}</div>
+      <p class="report-date-cover">${escapeHtml(reportDate)}</p>
       
       <div class="prepared-by-section">
         <p class="prepared-for">Prepared by</p>
-        <p><strong>${company.preparedBy}</strong></p>
-        <p>${company.name}</p>
-        <p>${company.address}</p>
-        <p>${company.city}, ${company.state} ${company.zip}</p>
-        <p>${company.email}</p>
-        <p>Office: ${company.officePhone}</p>
-        <p>Phone: ${company.phone}</p>
-        <p>Fax: ${company.fax}</p>
-        <p>${company.website}</p>
+        <p><strong>${escapeHtml(company.preparedBy)}</strong></p>
+        <p>${escapeHtml(company.name)}</p>
+        <p>${escapeHtml(company.address)}</p>
+        <p>${escapeHtml(company.city)}, ${escapeHtml(company.state)} ${escapeHtml(company.zip)}</p>
+        <p>${escapeHtml(company.email)}</p>
+        <p>Office: ${escapeHtml(company.officePhone)}</p>
+        <p>Phone: ${escapeHtml(company.phone)}</p>
+        <p>Fax: ${escapeHtml(company.fax)}</p>
+        <p>${escapeHtml(company.website)}</p>
       </div>
     </div>
     
     <div class="page-break"></div>
     
     <!-- WELCOME LETTER -->
-    <p><strong>Dear ${fullName},</strong></p>
+    <p><strong>Dear ${escapeHtml(fullName)},</strong></p>
     
     <p>On behalf of Top Tier Financial Solutions, I would like to extend a warm welcome to you as our valued client. We are delighted to have the opportunity to work with you on your credit restoration journey.</p>
     
@@ -1034,16 +1035,16 @@ export function generateCreditAnalysisReportHTML(data: CreditAnalysisReportData)
     <p>If you have any questions during the process, please feel free to reach out. Our mission is to help you achieve your financial goals. Your success is our priority.</p>
     
     <ul>
-      <li>Email: ${company.email}</li>
-      <li>Office: ${company.officePhone}</li>
-      <li>Phone: ${company.phone}</li>
-      <li>Fax: ${company.fax}</li>
-      <li>Website: ${company.website}</li>
+      <li>Email: ${escapeHtml(company.email)}</li>
+      <li>Office: ${escapeHtml(company.officePhone)}</li>
+      <li>Phone: ${escapeHtml(company.phone)}</li>
+      <li>Fax: ${escapeHtml(company.fax)}</li>
+      <li>Website: ${escapeHtml(company.website)}</li>
     </ul>
     
-    <p>${fullName}, thank you once again for entrusting Top Tier Financial Solutions with your credit restoration. We are honored to assist you in achieving your financial aspirations.</p>
+    <p>${escapeHtml(fullName)}, thank you once again for entrusting Top Tier Financial Solutions with your credit restoration. We are honored to assist you in achieving your financial aspirations.</p>
     
-    <p>Best regards,<br/><strong>${company.preparedBy}</strong></p>
+    <p>Best regards,<br/><strong>${escapeHtml(company.preparedBy)}</strong></p>
     
     <h5>Scope of Work</h5>
     <p>In the audit of the subject report, the auditor completed the following steps and analyses:</p>
@@ -1210,18 +1211,18 @@ export function generateCreditAnalysisReportHTML(data: CreditAnalysisReportData)
     <div class="scores-grid">
       <div class="score-card">
         <div class="score-bureau">TransUnion</div>
-        <div class="score-value">${bureauSummary.transunion.creditScore || '---'}</div>
-        <div class="score-label">${bureauSummary.transunion.lenderRank || ''}</div>
+        <div class="score-value">${escapeHtml(bureauSummary.transunion.creditScore || '---')}</div>
+        <div class="score-label">${escapeHtml(bureauSummary.transunion.lenderRank || '')}</div>
       </div>
       <div class="score-card" style="background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);">
         <div class="score-bureau">Experian</div>
-        <div class="score-value">${bureauSummary.experian.creditScore || '---'}</div>
-        <div class="score-label">${bureauSummary.experian.lenderRank || ''}</div>
+        <div class="score-value">${escapeHtml(bureauSummary.experian.creditScore || '---')}</div>
+        <div class="score-label">${escapeHtml(bureauSummary.experian.lenderRank || '')}</div>
       </div>
       <div class="score-card" style="background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);">
         <div class="score-bureau">Equifax</div>
-        <div class="score-value">${bureauSummary.equifax.creditScore || '---'}</div>
-        <div class="score-label">${bureauSummary.equifax.lenderRank || ''}</div>
+        <div class="score-value">${escapeHtml(bureauSummary.equifax.creditScore || '---')}</div>
+        <div class="score-label">${escapeHtml(bureauSummary.equifax.lenderRank || '')}</div>
       </div>
     </div>
     
@@ -1245,33 +1246,33 @@ export function generateCreditAnalysisReportHTML(data: CreditAnalysisReportData)
       <tbody>
         <tr>
           <td>Delinquent</td>
-          <td class="text-center">${bureauSummary.transunion.delinquent || 0}</td>
-          <td class="text-center">${bureauSummary.experian.delinquent || 0}</td>
-          <td class="text-center">${bureauSummary.equifax.delinquent || 0}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.transunion.delinquent || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.experian.delinquent || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.equifax.delinquent || 0)}</td>
         </tr>
         <tr>
           <td>Derogatory</td>
-          <td class="text-center">${bureauSummary.transunion.derogatory || 0}</td>
-          <td class="text-center">${bureauSummary.experian.derogatory || 0}</td>
-          <td class="text-center">${bureauSummary.equifax.derogatory || 0}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.transunion.derogatory || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.experian.derogatory || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.equifax.derogatory || 0)}</td>
         </tr>
         <tr>
           <td>Collection</td>
-          <td class="text-center">${bureauSummary.transunion.collection || 0}</td>
-          <td class="text-center">${bureauSummary.experian.collection || 0}</td>
-          <td class="text-center">${bureauSummary.equifax.collection || 0}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.transunion.collection || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.experian.collection || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.equifax.collection || 0)}</td>
         </tr>
         <tr>
           <td>Public Records</td>
-          <td class="text-center">${bureauSummary.transunion.publicRecords || 0}</td>
-          <td class="text-center">${bureauSummary.experian.publicRecords || 0}</td>
-          <td class="text-center">${bureauSummary.equifax.publicRecords || 0}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.transunion.publicRecords || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.experian.publicRecords || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.equifax.publicRecords || 0)}</td>
         </tr>
         <tr>
           <td>Inquiries (2 years)</td>
-          <td class="text-center">${bureauSummary.transunion.inquiries || 0}</td>
-          <td class="text-center">${bureauSummary.experian.inquiries || 0}</td>
-          <td class="text-center">${bureauSummary.equifax.inquiries || 0}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.transunion.inquiries || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.experian.inquiries || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.equifax.inquiries || 0)}</td>
         </tr>
       </tbody>
     </table>
@@ -1289,21 +1290,21 @@ export function generateCreditAnalysisReportHTML(data: CreditAnalysisReportData)
       <tbody>
         <tr>
           <td>Total Accounts</td>
-          <td class="text-center">${bureauSummary.transunion.totalAccounts || 0}</td>
-          <td class="text-center">${bureauSummary.experian.totalAccounts || 0}</td>
-          <td class="text-center">${bureauSummary.equifax.totalAccounts || 0}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.transunion.totalAccounts || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.experian.totalAccounts || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.equifax.totalAccounts || 0)}</td>
         </tr>
         <tr>
           <td>Open Accounts</td>
-          <td class="text-center">${bureauSummary.transunion.openAccounts || 0}</td>
-          <td class="text-center">${bureauSummary.experian.openAccounts || 0}</td>
-          <td class="text-center">${bureauSummary.equifax.openAccounts || 0}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.transunion.openAccounts || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.experian.openAccounts || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.equifax.openAccounts || 0)}</td>
         </tr>
         <tr>
           <td>Closed Accounts</td>
-          <td class="text-center">${bureauSummary.transunion.closedAccounts || 0}</td>
-          <td class="text-center">${bureauSummary.experian.closedAccounts || 0}</td>
-          <td class="text-center">${bureauSummary.equifax.closedAccounts || 0}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.transunion.closedAccounts || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.experian.closedAccounts || 0)}</td>
+          <td class="text-center">${escapeHtml(bureauSummary.equifax.closedAccounts || 0)}</td>
         </tr>
         <tr>
           <td>Balances</td>
@@ -1344,11 +1345,11 @@ export function generateCreditAnalysisReportHTML(data: CreditAnalysisReportData)
       <tbody>
         ${derogatoryAccounts.map(acc => `
         <tr>
-          <td><strong>${acc.creditorName}</strong></td>
-          <td>${acc.transunion.accountDate || '-'}</td>
-          <td>${acc.experian.accountDate || '-'}</td>
-          <td>${acc.equifax.accountDate || '-'}</td>
-          <td><span class="issue-tag ${acc.uniqueStatus.toLowerCase().includes('collection') ? 'issue-collection' : acc.uniqueStatus.toLowerCase().includes('late') ? 'issue-late' : 'issue-chargeoff'}">${acc.uniqueStatus}</span></td>
+          <td><strong>${escapeHtml(acc.creditorName)}</strong></td>
+          <td>${escapeHtml(acc.transunion.accountDate || '-')}</td>
+          <td>${escapeHtml(acc.experian.accountDate || '-')}</td>
+          <td>${escapeHtml(acc.equifax.accountDate || '-')}</td>
+          <td><span class="issue-tag ${acc.uniqueStatus.toLowerCase().includes('collection') ? 'issue-collection' : acc.uniqueStatus.toLowerCase().includes('late') ? 'issue-late' : 'issue-chargeoff'}">${escapeHtml(acc.uniqueStatus)}</span></td>
         </tr>
         `).join('')}
       </tbody>
@@ -1372,11 +1373,11 @@ export function generateCreditAnalysisReportHTML(data: CreditAnalysisReportData)
       <tbody>
         ${publicRecords.map(rec => `
         <tr>
-          <td>${rec.type}</td>
-          <td>${rec.status}</td>
-          <td>${rec.transunionFiled || '-'}</td>
-          <td>${rec.experianFiled || '-'}</td>
-          <td>${rec.equifaxFiled || '-'}</td>
+          <td>${escapeHtml(rec.type)}</td>
+          <td>${escapeHtml(rec.status)}</td>
+          <td>${escapeHtml(rec.transunionFiled || '-')}</td>
+          <td>${escapeHtml(rec.experianFiled || '-')}</td>
+          <td>${escapeHtml(rec.equifaxFiled || '-')}</td>
         </tr>
         `).join('')}
       </tbody>
@@ -1391,7 +1392,7 @@ export function generateCreditAnalysisReportHTML(data: CreditAnalysisReportData)
     <div class="utilization-grid">
       <div class="utilization-card">
         <p><strong>TransUnion</strong></p>
-        <div class="utilization-percent utilization-${getUtilizationImage(creditUtilization.transunion.percent)}">${creditUtilization.transunion.percent}%</div>
+        <div class="utilization-percent utilization-${getUtilizationImage(creditUtilization.transunion.percent)}">${escapeHtml(creditUtilization.transunion.percent)}%</div>
         <p style="font-size: 0.85em;">${formatCurrency(creditUtilization.transunion.balance)} of ${formatCurrency(creditUtilization.transunion.limit)}</p>
         <div class="utilization-bar">
           <div class="utilization-fill" style="width: ${Math.min(creditUtilization.transunion.percent, 100)}%; background: ${creditUtilization.transunion.percent >= 75 ? '#e53e3e' : creditUtilization.transunion.percent >= 50 ? '#ed8936' : creditUtilization.transunion.percent >= 30 ? '#ecc94b' : '#38a169'};"></div>
@@ -1399,7 +1400,7 @@ export function generateCreditAnalysisReportHTML(data: CreditAnalysisReportData)
       </div>
       <div class="utilization-card">
         <p><strong>Experian</strong></p>
-        <div class="utilization-percent utilization-${getUtilizationImage(creditUtilization.experian.percent)}">${creditUtilization.experian.percent}%</div>
+        <div class="utilization-percent utilization-${getUtilizationImage(creditUtilization.experian.percent)}">${escapeHtml(creditUtilization.experian.percent)}%</div>
         <p style="font-size: 0.85em;">${formatCurrency(creditUtilization.experian.balance)} of ${formatCurrency(creditUtilization.experian.limit)}</p>
         <div class="utilization-bar">
           <div class="utilization-fill" style="width: ${Math.min(creditUtilization.experian.percent, 100)}%; background: ${creditUtilization.experian.percent >= 75 ? '#e53e3e' : creditUtilization.experian.percent >= 50 ? '#ed8936' : creditUtilization.experian.percent >= 30 ? '#ecc94b' : '#38a169'};"></div>
@@ -1407,7 +1408,7 @@ export function generateCreditAnalysisReportHTML(data: CreditAnalysisReportData)
       </div>
       <div class="utilization-card">
         <p><strong>Equifax</strong></p>
-        <div class="utilization-percent utilization-${getUtilizationImage(creditUtilization.equifax.percent)}">${creditUtilization.equifax.percent}%</div>
+        <div class="utilization-percent utilization-${getUtilizationImage(creditUtilization.equifax.percent)}">${escapeHtml(creditUtilization.equifax.percent)}%</div>
         <p style="font-size: 0.85em;">${formatCurrency(creditUtilization.equifax.balance)} of ${formatCurrency(creditUtilization.equifax.limit)}</p>
         <div class="utilization-bar">
           <div class="utilization-fill" style="width: ${Math.min(creditUtilization.equifax.percent, 100)}%; background: ${creditUtilization.equifax.percent >= 75 ? '#e53e3e' : creditUtilization.equifax.percent >= 50 ? '#ed8936' : creditUtilization.equifax.percent >= 30 ? '#ecc94b' : '#38a169'};"></div>
@@ -1516,21 +1517,21 @@ export function generateCreditAnalysisReportHTML(data: CreditAnalysisReportData)
       <h3>Ready to Get Started?</h3>
       <p>Our team is ready to help you dispute inaccuracies and repair your credit.</p>
       <div class="cta-contact">
-        <div>📞 <a href="tel:${company.officePhone}">${company.officePhone}</a></div>
-        <div>📧 <a href="mailto:${company.email}">${company.email}</a></div>
-        <div>🌐 ${company.website}</div>
+        <div>📞 <a href="tel:${escapeHtml(company.officePhone)}">${escapeHtml(company.officePhone)}</a></div>
+        <div>📧 <a href="mailto:${escapeHtml(company.email)}">${escapeHtml(company.email)}</a></div>
+        <div>🌐 ${escapeHtml(company.website)}</div>
       </div>
     </div>
     
     <p style="text-align: center; margin-top: 32px;">
-      ${fullName}, thank you for choosing ${company.name}.<br/>
+      ${escapeHtml(fullName)}, thank you for choosing ${escapeHtml(company.name)}.<br/>
       We are honored to help you achieve your financial goals.<br/><br/>
       <strong>Credit is our passion. Your success is our mission.</strong>
     </p>
     
     <div class="section-footer">
       <p>This report is for informational purposes only and does not constitute legal or financial advice.</p>
-      <p>&copy; ${new Date().getFullYear()} ${company.name}. All rights reserved.</p>
+      <p>&copy; ${new Date().getFullYear()} ${escapeHtml(company.name)}. All rights reserved.</p>
     </div>
   </div>
 </body>

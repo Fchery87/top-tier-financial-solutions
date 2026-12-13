@@ -1,3 +1,21 @@
+/** The only placeholders a client may fill in when signing: one set of initials per acknowledgment. */
+export const AGREEMENT_INITIAL_FIELDS = [
+  'initial_documents',
+  'initial_credit_reports',
+  'initial_payments',
+  'initial_contact',
+  'initial_referral',
+  'initial_fee_terms',
+  'initial_warranty',
+  'initial_refund',
+  'initial_binding',
+  'initial_results',
+  'initial_term',
+  'initial_cancel',
+  'initial_login',
+  'initial_payment_auth',
+] as const;
+
 // NY GBL Article 28-BB Compliant Service Agreement Template
 // This template complies with New York General Business Law Article 28-BB (Credit Services Business)
 // and the federal Credit Repair Organizations Act (CROA)

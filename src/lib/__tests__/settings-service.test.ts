@@ -1,7 +1,8 @@
 // @vitest-environment node
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { encrypt } from '@/lib/encryption';
+import { encrypt, isCiphertextValue } from '@/lib/encryption';
+import { setServerLogSinkForTests, type ServerLogEvent } from '@/lib/server-logger';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
 
@@ -10,6 +11,9 @@ vi.mock('@/db/client', () => ({ db: dbMock }));
 import {
   clearSettingsCache,
   getLLMConfig,
+  getSetting,
+  getSettingsByCategory,
+  setSetting,
   type SettingsMutationExecutor,
   updateLLMConfig,
 } from '@/lib/settings-service';
@@ -56,6 +60,114 @@ describe('LLM API key storage', () => {
       model: 'gpt-5',
       apiKey: 'provider-secret-value',
     });
+  });
+});
+
+describe('generic secret settings', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    clearSettingsCache();
+  });
+
+  it('encrypts any setting flagged isSecret, not just llm.api_key', async () => {
+    const valuesMock = vi.fn();
+    const executor = createSettingsExecutor({ existingRows: [], valuesMock });
+
+    await setSetting('payments.webhook_secret', 'whsec_plain', 'string', 'payments', 'Webhook secret', true, 'admin-1', executor);
+
+    const inserted = valuesMock.mock.calls[0][0];
+    expect(inserted.settingValue).toMatch(/^v3:test:/);
+    expect(inserted.settingValue).not.toContain('whsec_plain');
+    expect(inserted.isSecret).toBe(true);
+  });
+
+  it('leaves non-secret settings readable', async () => {
+    const valuesMock = vi.fn();
+    const executor = createSettingsExecutor({ existingRows: [], valuesMock });
+
+    await setSetting('site.name', 'Top Tier', 'string', 'general', undefined, false, 'admin-1', executor);
+
+    expect(valuesMock.mock.calls[0][0].settingValue).toBe('Top Tier');
+  });
+
+  it('keeps an existing secret encrypted when the flag is omitted on update', async () => {
+    const setMock = vi.fn();
+    const executor = createSettingsExecutor({ existingRows: [{ description: 'd', isSecret: true }], valuesMock: vi.fn() });
+    executor.update = () => ({ set: (values) => { setMock(values); return { where: async () => undefined }; } });
+
+    await setSetting('payments.webhook_secret', 'rotated', 'string', 'payments', undefined, undefined, 'admin-1', executor);
+
+    const updated = setMock.mock.calls[0][0];
+    expect(updated.isSecret).toBe(true);
+    expect(updated.settingValue).toMatch(/^v3:test:/);
+  });
+
+  it('never downgrades an existing secret when isSecret:false is passed explicitly', async () => {
+    const setMock = vi.fn();
+    const executor = createSettingsExecutor({ existingRows: [{ description: 'd', isSecret: true }], valuesMock: vi.fn() });
+    executor.update = () => ({ set: (values) => { setMock(values); return { where: async () => undefined }; } });
+
+    await setSetting('payments.webhook_secret', 'rotated', 'string', 'payments', undefined, false, 'admin-1', executor);
+
+    const updated = setMock.mock.calls[0][0];
+    expect(updated.isSecret).toBe(true);
+    expect(updated.settingValue).toMatch(/^v3:test:/);
+  });
+
+  it('decrypts a stored secret for server-side getSetting', async () => {
+    const limitMock = vi.fn().mockResolvedValueOnce([
+      { settingType: 'string', settingValue: encrypt('whsec_plain'), isSecret: true },
+    ]);
+    dbMock.select.mockReturnValue(createSelectChain(limitMock));
+
+    await expect(getSetting('payments.webhook_secret')).resolves.toBe('whsec_plain');
+  });
+
+  it('still reads a legacy plaintext secret until rotation encrypts it', async () => {
+    const limitMock = vi.fn().mockResolvedValueOnce([{ settingType: 'string', settingValue: 'legacy-plain', isSecret: true }]);
+    dbMock.select.mockReturnValue(createSelectChain(limitMock));
+
+    await expect(getSetting('payments.legacy')).resolves.toBe('legacy-plain');
+  });
+
+  it('logs an undecryptable secret by setting key only and returns null', async () => {
+    const ciphertext = encrypt('whsec_plain') ?? '';
+    const tampered = `${ciphertext.slice(0, -2)}${ciphertext.endsWith('AA') ? 'BB' : 'AA'}`;
+    expect(isCiphertextValue(tampered)).toBe(true);
+    const limitMock = vi.fn().mockResolvedValueOnce([{ settingType: 'string', settingValue: tampered, isSecret: true }]);
+    dbMock.select.mockReturnValue(createSelectChain(limitMock));
+    const events: ServerLogEvent[] = [];
+    setServerLogSinkForTests((event) => events.push(event));
+
+    try {
+      await expect(getSetting('payments.webhook_secret')).resolves.toBeNull();
+    } finally {
+      setServerLogSinkForTests(undefined);
+    }
+
+    const settingEvent = events.find((event) => event.event === 'server.lib.settings.secret_decrypt_failed');
+    expect(settingEvent).toMatchObject({
+      level: 'error',
+      resourceType: 'system_setting',
+      resourceId: 'payments.webhook_secret',
+    });
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain(tampered);
+    expect(serialized).not.toContain('whsec_plain');
+  });
+
+  it('lists a category without secret values', async () => {
+    const rows = [
+      { id: '1', settingKey: 'payments.webhook_secret', settingValue: encrypt('whsec_plain'), settingType: 'string', isSecret: true, category: 'payments' },
+      { id: '2', settingKey: 'site.name', settingValue: 'Top Tier', settingType: 'string', isSecret: false, category: 'payments' },
+    ];
+    dbMock.select.mockReturnValue({ from: () => ({ where: async () => rows }) });
+
+    const result = await getSettingsByCategory('payments');
+
+    expect(result[0]).not.toHaveProperty('settingValue');
+    expect(JSON.stringify(result[0])).not.toContain('v3:');
+    expect(result[1]).toMatchObject({ settingValue: 'Top Tier', parsedValue: 'Top Tier' });
   });
 });
 
@@ -141,7 +253,7 @@ function createSettingsExecutor({
   existingRows,
   valuesMock,
 }: {
-  existingRows: Array<{ description: string | null }>;
+  existingRows: Array<{ description: string | null; isSecret?: boolean }>;
   valuesMock: (values: InsertedSetting) => unknown;
 }): SettingsMutationExecutor {
   return {

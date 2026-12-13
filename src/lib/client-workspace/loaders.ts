@@ -10,7 +10,7 @@ import {
 import { requireCapability } from '@/lib/admin-session';
 import type { Capability } from '@/lib/capabilities';
 import { decryptClientName } from '@/lib/client-display-identity';
-import { decryptClientData, decryptCreditAccountData, decryptDisputeData } from '@/lib/db-encryption';
+import { decryptClientData, decryptCreditAccountData, decryptDisputeData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
 import { loadEffectiveNegativeItems, withLiveCorrections } from '@/lib/report-view/effective-items';
 import { wasMfaEnrollmentDenied } from '@/lib/capability-denial';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
@@ -408,7 +408,7 @@ export async function loadClientCreditDataFor(clientId: string) {
       };
     }),
     negative_items_count: negativeItemsResult.length,
-    personal_info_disputes: personalInfoDisputesResult.map(p => ({
+    personal_info_disputes: personalInfoDisputesResult.map(p => decryptPersonalInfoDisputeData(p)).map(p => ({
       id: p.id,
       bureau: p.bureau,
       type: p.type,

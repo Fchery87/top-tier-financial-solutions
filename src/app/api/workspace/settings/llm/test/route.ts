@@ -64,14 +64,15 @@ export async function POST(_request: NextRequest) {
       response: text.substring(0, 100),
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Connection test failed';
+    // LetterDraftError(configuration) carries first-party text only; every other failure may wrap a
+    // provider SDK message, so the response stays static and the detail goes to the server log.
     if (error instanceof LetterDraftError && error.reason === 'configuration') {
-      return NextResponse.json({ success: false, error: message }, { status: 400 });
+      return NextResponse.json({ success: false, error: error.message }, { status: 400 });
     }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.settings.llm.test.error', error: error });
-    return NextResponse.json({ 
-      success: false, 
-      error: message 
+    return NextResponse.json({
+      success: false,
+      error: 'Connection test failed'
     }, { status: 500 });
   }
 }

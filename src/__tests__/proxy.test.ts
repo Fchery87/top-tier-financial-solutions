@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { proxy } from '@/proxy';
+import { REPORT_CSP } from '@/lib/report-csp';
 
 describe('proxy security headers', () => {
   afterEach(() => {
@@ -65,6 +66,44 @@ describe('proxy security headers', () => {
     expect(csp).not.toContain('http://localhost:*');
     expect(csp).toContain("default-src 'self'");
     expect(csp).toContain("frame-ancestors 'none'");
+  });
+
+  it.each([
+    '/api/workspace/clients/client-1/audit-report',
+    '/api/portal/audit-report/view',
+  ])('sends exactly the strict report CSP for the report HTML API %s', (path) => {
+    const response = proxy(new NextRequest(`https://example.com${path}`));
+
+    expect(response.headers.get('Content-Security-Policy')).toBe(REPORT_CSP);
+    expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
+  });
+
+  it.each([
+    '/api/portal/audit-report/vie%77',
+    '/api/workspace/clients/c1/audit%2Dreport',
+  ])('sends the strict report CSP for the percent-encoded report path %s', (path) => {
+    const response = proxy(new NextRequest(`https://example.com${path}`));
+
+    expect(response.headers.get('Content-Security-Policy')).toBe(REPORT_CSP);
+  });
+
+  it('falls back to the raw path without throwing on a malformed escape', () => {
+    const csp = proxy(new NextRequest('https://example.com/api/portal/audit-report/view%E0%A4%A')).headers.get('Content-Security-Policy') ?? '';
+
+    expect(csp).not.toBe(REPORT_CSP);
+    expect(csp).toContain("script-src 'self' 'unsafe-inline'");
+  });
+
+  it.each([
+    '/portal/audit-report',
+    '/workspace/clients/client-1/audit-report',
+    '/api/workspace/clients/client-1/audit-report/extra',
+    '/api/portal/audit-report',
+  ])('keeps the app CSP (scripts allowed) for %s', (path) => {
+    const csp = proxy(new NextRequest(`https://example.com${path}`)).headers.get('Content-Security-Policy') ?? '';
+
+    expect(csp).not.toBe(REPORT_CSP);
+    expect(csp).toContain("script-src 'self' 'unsafe-inline'");
   });
 
   it('generates and forwards a request identifier instead of trusting client input', () => {

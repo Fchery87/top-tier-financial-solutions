@@ -1,3 +1,5 @@
+import { escapeHtml } from '@/lib/safe-html';
+
 export interface AuditReportData {
   client: {
     name: string;
@@ -324,7 +326,7 @@ export function generateAuditReportHTML(data: AuditReportData): string {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Credit Audit Report - ${data.client.name}</title>
+  <title>Credit Audit Report - ${escapeHtml(data.client.name)}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -759,7 +761,7 @@ export function generateAuditReportHTML(data: AuditReportData): string {
             </svg>
           </div>
           <div class="brand-text">
-            <h1>${companyInfo.name}</h1>
+            <h1>${escapeHtml(companyInfo.name)}</h1>
             <p>Premium Credit Consulting</p>
           </div>
         </div>
@@ -773,10 +775,10 @@ export function generateAuditReportHTML(data: AuditReportData): string {
     <!-- Client Summary -->
     <div class="client-summary">
       <div class="client-details">
-        <h2>${data.client.name}</h2>
+        <h2>${escapeHtml(data.client.name)}</h2>
         <div class="client-contact">
-          <span>📧 ${data.client.email}</span>
-          ${data.client.phone ? `<span>📱 ${data.client.phone}</span>` : ''}
+          <span>📧 ${escapeHtml(data.client.email)}</span>
+          ${data.client.phone ? `<span>📱 ${escapeHtml(data.client.phone)}</span>` : ''}
         </div>
       </div>
       <div style="text-align: right;">
@@ -795,32 +797,32 @@ export function generateAuditReportHTML(data: AuditReportData): string {
       <div class="scores-grid">
         <div class="score-card">
           <div class="score-label">TransUnion</div>
-          <div class="score-value">${data.scores.transunion || '---'}</div>
+          <div class="score-value">${escapeHtml(data.scores.transunion || '---')}</div>
           ${data.scores.transunion ? getScoreBadge(data.scores.transunion) : ''}
         </div>
         <div class="score-card">
           <div class="score-label">Experian</div>
-          <div class="score-value">${data.scores.experian || '---'}</div>
+          <div class="score-value">${escapeHtml(data.scores.experian || '---')}</div>
           ${data.scores.experian ? getScoreBadge(data.scores.experian) : ''}
         </div>
         <div class="score-card">
           <div class="score-label">Equifax</div>
-          <div class="score-value">${data.scores.equifax || '---'}</div>
+          <div class="score-value">${escapeHtml(data.scores.equifax || '---')}</div>
           ${data.scores.equifax ? getScoreBadge(data.scores.equifax) : ''}
         </div>
       </div>
 
       <div class="insights-grid">
         <div class="insight-card">
-          <div class="insight-value">${data.negativeItems.length}</div>
+          <div class="insight-value">${escapeHtml(data.negativeItems.length)}</div>
           <div class="insight-label">Negative Items</div>
         </div>
         <div class="insight-card">
-          <div class="insight-value">${data.summary.collectionsCount}</div>
+          <div class="insight-value">${escapeHtml(data.summary.collectionsCount)}</div>
           <div class="insight-label">Collections</div>
         </div>
         <div class="insight-card">
-          <div class="insight-value">${data.summary.utilizationPercent || 0}%</div>
+          <div class="insight-value">${escapeHtml(data.summary.utilizationPercent || 0)}%</div>
           <div class="insight-label">Utilization</div>
         </div>
         <div class="insight-card">
@@ -841,7 +843,7 @@ export function generateAuditReportHTML(data: AuditReportData): string {
           </div>
         </div>
         <div class="projection-score">
-          <div class="proj-val">${projectedScore}+</div>
+          <div class="proj-val">${escapeHtml(projectedScore)}+</div>
           <div class="proj-label">Projected Score</div>
         </div>
       </div>
@@ -871,17 +873,17 @@ export function generateAuditReportHTML(data: AuditReportData): string {
               return `
               <tr>
                 <td>
-                  <span class="creditor-name">${item.creditorName}</span>
-                  <span class="creditor-sub">${formatItemType(item.itemType)}</span>
+                  <span class="creditor-name">${escapeHtml(item.creditorName)}</span>
+                  <span class="creditor-sub">${escapeHtml(formatItemType(item.itemType))}</span>
                 </td>
-                <td>${item.bureau || 'All Bureaus'}</td>
+                <td>${escapeHtml(item.bureau || 'All Bureaus')}</td>
                 <td>${item.amount ? formatCurrency(item.amount) : '---'}</td>
                 <td>
-                  <span class="badge ${severityClass}">
-                    ${item.riskSeverity}
+                  <span class="badge ${escapeHtml(severityClass)}">
+                    ${escapeHtml(item.riskSeverity)}
                   </span>
                 </td>
-                <td>${item.recommendedAction ? formatItemType(item.recommendedAction) : 'Review'}</td>
+                <td>${item.recommendedAction ? escapeHtml(formatItemType(item.recommendedAction)) : 'Review'}</td>
               </tr>
             `}).join('')}
           </tbody>
@@ -900,7 +902,7 @@ export function generateAuditReportHTML(data: AuditReportData): string {
         ${data.recommendations.map(rec => `
           <div class="rec-item">
             <span>•</span>
-            <span>${rec}</span>
+            <span>${escapeHtml(rec)}</span>
           </div>
         `).join('')}
       </div>
@@ -916,12 +918,12 @@ export function generateAuditReportHTML(data: AuditReportData): string {
       <div class="footer-content">
         <div class="footer-title">Ready to transform your credit?</div>
         <div class="footer-contact">
-          <a href="tel:${companyInfo.phone}">${companyInfo.phone}</a>
-          <a href="mailto:${companyInfo.email}">${companyInfo.email}</a>
-          ${companyInfo.website ? `<a href="https://${companyInfo.website}" target="_blank">${companyInfo.website}</a>` : ''}
+          <a href="tel:${escapeHtml(companyInfo.phone)}">${escapeHtml(companyInfo.phone)}</a>
+          <a href="mailto:${escapeHtml(companyInfo.email)}">${escapeHtml(companyInfo.email)}</a>
+          ${companyInfo.website ? `<a href="https://${escapeHtml(companyInfo.website)}" target="_blank">${escapeHtml(companyInfo.website)}</a>` : ''}
         </div>
         <div class="disclaimer">
-          <p>© ${new Date().getFullYear()} ${companyInfo.name}. All rights reserved.</p>
+          <p>© ${new Date().getFullYear()} ${escapeHtml(companyInfo.name)}. All rights reserved.</p>
           <p>This document contains confidential financial information. It is intended solely for the use of the individual to whom it is addressed. This report does not constitute legal or financial advice.</p>
         </div>
       </div>
@@ -1000,10 +1002,10 @@ function renderFcraComplianceSection(data: AuditReportData): string {
             <tbody>
               ${pastLimitItems.map(item => `
                 <tr>
-                  <td><span class="creditor-name">${item.creditorName}</span></td>
-                  <td>${formatItemType(item.itemType)}</td>
-                  <td>${item.bureau || 'All'}</td>
-                  <td>${item.reportingLimitYears} years</td>
+                  <td><span class="creditor-name">${escapeHtml(item.creditorName)}</span></td>
+                  <td>${escapeHtml(formatItemType(item.itemType))}</td>
+                  <td>${escapeHtml(item.bureau || 'All')}</td>
+                  <td>${escapeHtml(item.reportingLimitYears)} years</td>
                   <td><span class="badge badge-severe">VIOLATION</span></td>
                 </tr>
               `).join('')}
@@ -1029,9 +1031,9 @@ function renderFcraComplianceSection(data: AuditReportData): string {
             <tbody>
               ${nearExpiryItems.slice(0, 5).map(item => `
                 <tr>
-                  <td><span class="creditor-name">${item.creditorName}</span></td>
-                  <td>${formatItemType(item.itemType)}</td>
-                  <td>${item.daysUntilExpiration} days</td>
+                  <td><span class="creditor-name">${escapeHtml(item.creditorName)}</span></td>
+                  <td>${escapeHtml(formatItemType(item.itemType))}</td>
+                  <td>${escapeHtml(item.daysUntilExpiration)} days</td>
                   <td>${item.daysUntilExpiration && item.daysUntilExpiration < 180 ? 'Wait or Dispute' : 'Dispute Now'}</td>
                 </tr>
               `).join('')}
@@ -1083,11 +1085,11 @@ function renderDiscrepanciesSection(data: AuditReportData): string {
             <tbody>
               ${highSeverity.slice(0, 5).map(disc => `
                 <tr>
-                  <td><strong>${formatItemType(disc.discrepancyType)}</strong></td>
-                  <td>${disc.creditorName || '---'}</td>
-                  <td>${disc.valueTransunion || '---'}</td>
-                  <td>${disc.valueExperian || '---'}</td>
-                  <td>${disc.valueEquifax || '---'}</td>
+                  <td><strong>${escapeHtml(formatItemType(disc.discrepancyType))}</strong></td>
+                  <td>${escapeHtml(disc.creditorName || '---')}</td>
+                  <td>${escapeHtml(disc.valueTransunion || '---')}</td>
+                  <td>${escapeHtml(disc.valueExperian || '---')}</td>
+                  <td>${escapeHtml(disc.valueEquifax || '---')}</td>
                 </tr>
               `).join('')}
             </tbody>
@@ -1116,7 +1118,7 @@ function renderDiscrepanciesSection(data: AuditReportData): string {
       <div>
         <h4 style="color: var(--text-light); margin-bottom: 12px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.05em;">Additional Findings</h4>
         <p style="font-size: 14px; color: var(--text-dark);">
-          ${mediumSeverity.length} additional discrepancies found (balance differences, dates, etc.) that can be used as secondary dispute points.
+          ${escapeHtml(mediumSeverity.length)} additional discrepancies found (balance differences, dates, etc.) that can be used as secondary dispute points.
         </p>
       </div>
       ` : ''}
@@ -1165,12 +1167,12 @@ function renderRound1StrategySection(data: AuditReportData): string {
                   ">${idx + 1}</span>
                 </td>
                 <td>
-                  <span class="creditor-name">${item.creditorName}</span>
-                  <span class="creditor-sub">${item.bureau || 'All Bureaus'}</span>
+                  <span class="creditor-name">${escapeHtml(item.creditorName)}</span>
+                  <span class="creditor-sub">${escapeHtml(item.bureau || 'All Bureaus')}</span>
                 </td>
-                <td>${formatItemType(item.itemType)}</td>
-                <td style="font-size: 13px;">${item.reason}</td>
-                <td><code style="background: #E2E8F0; padding: 2px 6px; border-radius: 4px; font-size: 11px; color: var(--primary);">${item.fcraCode}</code></td>
+                <td>${escapeHtml(formatItemType(item.itemType))}</td>
+                <td style="font-size: 13px;">${escapeHtml(item.reason)}</td>
+                <td><code style="background: #E2E8F0; padding: 2px 6px; border-radius: 4px; font-size: 11px; color: var(--primary);">${escapeHtml(item.fcraCode)}</code></td>
               </tr>
             `).join('')}
           </tbody>

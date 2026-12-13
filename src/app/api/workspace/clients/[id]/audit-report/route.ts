@@ -13,6 +13,15 @@ import type { BureauSummary, BureauCreditUtilization } from '@/lib/parsers/pdf-p
 import { logServerEvent } from '@/lib/server-logger';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { decryptClientName } from '@/lib/client-display-identity';
+import { DECRYPTION_FAILED, decryptClientData } from '@/lib/db-encryption';
+import { REPORT_HTML_HEADERS } from '@/lib/safe-html';
+
+/** Reports render the readable phone number, never the stored ciphertext or the decryption-failure sentinel. */
+function decryptClientPhone(phone: string | null): string | null {
+  if (!phone) return null;
+  const decrypted = decryptClientData({ phone }).phone;
+  return typeof decrypted === 'string' && decrypted !== DECRYPTION_FAILED ? decrypted : null;
+}
 
 // GET - Generate and return report HTML (preview)
 // Query params: ?type=comprehensive (default) | simple
@@ -71,7 +80,7 @@ export async function GET(
               firstName: decryptClientName(client.firstName, client.lastName).firstName,
               lastName: decryptClientName(client.firstName, client.lastName).lastName,
               email: client.email,
-              phone: client.phone,
+              phone: decryptClientPhone(client.phone),
             },
             reportDate: latestReport.reportDate?.toISOString() || new Date().toISOString(),
             bureauSummary: parsedData.bureauSummary || createEmptyBureauSummary(),
@@ -105,9 +114,7 @@ export async function GET(
           const reportHtml = generateCreditAnalysisReportHTML(comprehensiveData);
 
           return new NextResponse(reportHtml, {
-            headers: {
-              'Content-Type': 'text/html',
-            },
+            headers: REPORT_HTML_HEADERS,
           });
         } catch (parseError) {
           logServerEvent({
@@ -148,7 +155,7 @@ export async function GET(
       client: {
         name: decryptClientName(client.firstName, client.lastName).fullName,
         email: client.email,
-        phone: client.phone,
+        phone: decryptClientPhone(client.phone),
       },
       scores: {
         transunion: analysis?.scoreTransunion || null,
@@ -187,9 +194,7 @@ export async function GET(
     const reportHtml = generateAuditReportHTML(reportData);
 
     return new NextResponse(reportHtml, {
-      headers: {
-        'Content-Type': 'text/html',
-      },
+      headers: REPORT_HTML_HEADERS,
     });
   } catch (error) {
     logServerEvent({
@@ -314,7 +319,7 @@ export async function POST(
       client: {
         name: decryptClientName(client.firstName, client.lastName).fullName,
         email: client.email,
-        phone: client.phone,
+        phone: decryptClientPhone(client.phone),
       },
       scores: {
         transunion: analysis?.scoreTransunion || null,

@@ -9,6 +9,15 @@ import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { lockTermsForAgreement } from '@/lib/client-fee-terms-store';
 import { onAgreementExpired, onAgreementSigned } from '@/lib/client-requests/hooks';
+import { escapeHtml } from '@/lib/safe-html';
+import { AGREEMENT_INITIAL_FIELDS } from '@/lib/service-agreement-template';
+
+const ALLOWED_INITIAL_FIELDS: ReadonlySet<string> = new Set(AGREEMENT_INITIAL_FIELDS);
+const INITIALS_KEY_PATTERN = /^[a-z0-9_]{1,64}$/;
+const INITIALS_VALUE_PATTERN = /^[A-Za-z]{1,6}$/;
+const DRAWN_SIGNATURE_PATTERN = /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/;
+const MAX_TYPED_SIGNATURE_LENGTH = 200;
+const MAX_DRAWN_SIGNATURE_LENGTH = 1_000_000;
 
 class FeeTermsLockFailed extends Error {
   constructor(readonly code: string, message: string) {
@@ -49,9 +58,32 @@ export async function POST(request: NextRequest) {
     } = body;
 
     if (!agreementId || !signatureData) {
-      return NextResponse.json({ 
-        error: 'Agreement ID and signature are required' 
+      return NextResponse.json({
+        error: 'Agreement ID and signature are required'
       }, { status: 400 });
+    }
+
+    // Validate everything that reaches the signed HTML before touching the database.
+    if (signatureType !== 'drawn' && signatureType !== 'typed') {
+      return NextResponse.json({ error: 'Invalid signature type' }, { status: 400 });
+    }
+    if (typeof signatureData !== 'string' || signatureData.length > (signatureType === 'drawn' ? MAX_DRAWN_SIGNATURE_LENGTH : MAX_TYPED_SIGNATURE_LENGTH)) {
+      return NextResponse.json({ error: 'Invalid signature' }, { status: 400 });
+    }
+    if (signatureType === 'drawn' && !DRAWN_SIGNATURE_PATTERN.test(signatureData)) {
+      return NextResponse.json({ error: 'Invalid drawn signature' }, { status: 400 });
+    }
+    const validatedInitials: Array<[string, string]> = [];
+    if (initials !== undefined && initials !== null) {
+      if (typeof initials !== 'object' || Array.isArray(initials)) {
+        return NextResponse.json({ error: 'Invalid initials' }, { status: 400 });
+      }
+      for (const [field, value] of Object.entries(initials as Record<string, unknown>)) {
+        if (!INITIALS_KEY_PATTERN.test(field) || !ALLOWED_INITIAL_FIELDS.has(field) || typeof value !== 'string' || !INITIALS_VALUE_PATTERN.test(value)) {
+          return NextResponse.json({ error: 'Invalid initials' }, { status: 400 });
+        }
+        validatedInitials.push([field, value]);
+      }
     }
 
     // Find the client record for this user
@@ -151,15 +183,14 @@ export async function POST(request: NextRequest) {
 
     // Update content with initials filled in
     let signedContent = agreement.content;
-    if (initials && typeof initials === 'object') {
-      Object.entries(initials).forEach(([field, value]) => {
-        const placeholder = `{{${field}}}`;
-        signedContent = signedContent.replace(
-          new RegExp(placeholder, 'g'),
-          `<span style="display: inline-block; padding: 2px 8px; background: #d4edda; border: 1px solid #28a745; border-radius: 3px; font-weight: bold;">${value}</span>`
-        );
-      });
+    for (const [field, value] of validatedInitials) {
+      const initialsHtml = `<span style="display: inline-block; padding: 2px 8px; background: #d4edda; border: 1px solid #28a745; border-radius: 3px; font-weight: bold;">${escapeHtml(value)}</span>`;
+      // Literal replacement; a function replacer also stops `$&`-style expansion.
+      signedContent = signedContent.replaceAll(`{{${field}}}`, () => initialsHtml);
     }
+    const safeSignatureData = escapeHtml(signatureData);
+    const safeUserAgent = escapeHtml(userAgent);
+    const safeIpAddress = escapeHtml(ipAddress);
 
     // Add signature block
     const signatureBlock = `
@@ -168,11 +199,11 @@ export async function POST(request: NextRequest) {
         <table style="width: 100%; font-size: 12px;">
           <tr>
             <td style="padding: 5px 0;"><strong>Signed By:</strong></td>
-            <td>${decryptClientName(client.firstName, client.lastName).fullName}</td>
+            <td>${escapeHtml(decryptClientName(client.firstName, client.lastName).fullName)}</td>
           </tr>
           <tr>
             <td style="padding: 5px 0;"><strong>Email:</strong></td>
-            <td>${client.email}</td>
+            <td>${escapeHtml(client.email)}</td>
           </tr>
           <tr>
             <td style="padding: 5px 0;"><strong>Date/Time:</strong></td>
@@ -184,7 +215,7 @@ export async function POST(request: NextRequest) {
           </tr>
           <tr>
             <td style="padding: 5px 0;"><strong>IP Address:</strong></td>
-            <td>${ipAddress}</td>
+            <td>${safeIpAddress}</td>
           </tr>
           <tr>
             <td style="padding: 5px 0;"><strong>Cancellation Deadline:</strong></td>
@@ -192,23 +223,21 @@ export async function POST(request: NextRequest) {
           </tr>
         </table>
         ${signatureType === 'drawn' 
-          ? `<div style="margin-top: 15px;"><strong>Signature:</strong><br/><img src="${signatureData}" alt="Client Signature" style="max-width: 300px; border: 1px solid #ccc; margin-top: 5px;" /></div>`
-          : `<div style="margin-top: 15px;"><strong>Typed Signature:</strong><br/><span style="font-family: 'Brush Script MT', cursive; font-size: 28px; color: #1a365d;">${signatureData}</span></div>`
+          ? `<div style="margin-top: 15px;"><strong>Signature:</strong><br/><img src="${safeSignatureData}" alt="Client Signature" style="max-width: 300px; border: 1px solid #ccc; margin-top: 5px;" /></div>`
+          : `<div style="margin-top: 15px;"><strong>Typed Signature:</strong><br/><span style="font-family: 'Brush Script MT', cursive; font-size: 28px; color: #1a365d;">${safeSignatureData}</span></div>`
         }
         <p style="font-size: 10px; color: #666; margin-top: 20px; border-top: 1px solid #ddd; padding-top: 10px;">
           This document was electronically signed in accordance with the U.S. Electronic Signatures in Global and National Commerce (ESIGN) Act.
-          User Agent: ${userAgent}
+          User Agent: ${safeUserAgent}
         </p>
       </div>
     `;
 
     // Replace client signature placeholder and append verification block
-    signedContent = signedContent.replace(
-      '{{client_signature}}',
-      signatureType === 'drawn' 
-        ? `<img src="${signatureData}" alt="Signature" style="max-width: 200px;" />`
-        : `<span style="font-family: 'Brush Script MT', cursive; font-size: 24px;">${signatureData}</span>`
-    );
+    const signaturePlaceholderHtml = signatureType === 'drawn'
+      ? `<img src="${safeSignatureData}" alt="Signature" style="max-width: 200px;" />`
+      : `<span style="font-family: 'Brush Script MT', cursive; font-size: 24px;">${safeSignatureData}</span>`;
+    signedContent = signedContent.replaceAll('{{client_signature}}', () => signaturePlaceholderHtml);
     signedContent += signatureBlock;
 
     // Sign the agreement and lock its fee terms atomically; a lock refusal rolls the signature back

@@ -1,4 +1,8 @@
-// Hook for managing dispute wizard draft persistence and auto-save
+// In-memory dispute wizard draft state.
+//
+// Drafts contain client names, IDs, selected items and dispute instructions, so they are
+// never written to localStorage, sessionStorage or sent to a server stub. They live only in
+// module memory for the current page session and vanish on reload.
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface WizardDraftData {
@@ -38,136 +42,81 @@ export interface DraftMetadata {
   currentStep: number;
 }
 
-const STORAGE_KEY = 'dispute-wizard-draft';
-const METADATA_KEY = 'dispute-wizard-metadata';
 const AUTO_SAVE_INTERVAL = 30000; // 30 seconds
 
+let memoryDraft: WizardDraftData | null = null;
+let memoryMetadata: DraftMetadata | null = null;
+
 /**
- * Hook for managing dispute wizard draft persistence
- * Handles auto-saving, loading, and clearing drafts
+ * Drops the in-memory draft. Called by `AuthProvider` when the session ends or changes user,
+ * because sign-out uses client-side navigation and module memory would otherwise survive it.
+ */
+export function clearWizardDraftMemory(): void {
+  memoryDraft = null;
+  memoryMetadata = null;
+}
+
+function matchesClient(draft: WizardDraftData, clientId?: string | null): boolean {
+  return !clientId || draft.selectedClientId === clientId;
+}
+
+/**
+ * Hook for managing dispute wizard draft state held in memory only.
  */
 export function useWizardDraft(clientId?: string | null) {
   const [draftLoaded, setDraftLoaded] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
   const [draftExists, setDraftExists] = useState(false);
   const autoSaveTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const saveInProgressRef = useRef(false);
 
-  // Load draft from localStorage on mount
   const loadDraft = useCallback((): WizardDraftData | null => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (!stored) return null;
+    if (!memoryDraft || !matchesClient(memoryDraft, clientId)) return null;
 
-      const draft = JSON.parse(stored) as WizardDraftData;
+    setDraftLoaded(true);
+    setDraftExists(true);
+    if (memoryMetadata) setLastSavedAt(new Date(memoryMetadata.lastSavedAt));
 
-      // If clientId is provided, only load draft for same client
-      if (clientId && draft.selectedClientId !== clientId) {
-        return null;
-      }
-
-      setDraftLoaded(true);
-      setDraftExists(true);
-
-      // Update last saved time from metadata
-      const metadata = localStorage.getItem(METADATA_KEY);
-      if (metadata) {
-        const meta = JSON.parse(metadata) as DraftMetadata;
-        setLastSavedAt(new Date(meta.lastSavedAt));
-      }
-
-      return draft;
-    } catch (error) {
-      console.error('Failed to load draft:', error);
-      return null;
-    }
+    return memoryDraft;
   }, [clientId]);
 
-  // Save draft to localStorage and optionally to database
   const saveDraft = useCallback(
     async (data: WizardDraftData, metadata?: Partial<DraftMetadata>) => {
-      if (saveInProgressRef.current) return;
-      saveInProgressRef.current = true;
+      const now = new Date();
+      setLastSavedAt(now);
 
-      try {
-        const now = new Date();
-        setLastSavedAt(now);
-
-        // Save to localStorage
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-
-        // Save metadata
-        const draftMetadata: DraftMetadata = {
-          draftId: `draft-${clientId || 'unknown'}-${Date.now()}`,
-          clientId: data.selectedClientId || clientId || undefined,
-          clientName: metadata?.clientName,
-          createdAt: metadata?.createdAt || now.toISOString(),
-          lastSavedAt: now.toISOString(),
-          itemCount: (data.selectedItems?.length || 0) + (data.selectedPersonalItems?.length || 0) + (data.selectedInquiryItems?.length || 0),
-          currentStep: data.currentStep || 1,
-        };
-        localStorage.setItem(METADATA_KEY, JSON.stringify(draftMetadata));
-
-        // Optional: Save to database via API
-        try {
-          await fetch('/api/workspace/disputes/draft', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              draftId: draftMetadata.draftId,
-              clientId: draftMetadata.clientId,
-              data,
-              metadata: draftMetadata,
-            }),
-          });
-        } catch (dbError) {
-          console.warn('Failed to save draft to database, continuing with localStorage only:', dbError);
-        }
-      } catch (error) {
-        console.error('Failed to save draft:', error);
-      } finally {
-        saveInProgressRef.current = false;
-      }
+      memoryDraft = data;
+      memoryMetadata = {
+        draftId: `draft-${clientId || 'unknown'}-${now.getTime()}`,
+        clientId: data.selectedClientId || clientId || undefined,
+        clientName: metadata?.clientName,
+        createdAt: metadata?.createdAt || now.toISOString(),
+        lastSavedAt: now.toISOString(),
+        itemCount: (data.selectedItems?.length || 0) + (data.selectedPersonalItems?.length || 0) + (data.selectedInquiryItems?.length || 0),
+        currentStep: data.currentStep || 1,
+      };
     },
     [clientId]
   );
 
-  // Setup auto-save
   const setupAutoSave = useCallback(
     (data: WizardDraftData, metadata?: Partial<DraftMetadata>) => {
-      // Clear existing timer
       if (autoSaveTimerRef.current) {
         clearInterval(autoSaveTimerRef.current);
       }
 
-      // Set up new timer
       autoSaveTimerRef.current = setInterval(() => {
-        saveDraft(data, metadata);
+        void saveDraft(data, metadata);
       }, AUTO_SAVE_INTERVAL);
     },
     [saveDraft]
   );
 
-  // Clear draft
   const clearDraft = useCallback(() => {
-    try {
-      localStorage.removeItem(STORAGE_KEY);
-      localStorage.removeItem(METADATA_KEY);
-      setDraftExists(false);
-      setLastSavedAt(null);
+    clearWizardDraftMemory();
+    setDraftExists(false);
+    setLastSavedAt(null);
+  }, []);
 
-      // Optionally notify backend
-      fetch('/api/workspace/disputes/draft', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clientId }),
-      }).catch((error) => console.warn('Failed to delete draft from database:', error));
-    } catch (error) {
-      console.error('Failed to clear draft:', error);
-    }
-  }, [clientId]);
-
-  // Get formatted "last saved" time
   const getLastSavedText = useCallback((): string => {
     if (!lastSavedAt) return 'Never';
 
@@ -185,7 +134,6 @@ export function useWizardDraft(clientId?: string | null) {
     return lastSavedAt.toLocaleString();
   }, [lastSavedAt]);
 
-  // Cleanup on unmount
   useEffect(() => {
     return () => {
       if (autoSaveTimerRef.current) {
@@ -206,60 +154,18 @@ export function useWizardDraft(clientId?: string | null) {
   };
 }
 
-/**
- * Helper function to recover wizard state from draft
- * Returns the saved state or null if no draft exists
- */
+/** Returns the in-memory draft, or null when none exists or it belongs to another client. */
 export async function recoverWizardDraft(clientId?: string): Promise<WizardDraftData | null> {
-  try {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (!stored) return null;
-
-    const draft = JSON.parse(stored) as WizardDraftData;
-
-    // Validate draft is for correct client if specified
-    if (clientId && draft.selectedClientId !== clientId) {
-      return null;
-    }
-
-    return draft;
-  } catch (error) {
-    console.error('Failed to recover draft:', error);
-    return null;
-  }
+  if (!memoryDraft || !matchesClient(memoryDraft, clientId)) return null;
+  return memoryDraft;
 }
 
-/**
- * Helper function to get draft metadata
- */
+/** Returns the in-memory draft metadata. */
 export function getDraftMetadata(): DraftMetadata | null {
-  try {
-    const stored = localStorage.getItem(METADATA_KEY);
-    if (!stored) return null;
-    return JSON.parse(stored) as DraftMetadata;
-  } catch (error) {
-    console.error('Failed to get draft metadata:', error);
-    return null;
-  }
+  return memoryMetadata;
 }
 
-/**
- * Helper function to check if a draft exists and is valid
- */
+/** True when an in-memory draft exists for the client (or any client when omitted). */
 export function hasDraft(clientId?: string): boolean {
-  try {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (!stored) return false;
-
-    const draft = JSON.parse(stored) as WizardDraftData;
-
-    // Check if draft is for the same client
-    if (clientId && draft.selectedClientId !== clientId) {
-      return false;
-    }
-
-    return true;
-  } catch {
-    return false;
-  }
+  return memoryDraft !== null && matchesClient(memoryDraft, clientId);
 }

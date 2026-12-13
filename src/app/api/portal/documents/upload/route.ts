@@ -218,7 +218,7 @@ async function postHandler(request: NextRequest) {
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.portal.documents.upload.error', error: error });
     return NextResponse.json({ 
-      error: error instanceof Error ? error.message : 'Failed to upload document' 
+      error: 'Failed to upload document'
     }, { status: 500 });
   }
 }

@@ -24,5 +24,5 @@ Next.js App Router API routes under `src/app/api/`: staff endpoints (`/api/works
 ## Key files
 - Auth & sessions: `src/lib/auth.ts`, `src/lib/admin-session.ts`, `src/lib/capabilities.ts`
 - Database client & schema: `db/client.ts`, `db/schema.ts` (import via `@/db/client`, `@/db/schema`)
-- Logging & audit: `src/lib/server-logger.ts`, `src/lib/sensitive-read-audit.ts`, `src/lib/admin-activity-log.ts`
+- Logging & audit: `src/lib/server-logger.ts`, `src/lib/sensitive-read-audit.ts`, `src/lib/admin-activity.ts`
 - Request validation & rate limits: `src/lib/request-validation.ts`, `src/lib/rate-limit-middleware.ts`

@@ -6,6 +6,8 @@
  * - clients: firstName, lastName, dateOfBirth, ssnLast4, streetAddress, city, state, zipCode, phone
  * - creditAccounts: creditorName, originalCreditor
  * - negativeItems: creditorName
+ * - consumerProfiles: firstName, lastName, ssnLast4, dateOfBirth, addressStreet, employer
+ * - personalInfoDisputes: value
  */
 
 import { decrypt, encrypt, isCiphertextValue } from './encryption';
@@ -35,6 +37,19 @@ export const ENCRYPTED_FIELDS = {
 
   disputes: [
     'creditorName',
+  ] as const,
+
+  consumerProfiles: [
+    'firstName',
+    'lastName',
+    'ssnLast4',
+    'dateOfBirth',
+    'addressStreet',
+    'employer',
+  ] as const,
+
+  personalInfoDisputes: [
+    'value',
   ] as const,
 };
 
@@ -206,4 +221,67 @@ export function decryptDisputeData(data: Record<string, unknown>) {
   }
 
   return decrypted;
+}
+
+/**
+ * Encrypt credit-report consumer profile PII before insert. `dateOfBirth` may be a Date
+ * (parser output); it is stored as an ISO string so the column can hold ciphertext.
+ */
+export function encryptConsumerProfileData<T extends Record<string, unknown>>(
+  data: T,
+): Omit<T, 'dateOfBirth'> & { dateOfBirth?: string | null } {
+  const encrypted: Record<string, unknown> = { ...data };
+
+  if (encrypted.dateOfBirth instanceof Date) {
+    encrypted.dateOfBirth = encrypted.dateOfBirth.toISOString();
+  }
+
+  for (const field of ENCRYPTED_FIELDS.consumerProfiles) {
+    const value = encrypted[field];
+    if (typeof value === 'string' && value) {
+      encrypted[field] = encrypt(value);
+    }
+  }
+
+  return encrypted as Omit<T, 'dateOfBirth'> & { dateOfBirth?: string | null };
+}
+
+/** Decrypt consumer profile PII read from the database (legacy plaintext passes through). */
+export function decryptConsumerProfileData<T extends Record<string, unknown>>(data: T): T {
+  const decrypted: Record<string, unknown> = { ...data };
+
+  for (const field of ENCRYPTED_FIELDS.consumerProfiles) {
+    if (field in decrypted && decrypted[field]) {
+      decrypted[field] = safeDecryptValue(decrypted[field]);
+    }
+  }
+
+  return decrypted as T;
+}
+
+/** Encrypt a personal-information dispute value (name, DOB, address, employer) before insert. */
+export function encryptPersonalInfoDisputeData<T extends Record<string, unknown>>(data: T): T {
+  const encrypted: Record<string, unknown> = { ...data };
+
+  for (const field of ENCRYPTED_FIELDS.personalInfoDisputes) {
+    const value = encrypted[field];
+    if (typeof value === 'string' && value) {
+      encrypted[field] = encrypt(value);
+    }
+  }
+
+  return encrypted as T;
+}
+
+/** Decrypt a personal-information dispute row read from the database. */
+export function decryptPersonalInfoDisputeData<T extends Record<string, unknown>>(data: T): T {
+  const decrypted: Record<string, unknown> = { ...data };
+
+  for (const field of ENCRYPTED_FIELDS.personalInfoDisputes) {
+    if (field in decrypted && decrypted[field]) {
+      decrypted[field] = safeDecryptValue(decrypted[field]);
+    }
+  }
+
+  return decrypted as T;
 }

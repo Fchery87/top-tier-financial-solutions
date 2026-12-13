@@ -744,7 +744,7 @@ export const consumerProfiles = pgTable('consumer_profiles', {
   lastName: text('last_name'),
   suffix: text('suffix'),
   ssnLast4: text('ssn_last_4'),
-  dateOfBirth: timestamp('date_of_birth'),
+  dateOfBirth: text('date_of_birth'), // ISO date string, field-encrypted at rest
   addressStreet: text('address_street'),
   addressCity: text('address_city'),
   addressState: text('address_state'),

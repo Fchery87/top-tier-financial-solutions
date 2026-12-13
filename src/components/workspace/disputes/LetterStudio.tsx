@@ -133,7 +133,7 @@ export function LetterStudio({ disputeId, initialLetter, readOnly = false, onSav
     setError('');
     setSaved(false);
     try {
-      const response = await fetch(`/api/workspace/disputes/${disputeId}`, {
+      const response = await fetch(`/api/workspace/disputes/${disputeId}/letter`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

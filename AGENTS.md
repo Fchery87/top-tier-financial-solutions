@@ -2,13 +2,15 @@
 
 Read this first. It is the source of truth for how to work in this repo. Keep it under 250 lines and link to `docs/` for anything longer.
 
+Use the nearest AGENTS.md for local conventions. Root boundaries apply throughout the repo.
+
 ## What this is
 
 Top Tier Financial Solutions is an internal credit repair CRM for our company, with a staff casework workspace (`/workspace`), configuration routes (`/admin`, consolidating into `/workspace/settings`), and a client collaboration portal (`/portal`). The core differentiators are deterministic CROA/FCRA dispute policy (AI only renders language), per-bureau tradeline analysis, non-destructive item corrections, and services-rendered billing gates.
 
 ## Stack
 
-- **Framework:** Next.js 16 (App Router, Turbopack, `src/proxy.ts` replaces `middleware.ts`), React 19, TypeScript (strict)
+- **Framework:** Next.js 16 (App Router, Turbopack, `src/proxy.ts` replaces the old middleware entry point), React 19, TypeScript (strict)
 - **Styling:** Tailwind CSS v4 (utility classes only; only `src/app/globals.css`)
 - **Database:** Neon PostgreSQL via `@neondatabase/serverless` WebSocket `Pool` + Drizzle ORM (`db/schema.ts`, `drizzle/`)
 - **Auth:** Better Auth (`src/lib/auth.ts`) with TOTP 2FA (`twoFactor`), roles `user`, `staff`, `admin`, `super_admin`
@@ -21,13 +23,23 @@ Top Tier Financial Solutions is an internal credit repair CRM for our company, w
 - `src/app/workspace/` and `src/app/admin/` -> Staff casework & config UI ([guide](src/app/workspace/AGENTS.md))
 - `src/app/portal/` -> Client collaboration portal ([guide](src/app/portal/AGENTS.md))
 - `src/app/api/` -> API routes under `/api/workspace/*`, `/api/portal/*`, `/api/cron/*`, `/api/auth/*` ([guide](src/app/api/AGENTS.md))
-- `src/components/` -> UI primitives (`ui/`), workspace (`workspace/`), portal (`portal/`) ([guide](src/components/AGENTS.md))
+- `src/components/` -> UI primitives (`src/components/ui/`), workspace (`src/components/workspace/`), portal (`src/components/portal/`) ([guide](src/components/AGENTS.md))
 - `src/lib/` -> Domain logic, parsers, letter rendering, auth, encryption, billing ([guide](src/lib/AGENTS.md))
 - `db/` -> Drizzle client (`db/client.ts`) and schema (`db/schema.ts`) ([guide](db/AGENTS.md))
 - `config/` -> Dispute strategies YAML (`config/dispute-strategies.yaml`)
 - `CONTEXT.md` -> Canonical domain glossary and compliance rules (read before changing domain logic)
 
+## Architecture and data
+
+- **Layers** — Route handlers (`src/app/api/**/route.ts`) check capability or portal session, validate the body with Zod, call a store, and map errors to generic JSON. Stores (`src/lib/<domain>/store.ts`) hold the Drizzle queries and transactions. Pure policy and rules (`rules.ts`, `dispute-policy-decision.ts`, `fcra-clock.ts`) take plain inputs and touch no DB. UI never queries the DB; it calls routes or server loaders (`src/lib/client-workspace/loaders.ts`).
+- **Data shapes** — Every table and enum is defined once in `db/schema.ts` (single file); row types are exported from there (`type ClientRequest`) and imported elsewhere via `@/db/schema`. Request schemas live beside their route and are separate from row types. Route responses use snake_case.
+- **Schema changes** — Edit `db/schema.ts`, run `npm run db:generate` to emit the next numbered SQL file in `drizzle/` (currently up to `0065`), review the SQL, and apply only to a local or throwaway database. Shipped migrations are never edited.
+- **Units and formats** — Money is integer cents (`amountCents`, `setupFee`). Timestamps are `timestamp` without time zone (Drizzle default; write `new Date()`, serialize with `toISOString()`). IDs are `text` from `randomUUID()`.
+- **Example to copy** — Trace `src/app/api/workspace/clients/[id]/corrections/route.ts` through `src/lib/report-view/corrections-store.ts` to itemCorrections. Check authorization and masking in `src/__tests__/api/admin/item-corrections.test.ts`.
+
 ## Commands
+
+Last run 2026-12-11: `typecheck`, `lint`, `test:fast` (184 files / 1503 tests) and a single-file Vitest run all passed. Commands marked "not run" were not run. There is no format script; ESLint is the only style gate.
 
 Run on Windows NTFS (`C:\Coding-Projects\top-tier-financial-solutions`). Do not move to an exFAT drive.
 
@@ -89,7 +101,7 @@ Architecture Decision Records live in `docs/adr/`:
 
 ## Shipwright settings
 
-This repo runs strictly on the Shipwright workflow (`context-file` -> `sharpen` -> `write-spec` -> `cut-tickets` -> `build-ticket` / `run-lanes` -> `verify-live` -> `review-change` + `security-pass` -> `ship-it` -> `log-lesson` / `retro`).
+Follow the full Shipwright workflow from context-file and sharpen through write-spec, cut-tickets, build-ticket or run-lanes, verify-live, review-change, security-pass, ship-it and log-lesson or retro. For work involving data or several tickets, run `design-solution` after `write-spec` and before `cut-tickets`. Record the design in the spec. For changes to permissions, money, personal data, storage, public interfaces or security, get approval on a short plan before implementation and include `security-pass` in review.
 
 - Specs live in: `docs/specs/`
 - Tickets live in: `docs/tickets/` (and GitHub Issues for `Fchery87/top-tier-financial-solutions`; see `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md`)
@@ -103,7 +115,8 @@ This repo runs strictly on the Shipwright workflow (`context-file` -> `sharpen` 
 
 ## Lessons
 
-- Keep this repo on NTFS (`C:`), not exFAT, because Turbopack junctions and Git fsmonitor break on exFAT. (2026-11-25)
-- Always qualify columns and use `FOR UPDATE OF <table>` in raw SQL `LEFT JOIN` locks, and verify queries against real Postgres via `verify-live`, because mocked DB tests hide Postgres `42702` and `0A000` errors. (2026-12-06)
-- Never sanitize user-supplied HTML with regex or interpolate unescaped inputs into `new RegExp()` or HTML report strings, because tag-boundary bypasses (`<svg/onload=...>`) and RegExp metacharacters cause stored XSS and contract tampering. (2026-12-06)
-- Check both server enforcement and UI wiring before marking a phase done, because Phases 2 through 4 passed mocked tests while leaving core flows (`service_engagements`, CROA dispute gates, portal `client_cases` fallback) uncallable in real use. (2026-12-06)
+- Keep this repo on NTFS (`C:`), not exFAT, because Turbopack junctions and Git fsmonitor break on exFAT. (2026-11-25, scope: repo, review: 2027-06-11)
+- Always qualify columns and use `FOR UPDATE OF <table>` in raw SQL `LEFT JOIN` locks, and verify queries against real Postgres via `verify-live`, because mocked DB tests hide Postgres `42702` and `0A000` errors. (2026-12-06, scope: repo, review: 2027-06-11)
+- Never sanitize user-supplied HTML with regex or interpolate unescaped inputs into `new RegExp()` or HTML report strings, because tag-boundary bypasses (`<svg/onload=...>`) and RegExp metacharacters cause stored XSS and contract tampering. (2026-12-06, scope: repo, review: 2027-06-11)
+- Unlink a lane worktree's `node_modules` junction first (`cmd /c rmdir <worktree>\node_modules`) and only then run `git worktree remove`, because `git worktree remove --force` deletes through the junction and empties the main checkout's `node_modules` (recover with `npm ci`). (2026-12-13, scope: repo, review: 2027-06-13)
+- Check both server enforcement and UI wiring before marking a phase done, because Phases 2 through 4 passed mocked tests while leaving core flows (`service_engagements`, CROA dispute gates, portal `client_cases` fallback) uncallable in real use. (2026-12-06, scope: repo, review: 2027-06-11)

@@ -3,7 +3,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { auth } from '@/lib/auth';
 import { clients, evidencePackets, inquiryDisputes, negativeItems, personalInfoDisputes } from '@/db/schema';
-import { decryptNegativeItemData } from '@/lib/db-encryption';
+import { decryptNegativeItemData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
 import type { DisputeItemKind } from '@/lib/high-risk-claim-registry';
 import { headers } from 'next/headers';
 import { deriveEvidencePacketState, hasExplicitClientFactualConfirmation, HIGH_RISK_CLAIM_TYPES } from '@/lib/dispute-evidence';
@@ -100,7 +100,8 @@ async function loadClaimItems(clientId: string, refs: { kind: DisputeItemKind; i
       .select({ id: personalInfoDisputes.id, clientId: personalInfoDisputes.clientId, type: personalInfoDisputes.type, value: personalInfoDisputes.value, bureau: personalInfoDisputes.bureau })
       .from(personalInfoDisputes)
       .where(and(eq(personalInfoDisputes.clientId, clientId), inArray(personalInfoDisputes.id, personalIds)));
-    for (const row of rows) {
+    for (const stored of rows) {
+      const row = decryptPersonalInfoDisputeData(stored);
       if (row.clientId !== clientId) continue;
       items.set(`personal:${row.id}`, { kind: 'personal', name: `${row.type.replaceAll('_', ' ')}: ${row.value}`, bureaus: [row.bureau] });
     }

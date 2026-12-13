@@ -12,6 +12,7 @@ import {
 import { motion } from 'framer-motion';
 import { GradientOrbs, AnimatedGrid, NoiseOverlay } from '@/components/ui/AnimatedBackground';
 import { sanitizeHtml } from '@/lib/safe-html';
+import { AGREEMENT_INITIAL_FIELDS } from '@/lib/service-agreement-template';
 
 interface DisclosureItem {
   id: string;
@@ -151,7 +152,7 @@ export default function AgreementPage() {
   }, [signatureType]);
 
   const handleInitialChange = (field: string, value: string) => {
-    setInitials(prev => ({ ...prev, [field]: value.toUpperCase().slice(0, 3) }));
+    setInitials(prev => ({ ...prev, [field]: value.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 6) }));
   };
 
   const toggleDisclosure = (id: string) => {
@@ -166,22 +167,7 @@ export default function AgreementPage() {
     });
   };
 
-  const initialFields = [
-    'initial_documents',
-    'initial_credit_reports', 
-    'initial_payments',
-    'initial_contact',
-    'initial_referral',
-    'initial_fee_terms',
-    'initial_warranty',
-    'initial_refund',
-    'initial_binding',
-    'initial_results',
-    'initial_term',
-    'initial_cancel',
-    'initial_login',
-    'initial_payment_auth',
-  ];
+  const initialFields: readonly string[] = AGREEMENT_INITIAL_FIELDS;
 
   const allInitialsComplete = initialFields.every(field => initials[field]?.length >= 2);
   const allDisclosuresAcknowledged = agreement?.disclosures?.every(d => acknowledgedDisclosures.has(d.id));
@@ -242,10 +228,8 @@ export default function AgreementPage() {
     initialFields.forEach(field => {
       const placeholder = `{{${field}}}`;
       const value = initials[field] || '';
-      content = content.replace(
-        new RegExp(placeholder, 'g'),
-        `<span class="initial-value" style="display: inline-block; min-width: 50px; padding: 2px 8px; background: ${value ? '#D1FAE5' : '#F1F5F9'}; border: 1px solid ${value ? '#059669' : '#94A3B8'}; border-radius: 3px; font-weight: bold; text-align: center;">${value || '___'}</span>`
-      );
+      const initialHtml = `<span class="initial-value" style="display: inline-block; min-width: 50px; padding: 2px 8px; background: ${value ? '#D1FAE5' : '#F1F5F9'}; border: 1px solid ${value ? '#059669' : '#94A3B8'}; border-radius: 3px; font-weight: bold; text-align: center;">${value || '___'}</span>`;
+      content = content.replaceAll(placeholder, () => initialHtml);
     });
 
     // Replace signature placeholder
@@ -438,7 +422,7 @@ export default function AgreementPage() {
                             onChange={(e) => handleInitialChange(field, e.target.value)}
                             className="w-16 px-2 py-1 text-center text-sm font-bold uppercase border rounded bg-background"
                             placeholder="___"
-                            maxLength={3}
+                            maxLength={6}
                           />
                           <span className={`text-xs ${initials[field]?.length >= 2 ? 'text-success' : 'text-muted-foreground'}`}>
                             {initials[field]?.length >= 2 ? <CheckCircle className="w-4 h-4" /> : 'Required'}

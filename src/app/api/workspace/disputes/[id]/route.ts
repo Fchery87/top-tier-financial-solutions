@@ -610,7 +610,7 @@ export async function PUT(
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.error', error: error });
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to update dispute' },
+      { error: 'Failed to update dispute' },
       { status: 500 }
     );
   }
