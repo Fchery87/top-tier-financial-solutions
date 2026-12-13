@@ -3,7 +3,7 @@
 Spec: [01-security-and-postgres-hardening.md](../../specs/01-security-and-postgres-hardening.md#4-as-the-firm-owner-i-want-uploads-cross-client-boundaries-outbound-llm-calls-banned-users-rate-limits-and-audit-logs-enforced-consistently)
 Blocked by: none
 Size: medium
-Status: built (pending review)
+Status: done
 
 ## Goal
 

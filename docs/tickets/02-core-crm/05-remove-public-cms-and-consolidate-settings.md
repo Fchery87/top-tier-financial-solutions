@@ -3,8 +3,8 @@
 Spec: [02-core-crm-and-bloat-removal.md](../../specs/02-core-crm-and-bloat-removal.md#1-as-the-firm-owner-i-want-dead-public-cms-modules-legacy-tables-and-duplicate-admin-navigation-removed-safely)
 Blocked by: none
 Size: medium
-Status: built (pending review)
-Branch: worktree-agent-af929d2de2849e8a8
+Status: done
+Branch: `feat/wave-a-boundaries-and-cms-removal`
 
 ## Goal
 
