@@ -4,7 +4,9 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/db/client';
 import { clients, invoices, serviceEngagements } from '@/db/schema';
-import { auth } from '@/lib/auth';
+import { getPortalSessionUser } from '@/lib/portal-session';
+import { sensitiveLimiter } from '@/lib/rate-limit';
+import { rateLimited } from '@/lib/rate-limit-middleware';
 import {
   createBankAuthorization,
   listMaskedAuthorizations,
@@ -17,9 +19,9 @@ import { logServerEvent } from '@/lib/server-logger';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
 
 async function signedInClientId(): Promise<string | null> {
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session?.user?.id) return null;
-  const [client] = await db.select({ id: clients.id }).from(clients).where(eq(clients.userId, session.user.id)).limit(1);
+  const user = await getPortalSessionUser();
+  if (!user) return null;
+  const [client] = await db.select({ id: clients.id }).from(clients).where(eq(clients.userId, user.id)).limit(1);
   return client?.id ?? null;
 }
 
@@ -76,7 +78,7 @@ export async function GET() {
   });
 }
 
-export async function POST(request: NextRequest) {
+async function postHandler(request: NextRequest) {
   const clientId = await signedInClientId();
   if (!clientId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
@@ -113,7 +115,7 @@ export async function POST(request: NextRequest) {
   return NextResponse.json({ authorization_id: outcome.authorizationId, last4: outcome.last4 }, { status: 201 });
 }
 
-export async function DELETE(request: NextRequest) {
+async function deleteHandler(request: NextRequest) {
   const clientId = await signedInClientId();
   if (!clientId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
@@ -133,3 +135,7 @@ export async function DELETE(request: NextRequest) {
   if (outcome.result === 'not_active') return NextResponse.json({ error: 'That authorization is not active' }, { status: 409 });
   return NextResponse.json({ revoked: true });
 }
+
+// Bank details are sensitive: both writes share the sensitive rate limit.
+export const POST = rateLimited(sensitiveLimiter)(postHandler);
+export const DELETE = rateLimited(sensitiveLimiter)(deleteHandler);

@@ -34,6 +34,7 @@ import { auth } from '@/lib/auth';
 import { getUserRole } from '@/lib/admin-auth';
 import { getTwoFactorEnabled } from '@/lib/mfa-status';
 import WorkspaceLayout from '@/app/workspace/layout';
+import { isUserBanned } from '@/lib/user-ban';
 import { MfaAdviceBanner } from '@/components/security/MfaAdviceBanner';
 
 const children = <div data-testid="child">child content</div>;
@@ -50,6 +51,23 @@ beforeEach(() => {
 vi.stubEnv('MFA_REQUIRED_FOR_TEAM', 'true');
 
 describe('WorkspaceLayout', () => {
+  it('sends an actively banned team member to the suspended notice, whatever the cached session says', async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 'u1', email: 'a@b.com' } } as never);
+    vi.mocked(getUserRole).mockResolvedValue('admin');
+    vi.mocked(isUserBanned).mockResolvedValue(true);
+
+    await expect(WorkspaceLayout({ children })).rejects.toThrow('REDIRECT:/sign-in?error=account_suspended');
+    expect(isUserBanned).toHaveBeenCalledWith('u1');
+  });
+
+  it('renders for a team member whose ban has expired', async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 'u1', email: 'a@b.com' } } as never);
+    vi.mocked(getUserRole).mockResolvedValue('staff');
+    vi.mocked(isUserBanned).mockResolvedValue(false);
+
+    await expect(WorkspaceLayout({ children })).resolves.toBeTruthy();
+  });
+
   it('redirects to /sign-in?next=/workspace when there is no session', async () => {
     vi.mocked(auth.api.getSession).mockResolvedValue(null as never);
 

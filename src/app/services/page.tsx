@@ -8,21 +8,12 @@ import {
   GraduationCap,
   ArrowRight,
   ArrowUpRight,
-  Briefcase,
 } from 'lucide-react';
 import { PageHeader } from '@/components/PageHeader';
-import { db } from '@/db/client';
-import { services as servicesTable } from '@/db/schema';
-import { asc } from 'drizzle-orm';
 
-interface ServiceData {
-  id: string;
-  name: string;
-  description: string | null;
-  order_index: number;
-}
-
-const fallbackServices = [
+// Static copy: public pages never query the database (ADR 0010). Keep it factual
+// and CROA-compliant — describe the work, never promise results.
+const services = [
   {
     icon: FileSearch,
     title: 'Credit Report Analysis',
@@ -34,15 +25,15 @@ const fallbackServices = [
     icon: FileText,
     title: 'Dispute Processing',
     description:
-      'We prepare and send custom dispute letters to credit bureaus and creditors on your behalf to challenge unverifiable information.',
-    features: ['Customized dispute letters', 'Bureau communication', 'Creditor interventions', 'Legal compliance'],
+      'We prepare dispute letters to the credit bureaus for items you confirm are inaccurate, incomplete, or unverifiable, with the documents each claim needs.',
+    features: ['Letters reviewed before sending', 'Evidence checklist per claim', 'Bureau response tracking', 'CROA and FCRA procedures'],
   },
   {
     icon: TrendingUp,
-    title: 'Score Tracking & Monitoring',
+    title: 'Progress Tracking',
     description:
-      'Stay updated on your progress with regular updates and score monitoring throughout the repair process.',
-    features: ['Monthly progress reports', 'Score change alerts', 'Portal access', 'Real-time updates'],
+      'Follow each dispute round through the client portal, with documented bureau responses and the next step for your file.',
+    features: ['Progress updates by round', 'Client portal access', 'Document checklist', 'Secure messaging'],
   },
   {
     icon: GraduationCap,
@@ -53,46 +44,13 @@ const fallbackServices = [
   },
 ];
 
-const iconMap: Record<number, typeof FileSearch> = {
-  0: FileSearch,
-  1: FileText,
-  2: TrendingUp,
-  3: GraduationCap,
-};
-
 const processSteps = [
   { step: '01', title: 'Free consultation', desc: 'We review your credit situation and explain what can lawfully be disputed.' },
   { step: '02', title: 'Custom strategy', desc: 'A personalized plan built from your reports — accounts, items, and evidence needs.' },
   { step: '03', title: 'Execute & monitor', desc: 'We work each dispute cycle and track every bureau response to its outcome.' },
 ];
 
-async function getServices(): Promise<ServiceData[]> {
-  try {
-    const items = await db.select().from(servicesTable).orderBy(asc(servicesTable.orderIndex));
-    return items.map(s => ({
-      id: s.id,
-      name: s.name,
-      description: s.description,
-      order_index: s.orderIndex ?? 0,
-    }));
-  } catch {
-    return [];
-  }
-}
-
-export default async function ServicesPage() {
-  const dbServices = await getServices();
-  const useDynamicServices = dbServices.length > 0;
-
-  const services = useDynamicServices
-    ? dbServices.map((s, index) => ({
-        icon: iconMap[index % 4] || Briefcase,
-        title: s.name,
-        description: s.description || '',
-        features: [] as string[],
-      }))
-    : fallbackServices;
-
+export default function ServicesPage() {
   return (
     <div className="flex flex-col">
       <PageHeader

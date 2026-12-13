@@ -1,25 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { clients, auditReports } from '@/db/schema';
-import { auth } from '@/lib/auth';
-import { headers } from 'next/headers';
 import { eq, desc } from 'drizzle-orm';
 import { releasedAuditReportCondition } from '@/lib/audit-report-release';
 
 import type { BureauSummary, BureauCreditUtilization } from '@/lib/parsers/pdf-parser';
 import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
+import { getPortalSessionUser } from '@/lib/portal-session';
 
 async function getAuthenticatedUser() {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-  
-  if (!session?.user?.id) {
-    return null;
-  }
-  
-  return session.user;
+  return getPortalSessionUser();
 }
 
 // GET - Check if client has an audit report available

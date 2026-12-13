@@ -1,4 +1,4 @@
-import { isTeamRole } from '@/lib/capabilities';
+import { isTeamRole, type Capability } from '@/lib/capabilities';
 
 /**
  * Multi-factor authentication policy, shared by page layouts, API capability
@@ -32,13 +32,33 @@ export function shouldAdviseMfa(twoFactorEnabled: boolean | null | undefined): b
   return twoFactorEnabled !== true;
 }
 
+/**
+ * Capabilities that expose a full bank account number or change who holds which role. They require TOTP
+ * whenever `NODE_ENV === 'production'`, whatever `MFA_REQUIRED_FOR_TEAM` says. Outside production they follow
+ * the team rule unless `MFA_REQUIRED_FOR_SENSITIVE=true` turns the rule on for local testing.
+ */
+export const MFA_SENSITIVE_CAPABILITIES: ReadonlySet<Capability> = new Set<Capability>([
+  'payments:reveal_bank_details',
+  'team:manage',
+]);
+
+function isSensitiveMfaEnforced(): boolean {
+  return process.env.NODE_ENV === 'production' || process.env.MFA_REQUIRED_FOR_SENSITIVE === 'true';
+}
+
 export function decideMfaRequirement({
   role,
   twoFactorEnabled,
+  capability,
 }: {
   role: unknown;
   twoFactorEnabled: boolean | null | undefined;
+  /** The capability being exercised, when the decision is for one API call. */
+  capability?: Capability;
 }): MfaRequirement {
   if (twoFactorEnabled === true) return 'enrolled';
+  if (capability && MFA_SENSITIVE_CAPABILITIES.has(capability) && isSensitiveMfaEnforced()) {
+    return 'enrollment_required';
+  }
   return isMfaRequiredForRole(role) ? 'enrollment_required' : 'not_required';
 }

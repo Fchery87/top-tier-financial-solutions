@@ -14,8 +14,8 @@ test.describe('team role controls', () => {
   test.use({ storageState: authState('admin') });
 
   test('admin cannot open team role management', async ({ page }) => {
-    await page.goto('/admin/team', { waitUntil: 'commit', timeout: 120000 });
-    await expect(page).toHaveURL(/\/admin$|\/workspace/, { timeout: 60000 });
+    await page.goto('/workspace/settings/team', { waitUntil: 'commit', timeout: 120000 });
+    await expect(page).toHaveURL(/\/workspace\/settings$/, { timeout: 60000 });
   });
 });
 
@@ -41,7 +41,7 @@ test.describe('super admin team controls', () => {
       });
     });
 
-    await page.goto('/admin/team', { waitUntil: 'commit', timeout: 120000 });
+    await page.goto('/workspace/settings/team', { waitUntil: 'commit', timeout: 120000 });
     await expect(page.getByText('Recent activity')).toBeVisible({ timeout: 60000 });
     await expect(page.getByLabel('Role for Fixture Owner')).toBeDisabled();
     await expect(page.getByText('Final super admin — assign another owner first.')).toBeVisible();

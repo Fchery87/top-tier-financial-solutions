@@ -8,7 +8,7 @@ import { clients, disputes, itemCorrections, negativeItems } from '@/db/schema';
 // move the cycle draft -> ready, and sending the last one moves it to sent.
 
 const rowsByTable = vi.hoisted(() => new Map<unknown, unknown[]>());
-const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn(), delete: vi.fn() }));
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn(), delete: vi.fn(), transaction: vi.fn() }));
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const generateUniqueDisputeLetterMock = vi.hoisted(() => vi.fn());
 const generateMultiItemDisputeLetterMock = vi.hoisted(() => vi.fn());
@@ -95,6 +95,8 @@ beforeEach(() => {
   dbMock.update.mockImplementation(() => queryChain(undefined));
   dbMock.insert.mockImplementation(() => queryChain(undefined));
   dbMock.delete.mockImplementation(() => queryChain(undefined));
+  // Deletes run in a transaction with their audit row; the fake transaction is the same fake db.
+  dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
   decideHighRiskClaimsMock.mockResolvedValue(APPROVED);
   generateUniqueDisputeLetterMock.mockResolvedValue({ letter: 'Generated letter', source: 'ai' });
   generateMultiItemDisputeLetterMock.mockResolvedValue({ letter: 'Combined letter', source: 'ai' });

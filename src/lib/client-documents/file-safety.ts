@@ -9,6 +9,29 @@ export const INLINE_VIEWABLE_MIME_TYPES: ReadonlySet<string> = new Set(['applica
 
 const NEUTRAL_CONTENT_TYPE = 'application/octet-stream';
 
+/**
+ * Document uploads (messages, evidence): PDF, plain text, common images and Word. Never HTML, SVG, XML or an
+ * executable: a stored file must not be a page or a program. Each type here has a signature below.
+ */
+export const DOCUMENT_UPLOAD_MIME_TYPES: ReadonlySet<string> = new Set([
+  'application/pdf',
+  'text/plain',
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+
+/** Identity documents: images and PDFs only. */
+export const IDENTITY_UPLOAD_MIME_TYPES: ReadonlySet<string> = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'application/pdf',
+]);
+
 export function isInlineViewable(mimeType: string | null | undefined): boolean {
   return Boolean(mimeType && INLINE_VIEWABLE_MIME_TYPES.has(mimeType));
 }
@@ -42,6 +65,7 @@ const SIGNATURES: Record<string, (bytes: Uint8Array) => boolean> = {
   'image/jpeg': (bytes) => startsWith(bytes, [0xff, 0xd8, 0xff]),
   'image/png': (bytes) => startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
   'image/gif': (bytes) => startsWith(bytes, ascii('GIF87a')) || startsWith(bytes, ascii('GIF89a')),
+  'image/webp': (bytes) => startsWith(bytes, ascii('RIFF')) && startsWith(bytes, ascii('WEBP'), 8),
   'application/msword': (bytes) => startsWith(bytes, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': (bytes) => startsWith(bytes, [0x50, 0x4b, 0x03, 0x04]),
   'text/plain': (bytes) => !looksLikeMarkup(bytes),

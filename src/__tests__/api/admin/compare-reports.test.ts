@@ -10,6 +10,8 @@ vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/client-display-identity', () => ({ decryptClientName: () => ({ fullName: 'Pat Doe' }) }));
 vi.mock('@/lib/server-logger', () => ({ logServerEvent: vi.fn() }));
+const recordSensitiveReadMock = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: recordSensitiveReadMock }));
 
 const context = { params: Promise.resolve({ id: 'c1' }) };
 const get = () => new NextRequest('http://localhost/api/workspace/clients/c1/compare-reports');
@@ -84,5 +86,38 @@ describe('compare-reports route', () => {
       summary: { is_improvement: false, net_items_removed: 0, has_wins: true },
       score_changes: null,
     });
+  });
+
+  it('returns 404 when a requested report belongs to another client, before reading its items', async () => {
+    const newer = report('new', 'approved', '2026-03-01T00:00:00Z');
+    const results: unknown[] = [
+      [{ id: 'c1', firstName: 'x', lastName: 'y' }],
+      [newer, report('old', 'approved', '2026-01-01T00:00:00Z')],
+      [], // report1=foreign is not one of c1's reports
+      [newer],
+    ];
+    dbMock.select.mockImplementation(() => queryChain(results.shift()));
+    const { GET } = await import('@/app/api/workspace/clients/[id]/compare-reports/route');
+    const response = await GET(new NextRequest('http://localhost/api/workspace/clients/c1/compare-reports?report1=foreign&report2=new'), context);
+    expect(response.status).toBe(404);
+    expect(dbMock.select).toHaveBeenCalledTimes(4);
+    expect(recordSensitiveReadMock).not.toHaveBeenCalled();
+  });
+
+  it('audits the read of both reports before returning the comparison', async () => {
+    load('approved', 'approved');
+    const { GET } = await import('@/app/api/workspace/clients/[id]/compare-reports/route');
+    const response = await GET(get(), context);
+    expect(response.status).toBe(200);
+    expect(recordSensitiveReadMock).toHaveBeenCalledWith(dbMock, expect.objectContaining({ kind: 'credit_report', creditReportId: 'old', actorUserId: adminUser.id }));
+    expect(recordSensitiveReadMock).toHaveBeenCalledWith(dbMock, expect.objectContaining({ kind: 'credit_report', creditReportId: 'new' }));
+  });
+
+  it('fails closed with 500 when the audit write fails', async () => {
+    load('approved', 'approved');
+    recordSensitiveReadMock.mockRejectedValue(new Error('audit down'));
+    const { GET } = await import('@/app/api/workspace/clients/[id]/compare-reports/route');
+    const response = await GET(get(), context);
+    expect(response.status).toBe(500);
   });
 });

@@ -1,42 +1,42 @@
 import { NextResponse } from 'next/server';
-import { db } from '@/db/client';
-import { emailTemplates } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
-import { desc } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
+import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
+import {
+  createEmailTemplate,
+  createEmailTemplateSchema,
+  listEmailTemplates,
+} from '@/lib/email-templates/store';
 
 export async function GET() {
-  const adminUser = await requireCapability('content:read');
+  const adminUser = await requireCapability('settings:read');
   if (!adminUser) {
     return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 403 }));
   }
 
   try {
-    const templates = await db
-      .select()
-      .from(emailTemplates)
-      .orderBy(desc(emailTemplates.createdAt));
-
-    return NextResponse.json({
-      templates: templates.map(t => ({
-        id: t.id,
-        name: t.name,
-        trigger_type: t.triggerType,
-        subject: t.subject,
-        html_content: t.htmlContent,
-        text_content: t.textContent,
-        variables: t.variables ? JSON.parse(t.variables) : [],
-        is_active: t.isActive,
-        created_at: t.createdAt?.toISOString(),
-        updated_at: t.updatedAt?.toISOString(),
-      })),
-    });
+    return NextResponse.json({ templates: await listEmailTemplates() });
   } catch (error) {
-    logServerEvent({ level: 'error', event: 'server.app.api.admin.email.templates.error', error: error });
-    return NextResponse.json(
-      { error: 'Failed to fetch email templates' },
-      { status: 500 }
-    );
+    logServerEvent({ level: 'error', event: 'server.app.api.workspace.email_templates.list.error', error });
+    return NextResponse.json({ error: 'Failed to fetch email templates' }, { status: 500 });
+  }
+}
+
+export async function POST(request: Request) {
+  const adminUser = await requireCapability('settings:write');
+  if (!adminUser) {
+    return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
+  }
+
+  const body = await readJsonBody(request, createEmailTemplateSchema);
+  if (body.kind !== 'valid') return validationErrorResponse(body);
+
+  try {
+    const template = await createEmailTemplate(adminUser.id, body.data);
+    return NextResponse.json({ template }, { status: 201 });
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'server.app.api.workspace.email_templates.create.error', error });
+    return NextResponse.json({ error: 'Failed to create email template' }, { status: 500 });
   }
 }

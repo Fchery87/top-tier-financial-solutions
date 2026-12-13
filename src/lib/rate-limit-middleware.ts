@@ -68,6 +68,10 @@ export async function withRateLimit(
  * HOF to wrap an individual route handler with rate limiting
  * Usage:
  *   export const POST = rateLimited(sensitiveLimiter)(async (req) => {...})
+ *
+ * Dynamic routes keep their context argument: `rateLimited(uploadLimiter)(async (req, context) => {...})`.
+ * When the limiter itself fails the request proceeds (graceful degradation); the handler runs exactly once
+ * either way, and its own errors are never swallowed or retried here.
  */
 export function rateLimited(
   limiter: Ratelimit,
@@ -75,10 +79,11 @@ export function rateLimited(
     keyExtractor?: (request: NextRequest) => string;
   }
 ) {
-  return (
-    handler: (request: NextRequest) => Promise<NextResponse>
-  ): ((request: NextRequest) => Promise<NextResponse>) => {
-    return async (request: NextRequest): Promise<NextResponse> => {
+  return <Args extends unknown[]>(
+    handler: (request: NextRequest, ...args: Args) => Promise<NextResponse>
+  ): ((request: NextRequest, ...args: Args) => Promise<NextResponse>) => {
+    return async (request: NextRequest, ...args: Args): Promise<NextResponse> => {
+      let rateHeaders: Record<string, string> | null = null;
       try {
         const key = options?.keyExtractor
           ? options.keyExtractor(request)
@@ -100,18 +105,22 @@ export function rateLimited(
             { status: 429, headers }
           );
         }
-
-        const response = await handler(request);
-        const responseHeaders = formatRateLimitHeaders(limit, remaining, reset);
-        Object.entries(responseHeaders).forEach(([key, value]) => {
-          response.headers.set(key, value);
-        });
-
-        return response;
+        rateHeaders = formatRateLimitHeaders(limit, remaining, reset);
       } catch (error) {
         logServerEvent({ level: 'error', event: 'server.lib.rate.limit.middleware.error', error: error });
-        return handler(request);
       }
+
+      const response = await handler(request, ...args);
+      if (rateHeaders) {
+        try {
+          Object.entries(rateHeaders).forEach(([key, value]) => {
+            response.headers.set(key, value);
+          });
+        } catch {
+          // Some responses (redirects) have immutable headers; the limit still applied.
+        }
+      }
+      return response;
     };
   };
 }

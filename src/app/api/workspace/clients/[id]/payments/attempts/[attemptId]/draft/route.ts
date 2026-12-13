@@ -4,6 +4,8 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { loadDraftPrintData, openDraftReveal } from '@/lib/payments/draft-print';
 import { renderDraftHtml } from '@/lib/payments/draft-render';
 import { requestIp } from '@/app/api/workspace/billing/invoices/ledger-response';
+import { sensitiveLimiter } from '@/lib/rate-limit';
+import { rateLimited } from '@/lib/rate-limit-middleware';
 
 type RouteContext = { params: Promise<{ id: string; attemptId: string }> };
 
@@ -12,7 +14,7 @@ function refusalStatus(code: string): number {
 }
 
 /** Opens the 15-minute print window. */
-export async function POST(request: NextRequest, context: RouteContext) {
+async function postHandler(request: NextRequest, context: RouteContext) {
   const user = await requireCapability('payments:reveal_bank_details');
   if (!user) return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
   const { id: clientId, attemptId } = await context.params;
@@ -37,3 +39,5 @@ export async function GET(request: NextRequest, context: RouteContext) {
     },
   });
 }
+
+export const POST = rateLimited(sensitiveLimiter)(postHandler);

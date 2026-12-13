@@ -37,8 +37,8 @@ const commands: Command[] = [
   { label: 'Disputes', href: '/workspace/disputes', icon: Scale },
   { label: 'Tasks', href: '/workspace/tasks', icon: CheckSquare },
   { label: 'Billing', href: '/workspace/billing', icon: CreditCard },
-  { label: 'Content', href: '/admin/content', icon: FileText },
-  { label: 'Settings', href: '/admin/settings', icon: Settings },
+  { label: 'Email Templates', href: '/workspace/settings/email-templates', icon: FileText },
+  { label: 'Settings', href: '/workspace/settings', icon: Settings },
 ];
 
 function isWorkspaceSearchResult(value: unknown): value is WorkspaceSearchResult {

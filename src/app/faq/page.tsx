@@ -1,52 +1,44 @@
 import { Accordion } from '@/components/ui/Accordion';
 import Link from 'next/link';
-import { getFAQs } from '@/lib/api';
 import { PageHeader } from '@/components/PageHeader';
 import { ArrowUpRight } from 'lucide-react';
 
-const fallbackFaqs = [
+// Static copy: public pages never query the database (ADR 0010). Keep every answer
+// factual and CROA-compliant — no promised results, timelines, or score changes.
+const faqs = [
   {
     title: 'How long does the credit repair process take?',
     content:
-      'Every credit report is different. While some clients see results in as little as 30-45 days, a comprehensive repair process typically takes 3 to 6 months. We work as quickly as possible to dispute inaccurate items.',
+      'Every credit report is different, so we cannot promise a timeline. Credit bureaus generally have 30 days to investigate a dispute (45 days in some cases), and many files need more than one dispute round. We explain the expected cadence for your file during your consultation.',
   },
   {
     title: 'Is credit repair legal?',
     content:
-      'Yes, absolutely. You have the right under the Fair Credit Reporting Act (FCRA) to dispute inaccurate, unverifiable, or obsolete information on your credit report. We help you exercise those rights effectively.',
+      'Yes. Under the Fair Credit Reporting Act (FCRA) you have the right to dispute information on your credit report that you believe is inaccurate, incomplete, or unverifiable. You can also dispute directly with the credit bureaus yourself at no cost. Credit repair organizations are regulated by the Credit Repair Organizations Act (CROA).',
   },
   {
     title: 'Can you guarantee a specific credit score increase?',
     content:
-      'No reputable credit repair company can guarantee a specific score increase or the removal of specific items, as this depends on the credit bureaus and creditors. However, we guarantee to work diligently on your behalf and offer a money-back policy if we cannot remove any questionable items.',
+      'No. No one can lawfully guarantee a score increase or the removal of any specific item. Accurate, timely, and verifiable information can legally remain on your report. Outcomes depend on the credit bureaus and the companies that furnish your data.',
   },
   {
-    title: 'What items can be removed from my credit report?',
+    title: 'What items can be disputed?',
     content:
-      'We can help dispute any item that is inaccurate, unfair, or unsubstantiated. This includes late payments, collections, charge-offs, bankruptcies, repossessions, foreclosures, judgments, and hard inquiries.',
+      'Any item you believe is inaccurate, incomplete, or unverifiable can be disputed. This can include late payments, collections, charge-offs, public records, and inquiries. Before any dispute is sent, we review the item with you and only dispute claims you confirm are true.',
   },
   {
-    title: 'Will using a credit repair service hurt my credit score?',
+    title: 'When do I pay?',
     content:
-      'Disputing items does not hurt your score. In fact, removing negative items is the fastest way to improve it. However, closing old accounts (which we generally advise against unless necessary) can sometimes have a temporary negative impact.',
+      'We do not charge any fee before the services we agreed to are fully performed, as required by the Credit Repair Organizations Act. Your written agreement lists each fee, and you can cancel it without penalty within three business days of signing.',
+  },
+  {
+    title: 'Will disputing items hurt my credit score?',
+    content:
+      'Filing a dispute does not by itself lower your credit score. Closing accounts or taking on new debt can affect a score, so we explain those trade-offs rather than recommend them by default.',
   },
 ];
 
-export default async function FAQPage() {
-  let faqs = fallbackFaqs;
-
-  try {
-    const apiFaqs = await getFAQs();
-    if (apiFaqs.length > 0) {
-      faqs = apiFaqs.map(f => ({
-        title: f.question,
-        content: f.answer,
-      }));
-    }
-  } catch {
-    // Use fallback FAQs if API fails
-  }
-
+export default function FAQPage() {
   return (
     <div className="flex flex-col">
       <PageHeader

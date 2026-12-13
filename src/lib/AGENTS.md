@@ -16,7 +16,6 @@ Server-side domain logic and shared utilities in `src/lib/`: auth and capabiliti
 - Always import DB from `@/db/client` and schema from `@/db/schema`.
 - Encrypt all PII and secret settings via `src/lib/encryption.ts` / `src/lib/db-encryption.ts`. Keep `scripts/rotate-encryption-keys.ts` updated when adding encrypted columns.
 - Use `logServerEvent()` from `@/lib/server-logger` for all server error logging (never `console.error`). Call `recordSensitiveRead()` on protected reads and fail closed if the audit write fails.
-- Do not add new callers to deprecated `src/lib/admin-api.ts` or `src/lib/credit-monitoring-providers.ts`.
 
 ## Key directories and files
 - Auth & RBAC: `auth.ts`, `auth-options.ts`, `admin-session.ts`, `capabilities.ts`, `mfa.ts`

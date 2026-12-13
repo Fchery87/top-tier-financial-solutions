@@ -8,7 +8,7 @@ The application is designed for a credit repair business that needs more than a 
 
 The platform coordinates three connected experiences:
 
-- Public website for prospects, educational content, contact forms, service information, FAQs, testimonials, newsletter capture, and scheduling.
+- Static public website for prospects: services, FAQs, compliance and legal pages, and a contact form (no database-backed CMS).
 - Admin dashboard for staff managing leads, clients, documents, agreements, disputes, billing readiness, analytics, tasks, and content.
 - Client portal for secure collaboration, onboarding documents, agreement review, progress visibility, messages, audit reports, notification preferences, and required confirmations.
 

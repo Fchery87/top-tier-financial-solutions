@@ -13,7 +13,13 @@ export type AdminActivitySubjectType =
   | 'service_engagement'
   | 'credit_account'
   | 'negative_item'
-  | 'dispute_cycle';
+  | 'dispute_cycle'
+  | 'dispute'
+  | 'agreement_template'
+  | 'client_agreement'
+  | 'task'
+  | 'client_note'
+  | 'message_attachment';
 
 export interface AdminActivityInput {
   actorUserId: string | null;

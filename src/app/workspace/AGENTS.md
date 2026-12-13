@@ -1,7 +1,7 @@
 # Workspace (Casework) - Agent Development Guide
 
 ## Package identity
-Staff casework workspace for credit repair management: leads, clients, credit report review, dispute cycles, Letter Studio, billing, tasks, and messaging. Lives at `/workspace`, gated by `src/app/workspace/layout.tsx`. Configuration routes under `/admin` share `WorkspaceShell` and are consolidating into `/workspace/settings`.
+Staff casework workspace for credit repair management: leads, clients, credit report review, dispute cycles, Letter Studio, billing, tasks, and messaging. Lives at `/workspace`, gated by `src/app/workspace/layout.tsx`. Configuration lives under `/workspace/settings/*` (gated by `settings:write` in `src/app/workspace/settings/layout.tsx`); `/admin/*` URLs redirect there via `next.config.ts`.
 
 ## Setup and run
 ```powershell
@@ -26,13 +26,13 @@ npx vitest run <path>
 
 ### Data fetching
 - Prefer server-component loaders (`src/lib/client-workspace/loaders.ts`) for tab initial data.
-- For client mutations, call `/api/workspace/*` routes with `fetch`, check `response.ok`, and surface errors via `sonner` toast. Do not use the deprecated `src/lib/admin-api.ts` (it targets retired `/api/admin/*` URLs).
+- For client mutations, call `/api/workspace/*` routes with `fetch`, check `response.ok`, and surface errors via `sonner` toast.
 
 ## Key files
 - Workspace layout guard: `src/app/workspace/layout.tsx`
 - Workspace shell & sidebar: `src/components/workspace/WorkspaceShell.tsx`, `src/components/workspace/AdminSidebar.tsx`
 - Client workspace loaders: `src/lib/client-workspace/loaders.ts`
-- Team management: `src/app/admin/team/page.tsx`, `src/app/api/workspace/team/route.ts`
+- Team management: `src/app/workspace/settings/team/page.tsx`, `src/app/api/workspace/team/route.ts`
 
 ## Gotchas
 - Never store client PII or dispute wizard drafts in `localStorage`.

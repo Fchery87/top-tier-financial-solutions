@@ -1,23 +1,14 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { clients, auditReports } from '@/db/schema';
-import { auth } from '@/lib/auth';
-import { headers } from 'next/headers';
 import { eq, desc } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
 import { releasedAuditReportCondition } from '@/lib/audit-report-release';
 import { REPORT_HTML_HEADERS } from '@/lib/safe-html';
+import { getPortalSessionUser } from '@/lib/portal-session';
 
 async function getAuthenticatedUser() {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-
-  if (!session?.user?.id) {
-    return null;
-  }
-
-  return session.user;
+  return getPortalSessionUser();
 }
 
 // GET - Serve the stored snapshot of the client's latest released audit report.

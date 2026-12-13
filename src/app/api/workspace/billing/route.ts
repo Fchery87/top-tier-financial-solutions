@@ -9,6 +9,7 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { formatClientDisplayIdentity } from '@/lib/client-display-identity';
 import { logServerEvent } from '@/lib/server-logger';
+import { parsePagination } from '@/lib/pagination';
 
 // GET - List fee configs, billing profiles, or invoices
 export async function GET(request: NextRequest) {
@@ -21,9 +22,7 @@ export async function GET(request: NextRequest) {
     }
 
     const clientId = searchParams.get('client_id');
-    const page = parseInt(searchParams.get('page') || '1');
-    const limit = parseInt(searchParams.get('limit') || '20');
-    const offset = (page - 1) * limit;
+    const { page, limit, offset } = parsePagination(searchParams, { defaultLimit: 20 });
 
     if (type === 'fee_configs') {
       const items = await db

@@ -1,5 +1,6 @@
 import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { randomUUID } from 'crypto';
 
 const R2_ACCOUNT_ID = process.env.R2_ACCOUNT_ID!;
 const R2_ACCESS_KEY_ID = process.env.R2_ACCESS_KEY_ID!;
@@ -21,13 +22,23 @@ export interface UploadResult {
   size: number;
 }
 
+/**
+ * A fresh object key under `folder`: a random UUID plus the file's extension when it is a short alphanumeric one.
+ * The client-supplied file name never becomes part of the key (no traversal, collisions or markup in keys);
+ * callers keep the original name in their own row for display and download dispositions.
+ */
+function objectKey(folder: string, fileName: string): string {
+  const extension = /\.([A-Za-z0-9]{1,8})$/.exec(fileName)?.[1]?.toLowerCase();
+  return `${folder}/${randomUUID()}${extension ? `.${extension}` : ''}`;
+}
+
 export async function uploadToR2(
   file: Buffer,
   fileName: string,
   contentType: string,
   folder: string = 'credit-reports'
 ): Promise<UploadResult> {
-  const key = `${folder}/${Date.now()}-${fileName}`;
+  const key = objectKey(folder, fileName);
   
   const command = new PutObjectCommand({
     Bucket: R2_BUCKET_NAME,
@@ -77,7 +88,7 @@ export async function getSignedUploadUrl(
   folder: string = 'credit-reports',
   expiresIn: number = 3600
 ): Promise<{ key: string; uploadUrl: string }> {
-  const key = `${folder}/${Date.now()}-${fileName}`;
+  const key = objectKey(folder, fileName);
   
   const command = new PutObjectCommand({
     Bucket: R2_BUCKET_NAME,

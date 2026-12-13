@@ -2,15 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { clientAgreements, disclosureAcknowledgments, clients } from '@/db/schema';
 import { eq, and, desc, or } from 'drizzle-orm';
-import { auth } from '@/lib/auth';
-import { headers } from 'next/headers';
+import { getPortalSessionUser } from '@/lib/portal-session';
 import { logServerEvent } from '@/lib/server-logger';
 
 // GET - Get client's pending or most recent agreement
 export async function GET(_request: NextRequest) {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session) {
+    const sessionUser = await getPortalSessionUser();
+    if (!sessionUser) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
@@ -18,7 +17,7 @@ export async function GET(_request: NextRequest) {
     const [client] = await db
       .select()
       .from(clients)
-      .where(eq(clients.userId, session.user.id))
+      .where(eq(clients.userId, sessionUser.id))
       .limit(1);
 
     if (!client) {

@@ -4,6 +4,8 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { collectInvoice } from '@/lib/payments/collect-invoice';
 import { requestIp } from '@/app/api/workspace/billing/invoices/ledger-response';
+import { sensitiveLimiter } from '@/lib/rate-limit';
+import { rateLimited } from '@/lib/rate-limit-middleware';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -15,7 +17,7 @@ const bodySchema = z.object({
   expectedAmountCents: z.number().int().positive(),
 }).strict();
 
-export async function POST(request: NextRequest, context: RouteContext) {
+async function postHandler(request: NextRequest, context: RouteContext) {
   const user = await requireCapability('payments:collect');
   if (!user) return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
 
@@ -40,3 +42,5 @@ export async function POST(request: NextRequest, context: RouteContext) {
     { status: 201 },
   );
 }
+
+export const POST = rateLimited(sensitiveLimiter)(postHandler);

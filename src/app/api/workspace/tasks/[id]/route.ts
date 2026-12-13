@@ -5,6 +5,7 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { eq } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
+import { recordAdminActivity } from '@/lib/admin-activity';
 import { decryptClientName } from '@/lib/client-display-identity';
 
 export async function GET(
@@ -135,7 +136,17 @@ export async function DELETE(
   const { id } = await params;
 
   try {
-    await db.delete(tasks).where(eq(tasks.id, id));
+    await db.transaction(async (tx) => {
+      const deleted = await tx.delete(tasks).where(eq(tasks.id, id)).returning({ id: tasks.id, clientId: tasks.clientId });
+      if (deleted.length === 0) return;
+      await recordAdminActivity(tx, {
+        actorUserId: adminUser.id,
+        action: 'task.deleted',
+        subjectType: 'task',
+        subjectId: id,
+        metadata: { clientId: deleted[0].clientId },
+      });
+    });
     return NextResponse.json({ success: true });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.tasks.id.error', error: error });

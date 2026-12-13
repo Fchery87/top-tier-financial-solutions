@@ -3,18 +3,13 @@ import { db } from '@/db/client';
 import { clients, identityDocTypeEnum } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import { uploadClientDocument } from '@/lib/client-documents/store';
+import { contentMatchesDeclaredType, IDENTITY_UPLOAD_MIME_TYPES } from '@/lib/client-documents/file-safety';
 import { logServerEvent } from '@/lib/server-logger';
 import { readFormData, requiredFile } from '@/lib/request-validation';
 import { z } from 'zod';
 
 const identityDocumentTypeSchema = z.enum(identityDocTypeEnum.enumValues);
-const ALLOWED_MIME_TYPES = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/gif',
-  'image/webp',
-  'application/pdf',
-]);
+const ALLOWED_MIME_TYPES = IDENTITY_UPLOAD_MIME_TYPES;
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
 
 type FormTextResult =
@@ -116,11 +111,17 @@ export async function handleStaffDocumentUpload(
       return NextResponse.json({ error: 'File too large. Maximum size is 5MB.' }, { status: 400 });
     }
 
+    // The browser-declared type is not trusted: the leading bytes must match it.
+    const buffer = Buffer.from(await file.arrayBuffer());
+    if (!contentMatchesDeclaredType(buffer, file.type)) {
+      return NextResponse.json({ error: 'The file content does not match its type.' }, { status: 400 });
+    }
+
     const now = new Date();
     const created = await uploadClientDocument({
       clientId,
       documentType: documentType.data,
-      file: { buffer: Buffer.from(await file.arrayBuffer()), name: file.name, type: file.type, size: file.size },
+      file: { buffer, name: file.name, type: file.type, size: file.size },
       uploadedByKind: 'staff',
       uploadedById: adminUser.id,
       notes: notes || null,

@@ -12,6 +12,11 @@ import { boundedJsonValue, readJsonBody, type BoundedJsonValue } from '@/lib/req
 import { z } from 'zod';
 
 type SettingValue = BoundedJsonValue;
+
+/** LLM settings (endpoint, key, provider) are written only through /api/workspace/settings/llm, which validates them. */
+const isLlmSettingKey = (key: string) => key.toLowerCase().startsWith('llm.');
+const llmKeyRejected = () =>
+  NextResponse.json({ error: 'LLM settings are managed at /api/workspace/settings/llm' }, { status: 400 });
 const settingTypeSchema = z.enum(['string', 'number', 'boolean', 'json']);
 
 const settingsWriteSchema = z.object({
@@ -97,6 +102,7 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Missing required fields: key, type' }, { status: 400 });
     }
     const { key, value, type, category, description, isSecret } = parsed.data;
+    if (isLlmSettingKey(key)) return llmKeyRejected();
 
     await db.transaction(async (tx) => {
       await setSetting(key, value, type, category, description, isSecret, adminUser.id, tx);
@@ -135,6 +141,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Missing required fields: key, type' }, { status: 400 });
     }
     const { key, value, type, description } = parsed.data;
+    if (isLlmSettingKey(key)) return llmKeyRejected();
     const category = parsed.data.category ?? 'general';
     const isSecret = parsed.data.isSecret ?? false;
 

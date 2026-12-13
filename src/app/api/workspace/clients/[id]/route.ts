@@ -6,6 +6,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { eq } from 'drizzle-orm';
 import { encryptClientData, type ClientEncryptionInput } from '@/lib/db-encryption';
 import { logServerEvent } from '@/lib/server-logger';
+import { recordAdminActivity } from '@/lib/admin-activity';
 import { loadClientCoreFor, loadClientCreditDataFor } from '@/lib/client-workspace/loaders';
 import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
 import { z } from 'zod';
@@ -173,7 +174,17 @@ export async function DELETE(
   const { id } = await params;
 
   try {
-    await db.delete(clients).where(eq(clients.id, id));
+    // The delete and its audit row commit together: no unaudited deletion, no audit row for a rolled-back one.
+    await db.transaction(async (tx) => {
+      const deleted = await tx.delete(clients).where(eq(clients.id, id)).returning({ id: clients.id });
+      if (deleted.length === 0) return;
+      await recordAdminActivity(tx, {
+        actorUserId: adminUser.id,
+        action: 'client_record.deleted',
+        subjectType: 'client_record',
+        subjectId: id,
+      });
+    });
     return NextResponse.json({ success: true });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.clients.id.error', error: error });

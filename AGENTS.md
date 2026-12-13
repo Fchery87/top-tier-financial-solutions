@@ -6,7 +6,7 @@ Use the nearest AGENTS.md for local conventions. Root boundaries apply throughou
 
 ## What this is
 
-Top Tier Financial Solutions is an internal credit repair CRM for our company, with a staff casework workspace (`/workspace`), configuration routes (`/admin`, consolidating into `/workspace/settings`), and a client collaboration portal (`/portal`). The core differentiators are deterministic CROA/FCRA dispute policy (AI only renders language), per-bureau tradeline analysis, non-destructive item corrections, and services-rendered billing gates.
+Top Tier Financial Solutions is an internal credit repair CRM for our company, with a staff casework workspace (`/workspace`), configuration under `/workspace/settings` (old `/admin/*` URLs redirect there), and a client collaboration portal (`/portal`). The core differentiators are deterministic CROA/FCRA dispute policy (AI only renders language), per-bureau tradeline analysis, non-destructive item corrections, and services-rendered billing gates.
 
 ## Stack
 
@@ -20,7 +20,7 @@ Top Tier Financial Solutions is an internal credit repair CRM for our company, w
 
 ## Map
 
-- `src/app/workspace/` and `src/app/admin/` -> Staff casework & config UI ([guide](src/app/workspace/AGENTS.md))
+- `src/app/workspace/` (config under `src/app/workspace/settings/`) -> Staff casework & config UI ([guide](src/app/workspace/AGENTS.md))
 - `src/app/portal/` -> Client collaboration portal ([guide](src/app/portal/AGENTS.md))
 - `src/app/api/` -> API routes under `/api/workspace/*`, `/api/portal/*`, `/api/cron/*`, `/api/auth/*` ([guide](src/app/api/AGENTS.md))
 - `src/components/` -> UI primitives (`src/components/ui/`), workspace (`src/components/workspace/`), portal (`src/components/portal/`) ([guide](src/components/AGENTS.md))

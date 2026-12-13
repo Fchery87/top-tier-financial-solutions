@@ -7,6 +7,8 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { listClientDocuments } from '@/lib/client-documents/store';
 import { handleStaffDocumentUpload } from '@/lib/client-documents/staff-upload';
 import { logServerEvent } from '@/lib/server-logger';
+import { uploadLimiter } from '@/lib/rate-limit';
+import { rateLimited } from '@/lib/rate-limit-middleware';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -43,7 +45,7 @@ export async function GET(_request: NextRequest, context: RouteContext) {
   }
 }
 
-export async function POST(request: NextRequest, context: RouteContext) {
+async function postHandler(request: NextRequest, context: RouteContext) {
   const adminUser = await requireCapability('clients:write');
   if (!adminUser) {
     return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 403 }));
@@ -51,3 +53,5 @@ export async function POST(request: NextRequest, context: RouteContext) {
   const { id } = await context.params;
   return handleStaffDocumentUpload(request, adminUser, id);
 }
+
+export const POST = rateLimited(uploadLimiter)(postHandler);

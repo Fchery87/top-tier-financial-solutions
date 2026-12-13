@@ -10,6 +10,8 @@ import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadEffectiveNegativeItems, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { splitRenderedLetter } from '@/lib/letter-rendering/render-generated-letter';
+import { sensitiveLimiter } from '@/lib/rate-limit';
+import { rateLimited } from '@/lib/rate-limit-middleware';
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -32,7 +34,7 @@ function parseReasonCodes(value: string | null): string[] {
   }
 }
 
-export async function POST(request: NextRequest, context: RouteContext) {
+async function postHandler(request: NextRequest, context: RouteContext) {
   const user = await requireCapability('letters:write');
   if (!user) return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
 
@@ -160,3 +162,5 @@ export async function POST(request: NextRequest, context: RouteContext) {
     return NextResponse.json({ error: 'Failed to rewrite dispute letter' }, { status: 500 });
   }
 }
+
+export const POST = rateLimited(sensitiveLimiter)(postHandler);

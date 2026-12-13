@@ -128,7 +128,7 @@ describe('generateLetterDraft', () => {
       await expect(generateLetterDraft({ prompt: 'P', config: DEEPSEEK, responseFormat: 'text' }))
         .resolves.toBe('Plain DeepSeek letter');
 
-      expect(anthropicConstructor).toHaveBeenCalledWith({ apiKey: 'test-key', baseURL: 'https://api.deepseek.com/anthropic' });
+      expect(anthropicConstructor).toHaveBeenCalledWith({ apiKey: 'test-key', baseURL: 'https://api.deepseek.com/anthropic', fetch: expect.any(Function) });
       expect(streamMessages).toHaveBeenCalledWith({
         model: 'deepseek-flash',
         max_tokens: 384000,
@@ -158,7 +158,7 @@ describe('generateLetterDraft', () => {
       await generateLetterDraft({ prompt: 'P', config, responseFormat: 'json' });
       await generateLetterDraft({ prompt: 'P', config, responseFormat: 'text' });
 
-      expect(openAiConstructor).toHaveBeenCalledWith({ apiKey: 'test-key', baseURL: 'https://api.deepseek.com' });
+      expect(openAiConstructor).toHaveBeenCalledWith({ apiKey: 'test-key', baseURL: 'https://api.deepseek.com', fetch: expect.any(Function) });
       expect(createCompletion).toHaveBeenNthCalledWith(1, {
         model: 'deepseek-flash',
         messages: [{ role: 'user', content: 'P' }],

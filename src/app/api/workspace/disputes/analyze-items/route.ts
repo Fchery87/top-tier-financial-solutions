@@ -31,6 +31,9 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+    if (typeof clientId !== 'string' || !itemIds.every((id: unknown) => typeof id === 'string' && id.length > 0)) {
+      return NextResponse.json({ error: 'clientId and itemIds must be text' }, { status: 400 });
+    }
 
     // P3.5: Validate aggressiveness parameter
     const validAggressiveness = ['conservative', 'balanced', 'aggressive'].includes(aggressiveness)
@@ -46,8 +49,15 @@ export async function POST(request: Request) {
     }
 
     // Fetch the negative items from database with related credit account data for Metro 2 analysis
-    // Effective values (staff corrections applied), item and linked account. Staff chose these ids.
-    const items = (await loadEffectiveNegativeItemsWithAccounts({ ids: itemIds }, { includeNotDisputing: true })).map((item) => ({
+    // Effective values (staff corrections applied), item and linked account. The ids come from the request,
+    // so every one must exist and belong to this client: otherwise 404, never a cross-client read.
+    const requestedIds = [...new Set<string>(itemIds)];
+    const loaded = await loadEffectiveNegativeItemsWithAccounts({ ids: requestedIds }, { includeNotDisputing: true });
+    const ownedIds = new Set(loaded.filter((item) => item.clientId === clientId).map((item) => item.id));
+    if (requestedIds.some((id) => !ownedIds.has(id))) {
+      return NextResponse.json({ error: 'No items found with provided IDs' }, { status: 404 });
+    }
+    const items = loaded.map((item) => ({
       ...item,
       accountStatus: item.account?.accountStatus ?? null,
       accountType: item.account?.accountType ?? null,

@@ -120,3 +120,51 @@ describe('proxy security headers', () => {
     expect(response.headers.get('x-middleware-override-headers')).toContain('x-request-id');
   });
 });
+
+describe('proxy framing and HTTPS redirects', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    '/api/workspace/clients/client-1/audit-report',
+    '/api/portal/audit-report/view',
+  ])('lets same-origin pages frame the report HTML API %s', (path) => {
+    const response = proxy(new NextRequest(`https://example.com${path}`));
+    expect(response.headers.get('X-Frame-Options')).toBe('SAMEORIGIN');
+  });
+
+  it.each([
+    '/workspace/clients/client-1/audit-report',
+    '/portal/audit-report',
+    '/api/portal/audit-report',
+    '/api/workspace/clients/client-1/audit-reports',
+    '/api/workspace/audit-reports/r1/release',
+    '/workspace/notes?q=/audit-report',
+    '/evil/audit-report-lookalike',
+  ])('does not let anything frame %s (exact report paths only)', (path) => {
+    const response = proxy(new NextRequest(`https://example.com${path}`));
+    expect(response.headers.get('X-Frame-Options')).toBe('DENY');
+    expect(response.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'");
+  });
+
+  it('redirects HTTP to HTTPS on the configured app host, never the request Host header', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://app.toptier.example');
+    const response = proxy(new NextRequest('http://evil.example/workspace?tab=1', {
+      headers: { 'x-forwarded-proto': 'http', host: 'evil.example' },
+    }));
+    expect(response.status).toBe(301);
+    expect(response.headers.get('location')).toBe('https://app.toptier.example/workspace?tab=1');
+  });
+
+  it('does not redirect at all when no app URL is configured', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', '');
+    const response = proxy(new NextRequest('http://evil.example/workspace', {
+      headers: { 'x-forwarded-proto': 'http', host: 'evil.example' },
+    }));
+    expect(response.status).not.toBe(301);
+    expect(response.headers.get('location')).toBeNull();
+  });
+});

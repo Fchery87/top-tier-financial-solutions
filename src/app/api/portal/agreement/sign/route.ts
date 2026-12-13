@@ -3,7 +3,7 @@ import { db } from '@/db/client';
 import { clientAgreements, disclosureAcknowledgments, clients, tasks } from '@/db/schema';
 import { and, eq, ilike, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
-import { auth } from '@/lib/auth';
+import { getPortalSessionUser } from '@/lib/portal-session';
 import { headers } from 'next/headers';
 import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
@@ -43,8 +43,8 @@ function addBusinessDays(date: Date, days: number): Date {
 // POST - Sign an agreement (client-facing)
 export async function POST(request: NextRequest) {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session) {
+    const sessionUser = await getPortalSessionUser();
+    if (!sessionUser) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
@@ -90,7 +90,7 @@ export async function POST(request: NextRequest) {
     const [client] = await db
       .select()
       .from(clients)
-      .where(eq(clients.userId, session.user.id))
+      .where(eq(clients.userId, sessionUser.id))
       .limit(1);
 
     if (!client) {

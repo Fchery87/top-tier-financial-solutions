@@ -19,9 +19,6 @@ billing/invoices/[id]/issue/route.ts
 billing/invoices/[id]/payments/route.ts
 billing/invoices/[id]/void/route.ts
 billing/route.ts
-blog-categories/route.ts
-blog-posts/[id]/route.ts
-blog-posts/route.ts
 cases/route.ts
 client-outcome-analytics/route.ts
 clients/[id]/audit-report/route.ts
@@ -66,8 +63,6 @@ dashboard/pipeline/route.ts
 dashboard/trends/route.ts
 deletion-charges/[id]/reinsertion/route.ts
 deletion-charges/[id]/route.ts
-disclaimers/[id]/route.ts
-disclaimers/route.ts
 dispute-cycles/[id]/route.ts
 dispute-cycles/route.ts
 disputes/[id]/cfpb-eligibility/route.ts
@@ -89,10 +84,11 @@ disputes/insights/route.ts
 disputes/methodologies/route.ts
 disputes/route.ts
 disputes/triage/route.ts
+email-automation-rules/[id]/route.ts
+email-automation-rules/route.ts
+email-templates/[id]/route.ts
 email-templates/route.ts
 evidence-packets/route.ts
-faqs/[id]/route.ts
-faqs/route.ts
 leads/[id]/route.ts
 leads/route.ts
 letter-library/[id]/route.ts
@@ -102,27 +98,20 @@ messages/route.ts
 notes/[id]/route.ts
 notes/route.ts
 operator-analytics/route.ts
-pages/[id]/route.ts
-pages/route.ts
 results/route.ts
 search/route.ts
 service-engagements/[id]/billing-facts/route.ts
 service-engagements/[id]/compliance-gate/route.ts
 service-engagements/route.ts
 services-rendered-events/route.ts
-services/[id]/route.ts
-services/route.ts
 set-role/route.ts
 settings/llm/route.ts
 settings/llm/test/route.ts
 settings/route.ts
 stats/route.ts
-subscribers/route.ts
 tasks/[id]/route.ts
 tasks/route.ts
-team/route.ts
-testimonials/[id]/route.ts
-testimonials/route.ts`.split('\n');
+team/route.ts`.split('\n');
 
 describe('workspace API route tree', () => {
   it('contains every canonical workspace handler and no physical admin handler tree', () => {

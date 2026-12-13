@@ -1,11 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  ApiError,
-  getDisclaimers,
-  getFAQs,
-  getTestimonials,
-  submitContactForm,
-} from '@/lib/api';
+import { ApiError, submitContactForm } from '@/lib/api';
 
 const fetchMock = vi.fn();
 
@@ -36,18 +30,6 @@ describe('public api client', () => {
         message: 'Need help',
       }),
     });
-  });
-
-  it('uses Next public endpoints for content fetches', async () => {
-    fetchMock.mockResolvedValue({ ok: true, json: async () => [] });
-
-    await getTestimonials();
-    await getFAQs();
-    await getDisclaimers();
-
-    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/public/testimonials', { cache: 'no-store' });
-    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/public/faqs', { cache: 'no-store' });
-    expect(fetchMock).toHaveBeenNthCalledWith(3, '/api/public/disclaimers', { cache: 'no-store' });
   });
 
   it('uses error field when detail is not present', async () => {

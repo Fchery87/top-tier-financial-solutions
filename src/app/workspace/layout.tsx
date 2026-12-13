@@ -7,6 +7,8 @@ import { decideMfaRequirement, MFA_ENROLLMENT_PATH, shouldAdviseMfa } from '@/li
 import { MfaAdviceBanner } from '@/components/security/MfaAdviceBanner';
 import { isTeamRole } from '@/lib/capabilities';
 import { WorkspaceShell } from '@/components/workspace/WorkspaceShell';
+import { isUserBanned } from '@/lib/user-ban';
+import { ACCOUNT_SUSPENDED_PATH } from '@/lib/ban-policy';
 
 export default async function WorkspaceLayout({
   children,
@@ -15,6 +17,9 @@ export default async function WorkspaceLayout({
 }) {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session?.user?.email) redirect('/sign-in?next=/workspace');
+
+  // Read the ban from the database: the cached session cookie outlives a ban by up to 5 minutes.
+  if (await isUserBanned(session.user.id)) redirect(ACCOUNT_SUSPENDED_PATH);
 
   // Re-query the role from the database rather than trust session.user.role:
   // the session's cookieCache (see auth.ts) can serve a role for up to 5
