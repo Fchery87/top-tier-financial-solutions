@@ -8,7 +8,13 @@ const dbMock = vi.hoisted(() => ({
   select: vi.fn(),
   transaction: vi.fn(),
 }));
+const txSelectResults = vi.hoisted(() => [] as unknown[][]);
 const txMock = vi.hoisted(() => ({
+  select: vi.fn(() => ({
+    from: vi.fn(() => ({
+      where: vi.fn(() => ({ limit: vi.fn(() => Promise.resolve(txSelectResults.shift() ?? [])) })),
+    })),
+  })),
   insert: vi.fn(() => ({
     values: vi.fn((values: unknown) => {
       inserted.push(values);
@@ -66,6 +72,12 @@ const ADMIN = { id: 'admin-1', email: 'admin@example.com', role: 'admin' };
 describe('email templates API', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    txSelectResults.length = 0;
+    txMock.select.mockImplementation(() => ({
+      from: vi.fn(() => ({
+        where: vi.fn(() => ({ limit: vi.fn(() => Promise.resolve(txSelectResults.shift() ?? [])) })),
+      })),
+    }) as never);
     selectResults.length = 0;
     inserted.length = 0;
     updated.length = 0;
@@ -157,6 +169,34 @@ describe('email templates API', () => {
     expect(body.template.subject).toBe('Updated');
   });
 
+  it('moves the automation rules of the template to the new trigger in the same transaction', async () => {
+    selectResults.push([templateRow()], [templateRow({ triggerType: 'welcome' })]);
+    const { PATCH } = await import('@/app/api/workspace/email-templates/[id]/route');
+
+    const response = await PATCH(
+      jsonRequest('http://localhost/api/workspace/email-templates/tpl-1', 'PATCH', { trigger_type: 'welcome' }),
+      params('tpl-1'),
+    );
+
+    expect(response.status).toBe(200);
+    expect(dbMock.transaction).toHaveBeenCalledTimes(1);
+    expect(txMock.update).toHaveBeenCalledTimes(2);
+    expect(updated[0]).toMatchObject({ triggerType: 'welcome' });
+    expect(updated[1]).toMatchObject({ triggerType: 'welcome' });
+  });
+
+  it('does not touch automation rules when the trigger is unchanged', async () => {
+    selectResults.push([templateRow()], [templateRow({ subject: 'Updated' })]);
+    const { PATCH } = await import('@/app/api/workspace/email-templates/[id]/route');
+
+    await PATCH(
+      jsonRequest('http://localhost/api/workspace/email-templates/tpl-1', 'PATCH', { subject: 'Updated' }),
+      params('tpl-1'),
+    );
+
+    expect(txMock.update).toHaveBeenCalledTimes(1);
+  });
+
   it('returns 404 when editing a missing template', async () => {
     selectResults.push([]);
     const { PATCH } = await import('@/app/api/workspace/email-templates/[id]/route');
@@ -186,6 +226,12 @@ describe('email templates API', () => {
 describe('email automation rules API', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    txSelectResults.length = 0;
+    txMock.select.mockImplementation(() => ({
+      from: vi.fn(() => ({
+        where: vi.fn(() => ({ limit: vi.fn(() => Promise.resolve(txSelectResults.shift() ?? [])) })),
+      })),
+    }) as never);
     selectResults.length = 0;
     inserted.length = 0;
     updated.length = 0;
@@ -236,6 +282,20 @@ describe('email automation rules API', () => {
     expect(response.status).toBe(201);
     expect(requireCapabilityMock).toHaveBeenCalledWith('settings:write');
     expect(inserted[0]).toMatchObject({ templateId: 'tpl-1', triggerType: 'request_reminder', delayMinutes: 0, isActive: true });
+  });
+
+  it('returns 409 and inserts nothing when the template already has a rule', async () => {
+    selectResults.push([templateRow({ id: 'tpl-1' })]);
+    txSelectResults.push([{ id: 'rule-existing' }]);
+    const { POST } = await import('@/app/api/workspace/email-automation-rules/route');
+
+    const response = await POST(jsonRequest('http://localhost/api/workspace/email-automation-rules', 'POST', {
+      template_id: 'tpl-1',
+    }));
+
+    expect(response.status).toBe(409);
+    expect(inserted).toHaveLength(0);
+    expect(recordAdminActivityMock).not.toHaveBeenCalled();
   });
 
   it('returns 404 when creating a rule for a missing template', async () => {

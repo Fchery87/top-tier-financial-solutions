@@ -10,6 +10,7 @@ import { rateLimited } from '@/lib/rate-limit-middleware';
 import { logServerEvent } from '@/lib/server-logger';
 import { contentMatchesDeclaredType, DOCUMENT_UPLOAD_MIME_TYPES, servedContentType } from '@/lib/client-documents/file-safety';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
+import { recordAdminActivity } from '@/lib/admin-activity';
 
 /** Attachments are client correspondence: the signed link is only good long enough to open the file. */
 const SIGNED_URL_TTL_SECONDS = 60;
@@ -178,16 +179,24 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'Attachment not found' }, { status: 404 });
     }
 
-    // Delete from R2
+    // Row and audit entry go together in one transaction: no unaudited deletion and no audit row for a rolled-back one.
+    await db.transaction(async (tx) => {
+      await tx.delete(messageAttachments).where(eq(messageAttachments.id, attachmentId));
+      await recordAdminActivity(tx, {
+        actorUserId: adminUser.id,
+        action: 'message_attachment.deleted',
+        subjectType: 'message_attachment',
+        subjectId: attachmentId,
+        metadata: { messageId: attachment.messageId },
+      });
+    });
+
+    // The stored file goes only after the rows are gone; a failed R2 delete leaves an orphan, never a dangling row.
     try {
       await deleteFromR2(attachment.fileUrl);
     } catch (r2Error) {
       logServerEvent({ level: 'error', event: 'server.app.api.admin.messages.attachments.error', error: r2Error });
-      // Continue with database deletion even if R2 delete fails
     }
-
-    // Delete from database
-    await db.delete(messageAttachments).where(eq(messageAttachments.id, attachmentId));
 
     return NextResponse.json({ message: 'Attachment deleted successfully' });
   } catch (error) {

@@ -6,6 +6,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { logServerEvent } from '@/lib/server-logger';
+import { parsePagination } from '@/lib/pagination';
 import { loadClientNotesFor } from '@/lib/client-workspace/loaders';
 
 export async function GET(request: NextRequest) {
@@ -15,10 +16,8 @@ export async function GET(request: NextRequest) {
   }
 
   const searchParams = request.nextUrl.searchParams;
-  const page = parseInt(searchParams.get('page') || '1');
-  const limit = parseInt(searchParams.get('limit') || '20');
+  const { page, limit, offset } = parsePagination(searchParams, { defaultLimit: 20 });
   const clientId = searchParams.get('client_id');
-  const offset = (page - 1) * limit;
 
   // SECURITY: client_id is required to prevent cross-client data exposure
   if (!clientId) {

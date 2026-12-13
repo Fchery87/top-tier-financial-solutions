@@ -7,7 +7,7 @@ Next.js App Router API routes under `src/app/api/`: staff endpoints (`/api/works
 
 ### Auth and authorization
 - **Workspace routes:** Always call `requireCapability('<capability>')` from `@/lib/admin-session` and return `capabilityDeniedResponse(...)` on denial.
-- **Portal routes:** Resolve session via `auth.api.getSession({ headers: await headers() })`, look up the client via `eq(clients.userId, session.user.id)`, and scope every query and mutation to that `client.id`.
+- **Portal routes:** Resolve the session with `getPortalSessionUser()` from `@/lib/portal-session` (never `auth.api.getSession` directly: it skips the live ban check; an architecture test enforces this), look up the client via `eq(clients.userId, session.user.id)`, and scope every query and mutation to that `client.id`.
 - **Cron routes:** Export `GET` (and `POST` if desired, since Vercel Cron invokes `GET`) and verify `Authorization: Bearer <CRON_SECRET>` using `crypto.timingSafeEqual`.
 
 ### Validation, rate limits, and error handling

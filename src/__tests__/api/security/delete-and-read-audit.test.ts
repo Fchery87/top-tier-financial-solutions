@@ -15,7 +15,7 @@ vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/admin-activity', () => ({ recordAdminActivity: recordAdminActivityMock }));
 vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: recordSensitiveReadMock }));
-vi.mock('@/lib/r2-storage', () => ({ deleteFromR2: deleteFromR2Mock }));
+vi.mock('@/lib/r2-storage', () => ({ deleteFromR2: deleteFromR2Mock, uploadToR2: vi.fn(), getSignedDownloadUrl: vi.fn() }));
 vi.mock('@/lib/server-logger', () => ({ logServerEvent: vi.fn() }));
 vi.mock('@/lib/next-round-store', () => ({ moveCycleToSentIfComplete: vi.fn(), loadDisputeCycle: vi.fn(), moveCycleToReady: vi.fn() }));
 vi.mock('@/lib/client-display-identity', () => ({ decryptClientName: () => ({ fullName: 'Pat Doe' }) }));
@@ -64,6 +64,60 @@ describe('workspace DELETE handlers write admin_activity_log in the same transac
     recordAdminActivityMock.mockRejectedValueOnce(new Error('audit down'));
     const response = await call();
     expect(response.status).toBe(500);
+  });
+});
+
+describe('lead and message-attachment DELETE handlers audit in the same transaction', () => {
+  const leadDelete = async () => (await import('@/app/api/workspace/leads/[id]/route')).DELETE(del('/api/workspace/leads/row-1'), ctx('row-1'));
+  const attachmentDelete = async () => (await import('@/app/api/workspace/messages/attachments/route')).DELETE(del('/api/workspace/messages/attachments?id=row-1'));
+
+  beforeEach(() => {
+    state.selectRows = [{ id: 'row-1', messageId: 'm1', fileUrl: 'message-attachments/k' }];
+    state.deletedRows = [{ id: 'row-1' }];
+  });
+
+  it('leads/[id] logs a lead deletion via the transaction', async () => {
+    const response = await leadDelete();
+    expect(response.status).toBe(204);
+    expect(dbMock.transaction).toHaveBeenCalledTimes(1);
+    expect(recordAdminActivityMock).toHaveBeenCalledWith(txMock, expect.objectContaining({
+      actorUserId: 'staff-1', action: 'lead.deleted', subjectType: 'lead', subjectId: 'row-1',
+    }));
+    expect(dbMock.delete).not.toHaveBeenCalled();
+  });
+
+  it('leads/[id] returns 500 when the audit write fails', async () => {
+    recordAdminActivityMock.mockRejectedValueOnce(new Error('audit down'));
+    expect((await leadDelete()).status).toBe(500);
+  });
+
+  it('messages/attachments logs the deletion and removes the R2 object after commit', async () => {
+    const order: string[] = [];
+    dbMock.transaction.mockImplementation(async (callback: (tx: typeof txMock) => unknown) => {
+      const result = await callback(txMock);
+      order.push('commit');
+      return result;
+    });
+    deleteFromR2Mock.mockImplementation(async () => { order.push('r2'); });
+    const response = await attachmentDelete();
+    expect(response.status).toBe(200);
+    expect(recordAdminActivityMock).toHaveBeenCalledWith(txMock, expect.objectContaining({
+      actorUserId: 'staff-1', action: 'message_attachment.deleted', subjectType: 'message_attachment', subjectId: 'row-1',
+    }));
+    expect(deleteFromR2Mock).toHaveBeenCalledWith('message-attachments/k');
+    expect(order).toEqual(['commit', 'r2']);
+    expect(dbMock.delete).not.toHaveBeenCalled();
+  });
+
+  it('messages/attachments keeps the R2 object and returns 500 when the audit write fails', async () => {
+    recordAdminActivityMock.mockRejectedValueOnce(new Error('audit down'));
+    expect((await attachmentDelete()).status).toBe(500);
+    expect(deleteFromR2Mock).not.toHaveBeenCalled();
+  });
+
+  it('messages/attachments still succeeds when the R2 delete fails after commit', async () => {
+    deleteFromR2Mock.mockRejectedValueOnce(new Error('r2 down'));
+    expect((await attachmentDelete()).status).toBe(200);
   });
 });
 

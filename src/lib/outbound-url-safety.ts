@@ -4,7 +4,8 @@ import { lookup as dnsLookup } from 'dns/promises';
 /**
  * Guards outbound requests to operator-configured endpoints (the custom LLM endpoint) against SSRF: only HTTPS,
  * no embedded credentials, and no host that is or resolves to a loopback, private (RFC1918), carrier-grade NAT,
- * link-local (cloud metadata) or private IPv6 address. IPv4-mapped IPv6 addresses are checked as their IPv4 form.
+ * link-local (cloud metadata) or private IPv6 address, including IPv6 forms that embed an IPv4 address
+ * (IPv4-compatible, IPv4-translated, 6to4, Teredo, NAT64). IPv4-mapped IPv6 addresses are checked as their IPv4 form.
  */
 
 const PRIVATE_RANGES = new BlockList();
@@ -18,8 +19,10 @@ PRIVATE_RANGES.addSubnet('192.0.0.0', 24, 'ipv4'); // IETF protocol assignments
 PRIVATE_RANGES.addSubnet('192.168.0.0', 16, 'ipv4'); // RFC1918
 PRIVATE_RANGES.addSubnet('198.18.0.0', 15, 'ipv4'); // benchmarking
 PRIVATE_RANGES.addSubnet('224.0.0.0', 3, 'ipv4'); // multicast and reserved, incl. broadcast
-PRIVATE_RANGES.addAddress('::', 'ipv6'); // unspecified
-PRIVATE_RANGES.addAddress('::1', 'ipv6'); // loopback
+PRIVATE_RANGES.addSubnet('::', 96, 'ipv6'); // unspecified, loopback and deprecated IPv4-compatible (::a.b.c.d)
+PRIVATE_RANGES.addSubnet('::ffff:0:0:0', 96, 'ipv6'); // IPv4-translated (::ffff:0:a.b.c.d)
+PRIVATE_RANGES.addSubnet('2002::', 16, 'ipv6'); // 6to4 embeds an arbitrary IPv4 address
+PRIVATE_RANGES.addSubnet('2001::', 32, 'ipv6'); // Teredo embeds an arbitrary IPv4 address
 PRIVATE_RANGES.addSubnet('fc00::', 7, 'ipv6'); // unique local
 PRIVATE_RANGES.addSubnet('fe80::', 10, 'ipv6'); // link-local
 PRIVATE_RANGES.addSubnet('ff00::', 8, 'ipv6'); // multicast

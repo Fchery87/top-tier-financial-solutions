@@ -74,6 +74,14 @@ export async function findEmailTemplate(id: string): Promise<EmailTemplateRow | 
   return row ?? null;
 }
 
+/** Thrown when a template already has an automation rule; the route maps it to 409. */
+export class DuplicateAutomationRuleError extends Error {
+  constructor() {
+    super('This template already has an automation rule');
+    this.name = 'DuplicateAutomationRuleError';
+  }
+}
+
 export async function createEmailTemplate(
   actorUserId: string,
   input: z.infer<typeof createEmailTemplateSchema>,
@@ -124,6 +132,13 @@ export async function updateEmailTemplate(
       .update(emailTemplates)
       .set({ ...changes, updatedAt: new Date() })
       .where(eq(emailTemplates.id, id));
+    // Rules are matched by their own trigger when mail is sent, so they must follow the template's trigger.
+    if (input.trigger_type !== undefined) {
+      await tx
+        .update(emailAutomationRules)
+        .set({ triggerType: input.trigger_type, updatedAt: new Date() })
+        .where(eq(emailAutomationRules.templateId, id));
+    }
     await recordAdminActivity(tx, {
       actorUserId,
       action: 'email_template.updated',
@@ -176,6 +191,12 @@ export async function createAutomationRule(
     updatedAt: now,
   };
   await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: emailAutomationRules.id })
+      .from(emailAutomationRules)
+      .where(eq(emailAutomationRules.templateId, template.id))
+      .limit(1);
+    if (existing) throw new DuplicateAutomationRuleError();
     await tx.insert(emailAutomationRules).values(values);
     await recordAdminActivity(tx, {
       actorUserId,

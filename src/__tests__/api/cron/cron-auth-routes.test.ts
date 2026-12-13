@@ -20,8 +20,6 @@ vi.mock('@/lib/dispute-escalation-runner', () => ({
 }));
 
 const CRON_DIR = path.join(process.cwd(), 'src', 'app', 'api', 'cron');
-// Retired with the newsletter by ticket 05 (public CMS removal); not hardened here.
-const RETIRING = new Set(['purge-stale-subscribers']);
 
 const routes: Array<[string, () => Promise<{ POST: (request: NextRequest) => Promise<Response> }>]> = [
   ['client-reminders', () => import('@/app/api/cron/client-reminders/route')],
@@ -43,13 +41,13 @@ describe('cron routes authenticate with the shared constant-time check', () => {
 
   it('every cron route uses isAuthorizedCronRequest from src/lib/cron-auth.ts', () => {
     const names = readdirSync(CRON_DIR).filter((name) => existsSync(path.join(CRON_DIR, name, 'route.ts')));
-    for (const name of names.filter((n) => !RETIRING.has(n))) {
+    for (const name of names) {
       const source = readFileSync(path.join(CRON_DIR, name, 'route.ts'), 'utf8');
       expect(source, name).toContain("from '@/lib/cron-auth'");
       expect(source, name).toContain('isAuthorizedCronRequest(request)');
       expect(source, name).not.toMatch(/authHeader !== `Bearer/);
     }
-    expect(names.filter((n) => !RETIRING.has(n)).sort()).toEqual(routes.map(([name]) => name).sort());
+    expect(names.sort()).toEqual(routes.map(([name]) => name).sort());
   });
 
   it.each(routes)('%s answers 401 for a missing or wrong secret without doing work', async (name, load) => {

@@ -45,3 +45,18 @@ export async function requireCapability(
 
   return { id: session.user.id, email: session.user.email, role: role! };
 }
+
+/**
+ * After `requireCapability(capability)` returned null: true when the only thing missing is TOTP enrollment (the
+ * user is signed in, not banned, and their role has the capability), so a page can send them to enroll rather
+ * than away. Reads the same database-backed role, ban and MFA state as `requireCapability`.
+ */
+export async function isMfaEnrollmentTheDenial(capability: Capability): Promise<boolean> {
+  const session = await auth.api.getSession({ headers: await headers() });
+  if (!session?.user?.email || !session.user.id) return false;
+  if (await isUserBanned(session.user.id)) return false;
+  const role = await getUserRole(session.user.email);
+  if (!can(role, capability)) return false;
+  const twoFactorEnabled = await getTwoFactorEnabled(session.user.id);
+  return decideMfaRequirement({ role, twoFactorEnabled, capability }) === 'enrollment_required';
+}

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 
-vi.mock('@/lib/admin-session', () => ({ requireCapability: vi.fn() }));
+vi.mock('@/lib/admin-session', () => ({ requireCapability: vi.fn(), isMfaEnrollmentTheDenial: vi.fn() }));
 
 class RedirectSignal extends Error {
   constructor(public readonly url: string) {
@@ -15,7 +15,8 @@ vi.mock('next/navigation', () => ({
   }),
 }));
 
-import { requireCapability } from '@/lib/admin-session';
+import { isMfaEnrollmentTheDenial, requireCapability } from '@/lib/admin-session';
+import { MFA_ENROLLMENT_PATH } from '@/lib/mfa';
 import { redirect } from 'next/navigation';
 import TeamPage from '@/app/workspace/settings/team/page';
 import { TeamManager } from '@/components/workspace/team/TeamManager';
@@ -33,6 +34,14 @@ describe('/workspace/settings/team page', () => {
 
     await expect(TeamPage()).rejects.toThrow('REDIRECT:/workspace/settings');
     expect(requireCapability).toHaveBeenCalledWith('team:manage');
+  });
+
+  it('redirects a manager who only lacks TOTP to the MFA enrollment path', async () => {
+    vi.mocked(requireCapability).mockResolvedValue(null);
+    vi.mocked(isMfaEnrollmentTheDenial).mockResolvedValue(true);
+
+    await expect(TeamPage()).rejects.toThrow(`REDIRECT:${MFA_ENROLLMENT_PATH}`);
+    expect(isMfaEnrollmentTheDenial).toHaveBeenCalledWith('team:manage');
   });
 
   it('renders TeamManager for a team manager', async () => {

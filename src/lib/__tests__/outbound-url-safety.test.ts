@@ -40,6 +40,14 @@ describe('validateOutboundHttpsUrl', () => {
     ['https://[::ffff:127.0.0.1]/v1', 'IPv4-mapped loopback'],
     ['https://[::ffff:10.0.0.1]/v1', 'IPv4-mapped RFC1918'],
     ['https://[::ffff:169.254.169.254]/v1', 'IPv4-mapped link-local'],
+    ['https://[::127.0.0.1]/v1', 'IPv4-compatible loopback'],
+    ['https://[::10.0.0.1]/v1', 'IPv4-compatible RFC1918'],
+    ['https://[::169.254.169.254]/v1', 'IPv4-compatible metadata'],
+    ['https://[::ffff:0:127.0.0.1]/v1', 'IPv4-translated loopback'],
+    ['https://[::ffff:0:a00:1]/v1', 'IPv4-translated hex form'],
+    ['https://[2002:7f00:1::1]/v1', '6to4 embedding 127.0.0.1'],
+    ['https://[2002:a9fe:a9fe::]/v1', '6to4 embedding metadata'],
+    ['https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/v1', 'Teredo'],
     ['https://user:pass@api.openai.com/v1', 'embedded credentials'],
   ])('rejects %s (%s)', (url) => {
     expect(validateOutboundHttpsUrl(url).ok).toBe(false);
@@ -51,11 +59,11 @@ describe('validateOutboundHttpsUrl', () => {
 });
 
 describe('isPrivateAddress', () => {
-  it.each(['127.0.0.1', '10.0.0.1', '::1', 'fe80::abcd', '::ffff:192.168.0.1'])('flags %s', (address) => {
+  it.each(['127.0.0.1', '10.0.0.1', '::1', '::', '::7f00:1', 'fe80::abcd', '::ffff:192.168.0.1', '::ffff:0:7f00:1', '2002:c0a8:1::1', '2001:0:1::1'])('flags %s', (address) => {
     expect(isPrivateAddress(address)).toBe(true);
   });
 
-  it.each(['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111'])('allows %s', (address) => {
+  it.each(['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111', '2606:4700::1111', '2001:4860:4860::8888'])('allows %s', (address) => {
     expect(isPrivateAddress(address)).toBe(false);
   });
 });

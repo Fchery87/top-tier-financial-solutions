@@ -5,6 +5,7 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { eq } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
+import { recordAdminActivity } from '@/lib/admin-activity';
 
 export async function GET(
   request: NextRequest,
@@ -97,13 +98,21 @@ export async function DELETE(
   const { id } = await params;
 
   try {
-    const [existing] = await db.select().from(consultationRequests).where(eq(consultationRequests.id, id));
-    
-    if (!existing) {
+    const found = await db.transaction(async (tx) => {
+      const deleted = await tx.delete(consultationRequests).where(eq(consultationRequests.id, id)).returning({ id: consultationRequests.id });
+      if (deleted.length === 0) return false;
+      await recordAdminActivity(tx, {
+        actorUserId: user.id,
+        action: 'lead.deleted',
+        subjectType: 'lead',
+        subjectId: id,
+      });
+      return true;
+    });
+
+    if (!found) {
       return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
     }
-
-    await db.delete(consultationRequests).where(eq(consultationRequests.id, id));
 
     return new NextResponse(null, { status: 204 });
   } catch (error) {

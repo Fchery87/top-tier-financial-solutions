@@ -6,6 +6,7 @@ import { readJsonBody, validationErrorResponse } from '@/lib/request-validation'
 import {
   createAutomationRule,
   createAutomationRuleSchema,
+  DuplicateAutomationRuleError,
   findEmailTemplate,
   listAutomationRules,
 } from '@/lib/email-templates/store';
@@ -40,6 +41,9 @@ export async function POST(request: Request) {
     const rule = await createAutomationRule(adminUser.id, template, body.data);
     return NextResponse.json({ rule }, { status: 201 });
   } catch (error) {
+    if (error instanceof DuplicateAutomationRuleError) {
+      return NextResponse.json({ error: 'This template already has an automation rule' }, { status: 409 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.workspace.email_automation_rules.create.error', error });
     return NextResponse.json({ error: 'Failed to create automation rule' }, { status: 500 });
   }

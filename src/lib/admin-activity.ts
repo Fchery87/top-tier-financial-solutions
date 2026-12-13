@@ -19,7 +19,8 @@ export type AdminActivitySubjectType =
   | 'client_agreement'
   | 'task'
   | 'client_note'
-  | 'message_attachment';
+  | 'message_attachment'
+  | 'lead';
 
 export interface AdminActivityInput {
   actorUserId: string | null;

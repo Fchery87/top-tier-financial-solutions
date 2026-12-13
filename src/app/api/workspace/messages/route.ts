@@ -6,6 +6,7 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { headers } from 'next/headers';
 import { logServerEvent } from '@/lib/server-logger';
+import { parsePagination } from '@/lib/pagination';
 import { decryptClientName } from '@/lib/client-display-identity';
 
 // GET - List message threads or messages in a thread
@@ -19,9 +20,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const threadId = searchParams.get('thread_id');
     const clientId = searchParams.get('client_id');
-    const page = parseInt(searchParams.get('page') || '1');
-    const limit = parseInt(searchParams.get('limit') || '20');
-    const offset = (page - 1) * limit;
+    const { page, limit, offset } = parsePagination(searchParams, { defaultLimit: 20 });
 
     if (threadId) {
       // Get messages in a thread

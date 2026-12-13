@@ -1,7 +1,21 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { resolveApiWorkspaceNamespace } from '@/lib/api-workspace-namespace';
+import { logServerEvent } from '@/lib/server-logger';
 import { REPORT_CSP, isReportHtmlPath } from '@/lib/report-csp';
+
+let warnedMissingAppUrl = false;
+
+/** Warns once per process that production has no app URL, so the HTTP-to-HTTPS redirect is silently off. */
+function warnMissingAppUrlOnce(): void {
+  if (warnedMissingAppUrl) return;
+  warnedMissingAppUrl = true;
+  logServerEvent({
+    level: 'warn',
+    event: 'server.proxy.app_url_missing',
+    metadata: { reason: 'NEXT_PUBLIC_APP_URL is unset or invalid, so the HTTP to HTTPS redirect is disabled' },
+  });
+}
 
 /** The host (and port) of NEXT_PUBLIC_APP_URL, or null when it is unset, invalid or local. */
 function configuredAppHost(): string | null {
@@ -111,6 +125,7 @@ export function proxy(request: NextRequest) {
   // attacker-controlled and is never used to build the redirect (open redirect / host header injection).
   const proto = request.headers.get('x-forwarded-proto');
   const appHost = configuredAppHost();
+  if (process.env.NODE_ENV === 'production' && !appHost) warnMissingAppUrlOnce();
 
   if (process.env.NODE_ENV === 'production' && proto === 'http' && appHost) {
     const redirect = NextResponse.redirect(
