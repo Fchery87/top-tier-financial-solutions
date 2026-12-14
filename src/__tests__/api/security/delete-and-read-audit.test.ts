@@ -31,6 +31,7 @@ beforeEach(() => {
   state.deletedRows = [{ id: 'row-1' }];
   dbMock.select.mockImplementation(() => queryChain(state.selectRows));
   txMock.delete.mockImplementation(() => queryChain(state.deletedRows));
+  txMock.select.mockReset();
   txMock.select.mockImplementation(() => queryChain(state.selectRows));
   txMock.update.mockImplementation(() => queryChain(state.deletedRows));
   dbMock.transaction.mockImplementation(async (callback: (tx: typeof txMock) => unknown) => callback(txMock));
@@ -44,7 +45,11 @@ const deletes: DeleteCase[] = [
   ['credit-reports/[id]', 'credit_report', async () => (await import('@/app/api/workspace/credit-reports/[id]/route')).DELETE(del('/api/workspace/credit-reports/row-1'), ctx('row-1')), { action: 'credit_report.deleted' }],
   ['disputes/[id]', 'dispute', async () => (await import('@/app/api/workspace/disputes/[id]/route')).DELETE(del('/api/workspace/disputes/row-1'), ctx('row-1')), { action: 'dispute.deleted' }],
   ['agreements/[id] (template)', 'agreement_template', async () => (await import('@/app/api/workspace/agreements/[id]/route')).DELETE(del('/api/workspace/agreements/row-1'), ctx('row-1')), { action: 'agreement_template.deleted' }],
-  ['agreements/[id] (client agreement)', 'client_agreement', async () => (await import('@/app/api/workspace/agreements/[id]/route')).DELETE(del('/api/workspace/agreements/row-1?type=agreement'), ctx('row-1')), { action: 'client_agreement.deleted' }],
+  ['agreements/[id] (client agreement)', 'client_agreement', async () => {
+    // The agreement row, then no acknowledged disclosure.
+    txMock.select.mockImplementationOnce(() => queryChain(state.selectRows)).mockImplementationOnce(() => queryChain([]));
+    return (await import('@/app/api/workspace/agreements/[id]/route')).DELETE(del('/api/workspace/agreements/row-1?type=agreement'), ctx('row-1'));
+  }, { action: 'client_agreement.deleted' }],
   ['tasks/[id]', 'task', async () => (await import('@/app/api/workspace/tasks/[id]/route')).DELETE(del('/api/workspace/tasks/row-1'), ctx('row-1')), { action: 'task.deleted' }],
   ['notes/[id]', 'client_note', async () => (await import('@/app/api/workspace/notes/[id]/route')).DELETE(del('/api/workspace/notes/row-1'), ctx('row-1')), { action: 'client_note.deleted' }],
 ];
@@ -173,8 +178,25 @@ describe('client agreement DELETE never removes a CROA record', () => {
     expect(recordAdminActivityMock).not.toHaveBeenCalled();
   });
 
+  it('refuses to delete an unsigned agreement that has an acknowledged disclosure, with 409 and nothing written', async () => {
+    txMock.select.mockImplementationOnce(() => queryChain([{ status: 'draft' }])).mockImplementationOnce(() => queryChain([{ id: 'ack-1' }]));
+    const { DELETE } = await import('@/app/api/workspace/agreements/[id]/route');
+    const response = await DELETE(del('/api/workspace/agreements/row-1?type=agreement'), ctx('row-1'));
+    expect(response.status).toBe(409);
+    expect(txMock.delete).not.toHaveBeenCalled();
+    expect(recordAdminActivityMock).not.toHaveBeenCalled();
+  });
+
+  it('answers 404, not 200, for an agreement that does not exist', async () => {
+    txMock.select.mockImplementationOnce(() => queryChain([]));
+    const { DELETE } = await import('@/app/api/workspace/agreements/[id]/route');
+    const response = await DELETE(del('/api/workspace/agreements/missing?type=agreement'), ctx('missing'));
+    expect(response.status).toBe(404);
+    expect(txMock.delete).not.toHaveBeenCalled();
+  });
+
   it('deletes an unsigned agreement after its disclosures (RESTRICT foreign key)', async () => {
-    state.selectRows = [{ status: 'draft' }];
+    txMock.select.mockImplementationOnce(() => queryChain([{ status: 'draft' }])).mockImplementationOnce(() => queryChain([]));
     const { DELETE } = await import('@/app/api/workspace/agreements/[id]/route');
     const response = await DELETE(del('/api/workspace/agreements/row-1?type=agreement'), ctx('row-1'));
     expect(response.status).toBe(200);

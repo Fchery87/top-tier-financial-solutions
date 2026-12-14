@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { agreementStatusEnum, agreementTemplates, clientAgreements, disclosureAcknowledgments } from '@/db/schema';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
@@ -186,6 +186,13 @@ export async function DELETE(
           .for('update');
         if (!agreement) return 'missing' as const;
         if (agreement.status && PROTECTED_AGREEMENT_STATUSES.has(agreement.status)) return 'protected' as const;
+        // A client's acknowledgment of a CROA disclosure is evidence even when the agreement was never signed.
+        const [acknowledged] = await tx
+          .select({ id: disclosureAcknowledgments.id })
+          .from(disclosureAcknowledgments)
+          .where(and(eq(disclosureAcknowledgments.agreementId, id), eq(disclosureAcknowledgments.acknowledged, true)))
+          .limit(1);
+        if (acknowledged) return 'acknowledged' as const;
         await tx.delete(disclosureAcknowledgments).where(eq(disclosureAcknowledgments.agreementId, id));
         const deleted = await tx.delete(clientAgreements).where(eq(clientAgreements.id, id)).returning({ id: clientAgreements.id, clientId: clientAgreements.clientId });
         if (deleted.length === 0) return 'missing' as const;
@@ -198,8 +205,14 @@ export async function DELETE(
         });
         return 'deleted' as const;
       });
+      if (outcome === 'missing') {
+        return NextResponse.json({ error: 'Agreement not found' }, { status: 404 });
+      }
       if (outcome === 'protected') {
         return NextResponse.json({ error: 'Signed or cancelled agreements are CROA records and cannot be deleted' }, { status: 409 });
+      }
+      if (outcome === 'acknowledged') {
+        return NextResponse.json({ error: 'This agreement has acknowledged CROA disclosures, which are records and cannot be deleted' }, { status: 409 });
       }
       return NextResponse.json({ message: 'Agreement deleted successfully' });
     }
