@@ -1,4 +1,5 @@
 import * as Sentry from '@sentry/nextjs';
+import { SENTRY_PRIVACY_OPTIONS } from './src/lib/sentry-scrub';
 
 Sentry.init({
   dsn: process.env.SENTRY_DSN,
@@ -20,4 +21,11 @@ Sentry.init({
 
   // Release tracking for version management
   release: process.env.npm_package_version,
+
+  // Keep last so nothing above can re-enable collection. @sentry/nextjs 11 has no
+  // `sendDefaultPii` option (typecheck rejects it); `dataCollection` inside these options is
+  // its replacement and turns off user/IP, cookies, headers, bodies, query strings, DB
+  // parameters, GraphQL/AI/MCP payloads and local variables. The hooks scrub events, spans
+  // and breadcrumbs.
+  ...SENTRY_PRIVACY_OPTIONS,
 });

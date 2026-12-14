@@ -6,6 +6,7 @@ import { headers } from 'next/headers';
 import { eq, desc } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
 import { releasedAuditReportCondition } from '@/lib/audit-report-release';
+import { REPORT_HTML_HEADERS } from '@/lib/safe-html';
 
 async function getAuthenticatedUser() {
   const session = await auth.api.getSession({
@@ -51,7 +52,7 @@ export async function GET() {
     }
 
     return new NextResponse(released.reportHtml, {
-      headers: { 'Content-Type': 'text/html' },
+      headers: REPORT_HTML_HEADERS,
     });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.portal.audit.report.view.error', error: error });

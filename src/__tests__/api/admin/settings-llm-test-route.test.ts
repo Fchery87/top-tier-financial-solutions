@@ -58,6 +58,18 @@ describe('POST /api/workspace/settings/llm/test', () => {
     await expect(response.json()).resolves.toEqual({ success: false, error: 'Custom LLM provider requires a model (llm.model)' });
   });
 
+  it('returns a static message for an unexpected failure instead of the provider error text', async () => {
+    generateLetterDraftMock.mockRejectedValue(new Error('401 invalid x-api-key sk-live-secret-value'));
+    const { POST } = await import('@/app/api/workspace/settings/llm/test/route');
+
+    const response = await POST(new Request('http://localhost/api/workspace/settings/llm/test', { method: 'POST' }) as never);
+
+    expect(response.status).toBe(500);
+    const text = await response.text();
+    expect(text).not.toContain('sk-live-secret-value');
+    expect(JSON.parse(text)).toEqual({ success: false, error: 'Connection test failed' });
+  });
+
   it('refuses an admin who is not a super admin', async () => {
     requireCapabilityMock.mockResolvedValue(adminUser);
     const { POST } = await import('@/app/api/workspace/settings/llm/test/route');

@@ -9,9 +9,11 @@ import { db } from '@/db/client';
 import { systemSettings } from '@/db/schema';
 import { eq, type SQL } from 'drizzle-orm';
 import { decrypt, encrypt, isCiphertextValue } from '@/lib/encryption';
+import { LLM_API_KEY_SETTING, maskSecretSetting } from '@/lib/settings-masking';
+import { logServerEvent } from '@/lib/server-logger';
 
 type SettingValue = string | number | boolean | Record<string, unknown> | unknown[] | null;
-type SettingMutationRow = Pick<typeof systemSettings.$inferSelect, 'description'>;
+type SettingMutationRow = Pick<typeof systemSettings.$inferSelect, 'description'> & { isSecret?: boolean | null };
 type SettingsMutationValues = Partial<typeof systemSettings.$inferInsert>;
 
 export type SettingsMutationExecutor = {
@@ -50,7 +52,6 @@ const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 export const DEFAULT_LLM_PROVIDER: LLMConfig['provider'] = 'google';
 export const DEFAULT_LLM_TEMPERATURE = 0.7;
 export const DEFAULT_LLM_MAX_TOKENS = 4096;
-const LLM_API_KEY_SETTING = 'llm.api_key';
 
 /** Custom providers have no default model; one must be configured. */
 export function getDefaultLLMModel(provider: LLMConfig['provider']): string {
@@ -81,30 +82,28 @@ export async function getSetting(key: string): Promise<SettingValue> {
   }
 
   const settingData = setting[0];
+  const isSecret = isSecretSetting(key, settingData.isSecret);
+  const rawValue = isSecret ? decryptSecretValue(key, settingData.settingValue) : settingData.settingValue;
   let parsedValue: SettingValue;
 
   // Parse value based on type
   switch (settingData.settingType) {
     case 'number':
-      parsedValue = parseFloat(settingData.settingValue || '0');
+      parsedValue = parseFloat(rawValue || '0');
       break;
     case 'boolean':
-      parsedValue = settingData.settingValue === 'true';
+      parsedValue = rawValue === 'true';
       break;
     case 'json':
       try {
-        parsedValue = JSON.parse(settingData.settingValue || '{}');
+        parsedValue = JSON.parse(rawValue || '{}');
       } catch {
         parsedValue = {};
       }
       break;
     case 'string':
     default:
-      parsedValue = settingData.settingValue;
-  }
-
-  if (key === LLM_API_KEY_SETTING) {
-    parsedValue = decryptLlmApiKey(parsedValue);
+      parsedValue = rawValue;
   }
 
   // Cache the value
@@ -134,7 +133,7 @@ export async function setSetting(
   type: 'string' | 'number' | 'boolean' | 'json',
   category: string = 'general',
   description?: string,
-  isSecret: boolean = false,
+  isSecret?: boolean,
   userId?: string,
   executor: SettingsMutationExecutor = db,
 ): Promise<void> {
@@ -156,16 +155,19 @@ export async function setSetting(
       stringValue = String(value);
   }
 
-  if (key === LLM_API_KEY_SETTING) {
-    stringValue = encrypt(stringValue) ?? '';
-  }
-
   // Check if setting exists
   const existing = await executor
     .select()
     .from(systemSettings)
     .where(eq(systemSettings.settingKey, key))
     .limit(1);
+
+  // Once secret, always secret: neither an omitted nor an explicit false flag downgrades a secret row.
+  const effectiveIsSecret = isSecretSetting(key, existing[0]?.isSecret === true || (isSecret ?? false));
+
+  if (effectiveIsSecret) {
+    stringValue = encrypt(stringValue) ?? '';
+  }
 
   if (existing.length > 0) {
     // Update existing
@@ -176,7 +178,7 @@ export async function setSetting(
         settingType: type,
         category,
         description: description || existing[0].description,
-        isSecret,
+        isSecret: effectiveIsSecret,
         lastModifiedBy: userId,
         updatedAt: new Date(),
       })
@@ -191,7 +193,7 @@ export async function setSetting(
       settingType: type,
       category,
       description,
-      isSecret,
+      isSecret: effectiveIsSecret,
       lastModifiedBy: userId,
     });
   }
@@ -200,7 +202,17 @@ export async function setSetting(
   settingsCache.delete(key);
 }
 
-function decryptLlmApiKey(value: SettingValue): string | null {
+/** A setting is stored encrypted when it is flagged secret; llm.api_key is always secret. */
+function isSecretSetting(key: string, isSecret: boolean | null | undefined): boolean {
+  return isSecret === true || key === LLM_API_KEY_SETTING;
+}
+
+/**
+ * Decrypts a stored secret. Legacy plaintext (written before secrets were encrypted)
+ * passes through until `npm run security:rotate-encryption` encrypts it; an undecryptable
+ * value yields null so callers fall back rather than using ciphertext as a credential.
+ */
+function decryptSecretValue(key: string, value: string | null): string | null {
   if (typeof value !== 'string') {
     return null;
   }
@@ -211,7 +223,15 @@ function decryptLlmApiKey(value: SettingValue): string | null {
 
   try {
     return decrypt(value);
-  } catch {
+  } catch (error) {
+    // Only the setting key name is logged; never the stored value or ciphertext.
+    logServerEvent({
+      level: 'error',
+      event: 'server.lib.settings.secret_decrypt_failed',
+      resourceType: 'system_setting',
+      resourceId: key,
+      error,
+    });
     return null;
   }
 }
@@ -234,36 +254,42 @@ export function clearSettingsCache(): void {
   settingsCache.clear();
 }
 
-export async function getSettingsByCategory(category: string): Promise<Array<typeof systemSettings.$inferSelect & { parsedValue: SettingValue }>> {
+/**
+ * Lists a category for display. Secret rows come back without `settingValue` and with a
+ * placeholder `parsedValue`; use `getSetting` for the decrypted value server-side.
+ */
+export async function getSettingsByCategory(category: string): Promise<Array<ReturnType<typeof maskSecretSetting<typeof systemSettings.$inferSelect & { parsedValue: SettingValue }>>>> {
   const settings = await db
     .select()
     .from(systemSettings)
     .where(eq(systemSettings.category, category));
 
   return settings.map((setting) => {
+    const rawValue = setting.settingValue;
     let parsedValue: SettingValue;
     switch (setting.settingType) {
       case 'number':
-        parsedValue = parseFloat(setting.settingValue || '0');
+        parsedValue = parseFloat(rawValue || '0');
         break;
       case 'boolean':
-        parsedValue = setting.settingValue === 'true';
+        parsedValue = rawValue === 'true';
         break;
       case 'json':
         try {
-          parsedValue = JSON.parse(setting.settingValue || '{}');
+          parsedValue = JSON.parse(rawValue || '{}');
         } catch {
           parsedValue = {};
         }
         break;
       default:
-        parsedValue = setting.settingValue;
+        parsedValue = rawValue;
     }
 
-    return {
+    return maskSecretSetting({
       ...setting,
+      isSecret: isSecretSetting(setting.settingKey, setting.isSecret),
       parsedValue,
-    };
+    });
   });
 }
 

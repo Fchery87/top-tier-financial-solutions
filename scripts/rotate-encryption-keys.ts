@@ -1,13 +1,15 @@
 import { config } from 'dotenv';
-import { and, asc, eq, gt } from 'drizzle-orm';
+import { and, asc, eq, gt, or } from 'drizzle-orm';
 
 import {
   bankAuthorizations,
   clients,
+  consumerProfiles,
   creditAccounts,
   disputes,
   encryptionRotationRuns,
   negativeItems,
+  personalInfoDisputes,
   systemSettings,
 } from '../db/schema';
 import { decrypt, encrypt, getActiveEncryptionKeyId, isCiphertextValue } from '../src/lib/encryption';
@@ -141,9 +143,9 @@ class DrizzleEncryptionRotationRepository implements EncryptionRotationRepositor
         return rows.map((row) => ({ id: row.id, values: { accountNumberEncrypted: row.accountNumberEncrypted } }));
       }
       case 'system_settings': {
-        const condition = input.afterId
-          ? and(eq(systemSettings.settingKey, LLM_API_KEY_SETTING), gt(systemSettings.id, input.afterId))
-          : eq(systemSettings.settingKey, LLM_API_KEY_SETTING);
+        // Every secret setting is stored encrypted; llm.api_key is secret even if the flag is missing.
+        const secretRow = or(eq(systemSettings.isSecret, true), eq(systemSettings.settingKey, LLM_API_KEY_SETTING));
+        const condition = input.afterId ? and(secretRow, gt(systemSettings.id, input.afterId)) : secretRow;
         const rows = await db
           .select({ id: systemSettings.id, settingValue: systemSettings.settingValue })
           .from(systemSettings)
@@ -151,6 +153,42 @@ class DrizzleEncryptionRotationRepository implements EncryptionRotationRepositor
           .orderBy(asc(systemSettings.id))
           .limit(input.limit);
         return rows.map((row) => ({ id: row.id, values: { settingValue: row.settingValue } }));
+      }
+      case 'consumer_profiles': {
+        const rows = await db
+          .select({
+            id: consumerProfiles.id,
+            firstName: consumerProfiles.firstName,
+            lastName: consumerProfiles.lastName,
+            ssnLast4: consumerProfiles.ssnLast4,
+            dateOfBirth: consumerProfiles.dateOfBirth,
+            addressStreet: consumerProfiles.addressStreet,
+            employer: consumerProfiles.employer,
+          })
+          .from(consumerProfiles)
+          .where(input.afterId ? gt(consumerProfiles.id, input.afterId) : undefined)
+          .orderBy(asc(consumerProfiles.id))
+          .limit(input.limit);
+        return rows.map((row) => ({
+          id: row.id,
+          values: {
+            firstName: row.firstName,
+            lastName: row.lastName,
+            ssnLast4: row.ssnLast4,
+            dateOfBirth: row.dateOfBirth,
+            addressStreet: row.addressStreet,
+            employer: row.employer,
+          },
+        }));
+      }
+      case 'personal_info_disputes': {
+        const rows = await db
+          .select({ id: personalInfoDisputes.id, value: personalInfoDisputes.value })
+          .from(personalInfoDisputes)
+          .where(input.afterId ? gt(personalInfoDisputes.id, input.afterId) : undefined)
+          .orderBy(asc(personalInfoDisputes.id))
+          .limit(input.limit);
+        return rows.map((row) => ({ id: row.id, values: { value: row.value } }));
       }
     }
   }
@@ -281,7 +319,18 @@ async function updateRotationRow(
       await transaction
         .update(systemSettings)
         .set(systemSettingRotationValues(input.values))
-        .where(and(eq(systemSettings.id, input.rowId), eq(systemSettings.settingKey, LLM_API_KEY_SETTING)));
+        .where(and(
+          eq(systemSettings.id, input.rowId),
+          or(eq(systemSettings.isSecret, true), eq(systemSettings.settingKey, LLM_API_KEY_SETTING)),
+        ));
+      return;
+    case 'consumer_profiles':
+      await transaction.update(consumerProfiles).set(consumerProfileRotationValues(input.values)).where(eq(consumerProfiles.id, input.rowId));
+      return;
+    case 'personal_info_disputes':
+      if (input.values.value !== undefined) {
+        await transaction.update(personalInfoDisputes).set({ value: input.values.value }).where(eq(personalInfoDisputes.id, input.rowId));
+      }
       return;
   }
 }
@@ -310,6 +359,17 @@ function negativeItemRotationValues(values: Record<string, string>): Partial<typ
 
 function disputeRotationValues(values: Record<string, string>): Partial<typeof disputes.$inferInsert> {
   return values.creditorName === undefined ? {} : { creditorName: values.creditorName };
+}
+
+function consumerProfileRotationValues(values: Record<string, string>): Partial<typeof consumerProfiles.$inferInsert> {
+  return {
+    ...(values.firstName === undefined ? {} : { firstName: values.firstName }),
+    ...(values.lastName === undefined ? {} : { lastName: values.lastName }),
+    ...(values.ssnLast4 === undefined ? {} : { ssnLast4: values.ssnLast4 }),
+    ...(values.dateOfBirth === undefined ? {} : { dateOfBirth: values.dateOfBirth }),
+    ...(values.addressStreet === undefined ? {} : { addressStreet: values.addressStreet }),
+    ...(values.employer === undefined ? {} : { employer: values.employer }),
+  };
 }
 
 function systemSettingRotationValues(values: Record<string, string>): Partial<typeof systemSettings.$inferInsert> {
@@ -347,7 +407,9 @@ function isRotationTable(value: string): value is EncryptionRotationTable {
     || value === 'negative_items'
     || value === 'disputes'
     || value === 'bank_authorizations'
-    || value === 'system_settings';
+    || value === 'system_settings'
+    || value === 'consumer_profiles'
+    || value === 'personal_info_disputes';
 }
 
 function isFailureClass(value: string): value is EncryptionRotationFailureClass {

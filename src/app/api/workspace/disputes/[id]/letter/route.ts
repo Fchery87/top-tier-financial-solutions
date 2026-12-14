@@ -1,4 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { readJsonBody } from '@/lib/request-validation';
+import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { disputeLetterLibrary, disputeLetterRevisions, disputes } from '@/db/schema';
@@ -11,6 +14,43 @@ import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 
 interface RouteContext {
   params: Promise<{ id: string }>;
+}
+
+const editSchema = z.strictObject({
+  letterContent: z.string().min(1).max(100_000),
+  expectedRevision: z.number().int().nonnegative().optional(),
+  acknowledgeWarnings: z.boolean().default(false),
+});
+
+export async function PUT(request: NextRequest, context: RouteContext) {
+  const user = await requireCapability('disputes:write');
+  if (!user) return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
+  const body = await readJsonBody(request, editSchema);
+  if (body.kind !== 'valid') return NextResponse.json({ error: 'Invalid letter edit' }, { status: 400 });
+  const { id } = await context.params;
+  try {
+    const result = await saveDisputeLetter({
+      disputeId: id, actorUserId: user.id, source: 'manual', content: body.data.letterContent,
+      expectedRevision: body.data.expectedRevision, acknowledgeWarnings: body.data.acknowledgeWarnings,
+    });
+    switch (result.kind) {
+      case 'saved': return NextResponse.json({ revision: result.revision, updated_at: result.updatedAt, findings: result.findings });
+      case 'immutable': return NextResponse.json({ error: 'This letter is immutable' }, { status: 409 });
+      case 'conflict': return NextResponse.json({ error: 'conflict', current_revision: result.currentRevision }, { status: 409 });
+      case 'warnings': return NextResponse.json({ error: 'needs_acknowledgement', findings: result.findings }, { status: 409 });
+      case 'blocked': return NextResponse.json({ error: 'Letter blocked', findings: result.findings }, { status: 422 });
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message === 'Dispute not found') {
+      return NextResponse.json({ error: 'Dispute not found' }, { status: 404 });
+    }
+    logServerEvent({
+      level: 'error', event: 'dispute-letter.save.failed', actorUserId: user.id, resourceId: id,
+      resourceType: 'dispute_letter', requestId: request.headers.get('x-request-id') ?? 'unavailable',
+      route: request.nextUrl.pathname, method: request.method, status: 500, error,
+    });
+    return NextResponse.json({ error: 'Unable to save letter' }, { status: 500 });
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

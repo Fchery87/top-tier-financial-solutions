@@ -1,4 +1,5 @@
 import * as Sentry from '@sentry/nextjs';
+import { SENTRY_PRIVACY_OPTIONS } from './src/lib/sentry-scrub';
 
 /**
  * Client-side Sentry initialization.
@@ -30,6 +31,11 @@ Sentry.init({
 
   // Release tracking for version management
   release: process.env.npm_package_version,
+
+  // Keep last so nothing above can re-enable collection. Same privacy options as the server:
+  // @sentry/nextjs 11 has no `sendDefaultPii`; `dataCollection` replaces it. The scrub module
+  // has type-only imports, so it adds no server code to the browser bundle.
+  ...SENTRY_PRIVACY_OPTIONS,
 });
 
 // Instruments App Router navigations for tracing.

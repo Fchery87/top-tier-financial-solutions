@@ -43,6 +43,8 @@ import { requiresNormalizationReview } from './credit-report-normalization/revie
 import { logServerEvent } from '@/lib/server-logger';
 import { toNegativeItemType } from '@/lib/enum-precheck';
 import { onCreditReportImported } from '@/lib/client-requests/hooks';
+import { encryptConsumerProfileData, encryptPersonalInfoDisputeData } from '@/lib/db-encryption';
+import { buildPiiDiscrepancies } from '@/lib/credit-analysis-pii';
 
 function determineParserReviewStatus(params: {
   sourceConfidence?: string;
@@ -301,7 +303,7 @@ export async function analyzeCreditReport(reportId: string): Promise<void> {
     // Persist personal info disputes (names, DOB, addresses, employers)
     if (personalInfoDisputesList.length > 0) {
       for (const item of personalInfoDisputesList) {
-        await db.insert(personalInfoDisputes).values({
+        await db.insert(personalInfoDisputes).values(encryptPersonalInfoDisputeData({
           id: randomUUID(),
           clientId: report.clientId,
           creditReportId: reportId,
@@ -309,7 +311,7 @@ export async function analyzeCreditReport(reportId: string): Promise<void> {
           type: item.type,
           value: item.value,
           createdAt: new Date(),
-        });
+        }));
       }
     }
 
@@ -616,7 +618,7 @@ async function saveConsumerProfile(
 ): Promise<void> {
   // Save each name variation
   for (const name of profile.names) {
-    await db.insert(consumerProfiles).values({
+    await db.insert(consumerProfiles).values(encryptConsumerProfileData({
       id: randomUUID(),
       clientId,
       creditReportId,
@@ -628,12 +630,12 @@ async function saveConsumerProfile(
       ssnLast4: profile.ssnLast4,
       dateOfBirth: profile.dateOfBirth,
       createdAt: new Date(),
-    });
+    }));
   }
   
   // Save addresses
   for (const address of profile.addresses) {
-    await db.insert(consumerProfiles).values({
+    await db.insert(consumerProfiles).values(encryptConsumerProfileData({
       id: randomUUID(),
       clientId,
       creditReportId,
@@ -646,12 +648,12 @@ async function saveConsumerProfile(
       ssnLast4: profile.ssnLast4,
       dateOfBirth: profile.dateOfBirth,
       createdAt: new Date(),
-    });
+    }));
   }
   
   // Save employers
   for (const employer of profile.employers) {
-    await db.insert(consumerProfiles).values({
+    await db.insert(consumerProfiles).values(encryptConsumerProfileData({
       id: randomUUID(),
       clientId,
       creditReportId,
@@ -660,7 +662,7 @@ async function saveConsumerProfile(
       ssnLast4: profile.ssnLast4,
       dateOfBirth: profile.dateOfBirth,
       createdAt: new Date(),
-    });
+    }));
   }
 }
 
@@ -800,123 +802,14 @@ async function createReinsertionWorkItems(clientId: string, findings: TimelineFi
   }
 }
 
+/** Compares decrypted consumer profile names and addresses across bureaus; writes masked rows only. */
 async function detectPiiDiscrepancies(
   clientId: string,
   creditReportId: string,
-  profiles: Array<{
-    bureau: string | null;
-    firstName: string | null;
-    lastName: string | null;
-    addressStreet: string | null;
-    addressCity: string | null;
-    addressState: string | null;
-    addressZip: string | null;
-    ssnLast4: string | null;
-    dateOfBirth: Date | null;
-  }>
+  profiles: Parameters<typeof buildPiiDiscrepancies>[2],
 ): Promise<void> {
-  // Group profiles by bureau
-  const byBureau: Record<string, typeof profiles> = {};
-  for (const profile of profiles) {
-    const bureau = profile.bureau || 'unknown';
-    if (!byBureau[bureau]) byBureau[bureau] = [];
-    byBureau[bureau].push(profile);
-  }
-  
-  const bureaus = Object.keys(byBureau).filter(b => b !== 'unknown');
-  if (bureaus.length < 2) return;
-  
-  // Check name variations
-  const namesByBureau: Record<string, Set<string>> = {};
-  for (const bureau of bureaus) {
-    namesByBureau[bureau] = new Set();
-    for (const profile of byBureau[bureau]) {
-      if (profile.firstName && profile.lastName) {
-        namesByBureau[bureau].add(`${profile.firstName} ${profile.lastName}`.toLowerCase());
-      }
-    }
-  }
-  
-  // Find names that appear on one bureau but not others
-  const allNames = new Set<string>();
-  for (const names of Object.values(namesByBureau)) {
-    for (const name of names) allNames.add(name);
-  }
-  
-  for (const name of allNames) {
-    const presentOn: string[] = [];
-    const missingFrom: string[] = [];
-    
-    for (const bureau of bureaus) {
-      if (namesByBureau[bureau].has(name)) {
-        presentOn.push(bureau);
-      } else {
-        missingFrom.push(bureau);
-      }
-    }
-    
-    if (presentOn.length > 0 && missingFrom.length > 0) {
-      await db.insert(bureauDiscrepancies).values({
-        id: randomUUID(),
-        clientId,
-        creditReportId,
-        discrepancyType: 'pii_name',
-        field: 'name',
-        valueTransunion: namesByBureau['transunion']?.has(name) ? name : null,
-        valueExperian: namesByBureau['experian']?.has(name) ? name : null,
-        valueEquifax: namesByBureau['equifax']?.has(name) ? name : null,
-        severity: 'low',
-        isDisputable: true,
-        disputeRecommendation: `Name "${name}" appears on ${presentOn.join(', ')} but not on ${missingFrom.join(', ')}. May indicate identity issue.`,
-        createdAt: new Date(),
-      });
-    }
-  }
-  
-  // Check address variations similarly
-  const addressesByBureau: Record<string, Set<string>> = {};
-  for (const bureau of bureaus) {
-    addressesByBureau[bureau] = new Set();
-    for (const profile of byBureau[bureau]) {
-      if (profile.addressStreet) {
-        const addr = `${profile.addressStreet}, ${profile.addressCity}, ${profile.addressState} ${profile.addressZip}`.toLowerCase();
-        addressesByBureau[bureau].add(addr);
-      }
-    }
-  }
-  
-  const allAddresses = new Set<string>();
-  for (const addrs of Object.values(addressesByBureau)) {
-    for (const addr of addrs) allAddresses.add(addr);
-  }
-  
-  for (const addr of allAddresses) {
-    const presentOn: string[] = [];
-    const missingFrom: string[] = [];
-    
-    for (const bureau of bureaus) {
-      if (addressesByBureau[bureau].has(addr)) {
-        presentOn.push(bureau);
-      } else {
-        missingFrom.push(bureau);
-      }
-    }
-    
-    if (presentOn.length > 0 && missingFrom.length > 0 && missingFrom.length < bureaus.length) {
-      await db.insert(bureauDiscrepancies).values({
-        id: randomUUID(),
-        clientId,
-        creditReportId,
-        discrepancyType: 'pii_address',
-        field: 'address',
-        valueTransunion: addressesByBureau['transunion']?.has(addr) ? addr : null,
-        valueExperian: addressesByBureau['experian']?.has(addr) ? addr : null,
-        valueEquifax: addressesByBureau['equifax']?.has(addr) ? addr : null,
-        severity: 'low',
-        isDisputable: false,
-        disputeRecommendation: `Address discrepancy found across bureaus. Review for accuracy.`,
-        createdAt: new Date(),
-      });
-    }
+  const rows = buildPiiDiscrepancies(clientId, creditReportId, profiles);
+  if (rows.length > 0) {
+    await db.insert(bureauDiscrepancies).values(rows);
   }
 }

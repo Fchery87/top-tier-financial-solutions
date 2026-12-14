@@ -52,7 +52,7 @@ export async function DELETE(
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.credit.reports.id.error', error: error });
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to delete credit report' },
+      { error: 'Failed to delete credit report' },
       { status: 500 }
     );
   }

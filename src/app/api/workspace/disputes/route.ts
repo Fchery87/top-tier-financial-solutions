@@ -402,7 +402,7 @@ async function postHandler(request: NextRequest) {
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.error', error: error });
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to create dispute' },
+      { error: 'Failed to create dispute' },
       { status: 500 }
     );
   }

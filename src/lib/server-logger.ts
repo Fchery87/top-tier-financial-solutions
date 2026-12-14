@@ -1,6 +1,7 @@
 import 'server-only';
 
 import pino from 'pino';
+import { isSensitiveKeyName, scrubString } from '@/lib/sentry-scrub';
 
 type ServerLogLevel = 'info' | 'warn' | 'error';
 type JsonPrimitive = boolean | null | number | string;
@@ -38,10 +39,7 @@ export interface ServerLogEventInput {
 
 type ServerLogSink = (event: ServerLogEvent) => void;
 
-const SENSITIVE_KEY = /email|phone|address|ssn|content|prompt|letter|html|url|cookie|token|secret/i;
-const EMAIL_VALUE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
 const URL_VALUE = /\b(?:https?:\/\/|www\.)[^\s]+/gi;
-const SSN_VALUE = /\b\d{3}-?\d{2}-?\d{4}\b/g;
 
 const logger = pino({
   base: undefined,
@@ -130,7 +128,7 @@ function sanitizeObject(value: Record<string, unknown>): { [key: string]: JsonVa
   const sanitized: { [key: string]: JsonValue } = {};
 
   for (const [key, nestedValue] of Object.entries(value)) {
-    if (SENSITIVE_KEY.test(key)) {
+    if (isSensitiveKeyName(key) || /url/i.test(key)) {
       continue;
     }
 
@@ -181,10 +179,7 @@ function sanitizeValue(value: unknown): JsonValue | undefined {
 }
 
 function redactInlineSensitiveValues(value: string): string {
-  return value
-    .replace(EMAIL_VALUE, '[REDACTED]')
-    .replace(URL_VALUE, '[REDACTED]')
-    .replace(SSN_VALUE, '[REDACTED]');
+  return scrubString(value).replace(URL_VALUE, '[REDACTED]');
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

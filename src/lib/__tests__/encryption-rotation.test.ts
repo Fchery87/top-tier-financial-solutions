@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  ENCRYPTION_ROTATION_TABLES,
   formatEncryptionRotationSummary,
   runEncryptionRotation,
   type EncryptionRotationRepository,
@@ -12,6 +13,22 @@ import {
 const TABLE: EncryptionRotationTable = 'clients';
 
 describe('encryption rotation', () => {
+  it('covers secret settings, consumer profiles and personal info disputes', () => {
+    expect(ENCRYPTION_ROTATION_TABLES).toEqual(expect.arrayContaining([
+      'system_settings',
+      'consumer_profiles',
+      'personal_info_disputes',
+    ]));
+  });
+
+  it('encrypts legacy plaintext values it finds', async () => {
+    const repository = createRepository([{ id: 'p-1', values: { value: 'Jane Doe', employer: null } }]);
+
+    await runEncryptionRotation({ repository, cryptography: testCryptography, execute: true, runId: 'run-plain' });
+
+    expect(repository.rows[0].values.value).toBe('v3:active-key:Jane Doe');
+  });
+
   it('does not write a run, row, or checkpoint during a dry run', async () => {
     const repository = createRepository([{ id: 'client-1', values: { firstName: 'legacy:Jordan' } }]);
 

@@ -178,7 +178,7 @@ export async function GET(
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.clients.id.compare.reports.error', error: error });
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to compare reports' },
+      { error: 'Failed to compare reports' },
       { status: 500 }
     );
   }

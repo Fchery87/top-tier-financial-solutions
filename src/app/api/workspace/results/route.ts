@@ -217,7 +217,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.results.error', error: error });
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to fetch results' },
+      { error: 'Failed to fetch results' },
       { status: 500 }
     );
   }

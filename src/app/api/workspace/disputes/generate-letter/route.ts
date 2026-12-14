@@ -579,7 +579,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.generate.letter.error', error: error });
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to generate letter' },
+      { error: 'Failed to generate letter' },
       { status: 500 }
     );
   }

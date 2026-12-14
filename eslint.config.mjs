@@ -15,6 +15,7 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Local git worktrees hold other branches and their build output.
     ".worktrees/**",
+    ".claude/worktrees/**",
   ]),
   {
     rules: {

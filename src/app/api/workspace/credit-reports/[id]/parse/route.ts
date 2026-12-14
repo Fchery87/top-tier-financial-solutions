@@ -21,7 +21,7 @@ export async function POST(
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.credit.reports.id.parse.error', error: error });
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to parse credit report' },
+      { error: 'Failed to parse credit report' },
       { status: 500 }
     );
   }

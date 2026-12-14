@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { resolveApiWorkspaceNamespace } from '@/lib/api-workspace-namespace';
+import { REPORT_CSP, isReportHtmlPath } from '@/lib/report-csp';
 
 export function proxy(request: NextRequest) {
   const requestId = crypto.randomUUID();
@@ -10,6 +11,10 @@ export function proxy(request: NextRequest) {
 
   // Check if this is the audit-report API route (needs to be embedded in iframe)
   const isAuditReportRoute = request.nextUrl.pathname.includes('/audit-report');
+  // Report HTML API responses get the strict script-less CSP. Next writes proxy headers before the route
+  // handler runs and never overrides them, so a route-level CSP would be dropped. Do not use includes('/audit-report'):
+  // it also matches the pages that embed the report and need scripts.
+  const isReportHtmlRoute = isReportHtmlPath(request.nextUrl.pathname);
   const scriptSrc = [
     "'self'",
     "'unsafe-inline'",
@@ -43,7 +48,7 @@ export function proxy(request: NextRequest) {
     // Permissions Policy
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
     // Content Security Policy
-    'Content-Security-Policy': [
+    'Content-Security-Policy': isReportHtmlRoute ? REPORT_CSP : [
       "default-src 'self'",
       `script-src ${scriptSrc}`,
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",

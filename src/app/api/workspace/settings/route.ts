@@ -6,6 +6,7 @@ import { deleteSetting, getSettingsByCategory, setSetting } from '@/lib/settings
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { recordAdminActivity } from '@/lib/admin-activity';
+import { LLM_API_KEY_SETTING, maskSecretSetting } from '@/lib/settings-masking';
 import { logServerEvent } from '@/lib/server-logger';
 import { boundedJsonValue, readJsonBody, type BoundedJsonValue } from '@/lib/request-validation';
 import { z } from 'zod';
@@ -38,43 +39,39 @@ export async function GET(request: NextRequest) {
 
     if (category) {
       const settings = await getSettingsByCategory(category);
-      return NextResponse.json({ settings });
+      return NextResponse.json({ settings: settings.map((setting) => maskSecretSetting(setting)) });
     }
 
     // Get all settings
     const allSettings = await db.select().from(systemSettings);
 
-    // Parse values and hide secrets
+    // Parse values; secret rows never leave the server (no ciphertext, no plaintext)
     const parsedSettings = allSettings.map((setting) => {
       let parsedValue: SettingValue;
-      
-      // Hide secret values in response
-      if (setting.isSecret) {
-        parsedValue = setting.settingValue ? '***********' : null;
-      } else {
-        switch (setting.settingType) {
-          case 'number':
-            parsedValue = parseFloat(setting.settingValue || '0');
-            break;
-          case 'boolean':
-            parsedValue = setting.settingValue === 'true';
-            break;
-          case 'json':
-            try {
-              parsedValue = JSON.parse(setting.settingValue || '{}');
-            } catch {
-              parsedValue = {};
-            }
-            break;
-          default:
-            parsedValue = setting.settingValue;
-        }
+
+      switch (setting.settingType) {
+        case 'number':
+          parsedValue = parseFloat(setting.settingValue || '0');
+          break;
+        case 'boolean':
+          parsedValue = setting.settingValue === 'true';
+          break;
+        case 'json':
+          try {
+            parsedValue = JSON.parse(setting.settingValue || '{}');
+          } catch {
+            parsedValue = {};
+          }
+          break;
+        default:
+          parsedValue = setting.settingValue;
       }
 
-      return {
+      return maskSecretSetting({
         ...setting,
+        isSecret: setting.isSecret || setting.settingKey === LLM_API_KEY_SETTING,
         parsedValue,
-      };
+      });
     });
 
     return NextResponse.json({ settings: parsedSettings });
