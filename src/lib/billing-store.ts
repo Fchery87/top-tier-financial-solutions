@@ -67,6 +67,18 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
     };
   }
 
+  // Credit Restoration is pay-per-deletion (ADR 0006, ADR 0010): it is billed only through a round
+  // invoice built from staff-verified deletion charges, never through this single-amount path.
+  if (engagement.serviceType === 'credit_restoration') {
+    return {
+      result: 'rejected',
+      status: 409,
+      code: 'ROUND_INVOICE_REQUIRED',
+      error: 'Credit Restoration is billed per verified deletion. Bill the dispute round from its verified deletion charges.',
+      blockers: [{ kind: 'pay_per_delete_line_unverified' }],
+    };
+  }
+
   const events = await db
     .select({
       id: servicesRenderedEvents.id,
@@ -124,21 +136,31 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
     };
   }
 
-  const amountDefaulted = input.amountCents === undefined || input.amountCents === null;
-  // A credit audit prices from the locked terms; legacy audit engagements without terms use the fee plan.
-  const termsAmount = amountDefaulted && engagement.serviceType === 'credit_audit'
-    ? (await loadLockedPrices(input.serviceEngagementId))?.credit_audit
-    : undefined;
-  const defaultAmount = termsAmount ?? loaded.feePlan?.amountCents;
-  const amountCents = amountDefaulted ? defaultAmount : input.amountCents;
-  const amountSource = !amountDefaulted ? 'staff' : termsAmount !== undefined ? 'fee_terms' : 'fee_plan';
-
-  if (amountCents === undefined) {
-    return { result: 'rejected', status: 400, code: 'AMOUNT_REQUIRED', error: 'Set a fee plan or enter an amount' };
-  }
-  if (typeof amountCents !== 'number' || !Number.isInteger(amountCents) || amountCents <= 0) {
+  const amountOverride = input.amountCents !== undefined && input.amountCents !== null;
+  if (amountOverride && (typeof input.amountCents !== 'number' || !Number.isInteger(input.amountCents) || input.amountCents <= 0)) {
     return { result: 'rejected', status: 400, code: 'AMOUNT_INVALID', error: 'Amount must be a positive whole number of cents' };
   }
+
+  // A credit audit is priced only from its locked Client Fee Terms (CROA: the client agreed to this price in
+  // writing). Staff cannot bill a different amount, and cannot bill without locked terms.
+  const amountCents = (await loadLockedPrices(input.serviceEngagementId))?.credit_audit;
+  if (typeof amountCents !== 'number' || !Number.isInteger(amountCents) || amountCents <= 0) {
+    return {
+      result: 'rejected',
+      status: 409,
+      code: 'FEE_TERMS_REQUIRED',
+      error: "Lock this engagement's fee terms with a Credit Audit price before invoicing",
+    };
+  }
+  if (amountOverride && input.amountCents !== amountCents) {
+    return {
+      result: 'rejected',
+      status: 409,
+      code: 'AMOUNT_DIFFERS_FROM_FEE_TERMS',
+      error: 'The invoice amount must equal the Credit Audit price in the locked fee terms',
+    };
+  }
+  const amountSource = 'fee_terms';
 
   for (let attempt = 0; attempt < INVOICE_NUMBER_ATTEMPTS; attempt += 1) {
     const id = randomUUID();
@@ -148,7 +170,6 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
         await tx.insert(invoices).values({
           id,
           clientId: input.clientId,
-          billingProfileId: loaded.feePlan?.billingProfileId ?? null,
           serviceEngagementId: input.serviceEngagementId,
           servicesRenderedEventId: event.id,
           invoiceNumber,
@@ -171,7 +192,6 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
             invoice_number: invoiceNumber,
             amount: amountCents,
             amount_source: amountSource,
-            fee_config_id: loaded.feePlan?.feeConfigId ?? null,
             readiness_reason: 'payable_decision',
             service_engagement_id: input.serviceEngagementId,
             services_rendered_event_id: event.id,
@@ -183,12 +203,12 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
           createdAt: input.now,
         });
 
-        // Every invoice carries lines: an audit line for audits, a legacy line (engagement-level billing rules) otherwise.
+        // Every invoice carries lines; this path only bills Credit Audits.
         await tx.insert(invoiceLineItems).values({
           id: randomUUID(),
           invoiceId: id,
-          kind: engagement.serviceType === 'credit_audit' ? 'credit_audit' : 'legacy',
-          description: input.description ?? (engagement.serviceType === 'credit_audit' ? 'Credit audit' : `Invoice ${invoiceNumber}`),
+          kind: 'credit_audit',
+          description: input.description ?? 'Credit audit',
           amountCents,
           servicesRenderedEventId: event.id,
           createdAt: input.now,

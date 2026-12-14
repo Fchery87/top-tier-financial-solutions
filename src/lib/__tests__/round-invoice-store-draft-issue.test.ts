@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), transaction: vi.fn(), insert: vi.fn() }));
-const factsMock = vi.hoisted(() => ({ loadFeePlan: vi.fn(), loadPayableFacts: vi.fn() }));
+const factsMock = vi.hoisted(() => ({ loadPayableFacts: vi.fn() }));
 const readinessMock = vi.hoisted(() => ({ decideInvoicePayable: vi.fn() }));
 const emailMock = vi.hoisted(() => ({ triggerAutomation: vi.fn() }));
 const logMock = vi.hoisted(() => vi.fn());
@@ -56,7 +56,6 @@ const verifiedCharge = (id: string, amountCents: number, disputeRound = 2) => ({
 describe('createRoundDraft', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    factsMock.loadFeePlan.mockResolvedValue({ billingProfileId: 'bp-1' });
   });
 
   it('refuses NOTHING_TO_BILL when the round has no verified charges, even with open credits', async () => {
@@ -93,7 +92,8 @@ describe('createRoundDraft', () => {
     expect(result).toMatchObject({ result: 'created', totalCents: 30000 });
 
     const [invoice, lines, audit] = inserts as [Record<string, unknown>, Array<Record<string, unknown>>, Record<string, unknown>];
-    expect(invoice).toMatchObject({ status: 'draft', disputeRound: 2, amount: 30000, serviceEngagementId: 'e1', servicesRenderedEventId: null, billingProfileId: 'bp-1' });
+    expect(invoice).toMatchObject({ status: 'draft', disputeRound: 2, amount: 30000, serviceEngagementId: 'e1', servicesRenderedEventId: null });
+    expect(invoice).not.toHaveProperty('billingProfileId');
     expect(JSON.parse(invoice.servicesRendered as string)).toEqual({ round: 2, deletion_charge_ids: ['c1', 'c2'] });
     expect(lines.map((line) => [line.kind, line.amountCents, line.deletionChargeId])).toEqual([
       ['deletion', 15000, 'c1'],

@@ -3,7 +3,6 @@ import {
   buildEscalationPlan,
   calculateDisputeDeadlines,
   getEscalationHealthStatus,
-  getDisputeSlaInstanceId,
   isDryRunRequested,
 } from '@/lib/dispute-automation';
 
@@ -99,10 +98,6 @@ describe('dispute automation helpers', () => {
 
     expect(plans.map(plan => plan.targetRecipient).filter(target => target !== 'bureau' && target !== 'cfpb')).toEqual([]);
     expect(plans.filter(plan => plan.customReason.includes('623(a)(8)'))).toEqual([]);
-  });
-
-  it('builds deterministic dispute SLA instance IDs', () => {
-    expect(getDisputeSlaInstanceId('disp-123')).toBe('sla-dispute-disp-123');
   });
 
   it('parses dry-run flag from query values', () => {

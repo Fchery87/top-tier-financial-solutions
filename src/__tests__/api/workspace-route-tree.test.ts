@@ -19,7 +19,6 @@ billing/invoices/[id]/issue/route.ts
 billing/invoices/[id]/payments/route.ts
 billing/invoices/[id]/void/route.ts
 billing/route.ts
-cases/route.ts
 client-outcome-analytics/route.ts
 clients/[id]/audit-report/route.ts
 clients/[id]/audit-reports/route.ts
@@ -51,7 +50,6 @@ clients/[id]/round-invoices/route.ts
 clients/[id]/route.ts
 clients/[id]/scores/[entryId]/route.ts
 clients/[id]/scores/route.ts
-clients/documents/route.ts
 clients/route.ts
 credit-report-pulls/route.ts
 credit-reports/[id]/parse/route.ts

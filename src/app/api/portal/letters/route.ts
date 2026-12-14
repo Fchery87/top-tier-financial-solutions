@@ -73,7 +73,6 @@ export async function GET() {
         id: randomUUID(),
         clientId: client.id,
         disputeId: d.id,
-        batchId: d.batchId,
         round: d.round,
       }));
 

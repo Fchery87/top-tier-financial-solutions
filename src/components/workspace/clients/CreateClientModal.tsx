@@ -50,6 +50,8 @@ export function CreateClientModal({ open, onClose, onClientCreated }: CreateClie
     preview?: string;
   }>>([]);
   const [saving, setSaving] = React.useState(false);
+  // Set once the client exists, so a retry after a failed document upload never creates it twice.
+  const [createdClientId, setCreatedClientId] = React.useState<string | null>(null);
 
   const resetForm = () => {
     setNewClient({
@@ -58,48 +60,66 @@ export function CreateClientModal({ open, onClose, onClientCreated }: CreateClie
       date_of_birth: '', ssn_last_4: '', notes: '',
     });
     setPendingDocuments([]);
+    setCreatedClientId(null);
+  };
+
+  const uploadDocuments = async (clientId: string) => {
+    const failed: typeof pendingDocuments = [];
+    for (const doc of pendingDocuments) {
+      const formData = new FormData();
+      formData.append('file', doc.file);
+      formData.append('document_type', doc.type);
+      try {
+        const upload = await fetch(`/api/workspace/clients/${encodeURIComponent(clientId)}/documents`, {
+          method: 'POST',
+          body: formData,
+        });
+        if (!upload.ok) failed.push(doc);
+      } catch {
+        failed.push(doc);
+      }
+    }
+    return failed;
   };
 
   const handleAddClient = async () => {
-    if (!newClient.first_name || !newClient.last_name || !newClient.email) {
-      toast.error('Please fill in required fields');
-      return;
-    }
+    if (!createdClientId) {
+      if (!newClient.first_name || !newClient.last_name || !newClient.email) {
+        toast.error('Please fill in required fields');
+        return;
+      }
 
-    if (newClient.ssn_last_4 && !/^\d{4}$/.test(newClient.ssn_last_4)) {
-      toast.error('SSN last 4 must be exactly 4 digits');
-      return;
+      if (newClient.ssn_last_4 && !/^\d{4}$/.test(newClient.ssn_last_4)) {
+        toast.error('SSN last 4 must be exactly 4 digits');
+        return;
+      }
     }
 
     setSaving(true);
     try {
-      const response = await fetch('/api/workspace/clients', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newClient),
-      });
-
-      if (response.ok) {
+      let clientId = createdClientId;
+      if (!clientId) {
+        const response = await fetch('/api/workspace/clients', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(newClient),
+        });
+        if (!response.ok) return;
         const clientData = await response.json();
-
-        if (pendingDocuments.length > 0) {
-          for (const doc of pendingDocuments) {
-            const formData = new FormData();
-            formData.append('file', doc.file);
-            formData.append('client_id', clientData.id);
-            formData.append('document_type', doc.type);
-
-            await fetch('/api/workspace/clients/documents', {
-              method: 'POST',
-              body: formData,
-            });
-          }
-        }
-
-        onClose();
-        resetForm();
+        clientId = clientData.id as string;
+        setCreatedClientId(clientId);
         onClientCreated();
       }
+
+      const failed = await uploadDocuments(clientId);
+      if (failed.length > 0) {
+        setPendingDocuments(failed);
+        toast.error(`The client was created, but ${failed.length} ${failed.length === 1 ? 'document' : 'documents'} failed to upload. Try again.`);
+        return;
+      }
+
+      onClose();
+      resetForm();
     } catch (error) {
       console.error('Error adding client:', error);
     } finally {
@@ -137,7 +157,7 @@ export function CreateClientModal({ open, onClose, onClientCreated }: CreateClie
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm overflow-y-auto"
-      onClick={() => { onClose(); setPendingDocuments([]); }}
+      onClick={() => { onClose(); setPendingDocuments([]); setCreatedClientId(null); }}
     >
       <motion.div
         initial={{ scale: 0.95, opacity: 0 }}
@@ -344,7 +364,7 @@ export function CreateClientModal({ open, onClose, onClientCreated }: CreateClie
             </div>
 
             <div className="flex gap-2 pt-4">
-              <Button variant="outline" className="flex-1" onClick={() => { onClose(); setPendingDocuments([]); }}>
+              <Button variant="outline" className="flex-1" onClick={() => { onClose(); setPendingDocuments([]); setCreatedClientId(null); }}>
                 Cancel
               </Button>
               <Button className="flex-1" onClick={handleAddClient} disabled={saving}>

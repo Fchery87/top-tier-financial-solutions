@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { getBlockingComplianceGateChecks } from '@/lib/compliance-gate';
 import type { PayableFacts } from '@/lib/billing-readiness';
-import type { FeePlan, LoadedPayableFacts } from '@/lib/billing-facts';
+import type { LoadedPayableFacts } from '@/lib/billing-facts';
 import { READY_GATE_FACTS, gateRecordsFor, queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({
@@ -25,35 +25,21 @@ vi.mock('@/lib/billing-facts', async (importOriginal) => ({
 }));
 
 const now = new Date('2026-03-10T12:00:00.000Z');
-const event = { id: 'event-1', eventType: 'first_dispute_package_submitted', occurredAt: new Date('2026-03-08T00:00:00.000Z') };
-
-const flatFeePlan: FeePlan = {
-  billingProfileId: 'profile-1',
-  feeConfigId: 'fee-1',
-  name: 'Flat restoration',
-  feeModel: 'flat_fee',
-  amountCents: 9900,
-  frequency: 'one_time',
-  setupFeeCents: 0,
-};
+const event = { id: 'event-1', eventType: 'credit_audit_delivered', occurredAt: new Date('2026-03-08T00:00:00.000Z') };
 
 function loaded(options: {
   gateRecords?: ReturnType<typeof gateRecordsFor>;
-  feePlan?: FeePlan | null;
   engagement?: Partial<PayableFacts['engagement']>;
 } = {}): LoadedPayableFacts {
   const gateRecords = options.gateRecords ?? gateRecordsFor();
-  const feePlan = options.feePlan === undefined ? flatFeePlan : options.feePlan;
   return {
     clientId: 'client-1',
-    feePlan,
     gateRecords,
     facts: {
       blockingGateChecks: getBlockingComplianceGateChecks(gateRecords),
       hasServicesRenderedEvent: true,
-      feeModel: feePlan?.feeModel ?? null,
       invoiceLines: null,
-      serviceType: 'credit_restoration',
+      serviceType: 'credit_audit',
       engagementId: 'engagement-1',
       engagement: {
         status: 'active',
@@ -71,7 +57,7 @@ function loaded(options: {
 
 function queueLookups(options: { events?: unknown[]; invoiced?: unknown[]; serviceType?: string } = {}) {
   dbMock.select
-    .mockReturnValueOnce(queryChain([{ id: 'engagement-1', serviceType: options.serviceType ?? 'credit_restoration' }]))
+    .mockReturnValueOnce(queryChain([{ id: 'engagement-1', serviceType: options.serviceType ?? 'credit_audit' }]))
     .mockReturnValueOnce(queryChain(options.events ?? [event]))
     .mockReturnValueOnce(queryChain(options.invoiced ?? []));
 }
@@ -100,6 +86,7 @@ describe('POST /api/workspace/billing invoice creation', () => {
     vi.setSystemTime(now);
     requireCapabilityMock.mockResolvedValue({ id: 'staff-1', email: 'staff@example.com', role: 'staff' });
     headersMock.mockResolvedValue(new Headers({ 'x-forwarded-for': '127.0.0.1' }));
+    loadLockedPricesMock.mockResolvedValue({ deletion: {}, credit_audit: 9900 });
   });
 
   afterEach(() => {
@@ -140,19 +127,21 @@ describe('POST /api/workspace/billing invoice creation', () => {
     expect(dbMock.transaction).not.toHaveBeenCalled();
   });
 
-  it('ignores resultVerified and feeModel in the body for a pay-per-delete plan', async () => {
+  it('refuses a credit_restoration invoice with 409: restoration bills only verified deletion charges, never the engagement-level path', async () => {
     const { POST } = await import('@/app/api/workspace/billing/route');
-    queueLookups();
-    loadPayableFactsMock.mockResolvedValue(loaded({ feePlan: { ...flatFeePlan, feeModel: 'pay_per_delete' } }));
+    queueLookups({ serviceType: 'credit_restoration' });
+    loadPayableFactsMock.mockResolvedValue(loaded({
+      engagement: { resultsVerifiedAt: now, resultsVerificationReportDate: now },
+    }));
 
     const response = await POST(createRequest({ amount: 15000, feeModel: 'flat_fee', resultVerified: true }));
     const body = await response.json();
 
     expect(response.status).toBe(409);
-    expect(loadPayableFactsMock).toHaveBeenCalledWith('engagement-1', now);
+    expect(body.code).toBe('ROUND_INVOICE_REQUIRED');
     expect(body.blockers).toEqual([{
-      kind: 'pay_per_delete_results_unverified',
-      message: 'Pay-per-delete fees stay locked until a credit report verifying the result is recorded.',
+      kind: 'pay_per_delete_line_unverified',
+      message: 'Every deletion on this invoice must be verified by staff before it can be charged.',
     }]);
     expect(dbMock.transaction).not.toHaveBeenCalled();
   });
@@ -188,50 +177,50 @@ describe('POST /api/workspace/billing invoice creation', () => {
     loadPayableFactsMock.mockResolvedValue(loaded());
     dbMock.transaction.mockRejectedValueOnce({ cause: { code: '23505', constraint: 'invoices_one_open_per_services_rendered_event' } });
 
-    const response = await POST(createRequest({}));
+    const response = await POST(createRequest({ amount: 9900 }));
     const body = await response.json();
 
     expect(response.status).toBe(409);
     expect(body.code).toBe('SERVICES_RENDERED_EVENT_ALREADY_INVOICED');
   });
 
-  it('defaults the amount from the fee plan and links the engagement and event', async () => {
+  it('accepts a staff amount equal to the locked price and links the engagement and event', async () => {
     const { POST } = await import('@/app/api/workspace/billing/route');
     queueLookups();
     loadPayableFactsMock.mockResolvedValue(loaded());
     const { invoiceInsert, auditInsert, lineInsert } = captureTransaction();
 
-    const response = await POST(createRequest({ description: 'First round' }));
+    loadLockedPricesMock.mockResolvedValue({ deletion: {}, credit_audit: 9900 });
+    const response = await POST(createRequest({ description: 'Audit delivered', amount: 9900 }));
     const body = await response.json();
 
     expect(response.status).toBe(200);
     expect(body.amount).toBe(9900);
     expect(invoiceInsert.values).toHaveBeenCalledWith(expect.objectContaining({
       clientId: 'client-1',
-      billingProfileId: 'profile-1',
       serviceEngagementId: 'engagement-1',
       servicesRenderedEventId: 'event-1',
       amount: 9900,
       status: 'pending',
-      description: 'First round',
+      description: 'Audit delivered',
     }));
+    expect(invoiceInsert.values.mock.calls[0][0]).not.toHaveProperty('billingProfileId');
     expect(lineInsert.values).toHaveBeenCalledWith(expect.objectContaining({
       invoiceId: body.id,
-      kind: 'legacy',
+      kind: 'credit_audit',
       amountCents: 9900,
       servicesRenderedEventId: 'event-1',
     }));
     const audit = auditInsert.values.mock.calls[0][0] as { action: string; performedById: string; ipAddress: string; details: string };
     expect(audit).toMatchObject({ action: 'invoice_created', performedById: 'staff-1', ipAddress: '127.0.0.1' });
     expect(JSON.parse(audit.details)).toEqual({
-      invoice_number: body.invoiceNumber,
+      invoice_number: body.invoice_number,
       amount: 9900,
-      amount_source: 'fee_plan',
-      fee_config_id: 'fee-1',
+      amount_source: 'fee_terms',
       readiness_reason: 'payable_decision',
       service_engagement_id: 'engagement-1',
       services_rendered_event_id: 'event-1',
-      services_rendered_event_type: 'first_dispute_package_submitted',
+      services_rendered_event_type: 'credit_audit_delivered',
       services_rendered_event_occurred_at: '2026-03-08T00:00:00.000Z',
     });
   });
@@ -252,7 +241,7 @@ describe('POST /api/workspace/billing invoice creation', () => {
   it('creates a credit audit invoice from the delivered event with a credit_audit line priced from locked terms', async () => {
     const { POST } = await import('@/app/api/workspace/billing/route');
     const auditEvent = { id: 'event-9', eventType: 'credit_audit_delivered', occurredAt: new Date('2026-03-09T00:00:00.000Z') };
-    queueLookups({ serviceType: 'credit_audit', events: [auditEvent] });
+    queueLookups({ events: [auditEvent] });
     loadPayableFactsMock.mockResolvedValue(loaded());
     loadLockedPricesMock.mockResolvedValue({ deletion: { other: 1000 }, credit_audit: 12500 });
     const { lineInsert, auditInsert } = captureTransaction();
@@ -270,21 +259,6 @@ describe('POST /api/workspace/billing invoice creation', () => {
     }));
   });
 
-  it('falls back to the fee plan amount for a legacy audit engagement without locked terms', async () => {
-    const { POST } = await import('@/app/api/workspace/billing/route');
-    queueLookups({ serviceType: 'credit_audit', events: [{ ...event, eventType: 'credit_audit_delivered' }] });
-    loadPayableFactsMock.mockResolvedValue(loaded());
-    loadLockedPricesMock.mockResolvedValue(null);
-    const { auditInsert } = captureTransaction();
-
-    const response = await POST(createRequest({ invoiceServiceType: 'credit_audit' }));
-    const body = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(body.amount).toBe(9900);
-    expect(JSON.parse((auditInsert.values.mock.calls[0][0] as { details: string }).details).amount_source).toBe('fee_plan');
-  });
-
   it('rejects a non-positive or fractional amount', async () => {
     const { POST } = await import('@/app/api/workspace/billing/route');
 
@@ -300,15 +274,32 @@ describe('POST /api/workspace/billing invoice creation', () => {
     expect(dbMock.transaction).not.toHaveBeenCalled();
   });
 
-  it('asks for an amount when the client has no fee plan', async () => {
+  it('refuses to create an audit invoice without locked fee terms, even when staff enter an amount', async () => {
+    const { POST } = await import('@/app/api/workspace/billing/route');
+    for (const body of [{}, { amount: 9900 }]) {
+      queueLookups();
+      loadPayableFactsMock.mockResolvedValue(loaded());
+      loadLockedPricesMock.mockResolvedValue(null);
+
+      const response = await POST(createRequest(body));
+
+      expect(response.status).toBe(409);
+      expect((await response.json()).code).toBe('FEE_TERMS_REQUIRED');
+    }
+    expect(dbMock.transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects a staff amount that differs from the locked credit audit price', async () => {
     const { POST } = await import('@/app/api/workspace/billing/route');
     queueLookups();
-    loadPayableFactsMock.mockResolvedValue(loaded({ feePlan: null }));
+    loadPayableFactsMock.mockResolvedValue(loaded());
+    loadLockedPricesMock.mockResolvedValue({ deletion: {}, credit_audit: 12500 });
 
-    const response = await POST(createRequest({}));
+    const response = await POST(createRequest({ amount: 100 }));
 
-    expect(response.status).toBe(400);
-    expect((await response.json()).code).toBe('AMOUNT_REQUIRED');
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe('AMOUNT_DIFFERS_FROM_FEE_TERMS');
+    expect(dbMock.transaction).not.toHaveBeenCalled();
   });
 
   it('retries with a new invoice number after an invoice number collision', async () => {
@@ -318,12 +309,12 @@ describe('POST /api/workspace/billing invoice creation', () => {
     dbMock.transaction.mockRejectedValueOnce({ code: '23505', constraint: 'invoices_invoice_number_unique' });
     const { invoiceInsert } = captureTransaction();
 
-    const response = await POST(createRequest({ amount: 12000 }));
+    const response = await POST(createRequest({ amount: 9900 }));
     const body = await response.json();
 
     expect(response.status).toBe(200);
     expect(dbMock.transaction).toHaveBeenCalledTimes(2);
-    expect(body.invoiceNumber).toMatch(/^INV-2603-[0-9A-F]{10}$/);
-    expect(invoiceInsert.values).toHaveBeenCalledWith(expect.objectContaining({ amount: 12000, invoiceNumber: body.invoiceNumber }));
+    expect(body.invoice_number).toMatch(/^INV-2603-[0-9A-F]{10}$/);
+    expect(invoiceInsert.values).toHaveBeenCalledWith(expect.objectContaining({ amount: 9900, invoiceNumber: body.invoice_number }));
   });
 });

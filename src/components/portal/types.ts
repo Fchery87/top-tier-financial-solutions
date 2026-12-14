@@ -9,28 +9,6 @@ export interface AuditReportStatus {
   } | null;
 }
 
-export interface CaseUpdate {
-  id: string;
-  title: string;
-  description: string | null;
-  update_type: string;
-  created_at: string;
-}
-
-export interface ClientCase {
-  id: string;
-  case_number: string;
-  status: string;
-  current_phase: string;
-  credit_score_start: number | null;
-  credit_score_current: number | null;
-  negative_items_start: number | null;
-  negative_items_removed: number | null;
-  started_at: string;
-  completed_at: string | null;
-  updates: CaseUpdate[];
-}
-
 export interface Document {
   id: string;
   file_name: string;
@@ -118,20 +96,3 @@ export interface PortalFeedbackEntry {
   comment: string | null;
   created_at: string | null;
 }
-
-export const phaseLabels: Record<string, string> = {
-  initial_review: 'Initial Review',
-  dispute_preparation: 'Dispute Preparation',
-  disputes_sent: 'Disputes Sent',
-  awaiting_response: 'Awaiting Response',
-  follow_up: 'Follow Up',
-  completed: 'Completed',
-};
-
-export const statusColors: Record<string, string> = {
-  pending: 'bg-warning/10 text-warning border-warning/25',
-  active: 'bg-secondary/10 text-secondary border-secondary/25',
-  in_review: 'bg-secondary/10 text-secondary border-secondary/25',
-  completed: 'bg-success/10 text-success border-success/25',
-  closed: 'bg-muted text-muted-foreground border-border',
-};

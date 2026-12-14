@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { RoundInvoicesPanel } from '@/components/workspace/client-detail/billing/RoundInvoicesPanel';
@@ -61,5 +61,30 @@ describe('RoundInvoicesPanel', () => {
     render(<RoundInvoicesPanel {...props} charges={[verified('a', 1, 15000)] as never} invoices={[]} />);
     await userEvent.click(screen.getByRole('button', { name: 'Bill round 1' }));
     await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
+  });
+
+  it('voids a draft with a reason and reloads', async () => {
+    render(<RoundInvoicesPanel {...props} charges={[]} invoices={[draft] as never} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Void draft' }));
+    const dialog = await screen.findByRole('dialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Void draft' });
+    expect(confirm).toBeDisabled();
+    await userEvent.type(within(dialog).getByLabelText('Reason'), 'Wrong round');
+    await userEvent.click(confirm);
+    await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
+    const [url, init] = (global.fetch as unknown as { mock: { calls: Array<[string, RequestInit]> } }).mock.calls[0];
+    expect(url).toBe('/api/workspace/billing/invoices/inv-1/void');
+    expect(JSON.parse(init.body as string)).toEqual({ reason: 'Wrong round' });
+  });
+
+  it('shows the refusal and does not reload when voiding fails', async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ code: 'X', error: 'Cannot void this invoice.' }), { status: 409 })) as never;
+    render(<RoundInvoicesPanel {...props} charges={[]} invoices={[draft] as never} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Void draft' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Reason'), 'Oops');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Void draft' }));
+    expect(await screen.findByText('Cannot void this invoice.')).toBeInTheDocument();
+    expect(props.onChanged).not.toHaveBeenCalled();
   });
 });

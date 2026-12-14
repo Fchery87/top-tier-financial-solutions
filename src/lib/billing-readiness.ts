@@ -5,8 +5,6 @@ export type SalesChannel = 'telemarketing' | 'online' | 'in_person';
 
 export const SALES_CHANNELS: readonly SalesChannel[] = ['telemarketing', 'online', 'in_person'];
 
-export type FeeModel = 'subscription' | 'pay_per_delete' | 'milestone' | 'flat_fee';
-
 export type TelemarketingLockReason =
   | 'service_period_not_recorded'
   | 'service_period_not_ended'
@@ -41,10 +39,13 @@ export type PayableFacts = {
   engagementId: string;
   blockingGateChecks: ComplianceGateCheckKey[];
   hasServicesRenderedEvent: boolean;
-  feeModel: FeeModel | null;
   /** Lines of the invoice being decided; null when deciding without a specific invoice. */
   invoiceLines: InvoiceLineFact[] | null;
-  /** Credit audits bill on the audit-delivered event; the line rule below applies to restoration only. */
+  /**
+   * Credit audits bill on the audit-delivered event (recorded at Report Release Approval). Every Credit
+   * Restoration engagement is pay-per-delete (ADR 0006, ADR 0010), so the per-deletion lock below
+   * applies to it unconditionally; there is no fee-model input that could switch it off.
+   */
   serviceType: 'credit_audit' | 'credit_restoration';
   engagement: {
     status: 'active' | 'closed' | 'superseded';
@@ -122,8 +123,8 @@ export function decideInvoicePayable(facts: PayableFacts): PayableDecision {
     if (lock) blockers.push(lock);
   }
 
-  // Audit invoices are collectable on the audit-delivered event alone (checked above), whatever the fee model.
-  if (facts.feeModel === 'pay_per_delete' && facts.serviceType === 'credit_restoration') {
+  // Audit invoices are collectable on the audit-delivered event alone (checked above).
+  if (facts.serviceType === 'credit_restoration') {
     const lines = facts.invoiceLines;
     // A legacy line anywhere keeps the engagement-level check, so a mixed invoice cannot bypass it.
     const lineBased = lines !== null

@@ -5,10 +5,9 @@ import Link from 'next/link';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import {
-  Loader2, FileText, Sparkles, Shield, Calendar, FileSignature, AlertTriangle,
+  Loader2, FileText, Shield, Calendar, FileSignature, AlertTriangle,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import PortalCaseStatus from '@/components/portal/PortalCaseStatus';
 import PortalDisputes from '@/components/portal/PortalDisputes';
 import PortalScoreHistory from '@/components/portal/PortalScoreHistory';
 import PortalTasks from '@/components/portal/PortalTasks';
@@ -22,12 +21,11 @@ import PortalHighRiskConfirmations from '@/components/portal/PortalHighRiskConfi
 import PortalUploadModal from '@/components/portal/PortalUploadModal';
 import PortalLetterPreview from '@/components/portal/PortalLetterPreview';
 import type {
-  ClientCase, Document, AuditReportStatus, PortalDispute, DisputeStats,
+  Document, AuditReportStatus, PortalDispute, DisputeStats,
   ScoreHistoryEntry, ScoreSummary, PortalTask, LetterForApproval, PortalFeedbackEntry,
 } from '@/components/portal/types';
 
 export default function PortalPage() {
-  const [cases, setCases] = React.useState<ClientCase[]>([]);
   const [documents, setDocuments] = React.useState<Document[]>([]);
   const [auditReport, setAuditReport] = React.useState<AuditReportStatus | null>(null);
   const [disputes, setDisputes] = React.useState<PortalDispute[]>([]);
@@ -53,13 +51,12 @@ export default function PortalPage() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [casesRes, docsRes, auditRes, disputesRes, scoreRes, lettersRes, feedbackRes] = await Promise.all([
-        fetch('/api/portal/cases'), fetch('/api/portal/documents'),
+      const [docsRes, auditRes, disputesRes, scoreRes, lettersRes, feedbackRes] = await Promise.all([
+        fetch('/api/portal/documents'),
         fetch('/api/portal/audit-report'), fetch('/api/portal/disputes'),
         fetch('/api/portal/score-history'), fetch('/api/portal/letters'),
         fetch('/api/portal/feedback?context=portal_overall'),
       ]);
-      if (casesRes.ok) { const d = await casesRes.json(); setCases(d.cases || []); }
       if (docsRes.ok) { const d = await docsRes.json(); setDocuments(d.documents || []); }
       if (auditRes.ok) { const d = await auditRes.json(); setAuditReport(d); }
       if (disputesRes.ok) { const d = await disputesRes.json(); setDisputes(d.disputes || []); setDisputeStats(d.stats || null); }
@@ -115,33 +112,12 @@ export default function PortalPage() {
     finally { setSubmittingFeedback(false); }
   };
 
-  const activeCase = cases.find((c) => c.status === 'active') || cases[0];
-
   return (
     <div className="portal-shell flex flex-col min-h-screen">
       <section className="bg-background/80 py-8 md:py-12">
         <div className="container mx-auto px-4 md:px-6">
           {loading ? (
             <div className="flex items-center justify-center py-20"><Loader2 className="w-8 h-8 animate-spin text-secondary" /></div>
-          ) : cases.length === 0 ? (
-            <>
-            <PortalHighRiskConfirmations />
-            
-            <Card className="p-12 text-center">
-              <div className="max-w-md mx-auto">
-                <div className="w-16 h-16 rounded-lg bg-accent flex items-center justify-center mx-auto mb-6">
-                  <FileText className="w-8 h-8 text-secondary" />
-                </div>
-                <h2 className="text-3xl font-display font-light mb-4 text-foreground">No Active Cases</h2>
-                <p className="text-muted-foreground mb-8">
-                  You don&apos;t have any active credit repair cases yet. Book a free consultation to get started on your credit repair journey.
-                </p>
-                <Button asChild className="bg-secondary text-secondary-foreground hover:bg-secondary/90">
-                  <Link href="/contact"><Sparkles className="w-4 h-4 mr-2" />Book Free Consultation</Link>
-                </Button>
-              </div>
-            </Card>
-            </>
           ) : (
             <>
             {pendingLetters.length > 0 && (
@@ -158,9 +134,7 @@ export default function PortalPage() {
               </button>
             )}
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_23rem] lg:items-start">
-              <PortalCaseStatus activeCase={activeCase} />
-
-              <div className="space-y-6 lg:sticky lg:top-24">
+              <div className="space-y-6 lg:sticky lg:top-24 lg:col-start-2 lg:row-start-1">
                 <PortalTasks tasks={tasks} />
                 <PortalDocuments documents={documents} onUpload={() => setShowUploadModal(true)} />
                 {auditReport && <PortalAuditReportCard auditReport={auditReport} />}
@@ -199,7 +173,7 @@ export default function PortalPage() {
                   </CardContent>
                 </Card>
               </div>
-              <div className="grid gap-6 lg:col-start-1 lg:row-start-2">
+              <div className="grid gap-6 lg:col-start-1 lg:row-start-1">
                 <PortalDisputes disputes={disputes} disputeStats={disputeStats} />
                 <PortalScoreHistory scoreHistory={scoreHistory} scoreSummary={scoreSummary} />
               </div>

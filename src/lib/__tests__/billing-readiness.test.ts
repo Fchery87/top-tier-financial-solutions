@@ -7,13 +7,13 @@ import {
 } from '@/lib/billing-readiness';
 
 const now = new Date('2027-06-01T12:00:00.000Z');
+const unverified = { resultsVerificationReportDate: null, resultsVerifiedAt: null };
 
 function facts(overrides: Partial<Omit<PayableFacts, 'engagement'>> & { engagement?: Partial<PayableFacts['engagement']> } = {}): PayableFacts {
   const { engagement, ...rest } = overrides;
   return {
     blockingGateChecks: [],
     hasServicesRenderedEvent: true,
-    feeModel: 'flat_fee',
     invoiceLines: null,
     serviceType: 'credit_restoration',
     engagementId: 'eng-1',
@@ -24,8 +24,9 @@ function facts(overrides: Partial<Omit<PayableFacts, 'engagement'>> & { engageme
       salesChannel: 'online',
       servicePeriodEndsAt: null,
       resultsAchievedAt: null,
-      resultsVerificationReportDate: null,
-      resultsVerifiedAt: null,
+      // Results verified by default, so only the test's subject blocks; the pay-per-delete tests clear these.
+      resultsVerificationReportDate: new Date('2027-05-01T00:00:00.000Z'),
+      resultsVerifiedAt: new Date('2027-05-02T00:00:00.000Z'),
       ...engagement,
     },
   };
@@ -139,10 +140,9 @@ describe('decideInvoicePayable', () => {
   });
 
   it('blocks pay-per-delete fees until a verifying report is recorded', () => {
-    expect(decideInvoicePayable(facts({ feeModel: 'pay_per_delete' })))
+    expect(decideInvoicePayable(facts({ engagement: unverified })))
       .toEqual({ payable: false, blockers: [{ kind: 'pay_per_delete_results_unverified' }] });
     expect(decideInvoicePayable(facts({
-      feeModel: 'pay_per_delete',
       engagement: {
         resultsVerificationReportDate: new Date('2027-05-01T00:00:00.000Z'),
         resultsVerifiedAt: new Date('2027-05-02T00:00:00.000Z'),
@@ -170,7 +170,7 @@ describe('pay-per-delete with invoice lines', () => {
   const other = (kind: Line['kind'], chargeStatus: Line['chargeStatus'] = null): Line =>
     ({ lineId: `${kind}-line`, kind, chargeStatus, chargeInvoiceLineItemId: null, chargeEngagementId: null });
   const ppd = (invoiceLines: PayableFacts['invoiceLines'], extra: Partial<PayableFacts> = {}): PayableFacts =>
-    facts({ feeModel: 'pay_per_delete', invoiceLines, ...extra });
+    facts({ invoiceLines, ...extra, engagement: { ...unverified, ...extra.engagement } });
   const lineBlocked = { payable: false, blockers: [{ kind: 'pay_per_delete_line_unverified' }] };
   const resultsBlocked = { payable: false, blockers: [{ kind: 'pay_per_delete_results_unverified' }] };
 
@@ -235,8 +235,11 @@ describe('pay-per-delete with invoice lines', () => {
     expect(decision.blockers.map((b) => b.kind)).toEqual(['compliance_gate', 'no_services_rendered', 'telemarketing_results_unverified']);
   });
 
-  it('does not apply the line rule to other fee models', () => {
-    expect(decideInvoicePayable(facts({ feeModel: 'flat_fee', invoiceLines: [del('a', 'detected')] }))).toEqual({ payable: true });
+  it('enforces the per-deletion lock for every credit_restoration engagement, with no fee model to bypass it', () => {
+    const decided = facts({ invoiceLines: [del('a', 'detected')] });
+    expect('feeModel' in decided).toBe(false);
+    expect(decideInvoicePayable(decided)).toEqual(lineBlocked);
+    expect(decideInvoicePayable(facts({ invoiceLines: [], engagement: unverified }))).toEqual(resultsBlocked);
   });
 
   it('describes the line blocker', () => {
@@ -247,7 +250,7 @@ describe('pay-per-delete with invoice lines', () => {
     const audit = (extra: Partial<PayableFacts> = {}) =>
       ppd([other('credit_audit')], { serviceType: 'credit_audit', ...extra });
 
-    it('is payable on the audit-delivered event even when the fee model is pay-per-delete', () => {
+    it('is payable on the audit-delivered event without the per-deletion lock', () => {
       expect(decideInvoicePayable(audit())).toEqual({ payable: true });
     });
 

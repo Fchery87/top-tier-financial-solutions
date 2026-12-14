@@ -1,17 +1,15 @@
-import { and, eq, inArray, or } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clientDocuments, clientIdentityDocuments } from '@/db/schema';
+import { clientIdentityDocuments } from '@/db/schema';
 
 /**
- * Dispute evidence reads both document tables: client_identity_documents (every upload since
- * migration 0059) and the read-only legacy client_documents. Ids from either table are valid
- * evidence, enclosure and response-document ids.
+ * Dispute evidence reads client_identity_documents only. The legacy client_documents table is retired:
+ * migration 0067 remapped every evidence, enclosure and response-document id that pointed at it to the
+ * client_identity_documents copy made by migration 0059 (and cleared the ones it could not map).
  *
  * Rules:
  * - a rejected document is never evidence; pending and accepted ones are;
- * - a migrated copy (same storage key as a legacy row) is shown once, under its legacy id, because
- *   existing disputes and packets already reference that id;
- * - a legacy row whose migrated copy was rejected is hidden too.
+ * - a document is evidence only for the client it belongs to.
  */
 export type EvidenceDocument = {
   id: string;
@@ -25,7 +23,7 @@ export type EvidenceDocument = {
   createdAt: Date | null;
 };
 
-export type EvidenceOwner = { id: string; userId: string | null };
+export type EvidenceOwner = { id: string };
 
 type IdentityRow = {
   id: string;
@@ -41,41 +39,17 @@ type IdentityRow = {
   createdAt: Date | null;
 };
 
-type LegacyRow = {
-  id: string;
-  userId: string;
-  fileName: string;
-  fileType: string | null;
-  fileUrl: string;
-  fileSize: number | null;
-  uploadedBy: string | null;
-  notes: string | null;
-  createdAt: Date | null;
-};
-
 /** The dispute-evidence code for a document: its finer evidence type, else its document type. */
 export function toEvidenceFileType(documentType: string, evidenceType: string | null): string {
   if (evidenceType) return evidenceType;
   return documentType === 'government_id' ? 'id_document' : documentType;
 }
 
-export function mergeEvidenceDocuments(
-  identityRows: IdentityRow[],
-  legacyRows: LegacyRow[],
-  owner: EvidenceOwner,
-): EvidenceDocument[] {
-  const owned = identityRows.filter((row) => row.clientId === owner.id);
-  const rejectedKeys = new Set(owned.filter((row) => row.reviewStatus === 'rejected').map((row) => row.fileUrl));
-
-  const legacy = owner.userId === null
-    ? []
-    : legacyRows.filter((row) => row.userId === owner.userId && !rejectedKeys.has(row.fileUrl));
-  const legacyKeys = new Set(legacy.map((row) => row.fileUrl));
-
-  const current = owned.filter((row) => row.reviewStatus !== 'rejected' && !legacyKeys.has(row.fileUrl));
-
-  const documents: EvidenceDocument[] = [
-    ...current.map((row) => ({
+/** The owner's non-rejected documents as evidence, newest first. */
+export function toEvidenceDocuments(rows: IdentityRow[], owner: EvidenceOwner): EvidenceDocument[] {
+  return rows
+    .filter((row) => row.clientId === owner.id && row.reviewStatus !== 'rejected')
+    .map((row) => ({
       id: row.id,
       fileName: row.fileName,
       fileType: toEvidenceFileType(row.documentType, row.evidenceType),
@@ -84,19 +58,8 @@ export function mergeEvidenceDocuments(
       uploadedBy: row.uploadedByKind === 'staff' ? 'admin' as const : 'client' as const,
       notes: row.notes,
       createdAt: row.createdAt,
-    })),
-    ...legacy.map((row) => ({
-      id: row.id,
-      fileName: row.fileName,
-      fileType: row.fileType,
-      fileUrl: row.fileUrl,
-      fileSize: row.fileSize,
-      uploadedBy: row.uploadedBy === 'admin' ? 'admin' as const : 'client' as const,
-      notes: row.notes,
-      createdAt: row.createdAt,
-    })),
-  ];
-  return documents.sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+    }))
+    .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
 }
 
 const identityColumns = {
@@ -113,28 +76,13 @@ const identityColumns = {
   createdAt: clientIdentityDocuments.createdAt,
 };
 
-const legacyColumns = {
-  id: clientDocuments.id,
-  userId: clientDocuments.userId,
-  fileName: clientDocuments.fileName,
-  fileType: clientDocuments.fileType,
-  fileUrl: clientDocuments.fileUrl,
-  fileSize: clientDocuments.fileSize,
-  uploadedBy: clientDocuments.uploadedBy,
-  notes: clientDocuments.notes,
-  createdAt: clientDocuments.createdAt,
-};
-
 /** Every evidence document of the client, newest first. */
 export async function listEvidenceDocuments(owner: EvidenceOwner): Promise<EvidenceDocument[]> {
-  const legacyRows: LegacyRow[] = owner.userId === null
-    ? []
-    : await db.select(legacyColumns).from(clientDocuments).where(eq(clientDocuments.userId, owner.userId));
-  const identityRows: IdentityRow[] = await db
+  const rows: IdentityRow[] = await db
     .select(identityColumns)
     .from(clientIdentityDocuments)
     .where(eq(clientIdentityDocuments.clientId, owner.id));
-  return mergeEvidenceDocuments(identityRows, legacyRows, owner);
+  return toEvidenceDocuments(rows, owner);
 }
 
 /**
@@ -143,23 +91,10 @@ export async function listEvidenceDocuments(owner: EvidenceOwner): Promise<Evide
  */
 export async function loadEvidenceDocuments(owner: EvidenceOwner, ids: string[]): Promise<EvidenceDocument[]> {
   if (ids.length === 0) return [];
-  const legacyRows: LegacyRow[] = owner.userId === null
-    ? []
-    : await db
-      .select(legacyColumns)
-      .from(clientDocuments)
-      .where(and(inArray(clientDocuments.id, ids), eq(clientDocuments.userId, owner.userId)));
-  // Also read the migrated copies of those legacy rows, so a rejected copy hides its legacy row.
-  const legacyKeys = legacyRows.map((row) => row.fileUrl);
-  const identityRows: IdentityRow[] = await db
+  const rows: IdentityRow[] = await db
     .select(identityColumns)
     .from(clientIdentityDocuments)
-    .where(and(
-      eq(clientIdentityDocuments.clientId, owner.id),
-      legacyKeys.length > 0
-        ? or(inArray(clientIdentityDocuments.id, ids), inArray(clientIdentityDocuments.fileUrl, legacyKeys))
-        : inArray(clientIdentityDocuments.id, ids),
-    ));
+    .where(and(eq(clientIdentityDocuments.clientId, owner.id), inArray(clientIdentityDocuments.id, ids)));
   const requested = new Set(ids);
-  return mergeEvidenceDocuments(identityRows, legacyRows, owner).filter((doc) => requested.has(doc.id));
+  return toEvidenceDocuments(rows, owner).filter((doc) => requested.has(doc.id));
 }

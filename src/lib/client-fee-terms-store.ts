@@ -178,9 +178,18 @@ export async function supersedeTerms(
   });
 }
 
+/** Thrown by attachTermsToAgreement when the current terms are locked: a new agreement could never lock them at signing. */
+export class FeeTermsLockedError extends Error {
+  constructor() {
+    super('Current fee terms are locked to another agreement; revise them before sending a new agreement');
+    this.name = 'FeeTermsLockedError';
+  }
+}
+
 /**
- * Called inside the agreement-send transaction. A draft is linked to the new agreement; locked terms
- * are left untouched and returned (a changed price needs supersedeTerms first). Null when no terms exist.
+ * Called inside the agreement-send transaction. A draft is linked to the new agreement. Locked terms
+ * belong to an earlier agreement and cannot be linked to a new one, so they throw FeeTermsLockedError
+ * (staff must supersedeTerms first). Null when no terms exist.
  */
 export async function attachTermsToAgreement(
   tx: Tx,
@@ -188,12 +197,11 @@ export async function attachTermsToAgreement(
 ): Promise<FeePrices | null> {
   const [row] = await tx.select().from(clientFeeTerms).where(CURRENT(input.engagementId)).limit(1).for('update');
   if (!row) return null;
-  if (row.status === 'draft') {
-    await tx
-      .update(clientFeeTerms)
-      .set({ clientAgreementId: input.agreementId, updatedAt: input.now })
-      .where(eq(clientFeeTerms.id, row.id));
-  }
+  if (row.status !== 'draft') throw new FeeTermsLockedError();
+  await tx
+    .update(clientFeeTerms)
+    .set({ clientAgreementId: input.agreementId, updatedAt: input.now })
+    .where(eq(clientFeeTerms.id, row.id));
   return parseFeePrices(row.prices);
 }
 

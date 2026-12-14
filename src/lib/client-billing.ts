@@ -1,9 +1,8 @@
-import { asc, desc, eq } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   clients,
   creditReports,
-  feeConfigurations,
   invoicePayments,
   invoices,
   serviceEngagements,
@@ -11,7 +10,7 @@ import {
 } from '@/db/schema';
 import { buildComplianceGateStatus } from '@/lib/compliance-gate';
 import { decideInvoicePayable, describeBlocker } from '@/lib/billing-readiness';
-import { loadFeePlan, loadPayableFacts } from '@/lib/billing-facts';
+import { loadPayableFacts } from '@/lib/billing-facts';
 import { summarizeInvoice, type InvoiceStatus } from '@/lib/invoice-ledger';
 
 const iso = (value: Date | null | undefined) => value?.toISOString() ?? null;
@@ -20,21 +19,6 @@ const iso = (value: Date | null | undefined) => value?.toISOString() ?? null;
 export async function loadClientBilling(clientId: string, now: Date) {
   const [client] = await db.select({ id: clients.id }).from(clients).where(eq(clients.id, clientId)).limit(1);
   if (!client) return null;
-
-  const feePlan = await loadFeePlan(clientId);
-
-  const feeConfigs = await db
-    .select({
-      id: feeConfigurations.id,
-      name: feeConfigurations.name,
-      feeModel: feeConfigurations.feeModel,
-      amount: feeConfigurations.amount,
-      frequency: feeConfigurations.frequency,
-      setupFee: feeConfigurations.setupFee,
-    })
-    .from(feeConfigurations)
-    .where(eq(feeConfigurations.isActive, true))
-    .orderBy(asc(feeConfigurations.name));
 
   const engagementRows = await db
     .select()
@@ -95,29 +79,25 @@ export async function loadClientBilling(clientId: string, now: Date) {
     .where(eq(creditReports.clientId, clientId))
     .orderBy(desc(creditReports.reportDate));
 
+  // Payments are gated per invoice: a round invoice is collectable once every deletion line is verified
+  // (ADR 0006), whatever the engagement-level readiness says. Only pending invoices take payments.
+  const invoicePayable = new Map<string, { payable: boolean; blockers: string[] }>();
+  for (const invoice of invoiceRows) {
+    if (invoice.status !== 'pending' || !invoice.serviceEngagementId) continue;
+    const loaded = await loadPayableFacts(invoice.serviceEngagementId, now, invoice.id);
+    const decision = loaded ? decideInvoicePayable(loaded.facts) : null;
+    invoicePayable.set(invoice.id, {
+      payable: decision?.payable === true,
+      blockers: decision && !decision.payable ? decision.blockers.map(describeBlocker) : [],
+    });
+  }
+
   const openInvoiceByEvent = new Map(invoiceRows
     .filter((invoice) => invoice.servicesRenderedEventId && invoice.status !== 'void')
     .map((invoice) => [invoice.servicesRenderedEventId, invoice.id]));
 
   return {
     client_id: clientId,
-    fee_plan: feePlan && {
-      billing_profile_id: feePlan.billingProfileId,
-      fee_config_id: feePlan.feeConfigId,
-      name: feePlan.name,
-      fee_model: feePlan.feeModel,
-      amount_cents: feePlan.amountCents,
-      frequency: feePlan.frequency,
-      setup_fee_cents: feePlan.setupFeeCents,
-    },
-    fee_configs: feeConfigs.map((config) => ({
-      id: config.id,
-      name: config.name,
-      fee_model: config.feeModel,
-      amount_cents: config.amount,
-      frequency: config.frequency,
-      setup_fee_cents: config.setupFee ?? 0,
-    })),
     engagements,
     services_rendered: events.map((event) => ({
       id: event.id,
@@ -137,6 +117,7 @@ export async function loadClientBilling(clientId: string, now: Date) {
         invoice_number: invoice.invoiceNumber,
         service_engagement_id: invoice.serviceEngagementId,
         services_rendered_event_id: invoice.servicesRenderedEventId,
+        dispute_round: invoice.disputeRound,
         amount_cents: invoice.amount,
         description: invoice.description,
         due_date: iso(invoice.dueDate),
@@ -146,6 +127,8 @@ export async function loadClientBilling(clientId: string, now: Date) {
         net_paid_cents: summary.netPaidCents,
         balance_cents: summary.balanceCents,
         status: summary.status,
+        payable: invoicePayable.get(invoice.id)?.payable ?? false,
+        payment_blockers: invoicePayable.get(invoice.id)?.blockers ?? [],
       };
     }),
     ledger: ledgerRows.map((entry) => ({

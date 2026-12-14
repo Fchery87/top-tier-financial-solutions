@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { disputes, clients, slaDefinitions, slaInstances } from '@/db/schema';
+import { disputes, clients } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq, and } from 'drizzle-orm';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
@@ -15,11 +15,7 @@ import { decideHighRiskClaims, highRiskConfirmationRequiredBody } from '@/lib/hi
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
 import { persistGeneratedDisputeDraft } from '@/lib/dispute-draft-generator';
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
-import {
-  calculateDisputeDeadlines,
-  getDisputeSlaDefinitionId,
-  getDisputeSlaInstanceId,
-} from '@/lib/dispute-automation';
+import { calculateDisputeDeadlines } from '@/lib/dispute-automation';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity, type LetterConsumerIdentity } from '@/lib/letter-consumer-identity';
@@ -153,7 +149,7 @@ async function postHandler(request: NextRequest) {
       ? evidenceDocumentIds.filter((id: unknown): id is string => typeof id === 'string')
       : [];
     if (enclosureIds.length > 0) {
-      const ownedIds = new Set((await loadEvidenceDocuments({ id: client.id, userId: client.userId }, enclosureIds))
+      const ownedIds = new Set((await loadEvidenceDocuments({ id: client.id }, enclosureIds))
         .map(doc => doc.id));
       if (enclosureIds.some(id => !ownedIds.has(id))) {
         return NextResponse.json({ error: 'Evidence documents must belong to the client' }, { status: 400 });
@@ -328,48 +324,6 @@ async function postHandler(request: NextRequest) {
     }).where(eq(disputes.id, id));
     
     logServerEvent({ level: 'info', event: 'server.app.api.admin.disputes.log', error: `[AUDIT] Dispute ${id} created by admin ${adminUser.email} for client ${clientId}` });
-
-    if (sentDate && computedResponseDeadline) {
-      const definitionId = getDisputeSlaDefinitionId();
-      const slaInstanceId = getDisputeSlaInstanceId(id);
-      await db
-        .insert(slaDefinitions)
-        .values({
-          id: definitionId,
-          name: 'Dispute Response Window',
-          description: 'Tracks 30-day bureau response SLA for sent disputes.',
-          stage: 'round_in_progress',
-          maxDays: 30,
-          isActive: true,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .onConflictDoNothing();
-
-      await db
-        .insert(slaInstances)
-        .values({
-          id: slaInstanceId,
-          clientId,
-          definitionId,
-          stage: 'round_in_progress',
-          startedAt: sentDate,
-          dueAt: computedResponseDeadline,
-          status: 'active',
-          createdAt: now,
-          updatedAt: now,
-        })
-        .onConflictDoUpdate({
-          target: slaInstances.id,
-          set: {
-            dueAt: computedResponseDeadline,
-            status: 'active',
-            completedAt: null,
-            breachNotifiedAt: null,
-            updatedAt: now,
-          },
-        });
-    }
 
     // Fetch the created dispute
     const [createdDispute] = await db

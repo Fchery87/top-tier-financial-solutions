@@ -35,15 +35,14 @@ function payableFacts(salesChannel: 'online' | null): LoadedPayableFacts {
   const gateRecords = gateRecordsFor();
   return {
     clientId: 'client-1',
-    feePlan: null,
     gateRecords,
     facts: {
       blockingGateChecks: [],
       hasServicesRenderedEvent: true,
-      invoiceLines: null,
+      // A restoration invoice is collectable once every deletion line is verified (ADR 0006).
+      invoiceLines: [{ lineId: 'line-1', kind: 'deletion', chargeStatus: 'invoiced', chargeInvoiceLineItemId: 'line-1', chargeEngagementId: 'engagement-1' }],
       serviceType: 'credit_restoration',
       engagementId: 'engagement-1',
-      feeModel: 'flat_fee',
       engagement: {
         status: 'active',
         salesChannel,

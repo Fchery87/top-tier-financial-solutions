@@ -321,7 +321,7 @@ export function OverviewTab({
                   { label: 'Service agreement signed', value: readiness.has_signed_agreement },
                   { label: 'Credit report uploaded', value: readiness.has_credit_report },
                   { label: 'Credit report analyzed', value: readiness.has_analyzed_report },
-                  { label: 'Client case created', value: readiness.has_case },
+                  { label: 'Service engagement open', value: readiness.has_engagement },
                   { label: 'At least one dispute created', value: readiness.has_disputes },
                 ].map((item) => (
                   <li key={item.label} className="flex items-center justify-between">

@@ -1,28 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { escapeHtml, feeTermsHtml, fillAgreementTemplate, renderFeeTerms } from '@/lib/agreement-content';
-
-describe('renderFeeTerms', () => {
-  it('states the plan, amount, frequency, setup fee and the no-advance-fee rule', () => {
-    expect(renderFeeTerms({
-      name: 'Standard Restoration',
-      feeModel: 'subscription',
-      amountCents: 9900,
-      frequency: 'monthly',
-      setupFeeCents: 4900,
-    })).toBe([
-      'Service package: Standard Restoration',
-      'Fee model: Monthly subscription',
-      'Fee: $99.00 per month',
-      'Setup fee: $49.00, charged only after the first service is performed',
-      'No fee may be collected until the services have been fully performed. You will not be charged any fee until after services are rendered.',
-    ].join('\n'));
-  });
-
-  it('says None when there is no setup fee and omits a missing frequency', () => {
-    const terms = renderFeeTerms({ name: 'Flat', feeModel: 'flat_fee', amountCents: 50000, frequency: null, setupFeeCents: 0 });
-    expect(terms.split('\n').slice(1, 4)).toEqual(['Fee model: Flat fee', 'Fee: $500.00', 'Setup fee: None']);
-  });
-});
+import { escapeHtml, feeTermsHtml, fillAgreementTemplate } from '@/lib/agreement-content';
 
 describe('fillAgreementTemplate', () => {
   it('escapes substituted values and leaves unknown placeholders for signing', () => {

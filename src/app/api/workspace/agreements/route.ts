@@ -7,14 +7,32 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { DISCLOSURE_TEXTS, REQUIRED_DISCLOSURES_NY } from '@/lib/service-agreement-template';
 import { onAgreementSent } from '@/lib/client-requests/hooks';
 import { logServerEvent } from '@/lib/server-logger';
-import { loadFeePlan } from '@/lib/billing-facts';
 import { DECRYPTION_FAILED, decryptClientData } from '@/lib/db-encryption';
-import { feeTermsHtml, fillAgreementTemplate, renderFeeTerms } from '@/lib/agreement-content';
+import { fillAgreementTemplate } from '@/lib/agreement-content';
 import { decryptClientName } from '@/lib/client-display-identity';
-import { attachTermsToAgreement, describeTermsForAgreement } from '@/lib/client-fee-terms-store';
+import { attachTermsToAgreement, describeTermsForAgreement, FeeTermsLockedError } from '@/lib/client-fee-terms-store';
 import { parsePagination } from '@/lib/pagination';
+import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
+import { z } from 'zod';
 
 class FeeTermsMissing extends Error {}
+
+const templateBodySchema = z.object({
+  type: z.literal('template'),
+  name: z.string().trim().min(1),
+  content: z.string().min(1),
+  requiredDisclosures: z.array(z.string()).nullish(),
+  cancellationPeriodDays: z.number().int().positive().nullish(),
+  version: z.string().nullish(),
+  isActive: z.boolean().nullish(),
+});
+
+const sendAgreementBodySchema = z.object({
+  clientId: z.string().min(1),
+  templateId: z.string().min(1),
+  // A missing or malformed engagement id gets the specific ENGAGEMENT_REQUIRED answer, not a generic 400.
+  serviceEngagementId: z.string().min(1).optional().catch(undefined),
+});
 
 // GET - List agreement templates or client agreements
 export async function GET(request: NextRequest) {
@@ -96,25 +114,26 @@ export async function GET(request: NextRequest) {
 // POST - Create agreement template or send agreement to client
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json().catch(() => null);
-    const capability = body?.type === 'template' || !body ? 'templates:write' : 'agreements:write';
+    // Peek at the type only to pick the capability before authorizing; the payload is validated below.
+    const peek = await request.clone().json().catch(() => null);
+    const isTemplate = !peek || peek.type === 'template';
+    const capability = isTemplate ? 'templates:write' : 'agreements:write';
     const adminUser = await requireCapability(capability);
     if (!adminUser) {
       return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 401 }));
     }
-    if (!body) {
+    if (!peek) {
       return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
     }
 
-    const { type } = body;
-
-    if (type === 'template') {
+    if (isTemplate) {
       // Create agreement template
-      const { name, content, requiredDisclosures, cancellationPeriodDays, version, isActive } = body;
-
-      if (!name || !content) {
-        return NextResponse.json({ error: 'Name and content are required' }, { status: 400 });
+      const parsedTemplate = await readJsonBody(request, templateBodySchema);
+      if (parsedTemplate.kind === 'malformed_json') {
+        return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
       }
+      if (parsedTemplate.kind === 'invalid_payload') return validationErrorResponse(parsedTemplate);
+      const { name, content, requiredDisclosures, cancellationPeriodDays, version, isActive } = parsedTemplate.data;
 
       const id = crypto.randomUUID();
       await db.insert(agreementTemplates).values({
@@ -130,10 +149,18 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ id, message: 'Template created successfully' });
     } else {
       // Send agreement to client
-      const { clientId, templateId, serviceEngagementId } = body;
-
-      if (!clientId || !templateId) {
-        return NextResponse.json({ error: 'Client ID and template ID are required' }, { status: 400 });
+      const parsedSend = await readJsonBody(request, sendAgreementBodySchema);
+      if (parsedSend.kind === 'malformed_json') {
+        return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      if (parsedSend.kind === 'invalid_payload') return validationErrorResponse(parsedSend);
+      const { clientId, templateId, serviceEngagementId } = parsedSend.data;
+      // Fee terms come only from the engagement's client_fee_terms (ADR 0010), so the engagement is required.
+      if (!serviceEngagementId) {
+        return NextResponse.json({
+          error: 'Select the service engagement this agreement covers',
+          code: 'ENGAGEMENT_REQUIRED',
+        }, { status: 400 });
       }
 
       // Get template
@@ -157,45 +184,13 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Client not found' }, { status: 404 });
       }
 
-      const feePlan = await loadFeePlan(clientId);
-      if (!feePlan) {
-        return NextResponse.json({
-          error: 'Set a fee plan on the client Billing tab before sending an agreement',
-          code: 'FEE_PLAN_REQUIRED',
-        }, { status: 409 });
-      }
-
-      let engagementType: 'credit_audit' | 'credit_restoration' | null = null;
-      if (typeof serviceEngagementId === 'string' && serviceEngagementId) {
-        const [engagement] = await db
-          .select({ serviceType: serviceEngagements.serviceType })
-          .from(serviceEngagements)
-          .where(and(eq(serviceEngagements.id, serviceEngagementId), eq(serviceEngagements.clientId, clientId)))
-          .limit(1);
-        if (!engagement) {
-          return NextResponse.json({ error: 'Engagement not found for this client', code: 'ENGAGEMENT_NOT_FOUND' }, { status: 404 });
-        }
-        engagementType = engagement.serviceType;
-      }
-      let usesItemTerms = feePlan.feeModel === 'pay_per_delete' || engagementType === 'credit_audit';
-      if (!usesItemTerms && !engagementType) {
-        // Never fall back to the flat-fee path for a client who has an audit engagement that needs item terms.
-        const [auditEngagement] = await db
-          .select({ id: serviceEngagements.id })
-          .from(serviceEngagements)
-          .where(and(
-            eq(serviceEngagements.clientId, clientId),
-            eq(serviceEngagements.status, 'active'),
-            eq(serviceEngagements.serviceType, 'credit_audit'),
-          ))
-          .limit(1);
-        usesItemTerms = Boolean(auditEngagement);
-      }
-      if (usesItemTerms && !engagementType) {
-        return NextResponse.json({
-          error: 'Select the service engagement this agreement covers',
-          code: 'ENGAGEMENT_REQUIRED',
-        }, { status: 400 });
+      const [engagement] = await db
+        .select({ serviceType: serviceEngagements.serviceType })
+        .from(serviceEngagements)
+        .where(and(eq(serviceEngagements.id, serviceEngagementId), eq(serviceEngagements.clientId, clientId)))
+        .limit(1);
+      if (!engagement) {
+        return NextResponse.json({ error: 'Engagement not found for this client', code: 'ENGAGEMENT_NOT_FOUND' }, { status: 404 });
       }
 
       const pii = decryptClientData(client) as typeof client;
@@ -243,24 +238,15 @@ export async function POST(request: NextRequest) {
 
       try {
         await db.transaction(async (tx) => {
-          if (usesItemTerms) {
-            // The terms link needs the agreement row, so insert first, then render with the attached prices.
-            await tx.insert(clientAgreements).values({ ...baseValues, content: '', feeTermsSnapshot: '' });
-            const prices = await attachTermsToAgreement(tx, { engagementId: serviceEngagementId, agreementId, now: sentAt });
-            if (!prices) throw new FeeTermsMissing();
-            const described = describeTermsForAgreement(prices);
-            await tx
-              .update(clientAgreements)
-              .set({ content: renderContent(described.html), feeTermsSnapshot: described.text })
-              .where(eq(clientAgreements.id, agreementId));
-          } else {
-            const feeTermsSnapshot = renderFeeTerms(feePlan);
-            await tx.insert(clientAgreements).values({
-              ...baseValues,
-              content: renderContent(feeTermsHtml(feeTermsSnapshot)),
-              feeTermsSnapshot,
-            });
-          }
+          // The terms link needs the agreement row, so insert first, then render with the attached prices.
+          await tx.insert(clientAgreements).values({ ...baseValues, content: '', feeTermsSnapshot: '' });
+          const prices = await attachTermsToAgreement(tx, { engagementId: serviceEngagementId, agreementId, now: sentAt });
+          if (!prices) throw new FeeTermsMissing();
+          const described = describeTermsForAgreement(prices);
+          await tx
+            .update(clientAgreements)
+            .set({ content: renderContent(described.html), feeTermsSnapshot: described.text })
+            .where(eq(clientAgreements.id, agreementId));
 
           // Create disclosure acknowledgment records (NY GBL Article 28-BB compliant)
           const disclosures = template[0].requiredDisclosures 
@@ -278,6 +264,12 @@ export async function POST(request: NextRequest) {
           }
         });
       } catch (error) {
+        if (error instanceof FeeTermsLockedError) {
+          return NextResponse.json({
+            error: "This engagement's fee terms are locked to an earlier agreement. Revise the terms before sending a new agreement",
+            code: 'FEE_TERMS_LOCKED_TO_OTHER_AGREEMENT',
+          }, { status: 409 });
+        }
         if (error instanceof FeeTermsMissing) {
           return NextResponse.json({
             error: "Set this client's fee terms before sending the agreement",
@@ -288,7 +280,7 @@ export async function POST(request: NextRequest) {
       }
 
       // After commit; the hook logs its own failure and never fails the send.
-      await onAgreementSent(clientId, typeof serviceEngagementId === 'string' && serviceEngagementId ? serviceEngagementId : null, sentAt);
+      await onAgreementSent(clientId, serviceEngagementId, sentAt);
 
       return NextResponse.json({ 
         id: agreementId, 

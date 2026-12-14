@@ -38,9 +38,8 @@ describe('POST /api/workspace/evidence-packets', () => {
 
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', userId: 'user-1', fileUrl: 'client-documents/user-1/evidence/doc-1.pdf' }]) }) })
-      // client_identity_documents (new uploads): none here.
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) });
+      // client_identity_documents (the one documents table since the legacy table was retired).
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', clientId: 'client-1', documentType: 'other', evidenceType: 'correspondence', fileName: 'doc-1.pdf', fileUrl: 'client-documents/client-1/other/doc-1.pdf', fileSize: 1, uploadedByKind: 'client', reviewStatus: 'accepted', notes: null, createdAt: new Date('2026-01-01T00:00:00.000Z') }]) }) });
     dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue(created) }) });
 
     const response = await POST(new NextRequest('http://localhost/api/workspace/evidence-packets', {
@@ -85,9 +84,8 @@ describe('POST /api/workspace/evidence-packets', () => {
 
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', userId: 'user-1', fileUrl: 'client-documents/user-1/evidence/doc-1.pdf' }]) }) })
-      // client_identity_documents (new uploads): none here.
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) });
+      // client_identity_documents (the one documents table since the legacy table was retired).
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', clientId: 'client-1', documentType: 'other', evidenceType: 'correspondence', fileName: 'doc-1.pdf', fileUrl: 'client-documents/client-1/other/doc-1.pdf', fileSize: 1, uploadedByKind: 'client', reviewStatus: 'accepted', notes: null, createdAt: new Date('2026-01-01T00:00:00.000Z') }]) }) });
     dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue(created) }) });
 
     const response = await POST(new NextRequest('http://localhost/api/workspace/evidence-packets', {
@@ -137,9 +135,8 @@ describe('POST /api/workspace/evidence-packets', () => {
     const { POST } = await import('@/app/api/workspace/evidence-packets/route');
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-2', userId: 'user-2', fileUrl: 'client-documents/user-2/evidence/doc-2.pdf' }]) }) })
-      // client_identity_documents (new uploads): none here.
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) });
+      // A document of another client is never evidence for this one.
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-2', clientId: 'client-2', documentType: 'other', evidenceType: 'correspondence', fileName: 'doc-2.pdf', fileUrl: 'client-documents/client-2/other/doc-2.pdf', fileSize: 1, uploadedByKind: 'client', reviewStatus: 'accepted', notes: null, createdAt: new Date('2026-01-01T00:00:00.000Z') }]) }) });
 
     const response = await POST(new NextRequest('http://localhost/api/workspace/evidence-packets', {
       method: 'POST',
@@ -167,7 +164,6 @@ describe('POST /api/workspace/evidence-packets', () => {
     const { POST } = await import('@/app/api/workspace/evidence-packets/route');
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{
         id: 'new-doc', clientId: 'client-1', documentType: 'correspondence', evidenceType: null, fileName: 'letter.pdf',
         fileUrl: 'client-documents/client-1/correspondence/letter.pdf', fileSize: 1, uploadedByKind: 'client',
@@ -236,9 +232,8 @@ describe('POST /api/workspace/evidence-packets', () => {
     dbMock.select
       .mockReturnValueOnce(limitRows([{ id: 'client-1', userId: 'user-1' }]))
       .mockReturnValueOnce(limitRows([{ id: 'inq-1', clientId: 'client-1' }]))
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', userId: 'user-1', fileUrl: 'client-documents/user-1/evidence/doc-1.pdf' }]) }) })
-      // client_identity_documents (new uploads): none here.
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) });
+      // client_identity_documents (the one documents table since the legacy table was retired).
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', clientId: 'client-1', documentType: 'other', evidenceType: 'correspondence', fileName: 'doc-1.pdf', fileUrl: 'client-documents/client-1/other/doc-1.pdf', fileSize: 1, uploadedByKind: 'client', reviewStatus: 'accepted', notes: null, createdAt: new Date('2026-01-01T00:00:00.000Z') }]) }) });
     dbMock.insert.mockReturnValue({ values });
 
     const response = await POST(new NextRequest('http://localhost/api/workspace/evidence-packets', {

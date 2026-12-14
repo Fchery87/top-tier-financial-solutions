@@ -356,7 +356,7 @@ async function postHandler(request: NextRequest) {
       ? evidenceDocumentIds.filter((id: unknown): id is string => typeof id === 'string')
       : [];
     if (enclosureIds.length > 0) {
-      const evidenceDocs = await loadEvidenceDocuments({ id: client.id, userId: client.userId }, enclosureIds);
+      const evidenceDocs = await loadEvidenceDocuments({ id: client.id }, enclosureIds);
       const ownedIds = new Set(evidenceDocs.map(doc => doc.id));
       if (enclosureIds.some(id => !ownedIds.has(id))) {
         return NextResponse.json({ error: 'Evidence documents must belong to the client' }, { status: 400 });

@@ -22,9 +22,8 @@ function eventChain(serviceType: string) {
   return events;
 }
 
-async function queriedEventType(serviceType: string) {
-  const events = eventChain(serviceType);
-  const result = await createInvoice({
+function invoiceInput() {
+  return {
     clientId: 'client-1',
     serviceEngagementId: 'engagement-1',
     servicesRenderedEventId: null,
@@ -35,7 +34,12 @@ async function queriedEventType(serviceType: string) {
     actorUserId: 'staff-1',
     ipAddress: null,
     now: new Date('2027-01-01T00:00:00.000Z'),
-  });
+  };
+}
+
+async function queriedEventType(serviceType: string) {
+  const events = eventChain(serviceType);
+  const result = await createInvoice(invoiceInput());
   expect(result).toMatchObject({ result: 'rejected', code: 'SERVICES_RENDERED_EVENT_REQUIRED' });
   const clause = events.where.mock.calls[0][0] as { parts: Array<{ value: unknown }> };
   return clause.parts.map((part) => part.value);
@@ -50,9 +54,12 @@ describe('createInvoice qualifying event lookup', () => {
     expect(values).not.toContain('first_dispute_package_submitted');
   });
 
-  it('filters on the first dispute package for a restoration engagement', async () => {
-    const values = await queriedEventType('credit_restoration');
-    expect(values).toContain('first_dispute_package_submitted');
-    expect(values).not.toContain('credit_audit_delivered');
+  it('refuses a restoration invoice before any event lookup: restoration bills only per verified deletion (ADR 0006)', async () => {
+    const events = eventChain('credit_restoration');
+
+    const result = await createInvoice(invoiceInput());
+
+    expect(result).toMatchObject({ result: 'rejected', status: 409, code: 'ROUND_INVOICE_REQUIRED' });
+    expect(events.where).not.toHaveBeenCalled();
   });
 });

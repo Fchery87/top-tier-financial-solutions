@@ -422,7 +422,7 @@ describe('GET /api/workspace/clients/[id] - Get Client Profile', () => {
       has_signed_agreement: true,
       has_credit_report: true,
       has_analyzed_report: true,
-      has_case: true,
+      has_engagement: true,
       has_disputes: true,
       blocking_tasks: 0,
       is_ready_for_round: true,

@@ -13,6 +13,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/Button';
 import { ComplianceAlerts } from '@/components/workspace/compliance/ComplianceAlerts';
 import { ComplianceStatsGrid } from '@/components/workspace/compliance/ComplianceStatsGrid';
+import { buildAgreementAlerts, type ComplianceAlert } from '@/components/workspace/compliance/agreement-alerts';
 
 interface ComplianceStats {
   total_clients: number;
@@ -22,17 +23,6 @@ interface ComplianceStats {
   total_invoices: number;
   invoices_without_services: number;
   open_message_threads: number;
-  avg_response_time_hours: number;
-}
-
-interface ComplianceAlert {
-  type: 'warning' | 'error' | 'info';
-  title: string;
-  description: string;
-  action?: {
-    label: string;
-    href: string;
-  };
 }
 
 export default function CompliancePage() {
@@ -77,30 +67,12 @@ export default function CompliancePage() {
         total_invoices: invoices.length,
         invoices_without_services: invoicesWithoutServices.length,
         open_message_threads: openThreads.length,
-        avg_response_time_hours: 24,
       };
 
       setStats(calculatedStats);
 
-      const generatedAlerts: ComplianceAlert[] = [];
-
-      if (calculatedStats.pending_agreements > 0) {
-        generatedAlerts.push({
-          type: 'warning',
-          title: `${calculatedStats.pending_agreements} Pending Agreement(s)`,
-          description: 'Clients have been sent agreements but have not yet signed them.',
-          action: { label: 'View Agreements', href: '/workspace/agreements' },
-        });
-      }
-
-      if (calculatedStats.agreements_in_cancellation > 0) {
-        generatedAlerts.push({
-          type: 'info',
-          title: `${calculatedStats.agreements_in_cancellation} Agreement(s) in Cancellation Window`,
-          description: 'These agreements are within the 3-day CROA cancellation period.',
-          action: { label: 'View Details', href: '/workspace/agreements' },
-        });
-      }
+      // Agreement alerts link to each client, never to the agreement template list.
+      const generatedAlerts: ComplianceAlert[] = buildAgreementAlerts(agreements, new Date());
 
       if (invoicesWithoutServices.length > 0) {
         generatedAlerts.push({

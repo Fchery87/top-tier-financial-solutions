@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { clientDocuments, clientIdentityDocuments, clients, evidencePackets } from '@/db/schema';
+import { clientIdentityDocuments, clients, evidencePackets } from '@/db/schema';
 import { buildLetterGenerationPayload } from '@/components/workspace/dispute-wizard/services/buildLetterGenerationPayload';
 import type { LetterGenerationBuilderInput } from '@/components/workspace/dispute-wizard/types/letter-generation';
 import type { InquiryItem, NegativeItem } from '@/components/workspace/dispute-wizard/types';
@@ -204,11 +204,10 @@ const confirmed = (row: Row & { itemKind: string; itemId: string; claimType: str
 
 let fake: ReturnType<typeof createFakeDb>;
 
-function seed(packets: Row[], documents: Row[] = [], identityDocuments: Row[] = []) {
+function seed(packets: Row[], identityDocuments: Row[] = []) {
   fake = createFakeDb(new Map<unknown, Row[]>([
     [clients, [CLIENT_ROW]],
     [evidencePackets, packets],
-    [clientDocuments, documents],
     [clientIdentityDocuments, identityDocuments],
   ]));
   holder.db = fake.db;
@@ -368,7 +367,7 @@ describe('high-risk claims are gated by the client confirmation stored in eviden
     }
 
     it('accepts an enclosure uploaded since the documents merge', async () => {
-      seed([], [], [newUpload('pending_review')]);
+      seed([], [newUpload('pending_review')]);
 
       const result = await postGenerateLetter(enclosureRequest());
 
@@ -376,7 +375,7 @@ describe('high-risk claims are gated by the client confirmation stored in eviden
     }, 30000);
 
     it('refuses a rejected document as an enclosure', async () => {
-      seed([], [], [newUpload('rejected')]);
+      seed([], [newUpload('rejected')]);
 
       const result = await postGenerateLetter(enclosureRequest());
 
@@ -386,7 +385,7 @@ describe('high-risk claims are gated by the client confirmation stored in eviden
     }, 30000);
 
     it('refuses evidence documents that belong to another client', async () => {
-      seed([], [{ id: 'doc-foreign', userId: 'user-2', fileUrl: 'client-documents/user-2/evidence/id.pdf', fileType: 'id_document', fileName: 'id.pdf' }]);
+      seed([], [{ ...newUpload('accepted'), id: 'doc-foreign', clientId: 'client-2', fileUrl: 'client-documents/client-2/government_id/id.pdf' }]);
       const plan = buildLetterGenerationPayload(wizardInput({
         generationMethod: 'template',
         selectedItems: ['neg-1'],

@@ -2,18 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
-import { clients, disputes, negativeItems, disputeOutcomes, slaDefinitions, slaInstances } from '@/db/schema';
+import { clients, disputes, negativeItems, disputeOutcomes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { recordLibraryOutcome } from '@/lib/letter-library-effectiveness';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { triggerAutomation } from '@/lib/email-service';
-import {
-  calculateDisputeDeadlines,
-  getDisputeSlaDefinitionId,
-  getDisputeSlaInstanceId,
-} from '@/lib/dispute-automation';
+import { calculateDisputeDeadlines } from '@/lib/dispute-automation';
 import {
   getResponseReviewRecommendation,
   type ResponseReviewOutcome,
@@ -290,16 +286,8 @@ export async function PUT(
           }, { status: 400 });
         }
 
-        const [client] = await db
-          .select({ userId: clients.userId })
-          .from(clients)
-          .where(eq(clients.id, currentDispute.clientId))
-          .limit(1);
-        // Either table: a new upload or a legacy document, owned by the client and not rejected.
-        const [document] = await loadEvidenceDocuments(
-          { id: currentDispute.clientId, userId: client?.userId ?? null },
-          [requestedResponseDocumentId],
-        );
+        // A client document owned by the client and not rejected.
+        const [document] = await loadEvidenceDocuments({ id: currentDispute.clientId }, [requestedResponseDocumentId]);
 
         if (!document || !isControlledEvidenceDocumentKey(document.fileUrl)) {
           return NextResponse.json({
@@ -425,73 +413,6 @@ export async function PUT(
     // A letter of a next-round list was mailed: the cycle moves ready -> sent once all of its
     // letters are. A failure leaves the dispute update in place; the next send retries the move.
     if (markingSent) await moveCycleAfterSentChange(currentDispute.disputeCycleId, adminUser.id);
-
-    if (sentAt !== undefined) {
-      const slaDefinitionId = getDisputeSlaDefinitionId();
-      const slaInstanceId = getDisputeSlaInstanceId(currentDispute.id);
-      const now = new Date();
-
-      await db
-        .insert(slaDefinitions)
-        .values({
-          id: slaDefinitionId,
-          name: 'Dispute Response Window',
-          description: 'Tracks 30-day bureau response SLA for sent disputes.',
-          stage: 'round_in_progress',
-          maxDays: 30,
-          isActive: true,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .onConflictDoNothing();
-
-      if (sentAt) {
-        await db
-          .insert(slaInstances)
-          .values({
-            id: slaInstanceId,
-            clientId: currentDispute.clientId,
-            definitionId: slaDefinitionId,
-            stage: 'round_in_progress',
-            startedAt: new Date(sentAt),
-            dueAt: (updateData.responseDeadline as Date) || null,
-            status: 'active',
-            createdAt: now,
-            updatedAt: now,
-          })
-          .onConflictDoUpdate({
-            target: slaInstances.id,
-            set: {
-              dueAt: (updateData.responseDeadline as Date) || null,
-              status: 'active',
-              completedAt: null,
-              breachNotifiedAt: null,
-              updatedAt: now,
-            },
-          });
-      } else {
-        await db
-          .update(slaInstances)
-          .set({
-            status: 'completed',
-            completedAt: now,
-            updatedAt: now,
-          })
-          .where(eq(slaInstances.id, slaInstanceId));
-      }
-    }
-
-    if (responseReceivedAt && currentDispute.responseReceivedAt === null) {
-      const now = new Date();
-      await db
-        .update(slaInstances)
-        .set({
-          status: 'completed',
-          completedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(slaInstances.id, getDisputeSlaInstanceId(currentDispute.id)));
-    }
 
     if (outcome) {
       const outcomeId = randomUUID();

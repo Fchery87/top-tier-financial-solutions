@@ -32,7 +32,6 @@ const routes: Route[] = [
   ['billing', async (q) => (await import('@/app/api/workspace/billing/route')).GET(new NextRequest(`http://localhost/api/workspace/billing?${q}`))],
   ['tasks', async (q) => (await import('@/app/api/workspace/tasks/route')).GET(new NextRequest(`http://localhost/api/workspace/tasks?${q}`))],
   ['leads', async (q) => withTotals(async () => (await import('@/app/api/workspace/leads/route')).GET(new NextRequest(`http://localhost/api/workspace/leads?${q}`)))],
-  ['cases', async (q) => withTotals(async () => (await import('@/app/api/workspace/cases/route')).GET(new NextRequest(`http://localhost/api/workspace/cases?${q}`)))],
   ['messages', async (q) => withTotals(async () => (await import('@/app/api/workspace/messages/route')).GET(new NextRequest(`http://localhost/api/workspace/messages?${q}`)))],
 ];
 

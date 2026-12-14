@@ -1,11 +1,11 @@
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, isNull, lte } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { disputes, negativeItems, creditAccounts, slaInstances, tasks } from '@/db/schema';
+import { disputes, negativeItems, creditAccounts, tasks } from '@/db/schema';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { setSetting } from '@/lib/settings-service';
-import { buildEscalationPlan, getDisputeSlaInstanceId, type EscalationPlan } from '@/lib/dispute-automation';
+import { buildEscalationPlan, type EscalationPlan } from '@/lib/dispute-automation';
 import { persistGeneratedDisputeDraft } from '@/lib/dispute-draft-generator';
 import { decideHighRiskClaims } from '@/lib/high-risk-claim-gate';
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
@@ -276,15 +276,6 @@ export async function runDisputeEscalationAutomation(
         updatedAt: createdAt,
       });
     }
-
-    await db
-      .update(slaInstances)
-      .set({
-        status: 'breached',
-        breachNotifiedAt: createdAt,
-        updatedAt: createdAt,
-      })
-      .where(eq(slaInstances.id, getDisputeSlaInstanceId(dispute.id)));
 
     escalatedCount += 1;
   }
