@@ -128,13 +128,16 @@ export type MoveToGroupResult =
   | { result: 'moved' | 'unchanged' }
   | { result: 'not_found' }
   | { result: 'no_active_engagement' }
+  | { result: 'client_archived' }
+  | { result: 'stage_changed' }
   | { result: 'gate_blocked'; blockingChecks: string[] }
   | { result: 'new_engagement' };
 
 /** Moves the client's primary active engagement into a stage group, running the Compliance Gate like every stage writer. */
 export async function moveClientToStageGroup(input: { clientId: string; group: StageGroup; now: Date }): Promise<MoveToGroupResult> {
-  const [client] = await db.select({ id: clients.id }).from(clients).where(eq(clients.id, input.clientId)).limit(1);
+  const [client] = await db.select({ id: clients.id, archivedAt: clients.archivedAt }).from(clients).where(eq(clients.id, input.clientId)).limit(1);
   if (!client) return { result: 'not_found' };
+  if (client.archivedAt) return { result: 'client_archived' };
   const engagements = await db
     .select({
       id: serviceEngagements.id,
@@ -153,6 +156,6 @@ export async function moveClientToStageGroup(input: { clientId: string; group: S
   if (!gate.allowed) {
     return gate.reason === 'gate_blocked' ? { result: 'gate_blocked', blockingChecks: gate.blockingChecks } : { result: 'new_engagement' };
   }
-  const outcome = await setEngagementStage({ engagementId: engagement.id, stage: target, now: input.now });
-  return outcome.result === 'updated' ? { result: 'moved' } : { result: 'not_found' };
+  const outcome = await setEngagementStage({ engagementId: engagement.id, stage: target, now: input.now, expectedFrom: engagement.lifecycleStage });
+  return outcome.result === 'updated' ? { result: 'moved' } : { result: outcome.result };
 }

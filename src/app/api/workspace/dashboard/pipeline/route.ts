@@ -5,7 +5,8 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
 import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
 import { loadPipeline, moveClientToStageGroup } from '@/lib/client-workspace/pipeline-store';
-import { STAGE_GROUPS } from '@/lib/client-workspace/stages';
+import { STAGE_CHANGED_MESSAGE, STAGE_GROUPS } from '@/lib/client-workspace/stages';
+import { CLIENT_ARCHIVED_CODE, CLIENT_ARCHIVED_MESSAGE } from '@/lib/client-workspace/client-active';
 
 export async function GET(_request: NextRequest) {
   const adminUser = await requireCapability('clients:read');
@@ -54,6 +55,10 @@ export async function PATCH(request: NextRequest) {
         return NextResponse.json({ error: 'Open an engagement for this client before moving it' }, { status: 409 });
       case 'gate_blocked':
         return NextResponse.json({ error: GATE_BLOCKED_ERROR, blocking_checks: outcome.blockingChecks }, { status: 409 });
+      case 'client_archived':
+        return NextResponse.json({ error: CLIENT_ARCHIVED_MESSAGE, code: CLIENT_ARCHIVED_CODE }, { status: 409 });
+      case 'stage_changed':
+        return NextResponse.json({ error: STAGE_CHANGED_MESSAGE, code: 'STAGE_CHANGED' }, { status: 409 });
       case 'new_engagement':
         return NextResponse.json({ error: GATE_BLOCKED_ERROR, blocking_checks: [] }, { status: 409 });
     }

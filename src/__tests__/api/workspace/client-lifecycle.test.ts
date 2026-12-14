@@ -11,9 +11,11 @@ const storeMock = vi.hoisted(() => ({
   setClientArchived: vi.fn(),
 }));
 const logMock = vi.hoisted(() => vi.fn());
+const storeKeys = vi.hoisted(() => ({ moveClientToStageGroup: vi.fn(), loadPipeline: vi.fn() }));
 
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/client-workspace/client-store', () => storeMock);
+vi.mock('@/lib/client-workspace/pipeline-store', () => storeKeys);
 vi.mock('@/lib/client-workspace/loaders', () => ({ loadClientCoreFor: vi.fn(), loadClientCreditDataFor: vi.fn() }));
 vi.mock('@/lib/email-service', () => ({ triggerAutomation: vi.fn() }));
 vi.mock('@/lib/server-logger', () => ({ logServerEvent: logMock }));
@@ -180,5 +182,23 @@ describe('archiving /api/workspace/clients/[id]', () => {
     expect((await PATCH(json('/api/workspace/clients/c1', 'PATCH', { archived: 'yes' }), ctx('c1'))).status).toBe(400);
     storeMock.setClientArchived.mockResolvedValue({ result: 'not_found' });
     expect((await PATCH(json('/api/workspace/clients/c1', 'PATCH', { archived: true }), ctx('c1'))).status).toBe(404);
+  });
+});
+
+describe('PATCH /api/workspace/dashboard/pipeline refusals', () => {
+  const patch = async () => (await import('@/app/api/workspace/dashboard/pipeline/route')).PATCH(json('/api/workspace/dashboard/pipeline', 'PATCH', { clientId: 'c1', newStage: 'agreement' }));
+
+  it('answers 409 CLIENT_ARCHIVED for an archived client', async () => {
+    storeKeys.moveClientToStageGroup.mockResolvedValue({ result: 'client_archived' });
+    const response = await patch();
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe('CLIENT_ARCHIVED');
+  });
+
+  it('answers 409 STAGE_CHANGED when another move won the race', async () => {
+    storeKeys.moveClientToStageGroup.mockResolvedValue({ result: 'stage_changed' });
+    const response = await patch();
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe('STAGE_CHANGED');
   });
 });

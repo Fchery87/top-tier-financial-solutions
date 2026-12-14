@@ -16,9 +16,15 @@ vi.mock('@/lib/compliance-gate-sync', () => ({
   syncComplianceGate: syncMock,
 }));
 
-vi.mock('@/lib/client-workspace/stages', () => ({
+const archivedMock = vi.hoisted(() => vi.fn());
+
+vi.mock('@/lib/client-workspace/stages', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/client-workspace/stages')>()),
   setEngagementStage: setStageMock,
 }));
+
+// Archived-client guard: resolves to a 409 response for an archived client, and to nothing (falsy) otherwise.
+vi.mock('@/lib/client-workspace/client-active', () => ({ clientArchivedResponse: archivedMock }));
 
 vi.mock('@/db/client', () => ({
   db: dbMock,
@@ -120,6 +126,17 @@ describe('POST /api/workspace/service-engagements', () => {
     const { POST } = await import('@/app/api/workspace/service-engagements/route');
     const response = await POST(createRequest({ client_id: 'client-1', service_type: 'credit_restoration', lifecycle_stage: 'bogus' }));
     expect(response.status).toBe(400);
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  }, 30000);
+
+  it('answers 409 CLIENT_ARCHIVED when opening an engagement for an archived client, writing nothing', async () => {
+    const { POST } = await import('@/app/api/workspace/service-engagements/route');
+    dbMock.select.mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', archivedAt: new Date('2026-12-01T00:00:00Z') }]) }) }) });
+
+    const response = await POST(createRequest({ client_id: 'client-1', service_type: 'credit_restoration' }));
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe('CLIENT_ARCHIVED');
     expect(dbMock.insert).not.toHaveBeenCalled();
   }, 30000);
 
@@ -229,6 +246,7 @@ describe('PATCH /api/workspace/service-engagements', () => {
       engagementId: 'engagement-1',
       stage: 'ready_for_first_work',
       now: expect.any(Date),
+      expectedFrom: 'cancellation_window',
     });
     expect(dbMock.update).not.toHaveBeenCalled();
     expect(body.lifecycle_stage).toBe('ready_for_first_work');
@@ -282,7 +300,7 @@ describe('PATCH /api/workspace/service-engagements', () => {
     const response = await PATCH(createRequest({ id: 'engagement-1', lifecycle_stage: 'active_dispute_cycle' }));
 
     expect(response.status).toBe(200);
-    expect(setStageMock).toHaveBeenCalledWith({ engagementId: 'engagement-1', stage: 'active_dispute_cycle', now: expect.any(Date) });
+    expect(setStageMock).toHaveBeenCalledWith({ engagementId: 'engagement-1', stage: 'active_dispute_cycle', now: expect.any(Date), expectedFrom: 'onboarding_documents_required' });
   }, 30000);
 
   it('does not re-run the gate for a move within the active stages (the gate was already crossed)', async () => {
@@ -305,6 +323,34 @@ describe('PATCH /api/workspace/service-engagements', () => {
 
     expect(response.status).toBe(200);
     expect(syncMock).not.toHaveBeenCalled();
+  }, 30000);
+
+  it('answers 409 STAGE_CHANGED, writing nothing more, when another move won the race after the gate passed', async () => {
+    const { PATCH } = await import('@/app/api/workspace/service-engagements/route');
+    dbMock.select.mockReturnValueOnce(current('onboarding_documents_required'));
+    syncMock.mockResolvedValue(gateRecordsFor());
+    setStageMock.mockResolvedValue({ result: 'stage_changed' });
+
+    const response = await PATCH(createRequest({ id: 'engagement-1', lifecycle_stage: 'active_dispute_cycle' }));
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe('STAGE_CHANGED');
+    expect(dbMock.select).toHaveBeenCalledTimes(1);
+  }, 30000);
+
+  it('answers 409 CLIENT_ARCHIVED for an archived client before any gate or write', async () => {
+    const { PATCH } = await import('@/app/api/workspace/service-engagements/route');
+    const { NextResponse } = await import('next/server');
+    dbMock.select.mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'engagement-1', clientId: 'client-1', lifecycleStage: 'lead' }]) }) }) });
+    archivedMock.mockResolvedValue(NextResponse.json({ code: 'CLIENT_ARCHIVED' }, { status: 409 }));
+
+    const response = await PATCH(createRequest({ id: 'engagement-1', lifecycle_stage: 'qualified' }));
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe('CLIENT_ARCHIVED');
+    expect(archivedMock).toHaveBeenCalledWith('client-1');
+    expect(syncMock).not.toHaveBeenCalled();
+    expect(setStageMock).not.toHaveBeenCalled();
   }, 30000);
 
   it('rejects a lifecycle stage outside the canonical enum', async () => {

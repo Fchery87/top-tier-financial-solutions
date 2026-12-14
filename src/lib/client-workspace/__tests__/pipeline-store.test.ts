@@ -66,7 +66,22 @@ describe('moveClientToStageGroup', () => {
     gateMock.mockResolvedValue({ allowed: true });
     setStageMock.mockResolvedValue({ result: 'updated' });
     expect(await moveClientToStageGroup({ clientId: 'c1', group: 'agreement', now })).toEqual({ result: 'moved' });
-    expect(setStageMock).toHaveBeenCalledWith({ engagementId: 'e1', stage: 'agreement_sent', now });
+    expect(setStageMock).toHaveBeenCalledWith({ engagementId: 'e1', stage: 'agreement_sent', now, expectedFrom: 'lead' });
+  });
+
+  it('reports stage_changed when the engagement moved after the gate passed', async () => {
+    lookups([engagement('e1', 'c1', 'credit_restoration', 'lead')]);
+    gateMock.mockResolvedValue({ allowed: true });
+    setStageMock.mockResolvedValue({ result: 'stage_changed' });
+    expect(await moveClientToStageGroup({ clientId: 'c1', group: 'agreement', now })).toEqual({ result: 'stage_changed' });
+  });
+
+  it('refuses to move an archived client, before reading engagements or the gate', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'c1', archivedAt: new Date('2026-12-01') }]));
+    expect(await moveClientToStageGroup({ clientId: 'c1', group: 'agreement', now })).toEqual({ result: 'client_archived' });
+    expect(dbMock.select).toHaveBeenCalledTimes(1);
+    expect(gateMock).not.toHaveBeenCalled();
+    expect(setStageMock).not.toHaveBeenCalled();
   });
 
   it('reports no active engagement and a no-op move', async () => {

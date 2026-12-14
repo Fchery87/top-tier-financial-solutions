@@ -4,7 +4,8 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/db/client';
 import { clients, engagementLifecycleStageEnum, serviceEngagements } from '@/db/schema';
-import { setEngagementStage } from '@/lib/client-workspace/stages';
+import { setEngagementStage, STAGE_CHANGED_MESSAGE } from '@/lib/client-workspace/stages';
+import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { checkStageGate } from '@/lib/client-workspace/stage-gate';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
@@ -95,7 +96,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Client not found' }, { status: 404 });
     }
     if (client.archivedAt) {
-      return NextResponse.json({ error: 'Restore the archived client before opening an engagement' }, { status: 409 });
+      return NextResponse.json({ error: 'Restore the archived client before opening an engagement', code: 'CLIENT_ARCHIVED' }, { status: 409 });
     }
 
     const [activeEngagement] = await db
@@ -159,7 +160,7 @@ export async function PATCH(request: NextRequest) {
     const { id, lifecycle_stage: lifecycleStage } = parsed.data;
 
     const [engagement] = await db
-      .select({ id: serviceEngagements.id, lifecycleStage: serviceEngagements.lifecycleStage })
+      .select({ id: serviceEngagements.id, clientId: serviceEngagements.clientId, lifecycleStage: serviceEngagements.lifecycleStage })
       .from(serviceEngagements)
       .where(eq(serviceEngagements.id, id))
       .limit(1);
@@ -167,6 +168,9 @@ export async function PATCH(request: NextRequest) {
     if (!engagement) {
       return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
     }
+
+    const archived = await clientArchivedResponse(engagement.clientId);
+    if (archived) return archived;
 
     const gate = await checkStageGate({ engagementId: id, from: engagement.lifecycleStage, to: lifecycleStage });
     if (!gate.allowed) {
@@ -176,9 +180,12 @@ export async function PATCH(request: NextRequest) {
       }, { status: 409 });
     }
 
-    const outcome = await setEngagementStage({ engagementId: id, stage: lifecycleStage, now: new Date() });
+    const outcome = await setEngagementStage({ engagementId: id, stage: lifecycleStage, now: new Date(), expectedFrom: engagement.lifecycleStage });
     if (outcome.result === 'not_found') {
       return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
+    }
+    if (outcome.result === 'stage_changed') {
+      return NextResponse.json({ error: STAGE_CHANGED_MESSAGE, code: 'STAGE_CHANGED' }, { status: 409 });
     }
 
     const [updated] = await db
