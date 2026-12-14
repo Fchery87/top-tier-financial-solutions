@@ -69,7 +69,7 @@ const baseView: ClientBillingView = {
 };
 
 function mockBillingFetch(view: ClientBillingView = baseView) {
-  return vi.fn(async (input: RequestInfo | URL) => {
+  return vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith('/payments')) {
       return {

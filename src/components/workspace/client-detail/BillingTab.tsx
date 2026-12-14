@@ -551,7 +551,7 @@ function CreateInvoiceDialog({ engagement, events, onClose, onSubmit }: {
         </Field>
       )}
       <div className="grid grid-cols-2 gap-4">
-        <p className="text-sm text-muted-foreground self-end">Amount: the locked price in this client's fee terms.</p>
+        <p className="text-sm text-muted-foreground self-end">Amount: the locked price in this client&apos;s fee terms.</p>
         <Field label="Due date">
           <Input type="date" value={form.dueDate} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} />
         </Field>
