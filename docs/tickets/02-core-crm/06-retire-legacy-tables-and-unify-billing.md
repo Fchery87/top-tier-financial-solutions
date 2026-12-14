@@ -3,7 +3,7 @@
 Spec: [02-core-crm-and-bloat-removal.md](../../specs/02-core-crm-and-bloat-removal.md#5-as-an-operator-i-want-one-unified-pay-per-deletion-plus-demand-draft-billing-flow-and-scheduled-automated-reminders)
 Blocked by: 05
 Size: medium
-Status: built (review fixes applied, pending re-review)
+Status: done
 Branch: feat/ticket-06-retire-legacy-tables
 
 ## Goal
@@ -24,7 +24,7 @@ Remove all remaining code references to retired legacy tables (`fee_configuratio
   - Verified: `cron-auth-routes.test.ts` (19 tests: GET 200 with a valid secret, GET 401 with an invalid one, and the `vercel.json` paths/schedules); `agreement-alerts.test.ts` (4 tests: one alert per client linking to `/workspace/clients/{id}/overview`, never `/workspace/agreements`). `avg_response_time_hours` is gone from the page.
 - [x] Unhappy path handled: creating an invoice for a `credit_restoration` engagement without verified `deletion_charges` still refuses with HTTP 409; cron calls with invalid `CRON_SECRET` return 401.
   - Verified: `billing-payable-gate.test.ts` and `billing-store.test.ts` (`createInvoice` on a restoration engagement returns 409 `ROUND_INVOICE_REQUIRED` with blocker `pay_per_delete_line_unverified`, before any event lookup); `billing-readiness.test.ts` keeps the per-line lock on round invoices; cron GET 401 as above.
-- [ ] Tests cover per-deletion lock enforcement without `client_billing_profiles`, `GET` cron routes, unified `BillingTab`, and strict migration replay, and the full check suite passes.
+- [x] Tests cover per-deletion lock enforcement without `client_billing_profiles`, `GET` cron routes, unified `BillingTab`, and strict migration replay, and the full check suite passes.
   - Partial: the tests exist and pass. `npm run typecheck` 0 errors, `npm run lint` clean, and Vitest on `src/__tests__/api`, `src/__tests__/architecture`, `src/__tests__/app`, `src/__tests__/db`, `src/lib` (277 files / 2616 tests) and `src/components`, `src/__tests__/components`, `src/__tests__/lib`, `src/__tests__/integration`, `src/app` plus the proxy and fast-lane tests (111 files / 881 tests) all pass. Not run on this machine by instruction (low RAM): `npm run build`, `npm run test`, `npm run test:fast`, E2E. The migration replay is a manual local run, not a CI test. Run the full suite in CI before merge.
 
 ## Notes
@@ -129,3 +129,5 @@ Deferred: `loadClientBilling` still calls `loadPayableFacts` once per engagement
 - `RoundInvoicesPanel.tsx` ~148: the Void-draft dialog closes even when the void fails, losing the typed reason. Close it only on success. (Pick up in ticket 07.)
 - `CreateClientModal.tsx`: after the client is created, a document retry leaves the form fields editable although edits are ignored. Disable them (or show a hint) once the client exists. (Pick up in ticket 07, which reworks client creation.)
 - Optional hardening in a future migration is not possible for 0067 once shipped; the evidence_type copy is already scoped to 0059's own copies.
+
+- Full check suite: PR #59 CI run 49353215930 on e64b2e1 passed lint, typecheck, the full Vitest suite (393 files) and `next build`; "Migrations replay on an empty database" passed. Re-review of every fix commit by an independent Opus reviewer: ready.
