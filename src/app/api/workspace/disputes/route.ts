@@ -1,3 +1,4 @@
+import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { disputes, clients } from '@/db/schema';
@@ -95,6 +96,9 @@ async function postHandler(request: NextRequest) {
         { status: 400 }
       );
     }
+
+    const archived = await clientArchivedResponse(clientId);
+    if (archived) return archived;
 
     // Reason codes are chosen by staff. They are never inferred from the
     // free-text dispute reason.

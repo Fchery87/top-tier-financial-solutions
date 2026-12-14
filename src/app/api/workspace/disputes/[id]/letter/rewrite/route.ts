@@ -1,3 +1,4 @@
+import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
@@ -74,6 +75,8 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       .where(eq(disputes.id, id))
       .limit(1);
     if (!dispute) return NextResponse.json({ error: 'Dispute not found' }, { status: 404 });
+    const archived = await clientArchivedResponse(dispute.clientId);
+    if (archived) return archived;
     if (!dispute.letterContent?.trim()) return NextResponse.json({ error: 'This dispute does not have a letter to rewrite' }, { status: 400 });
     if (dispute.status === 'sent' || dispute.sentAt) {
       return NextResponse.json({ error: 'This letter has already been sent and cannot be rewritten. Start a new round instead.' }, { status: 409 });

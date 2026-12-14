@@ -10,6 +10,8 @@ import { shouldAdviseMfa } from '@/lib/mfa';
 import { MfaAdviceBanner } from '@/components/security/MfaAdviceBanner';
 import { isUserBanned } from '@/lib/user-ban';
 import { ACCOUNT_SUSPENDED_PATH } from '@/lib/ban-policy';
+import { isPortalAccountClosed } from '@/lib/portal-account';
+import { PortalAccountClosed } from '@/components/portal/PortalAccountClosed';
 
 export default async function PortalLayout({ children }: { children: React.ReactNode }) {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -18,6 +20,9 @@ export default async function PortalLayout({ children }: { children: React.React
   if (await isUserBanned(session.user.id)) redirect(ACCOUNT_SUSPENDED_PATH);
   const role = await getUserRole(session.user.email);
   if (isTeamRole(role)) redirect('/workspace');
+
+  // An archived client file is a closed account: show a plain notice, not the portal.
+  if (await isPortalAccountClosed(session.user.id)) return <PortalAccountClosed />;
 
   // Optional but strongly advised. Read from the database: the session cache can lag.
   const twoFactorEnabled = await getTwoFactorEnabled(session.user.id);

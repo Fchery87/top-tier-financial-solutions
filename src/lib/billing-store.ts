@@ -12,6 +12,7 @@ import {
   serviceEngagements,
   servicesRenderedEvents,
 } from '@/db/schema';
+import { CLIENT_ARCHIVED_CODE, CLIENT_ARCHIVED_MESSAGE, isClientArchived } from '@/lib/client-workspace/client-active';
 import { decideInvoicePayable, type Blocker, type PayableDecision, type SalesChannel } from '@/lib/billing-readiness';
 import { loadPayableFacts, qualifyingEventFor } from '@/lib/billing-facts';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
@@ -48,6 +49,10 @@ export type CreateInvoiceResult =
   | { result: 'rejected'; status: 400 | 404 | 409; code: string; error: string; blockers?: Blocker[] };
 
 export async function createInvoice(input: CreateInvoiceInput): Promise<CreateInvoiceResult> {
+  if (await isClientArchived(input.clientId)) {
+    return { result: 'rejected', status: 409, code: CLIENT_ARCHIVED_CODE, error: CLIENT_ARCHIVED_MESSAGE };
+  }
+
   const [engagement] = await db
     .select({ id: serviceEngagements.id, serviceType: serviceEngagements.serviceType })
     .from(serviceEngagements)

@@ -1,3 +1,4 @@
+import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { clients } from '@/db/schema';
@@ -220,6 +221,9 @@ async function postHandler(request: NextRequest) {
         { status: 400 }
       );
     }
+
+    const archived = await clientArchivedResponse(clientId);
+    if (archived) return archived;
 
     if (!requestedReasonCodes || requestedReasonCodes.length === 0) {
       return NextResponse.json(

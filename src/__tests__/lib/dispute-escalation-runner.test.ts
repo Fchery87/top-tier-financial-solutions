@@ -58,7 +58,7 @@ describe('runDisputeEscalationAutomation', () => {
   });
 
   it('never selects disputes of archived clients as escalation candidates', async () => {
-    const where = vi.fn(() => Promise.resolve([]));
+    const where = vi.fn((_condition: unknown) => Promise.resolve([]));
     dbMock.select.mockReturnValueOnce({ from: vi.fn(() => ({ where })) });
     const { PgDialect } = await import('drizzle-orm/pg-core');
     const { runDisputeEscalationAutomation } = await import('@/lib/dispute-escalation-runner');
