@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BillingTab } from '@/components/workspace/client-detail/BillingTab';
 import type { ClientBillingView } from '@/lib/client-billing';
@@ -116,6 +116,33 @@ describe('BillingTab (unified pay-per-deletion + Credit Audit + bank payments)',
     render(<BillingTab clientId="client-1" />);
 
     expect(await screen.findByRole('button', { name: 'Create invoice' })).toBeDisabled();
+  });
+
+  it('creates a credit audit invoice without a staff-entered amount (the server prices it from locked fee terms)', async () => {
+    const fetchMock = mockBillingFetch({
+      ...baseView,
+      engagements: [engagement({ id: 'audit-1', service_type: 'credit_audit', payable: true, blockers: [] })],
+      services_rendered: [{
+        id: 'event-1', service_engagement_id: 'audit-1', event_type: 'credit_audit_delivered',
+        occurred_at: '2026-03-01T00:00:00.000Z', notes: null, invoice_id: null,
+      }] as ClientBillingView['services_rendered'],
+      invoices: [],
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<BillingTab clientId="client-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Create invoice' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByLabelText(/Amount/)).not.toBeInTheDocument();
+    expect(within(dialog).getByText(/locked price in this client's fee terms/)).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create invoice' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/workspace/billing', expect.objectContaining({ method: 'POST' })));
+    const post = fetchMock.mock.calls.find(([url, init]) => url === '/api/workspace/billing' && (init as RequestInit | undefined)?.method === 'POST');
+    const body = JSON.parse(String((post?.[1] as RequestInit).body));
+    expect(body).toMatchObject({ type: 'invoice', clientId: 'client-1', serviceEngagementId: 'audit-1', servicesRenderedEventId: 'event-1' });
+    expect(body).not.toHaveProperty('amount');
   });
 
   it('gates Record payment per invoice and shows that invoice\'s blockers', async () => {

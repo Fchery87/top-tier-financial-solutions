@@ -509,15 +509,12 @@ function CreateInvoiceDialog({ engagement, events, onClose, onSubmit }: {
 }) {
   const [form, setForm] = React.useState({
     eventId: events[0]?.id ?? '',
-    amount: '',
     description: '',
     dueDate: '',
   });
   const [submitting, setSubmitting] = React.useState(false);
-  // Blank amount: the server prices the audit from the engagement's locked fee terms.
-  const amountBlank = form.amount.trim() === '';
-  const amountCents = amountBlank ? null : dollarsToCents(form.amount);
-  const valid = Boolean(form.eventId) && (amountBlank || (amountCents !== null && amountCents > 0));
+  // The server always prices the invoice from the engagement's locked fee terms; staff cannot set the amount.
+  const valid = Boolean(form.eventId);
 
   const submit = async () => {
     if (!valid) return;
@@ -525,7 +522,6 @@ function CreateInvoiceDialog({ engagement, events, onClose, onSubmit }: {
     try {
       await onSubmit({
         servicesRenderedEventId: form.eventId,
-        ...(amountCents !== null ? { amount: amountCents } : {}),
         description: form.description,
         dueDate: dayToIso(form.dueDate),
       });
@@ -555,9 +551,7 @@ function CreateInvoiceDialog({ engagement, events, onClose, onSubmit }: {
         </Field>
       )}
       <div className="grid grid-cols-2 gap-4">
-        <Field label="Amount ($, blank uses the fee terms)">
-          <Input inputMode="decimal" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
-        </Field>
+        <p className="text-sm text-muted-foreground self-end">Amount: the locked price in this client's fee terms.</p>
         <Field label="Due date">
           <Input type="date" value={form.dueDate} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} />
         </Field>
