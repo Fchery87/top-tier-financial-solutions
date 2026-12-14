@@ -86,6 +86,7 @@ describe('POST /api/workspace/billing invoice creation', () => {
     vi.setSystemTime(now);
     requireCapabilityMock.mockResolvedValue({ id: 'staff-1', email: 'staff@example.com', role: 'staff' });
     headersMock.mockResolvedValue(new Headers({ 'x-forwarded-for': '127.0.0.1' }));
+    loadLockedPricesMock.mockResolvedValue({ deletion: {}, credit_audit: 9900 });
   });
 
   afterEach(() => {
@@ -183,13 +184,13 @@ describe('POST /api/workspace/billing invoice creation', () => {
     expect(body.code).toBe('SERVICES_RENDERED_EVENT_ALREADY_INVOICED');
   });
 
-  it('takes the staff amount and links the engagement and event', async () => {
+  it('accepts a staff amount equal to the locked price and links the engagement and event', async () => {
     const { POST } = await import('@/app/api/workspace/billing/route');
     queueLookups();
     loadPayableFactsMock.mockResolvedValue(loaded());
     const { invoiceInsert, auditInsert, lineInsert } = captureTransaction();
 
-    loadLockedPricesMock.mockResolvedValue(null);
+    loadLockedPricesMock.mockResolvedValue({ deletion: {}, credit_audit: 9900 });
     const response = await POST(createRequest({ description: 'Audit delivered', amount: 9900 }));
     const body = await response.json();
 
@@ -215,7 +216,7 @@ describe('POST /api/workspace/billing invoice creation', () => {
     expect(JSON.parse(audit.details)).toEqual({
       invoice_number: body.invoiceNumber,
       amount: 9900,
-      amount_source: 'staff',
+      amount_source: 'fee_terms',
       readiness_reason: 'payable_decision',
       service_engagement_id: 'engagement-1',
       services_rendered_event_id: 'event-1',
@@ -273,16 +274,32 @@ describe('POST /api/workspace/billing invoice creation', () => {
     expect(dbMock.transaction).not.toHaveBeenCalled();
   });
 
-  it('asks for an amount when the audit engagement has no locked fee terms (no legacy fee plan fallback)', async () => {
+  it('refuses to create an audit invoice without locked fee terms, even when staff enter an amount', async () => {
+    const { POST } = await import('@/app/api/workspace/billing/route');
+    for (const body of [{}, { amount: 9900 }]) {
+      queueLookups();
+      loadPayableFactsMock.mockResolvedValue(loaded());
+      loadLockedPricesMock.mockResolvedValue(null);
+
+      const response = await POST(createRequest(body));
+
+      expect(response.status).toBe(409);
+      expect((await response.json()).code).toBe('FEE_TERMS_REQUIRED');
+    }
+    expect(dbMock.transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects a staff amount that differs from the locked credit audit price', async () => {
     const { POST } = await import('@/app/api/workspace/billing/route');
     queueLookups();
     loadPayableFactsMock.mockResolvedValue(loaded());
-    loadLockedPricesMock.mockResolvedValue(null);
+    loadLockedPricesMock.mockResolvedValue({ deletion: {}, credit_audit: 12500 });
 
-    const response = await POST(createRequest({}));
+    const response = await POST(createRequest({ amount: 100 }));
 
-    expect(response.status).toBe(400);
-    expect((await response.json()).code).toBe('AMOUNT_REQUIRED');
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe('AMOUNT_DIFFERS_FROM_FEE_TERMS');
+    expect(dbMock.transaction).not.toHaveBeenCalled();
   });
 
   it('retries with a new invoice number after an invoice number collision', async () => {
@@ -292,12 +309,12 @@ describe('POST /api/workspace/billing invoice creation', () => {
     dbMock.transaction.mockRejectedValueOnce({ code: '23505', constraint: 'invoices_invoice_number_unique' });
     const { invoiceInsert } = captureTransaction();
 
-    const response = await POST(createRequest({ amount: 12000 }));
+    const response = await POST(createRequest({ amount: 9900 }));
     const body = await response.json();
 
     expect(response.status).toBe(200);
     expect(dbMock.transaction).toHaveBeenCalledTimes(2);
     expect(body.invoiceNumber).toMatch(/^INV-2603-[0-9A-F]{10}$/);
-    expect(invoiceInsert.values).toHaveBeenCalledWith(expect.objectContaining({ amount: 12000, invoiceNumber: body.invoiceNumber }));
+    expect(invoiceInsert.values).toHaveBeenCalledWith(expect.objectContaining({ amount: 9900, invoiceNumber: body.invoiceNumber }));
   });
 });

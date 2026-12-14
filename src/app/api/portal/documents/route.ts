@@ -111,7 +111,7 @@ export async function POST(request: NextRequest) {
       .orderBy(asc(clients.createdAt), asc(clients.id))
       .limit(1);
     if (!client) {
-      return NextResponse.json({ error: 'No active case found. Please contact support.' }, { status: 400 });
+      return NextResponse.json({ error: 'No active service engagement found. Please contact support.' }, { status: 400 });
     }
 
     const now = new Date();

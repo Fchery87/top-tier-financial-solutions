@@ -874,8 +874,8 @@ export const disputes = pgTable('disputes', {
   outcome: text('outcome'), // 'deleted' | 'verified' | 'updated' | 'pending' | 'no_response'
   responseNotes: text('response_notes'),
   // Enhanced tracking fields
-  // A client_identity_documents id, or a legacy client_documents id for responses recorded before
-  // migration 0059. No FK because it can point at either table (see src/lib/client-documents/evidence.ts).
+  // A client_identity_documents id. Migration 0067 remapped the legacy client_documents ids (same client
+  // only) and cleared the ones it could not map. No FK (dropped in 0060); see src/lib/client-documents/evidence.ts.
   responseDocumentId: text('response_document_id'),
   responseDocumentUrl: text('response_document_url'), // URL to uploaded bureau response document
   responseChannel: text('response_channel'), // 'mail' | 'online' | 'phone' | 'email'

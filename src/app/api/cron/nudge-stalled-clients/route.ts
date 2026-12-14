@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clients, tasks } from '@/db/schema';
-import { inArray } from 'drizzle-orm';
+import { clients, emailSendLog, tasks } from '@/db/schema';
+import { and, eq, gte, inArray } from 'drizzle-orm';
 import { triggerAutomation } from '@/lib/email-service';
 import { logServerEvent } from '@/lib/server-logger';
 import { isAuthorizedCronRequest } from '@/lib/cron-auth';
 import { decryptClientName } from '@/lib/client-display-identity';
+
+/** Weekly cron: a client already nudged within this window is skipped, so a retry or overlapping run never double-emails. */
+const NUDGE_COOLDOWN_DAYS = 6;
+
+export const maxDuration = 60;
 
 export async function POST(request: NextRequest) {
   if (!isAuthorizedCronRequest(request)) {
@@ -60,9 +65,23 @@ export async function POST(request: NextRequest) {
     const now = new Date();
     let nudged = 0;
 
+    // Idempotent per client per period: skip anyone with a sent progress-report email in the cooldown window.
+    const recentlyNudged = new Set(
+      (await db
+        .select({ clientId: emailSendLog.clientId })
+        .from(emailSendLog)
+        .where(and(
+          inArray(emailSendLog.clientId, clientIds),
+          eq(emailSendLog.triggerType, 'progress_report'),
+          eq(emailSendLog.status, 'sent'),
+          gte(emailSendLog.sentAt, new Date(now.getTime() - NUDGE_COOLDOWN_DAYS * 24 * 60 * 60 * 1000)),
+        )))
+        .map((row) => row.clientId),
+    );
+
     for (const [clientId, clientTasks] of blockingByClient.entries()) {
       const client = clientById.get(clientId);
-      if (!client) continue;
+      if (!client || recentlyNudged.has(clientId)) continue;
 
       let waitingSince: Date | null = null;
       for (const task of clientTasks) {

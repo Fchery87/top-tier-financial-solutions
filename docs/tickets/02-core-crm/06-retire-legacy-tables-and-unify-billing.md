@@ -3,7 +3,7 @@
 Spec: [02-core-crm-and-bloat-removal.md](../../specs/02-core-crm-and-bloat-removal.md#5-as-an-operator-i-want-one-unified-pay-per-deletion-plus-demand-draft-billing-flow-and-scheduled-automated-reminders)
 Blocked by: 05
 Size: medium
-Status: built (pending review)
+Status: built (review fixes applied, pending re-review)
 Branch: feat/ticket-06-retire-legacy-tables
 
 ## Goal
@@ -91,12 +91,32 @@ Shipped migrations 0000-0066 are untouched.
 - `scripts/backfill-legacy-fee-terms.ts`, `legacy-fee-terms.ts` and the deprecated-letter audit script and helper were deleted with their tests.
 - The evidence helper (`src/lib/client-documents/evidence.ts`) was rewritten before its test was rerun. Its tests and the three route suites that use it were updated to the one-table shape.
 
-### Owner rollout checklist (never against production `DATABASE_URL` from an agent)
+### Owner rollout checklist (owner-only; also the PR notes)
 
-1. If `scripts/backfill-legacy-fee-terms.ts` was never run in production, run it from `main@4def88e` before deploying this branch. This branch deletes it, and `client_billing_profiles` is dropped by 0067.
-2. Take a Neon branch or snapshot of production.
-3. Run `npx tsx scripts/enum-precheck.ts` against it (read-only). Record the remap counts and confirm the number of cleared references is acceptable.
-4. Apply 0067 on the Neon branch first. Spot-check `disputes.response_document_id`, `disputes.evidence_document_ids` and `evidence_packets.document_ids` against `client_identity_documents`.
-5. Deploy the app and apply 0067 to production together. The new code does not read the dropped tables, and the old code fails without them.
-6. Set `CRON_SECRET` (16+ random characters) in Vercel before the crons are scheduled. Confirm the first runs return 200 in the Vercel cron logs.
-7. `payments_enabled` stays off. Demand Drafts and ACH (ADR 0007), the CROA gates, the Cancellation Window and the billing locks were not relaxed.
+Migration 0067 is **irreversible**: it drops 10 tables, 3 columns and 2 enums, and rewrites document ids. An agent never runs any of these steps against production.
+
+1. **Snapshot.** Take a Neon branch or snapshot of production.
+2. **Precheck (read-only).** Run `npx tsx scripts/enum-precheck.ts` against the snapshot branch. Review every count: enum values, duplicate drafts, the client_documents remap counts (mapped, cleared, not copied by 0059), and the new restoration fee-terms counts (`credit_restoration engagements with no locked client_fee_terms`, `... whose legacy fee model is not pay_per_delete`, and the combined review count). Any non-zero "no locked terms" count means step 4 is needed before 0067.
+3. **Cold archive of the retired data.** From the snapshot branch, dump all 10 retired tables to storage outside the database, for example: `pg_dump --data-only --column-inserts -t bookings -t case_updates -t client_billing_profiles -t client_cases -t client_documents -t dispute_batches -t dispute_letter_templates -t fee_configurations -t sla_definitions -t sla_instances "$DATABASE_URL_SNAPSHOT" > retired-tables-archive.sql`. This includes `client_billing_profiles` and `fee_configurations` (the only record of each client's legacy fee model) and `client_documents` rows that 0059 never copied. Check the file is non-empty and keep it in a restricted cold archive (it holds client PII).
+4. **Legacy fee-terms backfill, if step 2 shows engagements without locked terms.** This must happen BEFORE 0067, because the script reads `client_billing_profiles`, which 0067 drops, and this branch deletes the script. Run it from a checkout of `main@4def88e`: `npx tsx scripts/backfill-legacy-fee-terms.ts` (default is a dry run that lists `WOULD INSERT` and `SKIP` lines). `--apply` needs `ALLOW_BACKFILL_APPLY=1`, and for a non-local host also `--i-know-this-is-not-production`. It refuses to apply when `DATABASE_URL` equals `PRODUCTION_DATABASE_URL` by design, so applying to production is a deliberate owner decision (unset `PRODUCTION_DATABASE_URL` for that one run and review the dry run first). It only locks terms for engagements with a signed, uncancelled agreement whose snapshot matches the flat amount. Engagements whose agreement was sent but never signed, or whose amount does not match the snapshot, are skipped on purpose and listed as `SKIP`; those clients have no locked terms after 0067 and need a new agreement and terms through the workspace.
+5. **Set `CRON_SECRET`** (16+ random characters) in Vercel, before the crons run.
+6. **Deploy this code first. It works without 0067 applied.** Evidence: a grep over `src`, `db`, `scripts` and `e2e` for the 10 retired table names, `batch_id`, `billing_profile_id`, `billing_status` and `fee_model` finds only comments, log event names, the `/workspace/bookings` page (a Cal.com embed with no DB access) and `scripts/enum-precheck.ts` (which guards every legacy read with `to_regclass`). `db/schema.ts` no longer defines the dropped tables or columns, so no query selects or inserts them, and `drizzle-kit generate` reports no schema changes. Until 0067 runs, the leftover columns are nullable and unused, so inserts succeed. One visible effect before 0067: evidence reads use `client_identity_documents` only, so a dispute that still holds an unmapped legacy `client_documents` id shows no document until 0067 remaps it.
+7. **Apply 0067 to the Neon branch** with `npm run db:migrate` (with the branch URL as `DATABASE_URL`). Spot-check `disputes.response_document_id`, `disputes.evidence_document_ids` and `evidence_packets.document_ids` against `client_identity_documents`, and run the precheck again (it prints "retired" for the legacy tables).
+8. **Apply 0067 to production** with `npm run db:migrate`. Confirm the first cron runs return 200 in the Vercel cron logs. `payments_enabled` stays off.
+
+Rollback: 0067 cannot be reversed. Recovery is either restoring the Neon snapshot from step 1 (this loses every write made after the snapshot) or, if the migration is not applied yet, reverting the code. The code tolerates both states (before and after 0067), so the app can stay deployed while the migration is held back.
+
+### Review fixes (2026-12-14)
+
+| Finding | Change | Evidence |
+|---|---|---|
+| M1 audit amount override (money/CROA) | `createInvoice` always prices a Credit Audit from locked `credit_audit` terms. No locked terms: 409 `FEE_TERMS_REQUIRED`. A staff amount that differs from the locked price: 409 `AMOUNT_DIFFERS_FROM_FEE_TERMS`. A matching amount is accepted. Non-integer amounts still 400 `AMOUNT_INVALID`. | `billing-payable-gate.test.ts` (13 tests): new "refuses ... without locked fee terms, even when staff enter an amount" and "rejects a staff amount that differs from the locked credit audit price"; audit log `amount_source` is always `fee_terms`. |
+| M2 precheck counts | `scripts/enum-precheck.ts` prints restoration engagements with no locked terms, with a non-`pay_per_delete` legacy fee model, and either. The legacy part is guarded by `to_regclass`. | The three queries ran on a throwaway Postgres seed and returned 1 / 0 / 1 for a seeded restoration engagement without terms. |
+| M5 migration session state | The remap is now one self-contained `DO` statement (its own temp table, no `pg_temp` function). Same-client guard, order-preserving JSON-array remap with dedupe, NULL/`[]` clearing, and the skip when `client_documents` is gone are unchanged. | Throwaway Postgres 19, port 55432: (a) empty-DB `replay-migrations.mjs` "Replayed 68 migrations cleanly."; (b) seed then 0067 whole-file twice: results match the table above, 0 retired tables/columns/enums left, no rows deleted; (c) every `--> statement-breakpoint` statement run in its own `psql` session, twice: output identical to (b). `drizzle-kit generate`: no schema changes. |
+| M3/M4/L1 rollout | Checklist rewritten above (owner-only, ordered, backfill before 0067, irreversibility stated). | Code-vs-dropped-objects grep recorded in step 6. |
+| L1 nudge cron | Skips clients with a sent `progress_report` in `email_send_log` within 6 days (no schema change). `maxDuration = 60` added to the dispute-escalations cron, matching `client-reminders` (the repo convention; no 300 is used anywhere). | `nudge-stalled-clients.test.ts` (2 tests). |
+| L2 loader mapping | Test for `loadClientBilling` per-invoice `payable` / `payment_blockers` and the engagement-level mapping. | `src/lib/__tests__/client-billing.test.ts` (2 tests). |
+| L3 stale comment | `responseDocumentId` comment now says 0067 remapped legacy ids. | `drizzle-kit generate`: no schema changes. |
+| L4 portal copy | "No active service engagement found" in both portal document routes. | `documents-store.test.ts` new test. |
+
+Deferred: `loadClientBilling` still calls `loadPayableFacts` once per engagement and once per pending invoice (N+1). Fine at current volumes; batch it if a client accumulates many invoices.

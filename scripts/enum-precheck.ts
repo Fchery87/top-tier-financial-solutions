@@ -29,6 +29,7 @@ async function main() {
   }
   if (await reportDuplicateDraftCycles(db)) failed = true;
   await reportLegacyDocuments(db);
+  await reportRestorationFeeTerms(db);
   process.exit(failed ? 1 : 0);
 }
 
@@ -73,6 +74,53 @@ async function reportLegacyDocuments(db: typeof import('../db/client').db) {
   console.log(`disputes.response_document_id remapped by 0067: ${row.response_mapped ?? 0}, cleared to NULL: ${row.response_cleared ?? 0}`);
   console.log(`disputes.evidence_document_ids rows 0067 rewrites: ${row.dispute_evidence_rows ?? 0}`);
   console.log(`evidence_packets.document_ids rows 0067 rewrites: ${row.packet_rows ?? 0}`);
+}
+
+// ADR 0006/0010: every credit_restoration engagement is now billed pay-per-deletion from its locked
+// client_fee_terms; the legacy client_billing_profiles / fee_configurations tables are dropped by 0067.
+// Counts the restoration engagements that would lose their legacy pricing without a locked terms row:
+//   - with no locked client_fee_terms (run the legacy fee-terms backfill from main@4def88e before 0067), and
+//   - whose legacy billing profile fee model is not pay_per_delete (review by hand; the new code bills them
+//     per deletion regardless).
+// Read-only, counts only. The legacy part is skipped when those tables are already gone.
+async function reportRestorationFeeTerms(db: typeof import('../db/client').db) {
+  const noTerms = await db.execute(sql.raw(`
+    SELECT count(*) AS n FROM service_engagements e
+    WHERE e.service_type = 'credit_restoration'
+      AND NOT EXISTS (SELECT 1 FROM client_fee_terms t WHERE t.service_engagement_id = e.id AND t.status = 'locked')
+  `));
+  console.log(`credit_restoration engagements with no locked client_fee_terms: ${(noTerms.rows as Array<{ n: string | number }>)[0]?.n ?? 0}`);
+
+  const legacy = await db.execute(sql.raw(`
+    SELECT (to_regclass('public.client_billing_profiles') IS NOT NULL AND to_regclass('public.fee_configurations') IS NOT NULL) AS present
+  `));
+  if (!(legacy.rows as Array<{ present: boolean }>)[0]?.present) {
+    console.log('legacy fee models: client_billing_profiles / fee_configurations retired, nothing to compare');
+    return;
+  }
+  const mismatched = await db.execute(sql.raw(`
+    SELECT count(*) AS n FROM service_engagements e
+    WHERE e.service_type = 'credit_restoration'
+      AND EXISTS (
+        SELECT 1 FROM client_billing_profiles p
+        JOIN fee_configurations f ON f.id = p.fee_config_id
+        WHERE p.client_id = e.client_id AND f.fee_model <> 'pay_per_delete'
+      )
+  `));
+  console.log(`credit_restoration engagements whose legacy fee model is not pay_per_delete: ${(mismatched.rows as Array<{ n: string | number }>)[0]?.n ?? 0}`);
+  const either = await db.execute(sql.raw(`
+    SELECT count(*) AS n FROM service_engagements e
+    WHERE e.service_type = 'credit_restoration'
+      AND (
+        NOT EXISTS (SELECT 1 FROM client_fee_terms t WHERE t.service_engagement_id = e.id AND t.status = 'locked')
+        OR EXISTS (
+          SELECT 1 FROM client_billing_profiles p
+          JOIN fee_configurations f ON f.id = p.fee_config_id
+          WHERE p.client_id = e.client_id AND f.fee_model <> 'pay_per_delete'
+        )
+      )
+  `));
+  console.log(`credit_restoration engagements needing owner review before 0067 (either condition): ${(either.rows as Array<{ n: string | number }>)[0]?.n ?? 0}`);
 }
 
 void main();

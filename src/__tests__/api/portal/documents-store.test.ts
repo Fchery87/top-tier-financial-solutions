@@ -72,6 +72,18 @@ describe('POST /api/portal/documents/upload', () => {
     expect(body).not.toHaveProperty('file_url');
   });
 
+  it('uses engagement wording when the user has no client record', async () => {
+    const { POST } = await import('@/app/api/portal/documents/upload/route');
+    dbMock.select.mockReset();
+    dbMock.select.mockReturnValueOnce(queryChain([]));
+
+    const response = await POST(uploadRequest('http://localhost/api/portal/documents/upload', { file_type: 'id_document' }));
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe('No active service engagement found. Please contact support.');
+    expect(storeMock.uploadClientDocument).not.toHaveBeenCalled();
+  });
+
   it('refuses an HTML upload before storing anything', async () => {
     const { POST } = await import('@/app/api/portal/documents/upload/route');
 

@@ -26,43 +26,23 @@
 -- (NULL for disputes.evidence_document_ids, '[]' for evidence_packets.document_ids).
 -- Ids that are not legacy ids (uploads since 0059) are left untouched, in order; a duplicate created by
 -- mapping a legacy id onto a copy that is already listed is dropped.
+-- The whole remap is ONE self-contained DO statement: it creates and drops its own temp table and defines no
+-- function, so it does not depend on session state shared with other statements.
 -- On an empty database (CI replay) every UPDATE is a no-op. The whole remap is skipped when
 -- client_documents no longer exists.
-CREATE OR REPLACE FUNCTION pg_temp.remap_legacy_document_ids(ids jsonb, owner_client_id text) RETURNS jsonb
-LANGUAGE plpgsql AS $$
-DECLARE
-  elem jsonb;
-  mapped text;
-  is_legacy boolean;
-  result jsonb := '[]'::jsonb;
-BEGIN
-  FOR elem IN SELECT value FROM jsonb_array_elements(ids) WITH ORDINALITY AS t(value, ord) ORDER BY ord LOOP
-    is_legacy := jsonb_typeof(elem) = 'string'
-      AND EXISTS (SELECT 1 FROM legacy_document_map m WHERE m.legacy_id = elem #>> '{}');
-    IF is_legacy THEN
-      SELECT CASE WHEN m.client_id = owner_client_id THEN m.new_id END INTO mapped
-      FROM legacy_document_map m WHERE m.legacy_id = elem #>> '{}';
-      IF mapped IS NOT NULL AND NOT result @> jsonb_build_array(mapped) THEN
-        result := result || jsonb_build_array(mapped);
-      END IF;
-    ELSIF NOT result @> jsonb_build_array(elem) THEN
-      result := result || jsonb_build_array(elem);
-    END IF;
-  END LOOP;
-  RETURN result;
-END;
-$$;--> statement-breakpoint
 DO $$
 DECLARE
   r record;
   parsed jsonb;
+  remapped jsonb;
 BEGIN
   IF to_regclass('public.client_documents') IS NULL THEN
     RETURN;
   END IF;
 
   -- legacy id -> its 0059 copy (NULL when 0059 left the row behind). An id that is also a
-  -- client_identity_documents id is not treated as legacy.
+  -- client_identity_documents id is not treated as legacy. The table lives and dies inside this one
+  -- statement, so the migration holds no state between statements (drizzle may use separate sessions).
   CREATE TEMP TABLE legacy_document_map ON COMMIT DROP AS
     SELECT cd."id" AS legacy_id, cid."id" AS new_id, cid."client_id" AS client_id
     FROM "client_documents" cd
@@ -85,12 +65,30 @@ BEGIN
     EXCEPTION WHEN others THEN
       parsed := NULL;
     END;
-    UPDATE "disputes"
-    SET "evidence_document_ids" = CASE
-      WHEN parsed IS NULL OR jsonb_typeof(parsed) <> 'array' THEN NULL
-      ELSE pg_temp.remap_legacy_document_ids(parsed, r."client_id")::text
-    END
-    WHERE "id" = r."id";
+    IF parsed IS NULL OR jsonb_typeof(parsed) <> 'array' THEN
+      UPDATE "disputes" SET "evidence_document_ids" = NULL WHERE "id" = r."id";
+    ELSE
+      -- Order-preserving: legacy ids map to their same-client copy or drop out; other ids stay; duplicates drop.
+      SELECT coalesce(jsonb_agg(u.v ORDER BY u.ord), '[]'::jsonb) INTO remapped
+      FROM (
+        SELECT DISTINCT ON (x.v) x.v, x.ord
+        FROM (
+          SELECT
+            CASE
+              WHEN m.legacy_id IS NULL THEN e.value
+              WHEN m.client_id = r."client_id" THEN to_jsonb(m.new_id)
+              ELSE NULL
+            END AS v,
+            e.ord
+          FROM jsonb_array_elements(parsed) WITH ORDINALITY AS e(value, ord)
+          LEFT JOIN legacy_document_map m
+            ON jsonb_typeof(e.value) = 'string' AND m.legacy_id = e.value #>> '{}'
+        ) x
+        WHERE x.v IS NOT NULL
+        ORDER BY x.v, x.ord
+      ) u;
+      UPDATE "disputes" SET "evidence_document_ids" = remapped::text WHERE "id" = r."id";
+    END IF;
   END LOOP;
 
   FOR r IN
@@ -103,18 +101,34 @@ BEGIN
     EXCEPTION WHEN others THEN
       parsed := NULL;
     END;
-    UPDATE "evidence_packets"
-    SET "document_ids" = CASE
-      WHEN parsed IS NULL OR jsonb_typeof(parsed) <> 'array' THEN '[]'
-      ELSE pg_temp.remap_legacy_document_ids(parsed, r."client_id")::text
-    END
-    WHERE "id" = r."id";
+    IF parsed IS NULL OR jsonb_typeof(parsed) <> 'array' THEN
+      UPDATE "evidence_packets" SET "document_ids" = '[]' WHERE "id" = r."id";
+    ELSE
+      SELECT coalesce(jsonb_agg(u.v ORDER BY u.ord), '[]'::jsonb) INTO remapped
+      FROM (
+        SELECT DISTINCT ON (x.v) x.v, x.ord
+        FROM (
+          SELECT
+            CASE
+              WHEN m.legacy_id IS NULL THEN e.value
+              WHEN m.client_id = r."client_id" THEN to_jsonb(m.new_id)
+              ELSE NULL
+            END AS v,
+            e.ord
+          FROM jsonb_array_elements(parsed) WITH ORDINALITY AS e(value, ord)
+          LEFT JOIN legacy_document_map m
+            ON jsonb_typeof(e.value) = 'string' AND m.legacy_id = e.value #>> '{}'
+        ) x
+        WHERE x.v IS NOT NULL
+        ORDER BY x.v, x.ord
+      ) u;
+      UPDATE "evidence_packets" SET "document_ids" = remapped::text WHERE "id" = r."id";
+    END IF;
   END LOOP;
 
   DROP TABLE legacy_document_map;
 END;
 $$;--> statement-breakpoint
-DROP FUNCTION IF EXISTS pg_temp.remap_legacy_document_ids(jsonb, text);--> statement-breakpoint
 ALTER TABLE "disputes" DROP CONSTRAINT IF EXISTS "disputes_batch_id_dispute_batches_id_fk";--> statement-breakpoint
 ALTER TABLE "invoices" DROP CONSTRAINT IF EXISTS "invoices_billing_profile_id_client_billing_profiles_id_fk";--> statement-breakpoint
 ALTER TABLE "letter_approvals" DROP CONSTRAINT IF EXISTS "letter_approvals_batch_id_dispute_batches_id_fk";--> statement-breakpoint

@@ -100,7 +100,7 @@ async function postHandler(request: NextRequest) {
 
     if (!clientRecord) {
       return NextResponse.json({ 
-        error: 'No active case found. Please contact support.' 
+        error: 'No active service engagement found. Please contact support.' 
       }, { status: 400 });
     }
 

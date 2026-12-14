@@ -7,6 +7,9 @@ import {
 import { logServerEvent } from '@/lib/server-logger';
 import { isAuthorizedCronRequest } from '@/lib/cron-auth';
 
+// Same ceiling as the other cron routes (client-reminders).
+export const maxDuration = 60;
+
 export async function POST(request: NextRequest) {
   if (!isAuthorizedCronRequest(request)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });

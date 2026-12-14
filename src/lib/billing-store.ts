@@ -136,20 +136,31 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
     };
   }
 
-  const amountDefaulted = input.amountCents === undefined || input.amountCents === null;
-  // A credit audit prices from its locked Client Fee Terms unless staff enter an amount.
-  const termsAmount = amountDefaulted
-    ? (await loadLockedPrices(input.serviceEngagementId))?.credit_audit
-    : undefined;
-  const amountCents = amountDefaulted ? termsAmount : input.amountCents;
-  const amountSource = amountDefaulted ? 'fee_terms' : 'staff';
-
-  if (amountCents === undefined) {
-    return { result: 'rejected', status: 400, code: 'AMOUNT_REQUIRED', error: "Set this engagement's fee terms or enter an amount" };
-  }
-  if (typeof amountCents !== 'number' || !Number.isInteger(amountCents) || amountCents <= 0) {
+  const amountOverride = input.amountCents !== undefined && input.amountCents !== null;
+  if (amountOverride && (typeof input.amountCents !== 'number' || !Number.isInteger(input.amountCents) || input.amountCents <= 0)) {
     return { result: 'rejected', status: 400, code: 'AMOUNT_INVALID', error: 'Amount must be a positive whole number of cents' };
   }
+
+  // A credit audit is priced only from its locked Client Fee Terms (CROA: the client agreed to this price in
+  // writing). Staff cannot bill a different amount, and cannot bill without locked terms.
+  const amountCents = (await loadLockedPrices(input.serviceEngagementId))?.credit_audit;
+  if (typeof amountCents !== 'number' || !Number.isInteger(amountCents) || amountCents <= 0) {
+    return {
+      result: 'rejected',
+      status: 409,
+      code: 'FEE_TERMS_REQUIRED',
+      error: "Lock this engagement's fee terms with a Credit Audit price before invoicing",
+    };
+  }
+  if (amountOverride && input.amountCents !== amountCents) {
+    return {
+      result: 'rejected',
+      status: 409,
+      code: 'AMOUNT_DIFFERS_FROM_FEE_TERMS',
+      error: 'The invoice amount must equal the Credit Audit price in the locked fee terms',
+    };
+  }
+  const amountSource = 'fee_terms';
 
   for (let attempt = 0; attempt < INVOICE_NUMBER_ATTEMPTS; attempt += 1) {
     const id = randomUUID();
