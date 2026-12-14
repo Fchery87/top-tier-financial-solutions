@@ -24,6 +24,26 @@ describe('AdminSidebar', () => {
       </AdminProvider>,
     );
 
-    expect(screen.getByRole('link', { name: 'Team & Roles' })).toHaveAttribute('href', '/admin/team');
+    expect(screen.getByRole('link', { name: 'Team & Roles' })).toHaveAttribute('href', '/workspace/settings/team');
+  });
+
+  it('links Settings to /workspace/settings for an admin', () => {
+    render(
+      <AdminProvider role="admin" userId="admin-1" userEmail="admin@example.com">
+        <AdminSidebar />
+      </AdminProvider>,
+    );
+
+    expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/workspace/settings');
+  });
+
+  it('hides Settings from staff without settings:write', () => {
+    render(
+      <AdminProvider role="staff" userId="staff-1" userEmail="staff@example.com">
+        <AdminSidebar />
+      </AdminProvider>,
+    );
+
+    expect(screen.queryByRole('link', { name: 'Settings' })).not.toBeInTheDocument();
   });
 });

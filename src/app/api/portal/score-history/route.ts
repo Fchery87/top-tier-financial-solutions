@@ -1,23 +1,14 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { creditScoreHistory, clients } from '@/db/schema';
-import { auth } from '@/lib/auth';
-import { headers } from 'next/headers';
 import { and, eq, desc, lte } from 'drizzle-orm';
 import { releasedScoreCutoff } from '@/lib/audit-report-release';
 import { excludeManualScores } from '@/lib/client-visible-scores';
 import { logServerEvent } from '@/lib/server-logger';
+import { getPortalSessionUser } from '@/lib/portal-session';
 
 async function getAuthenticatedUser() {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-  
-  if (!session?.user?.id) {
-    return null;
-  }
-  
-  return session.user;
+  return getPortalSessionUser();
 }
 
 export async function GET() {

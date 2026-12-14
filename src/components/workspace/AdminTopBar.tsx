@@ -12,7 +12,6 @@ import { cn } from '@/lib/utils';
 /** Human labels for admin route segments (fallback: title-case). */
 const SEGMENT_LABELS: Record<string, string> = {
   workspace: 'Dashboard',
-  admin: 'Administration',
   clients: 'Clients',
   disputes: 'Disputes',
   wizard: 'New Dispute',
@@ -25,14 +24,9 @@ const SEGMENT_LABELS: Record<string, string> = {
   billing: 'Billing',
   agreements: 'Agreements',
   messages: 'Messages',
-  content: 'Pages',
-  blog: 'Blog Posts',
-  services: 'Services',
-  testimonials: 'Testimonials',
-  faqs: 'FAQs',
-  disclaimers: 'Disclaimers',
   'email-templates': 'Email Templates',
-  subscribers: 'Subscribers',
+  'fee-schedules': 'Fee Schedules',
+  team: 'Team & Roles',
   settings: 'Settings',
   'audit-report': 'Audit Report',
 };
@@ -47,9 +41,9 @@ interface Crumb {
 }
 
 function buildCrumbs(pathname: string): Crumb[] {
-  const segments = pathname.split('/').filter(Boolean); // ['admin', 'clients', '123']
+  const segments = pathname.split('/').filter(Boolean); // ['workspace', 'clients', '123']
   const crumbs: Crumb[] = [];
-  const rootHref = segments[0] === 'admin' ? '/admin' : '/workspace';
+  const rootHref = '/workspace';
   let href = '';
   segments.forEach((segment, i) => {
     href += `/${segment}`;

@@ -1,0 +1,161 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+
+const requireCapabilityMock = vi.hoisted(() => vi.fn());
+const recordAdminActivityMock = vi.hoisted(() => vi.fn());
+const recordSensitiveReadMock = vi.hoisted(() => vi.fn());
+const deleteFromR2Mock = vi.hoisted(() => vi.fn());
+const state = vi.hoisted(() => ({ selectRows: [] as unknown[], deletedRows: [{ id: 'x' }] as unknown[] }));
+const txMock = vi.hoisted(() => ({ delete: vi.fn(), insert: vi.fn() }));
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), delete: vi.fn(), transaction: vi.fn() }));
+
+vi.mock('@/db/client', () => ({ db: dbMock }));
+vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
+vi.mock('@/lib/admin-activity', () => ({ recordAdminActivity: recordAdminActivityMock }));
+vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: recordSensitiveReadMock }));
+vi.mock('@/lib/r2-storage', () => ({ deleteFromR2: deleteFromR2Mock, uploadToR2: vi.fn(), getSignedDownloadUrl: vi.fn() }));
+vi.mock('@/lib/server-logger', () => ({ logServerEvent: vi.fn() }));
+vi.mock('@/lib/next-round-store', () => ({ moveCycleToSentIfComplete: vi.fn(), loadDisputeCycle: vi.fn(), moveCycleToReady: vi.fn() }));
+vi.mock('@/lib/client-display-identity', () => ({ decryptClientName: () => ({ fullName: 'Pat Doe' }) }));
+
+const staff = { id: 'staff-1', email: 's@example.com', role: 'super_admin' };
+const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
+const del = (path: string) => new NextRequest(`http://localhost${path}`, { method: 'DELETE' });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  requireCapabilityMock.mockResolvedValue(staff);
+  state.selectRows = [{ id: 'row-1', clientId: 'c1', fileUrl: 'credit-reports/k', disputeCycleId: null }];
+  state.deletedRows = [{ id: 'row-1' }];
+  dbMock.select.mockImplementation(() => queryChain(state.selectRows));
+  txMock.delete.mockImplementation(() => queryChain(state.deletedRows));
+  dbMock.transaction.mockImplementation(async (callback: (tx: typeof txMock) => unknown) => callback(txMock));
+});
+
+type DeleteCase = [string, string, () => Promise<Response>, Record<string, unknown>];
+
+const deletes: DeleteCase[] = [
+  ['clients/[id]', 'client_record', async () => (await import('@/app/api/workspace/clients/[id]/route')).DELETE(del('/api/workspace/clients/row-1'), ctx('row-1')), { action: 'client_record.deleted' }],
+  ['credit-reports/[id]', 'credit_report', async () => (await import('@/app/api/workspace/credit-reports/[id]/route')).DELETE(del('/api/workspace/credit-reports/row-1'), ctx('row-1')), { action: 'credit_report.deleted' }],
+  ['disputes/[id]', 'dispute', async () => (await import('@/app/api/workspace/disputes/[id]/route')).DELETE(del('/api/workspace/disputes/row-1'), ctx('row-1')), { action: 'dispute.deleted' }],
+  ['agreements/[id] (template)', 'agreement_template', async () => (await import('@/app/api/workspace/agreements/[id]/route')).DELETE(del('/api/workspace/agreements/row-1'), ctx('row-1')), { action: 'agreement_template.deleted' }],
+  ['agreements/[id] (client agreement)', 'client_agreement', async () => (await import('@/app/api/workspace/agreements/[id]/route')).DELETE(del('/api/workspace/agreements/row-1?type=agreement'), ctx('row-1')), { action: 'client_agreement.deleted' }],
+  ['tasks/[id]', 'task', async () => (await import('@/app/api/workspace/tasks/[id]/route')).DELETE(del('/api/workspace/tasks/row-1'), ctx('row-1')), { action: 'task.deleted' }],
+  ['notes/[id]', 'client_note', async () => (await import('@/app/api/workspace/notes/[id]/route')).DELETE(del('/api/workspace/notes/row-1'), ctx('row-1')), { action: 'client_note.deleted' }],
+];
+
+describe('workspace DELETE handlers write admin_activity_log in the same transaction', () => {
+  it.each(deletes)('%s logs a %s deletion', async (_name, subjectType, call, expected) => {
+    const response = await call();
+    expect(response.status).toBe(200);
+    expect(dbMock.transaction).toHaveBeenCalledTimes(1);
+    expect(recordAdminActivityMock).toHaveBeenCalledWith(txMock, expect.objectContaining({
+      actorUserId: 'staff-1',
+      subjectType,
+      subjectId: 'row-1',
+      ...expected,
+    }));
+    expect(dbMock.delete).not.toHaveBeenCalled();
+  });
+
+  it.each(deletes)('%s returns 500 and does not report success when the audit write fails', async (_name, _subject, call) => {
+    recordAdminActivityMock.mockRejectedValueOnce(new Error('audit down'));
+    const response = await call();
+    expect(response.status).toBe(500);
+  });
+});
+
+describe('lead and message-attachment DELETE handlers audit in the same transaction', () => {
+  const leadDelete = async () => (await import('@/app/api/workspace/leads/[id]/route')).DELETE(del('/api/workspace/leads/row-1'), ctx('row-1'));
+  const attachmentDelete = async () => (await import('@/app/api/workspace/messages/attachments/route')).DELETE(del('/api/workspace/messages/attachments?id=row-1'));
+
+  beforeEach(() => {
+    state.selectRows = [{ id: 'row-1', messageId: 'm1', fileUrl: 'message-attachments/k' }];
+    state.deletedRows = [{ id: 'row-1' }];
+  });
+
+  it('leads/[id] logs a lead deletion via the transaction', async () => {
+    const response = await leadDelete();
+    expect(response.status).toBe(204);
+    expect(dbMock.transaction).toHaveBeenCalledTimes(1);
+    expect(recordAdminActivityMock).toHaveBeenCalledWith(txMock, expect.objectContaining({
+      actorUserId: 'staff-1', action: 'lead.deleted', subjectType: 'lead', subjectId: 'row-1',
+    }));
+    expect(dbMock.delete).not.toHaveBeenCalled();
+  });
+
+  it('leads/[id] returns 500 when the audit write fails', async () => {
+    recordAdminActivityMock.mockRejectedValueOnce(new Error('audit down'));
+    expect((await leadDelete()).status).toBe(500);
+  });
+
+  it('messages/attachments logs the deletion and removes the R2 object after commit', async () => {
+    const order: string[] = [];
+    dbMock.transaction.mockImplementation(async (callback: (tx: typeof txMock) => unknown) => {
+      const result = await callback(txMock);
+      order.push('commit');
+      return result;
+    });
+    deleteFromR2Mock.mockImplementation(async () => { order.push('r2'); });
+    const response = await attachmentDelete();
+    expect(response.status).toBe(200);
+    expect(recordAdminActivityMock).toHaveBeenCalledWith(txMock, expect.objectContaining({
+      actorUserId: 'staff-1', action: 'message_attachment.deleted', subjectType: 'message_attachment', subjectId: 'row-1',
+    }));
+    expect(deleteFromR2Mock).toHaveBeenCalledWith('message-attachments/k');
+    expect(order).toEqual(['commit', 'r2']);
+    expect(dbMock.delete).not.toHaveBeenCalled();
+  });
+
+  it('messages/attachments keeps the R2 object and returns 500 when the audit write fails', async () => {
+    recordAdminActivityMock.mockRejectedValueOnce(new Error('audit down'));
+    expect((await attachmentDelete()).status).toBe(500);
+    expect(deleteFromR2Mock).not.toHaveBeenCalled();
+  });
+
+  it('messages/attachments still succeeds when the R2 delete fails after commit', async () => {
+    deleteFromR2Mock.mockRejectedValueOnce(new Error('r2 down'));
+    expect((await attachmentDelete()).status).toBe(200);
+  });
+});
+
+describe('GET /api/workspace/disputes/[id] audits letter reads', () => {
+  const get = () => new NextRequest('http://localhost/api/workspace/disputes/d1', { headers: { 'x-request-id': 'req-9' } });
+  const dispute = (letterContent: string | null) => ({
+    id: 'd1', clientId: 'c1', negativeItemId: null, letterContent, bureau: 'experian', status: 'draft',
+  });
+
+  it('records a sensitive read when the dispute has letter content', async () => {
+    dbMock.select
+      .mockImplementationOnce(() => queryChain([dispute('Dear Experian...')]))
+      .mockImplementation(() => queryChain([{ id: 'c1', firstName: 'x', lastName: 'y' }]));
+    const { GET } = await import('@/app/api/workspace/disputes/[id]/route');
+    const response = await GET(get(), ctx('d1'));
+    expect(response.status).toBe(200);
+    expect(recordSensitiveReadMock).toHaveBeenCalledWith(dbMock, expect.objectContaining({
+      kind: 'dispute_letter', disputeId: 'd1', actorUserId: 'staff-1', requestId: 'req-9',
+    }));
+  });
+
+  it('does not record a read when there is no letter', async () => {
+    dbMock.select
+      .mockImplementationOnce(() => queryChain([dispute(null)]))
+      .mockImplementation(() => queryChain([{ id: 'c1', firstName: 'x', lastName: 'y' }]));
+    const { GET } = await import('@/app/api/workspace/disputes/[id]/route');
+    expect((await GET(get(), ctx('d1'))).status).toBe(200);
+    expect(recordSensitiveReadMock).not.toHaveBeenCalled();
+  });
+
+  it('fails closed with 500 and no letter when the audit write fails', async () => {
+    dbMock.select
+      .mockImplementationOnce(() => queryChain([dispute('Dear Experian...')]))
+      .mockImplementation(() => queryChain([{ id: 'c1', firstName: 'x', lastName: 'y' }]));
+    recordSensitiveReadMock.mockRejectedValue(new Error('audit down'));
+    const { GET } = await import('@/app/api/workspace/disputes/[id]/route');
+    const response = await GET(get(), ctx('d1'));
+    expect(response.status).toBe(500);
+    expect(JSON.stringify(await response.json())).not.toContain('Dear Experian');
+  });
+});

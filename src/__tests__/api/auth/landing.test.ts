@@ -32,6 +32,17 @@ describe('GET /api/auth/landing', () => {
     expect(await response.json()).toEqual({ landing: '/workspace' });
   });
 
+  it.each(['/\\evil.example', '/%5Cevil.example', '/%2F%2Fevil.example'])(
+    'rejects the backslash or encoded off-site destination %s for team roles',
+    async (next) => {
+      getUserRoleMock.mockResolvedValue('admin');
+
+      const response = await GET(new NextRequest(`http://localhost/api/auth/landing?next=${encodeURIComponent(next)}`));
+
+      expect(await response.json()).toEqual({ landing: '/workspace' });
+    },
+  );
+
   it('always sends clients to the portal, including when workspace is requested', async () => {
     getUserRoleMock.mockResolvedValue('user');
 

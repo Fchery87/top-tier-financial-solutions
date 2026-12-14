@@ -5,6 +5,7 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { desc, count, eq } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
+import { parsePagination } from '@/lib/pagination';
 
 export async function GET(request: NextRequest) {
   const user = await requireCapability('leads:read');
@@ -13,10 +14,8 @@ export async function GET(request: NextRequest) {
   }
 
   const searchParams = request.nextUrl.searchParams;
-  const page = parseInt(searchParams.get('page') || '1');
-  const limit = parseInt(searchParams.get('limit') || '10');
+  const { page, limit, offset } = parsePagination(searchParams, { defaultLimit: 10 });
   const statusParam = searchParams.get('status');
-  const offset = (page - 1) * limit;
 
   // Valid status values for the enum
   const validStatuses = ['new', 'contacted', 'qualified', 'archived'] as const;

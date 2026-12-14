@@ -37,7 +37,8 @@ describe('post-workspace module contracts', () => {
     expect(inventory).toContain('`parseIdentityIQReport`');
     expect(inventory).toContain('`generateCreditAnalysisReportHTML`');
 
-    expect(readFileSync(letterRoute, 'utf8')).toContain('export async function POST');
+    // POST is exported behind the sensitive rate limit.
+    expect(readFileSync(letterRoute, 'utf8')).toMatch(/export (async function POST|const POST = rateLimited\(sensitiveLimiter\))/);
     expect(readFileSync(letterGenerator, 'utf8')).toContain(
       'export function buildManualLetterPrompt',
     );

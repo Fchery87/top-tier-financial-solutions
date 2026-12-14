@@ -19,7 +19,7 @@ import { DataTable } from '@/components/workspace/DataTable';
 import { StatusBadge, getStatusVariant } from '@/components/workspace/StatusBadge';
 import { AdminPageHeader } from '@/components/workspace/AdminPageHeader';
 import { StatGrid } from '@/components/workspace/StatGrid';
-import type { ContactFormSubmission, ConsultationStatus } from '@/lib/admin-api';
+import type { ContactFormSubmission, ConsultationStatus } from '@/lib/leads-types';
 import { formatTimeAgo } from '@/lib/format';
 import { getSafeFullName, getSafeInitials } from '@/lib/client-utils';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';

@@ -16,7 +16,6 @@ const navigation = [
   { name: 'How It Works', href: '/how-it-works' },
   { name: 'Services', href: '/services' },
   { name: 'Compliance', href: '/compliance' },
-  { name: 'Blog', href: '/blog' },
   { name: 'About', href: '/about' },
 ];
 

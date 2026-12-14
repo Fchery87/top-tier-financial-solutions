@@ -1,10 +1,9 @@
 import { NextResponse } from 'next/server';
-import { headers } from 'next/headers';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { clients, creditReports, deletionCharges, invoiceLineItems, invoicePayments, invoices } from '@/db/schema';
-import { auth } from '@/lib/auth';
 import { logServerEvent } from '@/lib/server-logger';
+import { getPortalSessionUser } from '@/lib/portal-session';
 import {
   toPortalInvoice,
   type PortalChargeSource,
@@ -14,15 +13,7 @@ import {
 } from '@/lib/portal-invoices';
 
 async function getAuthenticatedUser() {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-
-  if (!session?.user?.id) {
-    return null;
-  }
-
-  return session.user;
+  return getPortalSessionUser();
 }
 
 function groupBy<T>(rows: T[], key: (row: T) => string): Map<string, T[]> {

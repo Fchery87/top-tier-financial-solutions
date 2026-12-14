@@ -1,7 +1,6 @@
 import Link from 'next/link';
 import { Mail, MapPin, ArrowUpRight } from 'lucide-react';
 import { Logo } from '@/components/Logo';
-import { NewsletterSignup } from '@/components/NewsletterSignup';
 
 const footerLinks = {
   company: [
@@ -102,13 +101,10 @@ export function Footer() {
           </div>
 
           <div>
-            <NewsletterSignup
-              variant="footer"
-              title="Stay Updated"
-              description="Credit insights and platform updates, occasionally."
-              source="footer"
-            />
-            <div className="mt-6 flex flex-col gap-3">
+            <h4 className="brand-footer-heading mb-5 font-mono text-[11px] font-medium uppercase tracking-[0.22em]">
+              Contact
+            </h4>
+            <div className="flex flex-col gap-3">
               <div className="brand-footer-copy flex items-center gap-3 text-sm">
                 <MapPin className="size-4 text-brass/70" />
                 <span>New York, NY</span>

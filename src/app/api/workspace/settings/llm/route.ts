@@ -6,6 +6,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { logServerEvent } from '@/lib/server-logger';
 import { readJsonBody } from '@/lib/request-validation';
+import { validateOutboundHttpsUrl } from '@/lib/outbound-url-safety';
 import { z } from 'zod';
 
 const llmProviderSchema = z.enum(['google', 'openai', 'anthropic', 'zhipu', 'custom']);
@@ -13,8 +14,9 @@ const llmUpdateSchema = z.object({
   provider: llmProviderSchema.optional(),
   model: z.string().trim().min(1).max(500).optional(),
   apiKey: z.string().max(10_000).optional(),
-  apiEndpoint: z.url().refine((value) => new URL(value).protocol === 'https:', {
-    message: 'LLM endpoint must use HTTPS',
+  // HTTPS to a public host only: never loopback, RFC1918, link-local (cloud metadata) or private IPv6 (SSRF).
+  apiEndpoint: z.url().max(2_000).refine((value) => validateOutboundHttpsUrl(value).ok, {
+    message: 'LLM endpoint must be a public HTTPS URL',
   }).optional(),
   apiProtocol: z.enum(['openai', 'anthropic']).optional(),
   temperature: z.number().finite().min(0).max(2).optional(),

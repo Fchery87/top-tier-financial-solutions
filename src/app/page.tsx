@@ -1,26 +1,25 @@
 import Link from 'next/link';
 import { ArrowRight, ArrowUpRight, CheckCircle2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import { getTestimonials, Testimonial } from '@/lib/api';
 
-const fallbackTestimonials = [
+// Static copy: public pages never query the database (ADR 0010). These are the
+// firm's own commitments, not client endorsements, so they carry no attribution
+// that could read as a testimonial, and they promise process, never results.
+const commitments = [
   {
-    id: '1',
-    author_name: 'Sarah J.',
-    author_location: 'Client',
-    quote: 'The team made the process clear. I always knew what documents were needed, what was being reviewed, and what the next step was.',
+    id: 'clarity',
+    label: 'Clear next steps',
+    quote: 'You always know which documents are needed, what is being reviewed, and what happens next in your file.',
   },
   {
-    id: '2',
-    author_name: 'Michael T.',
-    author_location: 'Client',
-    quote: 'Top Tier helped me understand my reports and kept every action organized. The portal made a stressful process feel manageable.',
+    id: 'organization',
+    label: 'One organized record',
+    quote: 'Every report, letter, and bureau response is kept in one place you can follow through the client portal.',
   },
   {
-    id: '3',
-    author_name: 'Jessica R.',
-    author_location: 'Client',
-    quote: 'I appreciated the transparency. They explained what could be disputed, what needed evidence, and what could not be promised.',
+    id: 'honesty',
+    label: 'Honest expectations',
+    quote: 'We explain what can be disputed, what needs evidence, and what cannot be promised before any work begins.',
   },
 ];
 
@@ -98,16 +97,7 @@ const heroDisputes = [
   { bureau: 'TransUnion', item: 'Inquiry · Unverified', status: 'Removed', tone: 'text-up' },
 ] as const;
 
-export default async function Home() {
-  let testimonials: Testimonial[] = [];
-
-  try {
-    testimonials = await getTestimonials();
-  } catch {
-    // Fallback keeps the page useful when public content APIs are unavailable.
-  }
-
-  const displayTestimonials = testimonials.length > 0 ? testimonials : fallbackTestimonials;
+export default function Home() {
 
   return (
     <div className="platform-shell">
@@ -356,7 +346,7 @@ export default async function Home() {
         </div>
       </section>
 
-      {/* ── Testimonials — editorial pull quotes ── */}
+      {/* ── Commitments — editorial pull quotes ── */}
       <section className="py-20 md:py-28">
         <div className="container mx-auto px-4 md:px-6">
           <div className="mb-12 flex flex-col justify-between gap-4 md:flex-row md:items-end">
@@ -375,16 +365,13 @@ export default async function Home() {
           </div>
 
           <div className="grid gap-px overflow-hidden rounded-xl border border-border bg-border md:grid-cols-3">
-            {displayTestimonials.slice(0, 3).map((testimonial) => (
-              <figure key={testimonial.id} className="flex flex-col justify-between bg-card p-7 md:p-8">
-                <blockquote>
-                  <span className="font-editorial text-4xl leading-none text-secondary/50">&ldquo;</span>
-                  <p className="mt-2 text-[15px] leading-7 text-foreground">{testimonial.quote}</p>
-                </blockquote>
+            {commitments.map((commitment) => (
+              <figure key={commitment.id} className="flex flex-col justify-between bg-card p-7 md:p-8">
+                <p className="text-[15px] leading-7 text-foreground">{commitment.quote}</p>
                 <figcaption className="mt-7 border-t border-border pt-4">
-                  <p className="text-sm font-semibold text-foreground">{testimonial.author_name}</p>
+                  <p className="text-sm font-semibold text-foreground">{commitment.label}</p>
                   <p className="mt-0.5 font-mono text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
-                    {testimonial.author_location}
+                    Our commitment
                   </p>
                 </figcaption>
               </figure>

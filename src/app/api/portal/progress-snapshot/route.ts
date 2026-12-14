@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { and, asc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { auth } from '@/lib/auth';
 import {
   clients,
   creditReports,
@@ -10,22 +9,14 @@ import {
   serviceEngagements,
   tasks,
 } from '@/db/schema';
-import { headers } from 'next/headers';
 import { buildDocumentChecklist } from '@/lib/document-checklist';
 import { listChecklistDocuments } from '@/lib/client-documents/store';
 import { buildClientProgressSnapshot } from '@/lib/client-progress-snapshot';
 import { logServerEvent } from '@/lib/server-logger';
+import { getPortalSessionUser } from '@/lib/portal-session';
 
 async function getAuthenticatedUser() {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-
-  if (!session?.user?.id) {
-    return null;
-  }
-
-  return session.user;
+  return getPortalSessionUser();
 }
 
 export async function GET(_request: NextRequest) {

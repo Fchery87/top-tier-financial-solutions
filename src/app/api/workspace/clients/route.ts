@@ -12,6 +12,7 @@ import { randomUUID } from 'crypto';
 import { logServerEvent } from '@/lib/server-logger';
 import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
 import { z } from 'zod';
+import { parsePagination } from '@/lib/pagination';
 
 const clientCreateSchema = z.object({
   first_name: z.string().trim().max(200).optional(),
@@ -36,13 +37,11 @@ async function getHandler(request: NextRequest) {
   }
 
   const searchParams = request.nextUrl.searchParams;
-  const page = parseInt(searchParams.get('page') || '1');
-  const limit = parseInt(searchParams.get('limit') || '10');
+  const { page, limit, offset } = parsePagination(searchParams, { defaultLimit: 10 });
   const search = searchParams.get('search') || '';
   const status = searchParams.get('status');
   const sortBy = searchParams.get('sort_by') || 'created_at';
   const sortOrder = searchParams.get('sort_order') || 'desc';
-  const offset = (page - 1) * limit;
 
   try {
     const conditions = [];

@@ -28,6 +28,11 @@ export type SensitiveReadInput =
   | (SensitiveReadBase & {
     kind: 'dispute_letter';
     disputeId: string;
+  })
+  | (SensitiveReadBase & {
+    kind: 'message_attachment';
+    attachmentId: string;
+    messageId: string;
   });
 
 export async function recordSensitiveRead(
@@ -74,6 +79,15 @@ export async function recordSensitiveRead(
         subjectType: 'dispute_letter',
         subjectId: input.disputeId,
         metadata,
+      });
+      return;
+    case 'message_attachment':
+      await recordAdminActivity(executor, {
+        actorUserId: input.actorUserId,
+        action: 'message_attachment.viewed',
+        subjectType: 'message_attachment',
+        subjectId: input.attachmentId,
+        metadata: { ...metadata, messageId: input.messageId },
       });
       return;
     default: {

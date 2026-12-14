@@ -14,6 +14,7 @@ import { auth } from '@/lib/auth';
 import { getUserRole } from '@/lib/admin-auth';
 import { getTwoFactorEnabled } from '@/lib/mfa-status';
 import { requireCapability } from '@/lib/admin-session';
+import { isUserBanned } from '@/lib/user-ban';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 
 const session = { user: { id: 'u1', email: 'a@b.com' } };
@@ -108,6 +109,68 @@ describe('requireCapability', () => {
 
     expect(await requireCapability('disputes:read')).toBeNull();
     expect(getTwoFactorEnabled).not.toHaveBeenCalled();
+  });
+});
+
+describe('requireCapability for banned users', () => {
+  it('refuses an actively banned user even though the cached session is still valid', async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValue(session as never);
+    vi.mocked(getUserRole).mockResolvedValue('admin');
+    vi.mocked(getTwoFactorEnabled).mockResolvedValue(true);
+    vi.mocked(isUserBanned).mockResolvedValue(true);
+
+    expect(await requireCapability('disputes:read')).toBeNull();
+    expect(isUserBanned).toHaveBeenCalledWith('u1');
+    expect(getUserRole).not.toHaveBeenCalled();
+    expect(await deniedBody()).toEqual({ status: 403, body: { error: 'Unauthorized' } });
+  });
+
+  it('lets a user whose ban has expired through', async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValue(session as never);
+    vi.mocked(getUserRole).mockResolvedValue('staff');
+    vi.mocked(getTwoFactorEnabled).mockResolvedValue(true);
+    vi.mocked(isUserBanned).mockResolvedValue(false);
+
+    expect(await requireCapability('disputes:read')).toEqual({ id: 'u1', email: 'a@b.com', role: 'staff' });
+  });
+});
+
+describe('requireCapability for high-sensitivity capabilities in production', () => {
+  beforeEach(() => {
+    vi.stubEnv('MFA_REQUIRED_FOR_TEAM', '');
+    vi.stubEnv('NODE_ENV', 'production');
+  });
+  afterEach(() => {
+    vi.stubEnv('MFA_REQUIRED_FOR_TEAM', 'true');
+    vi.stubEnv('NODE_ENV', 'test');
+  });
+
+  it.each(['payments:reveal_bank_details', 'team:manage'] as const)(
+    'refuses %s without TOTP with 403 MFA_ENROLLMENT_REQUIRED',
+    async (capability) => {
+      vi.mocked(auth.api.getSession).mockResolvedValue(session as never);
+      vi.mocked(getUserRole).mockResolvedValue('super_admin');
+      vi.mocked(getTwoFactorEnabled).mockResolvedValue(false);
+
+      expect(await requireCapability(capability)).toBeNull();
+      expect((await deniedBody()).body.code).toBe('MFA_ENROLLMENT_REQUIRED');
+    },
+  );
+
+  it('still lets the same unenrolled user use ordinary capabilities', async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValue(session as never);
+    vi.mocked(getUserRole).mockResolvedValue('super_admin');
+    vi.mocked(getTwoFactorEnabled).mockResolvedValue(false);
+
+    expect(await requireCapability('disputes:read')).toEqual({ id: 'u1', email: 'a@b.com', role: 'super_admin' });
+  });
+
+  it('allows team:manage once TOTP is enrolled', async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValue(session as never);
+    vi.mocked(getUserRole).mockResolvedValue('super_admin');
+    vi.mocked(getTwoFactorEnabled).mockResolvedValue(true);
+
+    expect(await requireCapability('team:manage')).toEqual({ id: 'u1', email: 'a@b.com', role: 'super_admin' });
   });
 });
 

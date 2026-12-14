@@ -8,10 +8,14 @@ import PortalNav from '@/components/portal/PortalNav';
 import { getTwoFactorEnabled } from '@/lib/mfa-status';
 import { shouldAdviseMfa } from '@/lib/mfa';
 import { MfaAdviceBanner } from '@/components/security/MfaAdviceBanner';
+import { isUserBanned } from '@/lib/user-ban';
+import { ACCOUNT_SUSPENDED_PATH } from '@/lib/ban-policy';
 
 export default async function PortalLayout({ children }: { children: React.ReactNode }) {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session?.user) redirect('/sign-in?next=/portal');
+  // Read the ban from the database: the cached session cookie outlives a ban by up to 5 minutes.
+  if (await isUserBanned(session.user.id)) redirect(ACCOUNT_SUSPENDED_PATH);
   const role = await getUserRole(session.user.email);
   if (isTeamRole(role)) redirect('/workspace');
 

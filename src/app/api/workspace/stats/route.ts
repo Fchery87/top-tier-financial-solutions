@@ -1,10 +1,7 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { 
-  consultationRequests, 
-  testimonials, 
-  faqItems, 
-  pages,
+  consultationRequests,
   clients,
   disputes,
   creditReports,
@@ -32,9 +29,6 @@ export async function GET() {
     const [
       // Legacy stats
       newLeadsResult,
-      pendingTestimonialsResult,
-      publishedFaqsResult,
-      activePagesResult,
       // Credit repair stats
       activeClientsResult,
       pendingReportsResult,
@@ -55,9 +49,6 @@ export async function GET() {
     ] = await Promise.all([
       // Legacy stats
       db.select({ count: count() }).from(consultationRequests).where(eq(consultationRequests.status, 'new')),
-      db.select({ count: count() }).from(testimonials).where(eq(testimonials.isApproved, false)),
-      db.select({ count: count() }).from(faqItems).where(eq(faqItems.isPublished, true)),
-      db.select({ count: count() }).from(pages).where(eq(pages.isPublished, true)),
       // Credit repair stats
       db.select({ count: count() }).from(clients).where(eq(clients.status, 'active')),
       db.select({ count: count() }).from(creditReports).where(eq(creditReports.parseStatus, 'pending')),
@@ -193,9 +184,6 @@ export async function GET() {
     return NextResponse.json({
       // Legacy stats (keep for backwards compatibility)
       newLeads: newLeadsResult[0].count,
-      pendingTestimonials: pendingTestimonialsResult[0].count,
-      publishedFaqs: publishedFaqsResult[0].count,
-      activePages: activePagesResult[0].count,
       // Credit repair metrics
       activeClients: activeClientsResult[0].count,
       pendingReports: pendingReportsResult[0].count,

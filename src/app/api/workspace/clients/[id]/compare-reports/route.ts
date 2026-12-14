@@ -3,7 +3,8 @@ import { db } from '@/db/client';
 import { clients, creditReports, negativeItems, creditAccounts, creditScoreHistory } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
-import { eq, desc } from 'drizzle-orm';
+import { and, eq, desc } from 'drizzle-orm';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { compareReportData, reviewReportPulls } from '@/lib/report-comparison';
 import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
@@ -56,18 +57,22 @@ export async function GET(
       return NextResponse.json({ error: 'Could not determine reports to compare' }, { status: 400 });
     }
 
-    // Get analyses for both reports
+    // Both reports must belong to this client: a report id from the query string is never trusted.
     const [olderReport] = await db
       .select()
       .from(creditReports)
-      .where(eq(creditReports.id, olderReportId))
+      .where(and(eq(creditReports.id, olderReportId), eq(creditReports.clientId, clientId)))
       .limit(1);
 
     const [newerReport] = await db
       .select()
       .from(creditReports)
-      .where(eq(creditReports.id, newerReportId))
+      .where(and(eq(creditReports.id, newerReportId), eq(creditReports.clientId, clientId)))
       .limit(1);
+
+    if (!olderReport || !newerReport) {
+      return NextResponse.json({ error: 'Credit report not found' }, { status: 404 });
+    }
 
     // Get negative items from both reports
     const olderNegativeItems = await db
@@ -126,6 +131,17 @@ export async function GET(
         accounts: newerAccounts,
       }
     );
+
+    // Audit both report reads before any report data leaves the server; a failed write fails the read.
+    for (const creditReportId of [olderReport.id, newerReport.id]) {
+      await recordSensitiveRead(db, {
+        kind: 'credit_report',
+        actorUserId: adminUser.id,
+        creditReportId,
+        route: request.nextUrl.pathname,
+        requestId: request.headers.get('x-request-id') ?? 'unavailable',
+      });
+    }
 
     // Get score at each report time
     const olderScoreRecord = scoreHistory.find(s => 

@@ -8,6 +8,12 @@ import { uploadToR2, getSignedDownloadUrl, deleteFromR2 } from '@/lib/r2-storage
 import { uploadLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { logServerEvent } from '@/lib/server-logger';
+import { contentMatchesDeclaredType, DOCUMENT_UPLOAD_MIME_TYPES, servedContentType } from '@/lib/client-documents/file-safety';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
+import { recordAdminActivity } from '@/lib/admin-activity';
+
+/** Attachments are client correspondence: the signed link is only good long enough to open the file. */
+const SIGNED_URL_TTL_SECONDS = 60;
 
 // POST - Upload attachment to a message
 async function postHandler(request: NextRequest) {
@@ -46,8 +52,17 @@ async function postHandler(request: NextRequest) {
       return NextResponse.json({ error: 'File too large. Maximum size is 10MB.' }, { status: 400 });
     }
 
-    // Upload to R2
+    if (!DOCUMENT_UPLOAD_MIME_TYPES.has(file.type)) {
+      return NextResponse.json({ error: 'Invalid file type. Allowed: PDF, TXT, images, Word documents.' }, { status: 400 });
+    }
+
+    // The browser-declared type is not trusted: the leading bytes must match it.
     const fileBuffer = Buffer.from(await file.arrayBuffer());
+    if (!contentMatchesDeclaredType(fileBuffer, file.type)) {
+      return NextResponse.json({ error: 'The file content does not match its type.' }, { status: 400 });
+    }
+
+    // Upload to R2 under a random key; the original name stays in the row for display.
     const uploadResult = await uploadToR2(
       fileBuffer,
       file.name,
@@ -107,16 +122,31 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Attachment not found' }, { status: 404 });
     }
 
-    // Generate signed download URL (valid for 1 hour)
-    const downloadUrl = await getSignedDownloadUrl(attachment.fileUrl, 3600);
+    // Audit before any URL exists; a failed audit write fails the read (caught below as a 500).
+    await recordSensitiveRead(db, {
+      kind: 'message_attachment',
+      actorUserId: adminUser.id,
+      attachmentId: attachment.id,
+      messageId: attachment.messageId,
+      route: request.nextUrl.pathname,
+      requestId: request.headers.get('x-request-id') ?? 'unavailable',
+    });
 
-    return NextResponse.json({
+    // Short-lived, always an attachment, and a neutral content type unless the stored type is safe to render.
+    const downloadUrl = await getSignedDownloadUrl(attachment.fileUrl, SIGNED_URL_TTL_SECONDS, {
+      downloadFileName: attachment.fileName,
+      contentType: servedContentType(attachment.fileType),
+    });
+
+    const response = NextResponse.json({
       id: attachment.id,
       file_name: attachment.fileName,
       file_type: attachment.fileType,
       file_size: attachment.fileSize,
       download_url: downloadUrl,
     });
+    response.headers.set('Cache-Control', 'no-store');
+    return response;
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.messages.attachments.error', error: error });
     return NextResponse.json({ error: 'Failed to get attachment URL' }, { status: 500 });
@@ -149,16 +179,24 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'Attachment not found' }, { status: 404 });
     }
 
-    // Delete from R2
+    // Row and audit entry go together in one transaction: no unaudited deletion and no audit row for a rolled-back one.
+    await db.transaction(async (tx) => {
+      await tx.delete(messageAttachments).where(eq(messageAttachments.id, attachmentId));
+      await recordAdminActivity(tx, {
+        actorUserId: adminUser.id,
+        action: 'message_attachment.deleted',
+        subjectType: 'message_attachment',
+        subjectId: attachmentId,
+        metadata: { messageId: attachment.messageId },
+      });
+    });
+
+    // The stored file goes only after the rows are gone; a failed R2 delete leaves an orphan, never a dangling row.
     try {
       await deleteFromR2(attachment.fileUrl);
     } catch (r2Error) {
       logServerEvent({ level: 'error', event: 'server.app.api.admin.messages.attachments.error', error: r2Error });
-      // Continue with database deletion even if R2 delete fails
     }
-
-    // Delete from database
-    await db.delete(messageAttachments).where(eq(messageAttachments.id, attachmentId));
 
     return NextResponse.json({ message: 'Attachment deleted successfully' });
   } catch (error) {

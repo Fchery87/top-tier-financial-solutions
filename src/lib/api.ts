@@ -21,34 +21,6 @@ export interface ContactFormResponse {
   message: string;
 }
 
-export interface Testimonial {
-  id: string;
-  author_name: string;
-  author_location: string | null;
-  quote: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface FAQ {
-  id: string;
-  question: string;
-  answer: string;
-  display_order: number;
-  is_published: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface Disclaimer {
-  id: string;
-  name: string;
-  content: string;
-  display_hint: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -73,25 +45,4 @@ export async function submitContactForm(data: ContactFormData): Promise<ContactF
     body: JSON.stringify(data),
   });
   return handleResponse<ContactFormResponse>(response);
-}
-
-export async function getTestimonials(): Promise<Testimonial[]> {
-  const response = await fetch(`${getApiBase()}/public/testimonials`, {
-    cache: 'no-store',
-  });
-  return handleResponse<Testimonial[]>(response);
-}
-
-export async function getFAQs(): Promise<FAQ[]> {
-  const response = await fetch(`${getApiBase()}/public/faqs`, {
-    cache: 'no-store',
-  });
-  return handleResponse<FAQ[]>(response);
-}
-
-export async function getDisclaimers(): Promise<Disclaimer[]> {
-  const response = await fetch(`${getApiBase()}/public/disclaimers`, {
-    cache: 'no-store',
-  });
-  return handleResponse<Disclaimer[]>(response);
 }

@@ -1,15 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { auth } from '@/lib/auth';
 import { clients, evidencePackets, inquiryDisputes, negativeItems, personalInfoDisputes } from '@/db/schema';
 import { decryptNegativeItemData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
 import type { DisputeItemKind } from '@/lib/high-risk-claim-registry';
-import { headers } from 'next/headers';
 import { deriveEvidencePacketState, hasExplicitClientFactualConfirmation, HIGH_RISK_CLAIM_TYPES } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
 import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
 import { z } from 'zod';
+import { getPortalSessionUser } from '@/lib/portal-session';
 
 const confirmationSchema = z.object({
   evidence_packet_id: z.string().trim().max(128).optional(),
@@ -17,15 +16,7 @@ const confirmationSchema = z.object({
 });
 
 async function getAuthenticatedUser() {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-
-  if (!session?.user?.id) {
-    return null;
-  }
-
-  return session.user;
+  return getPortalSessionUser();
 }
 
 function parseConfirmations(value: string | null) {

@@ -12,6 +12,7 @@ import { DECRYPTION_FAILED, decryptClientData } from '@/lib/db-encryption';
 import { feeTermsHtml, fillAgreementTemplate, renderFeeTerms } from '@/lib/agreement-content';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { attachTermsToAgreement, describeTermsForAgreement } from '@/lib/client-fee-terms-store';
+import { parsePagination } from '@/lib/pagination';
 
 class FeeTermsMissing extends Error {}
 
@@ -26,9 +27,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const type = searchParams.get('type') || 'templates'; // 'templates' or 'agreements'
     const clientId = searchParams.get('client_id');
-    const page = parseInt(searchParams.get('page') || '1');
-    const limit = parseInt(searchParams.get('limit') || '20');
-    const offset = (page - 1) * limit;
+    const { page, limit, offset } = parsePagination(searchParams, { defaultLimit: 20 });
 
     if (type === 'templates') {
       const items = await db

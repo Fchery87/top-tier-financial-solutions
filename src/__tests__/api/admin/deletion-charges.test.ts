@@ -13,7 +13,8 @@ const clientContext = { params: Promise.resolve({ id: 'client-1' }) };
 const chargeContext = { params: Promise.resolve({ id: 'dc1' }) };
 const json = (method: string, body: unknown) =>
   new NextRequest('http://localhost/x', { method, body: JSON.stringify(body), headers: { 'x-forwarded-for': '9.9.9.9' } });
-const pdf = () => new File([new Uint8Array([1, 2, 3])], 'letter.pdf', { type: 'application/pdf' });
+// Real PDF magic bytes: the route checks the content against the declared type.
+const pdf = () => new File([new TextEncoder().encode('%PDF-1.7 letter')], 'letter.pdf', { type: 'application/pdf' });
 function letterRequest(fields: { file?: File | null; engagementId?: string; items?: string }) {
   const form = new FormData();
   if (fields.file !== null) form.set('file', fields.file ?? pdf());

@@ -1,14 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { clientCases, clients } from '@/db/schema';
-import { auth } from '@/lib/auth';
-import { headers } from 'next/headers';
 import { asc, eq } from 'drizzle-orm';
 import { listClientDocuments, recordClientDocument } from '@/lib/client-documents/store';
 import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
 import { logServerEvent } from '@/lib/server-logger';
 import { readJsonBody } from '@/lib/request-validation';
 import { z } from 'zod';
+import { getPortalSessionUser } from '@/lib/portal-session';
 
 const MAX_PORTAL_DOCUMENT_SIZE = 10 * 1024 * 1024;
 const portalDocumentTypeSchema = z.enum([
@@ -31,15 +30,7 @@ const portalDocumentRegistrationSchema = z.object({
 }).strict();
 
 async function getAuthenticatedUser() {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-  
-  if (!session?.user?.id) {
-    return null;
-  }
-  
-  return session.user;
+  return getPortalSessionUser();
 }
 
 export async function GET(_request: NextRequest) {

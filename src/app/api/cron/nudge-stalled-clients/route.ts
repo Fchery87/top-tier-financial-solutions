@@ -4,13 +4,11 @@ import { clients, tasks } from '@/db/schema';
 import { inArray } from 'drizzle-orm';
 import { triggerAutomation } from '@/lib/email-service';
 import { logServerEvent } from '@/lib/server-logger';
+import { isAuthorizedCronRequest } from '@/lib/cron-auth';
 import { decryptClientName } from '@/lib/client-display-identity';
 
 export async function POST(request: NextRequest) {
-  const authHeader = request.headers.get('authorization');
-  const expected = process.env.CRON_SECRET;
-
-  if (!expected || authHeader !== `Bearer ${expected}`) {
+  if (!isAuthorizedCronRequest(request)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

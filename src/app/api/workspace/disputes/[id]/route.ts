@@ -23,6 +23,8 @@ import { loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { isControlledEvidenceDocumentKey } from '@/lib/evidence-documents';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
+import { recordAdminActivity } from '@/lib/admin-activity';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { formatLetterDate } from '@/lib/letter-rendering/letter-dates';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { moveCycleToSentIfComplete } from '@/lib/next-round-store';
@@ -74,6 +76,18 @@ export async function GET(
 
     if (!dispute) {
       return NextResponse.json({ error: 'Dispute not found' }, { status: 404 });
+    }
+
+    // The letter is the client's dispute prose (PII and credit data): audit the read before returning it. A failed
+    // audit write fails the request (caught below as a 500), so a letter is never served unaudited.
+    if (dispute.letterContent) {
+      await recordSensitiveRead(db, {
+        kind: 'dispute_letter',
+        actorUserId: adminUser.id,
+        disputeId: dispute.id,
+        route: request.nextUrl.pathname,
+        requestId: request.headers.get('x-request-id') ?? 'unavailable',
+      });
     }
 
     // Get client info
@@ -639,7 +653,16 @@ export async function DELETE(
       return NextResponse.json({ error: 'Dispute not found' }, { status: 404 });
     }
 
-    await db.delete(disputes).where(eq(disputes.id, id));
+    await db.transaction(async (tx) => {
+      await tx.delete(disputes).where(eq(disputes.id, id));
+      await recordAdminActivity(tx, {
+        actorUserId: adminUser.id,
+        action: 'dispute.deleted',
+        subjectType: 'dispute',
+        subjectId: id,
+        metadata: { clientId: dispute.clientId, status: dispute.status },
+      });
+    });
 
     // Deleting the cycle's last unsent letter can complete the cycle (ready -> sent).
     await moveCycleAfterSentChange(dispute.disputeCycleId, adminUser.id);

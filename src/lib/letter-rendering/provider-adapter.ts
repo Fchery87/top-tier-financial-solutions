@@ -6,6 +6,7 @@ import {
   type LetterProviderConfig,
   type LetterResponseFormat,
 } from './types';
+import { createGuardedFetch, validateOutboundHttpsUrl } from '@/lib/outbound-url-safety';
 
 export interface GenerateLetterDraftInput {
   prompt: string;
@@ -54,6 +55,18 @@ interface ChatCompletionTarget {
   model: string;
 }
 
+/**
+ * Client options for a target. A configured `baseURL` (custom or overridden endpoint) is checked here, before any
+ * client exists, and the client gets a `fetch` that re-validates (and DNS-resolves) every outbound request, so
+ * a stored endpoint that points at loopback, RFC1918, link-local or private IPv6 space is never contacted.
+ */
+function clientOptions(target: ChatCompletionTarget): { apiKey: string; baseURL?: string; fetch?: typeof fetch } {
+  if (!target.baseURL) return { apiKey: target.apiKey };
+  const check = validateOutboundHttpsUrl(target.baseURL);
+  if (!check.ok) throw new LetterDraftError('configuration', `The LLM endpoint is not allowed: ${check.reason}`);
+  return { apiKey: target.apiKey, baseURL: target.baseURL, fetch: createGuardedFetch() };
+}
+
 async function generateWithOpenAIProtocol(
   target: ChatCompletionTarget,
   prompt: string,
@@ -61,7 +74,7 @@ async function generateWithOpenAIProtocol(
   temperature: number,
   maxTokens: number,
 ): Promise<string> {
-  const openai = new OpenAI(target.baseURL ? { apiKey: target.apiKey, baseURL: target.baseURL } : { apiKey: target.apiKey });
+  const openai = new OpenAI(clientOptions(target));
   const response = await openai.chat.completions.create({
     model: target.model,
     messages: [{ role: 'user', content: prompt }],
@@ -83,7 +96,7 @@ async function generateWithAnthropicProtocol(
   // JSON output is prompt-driven on this protocol. Streaming is used because
   // the SDK refuses non-streaming requests with large `max_tokens` budgets,
   // which reasoning models need for their thinking blocks.
-  const anthropic = new Anthropic(target.baseURL ? { apiKey: target.apiKey, baseURL: target.baseURL } : { apiKey: target.apiKey });
+  const anthropic = new Anthropic(clientOptions(target));
   const message = await anthropic.messages.stream({
     model: target.model,
     max_tokens: maxTokens,

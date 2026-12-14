@@ -4,6 +4,8 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { getLLMConfig, type LLMConfig } from '@/lib/settings-service';
 import { generateLetterDraft, LetterDraftError } from '@/lib/letter-rendering/provider-adapter';
 import { logServerEvent } from '@/lib/server-logger';
+import { sensitiveLimiter } from '@/lib/rate-limit';
+import { rateLimited } from '@/lib/rate-limit-middleware';
 
 const PROVIDER_LABELS: Record<LLMConfig['provider'], string> = {
   google: 'Google Gemini',
@@ -28,7 +30,7 @@ async function checkSuperAdmin() {
  * POST /api/workspace/settings/llm/test
  * Test LLM connection with current configuration
  */
-export async function POST(_request: NextRequest) {
+async function postHandler(_request: NextRequest) {
   const authCheck = await checkSuperAdmin();
   if (!authCheck.authorized) {
     return capabilityDeniedResponse(
@@ -76,3 +78,5 @@ export async function POST(_request: NextRequest) {
     }, { status: 500 });
   }
 }
+
+export const POST = rateLimited(sensitiveLimiter)(postHandler);

@@ -9,6 +9,7 @@ import { randomUUID } from 'crypto';
 import { triggerAutomation } from '@/lib/email-service';
 import { logServerEvent } from '@/lib/server-logger';
 import { taskListSelection, toTaskListItem } from '@/lib/client-workspace/loaders';
+import { parsePagination } from '@/lib/pagination';
 
 async function validateAdmin(capability: Capability) {
   const sessionUser = await requireCapability(capability);
@@ -23,8 +24,7 @@ export async function GET(request: NextRequest) {
   }
 
   const searchParams = request.nextUrl.searchParams;
-  const page = parseInt(searchParams.get('page') || '1');
-  const limit = parseInt(searchParams.get('limit') || '20');
+  const { page, limit, offset } = parsePagination(searchParams, { defaultLimit: 20 });
   const status = searchParams.get('status');
   const priority = searchParams.get('priority');
   const clientId = searchParams.get('client_id');
@@ -34,7 +34,6 @@ export async function GET(request: NextRequest) {
   const sortOrder = searchParams.get('sort_order') || 'desc';
   const dueBefore = searchParams.get('due_before');
   const dueAfter = searchParams.get('due_after');
-  const offset = (page - 1) * limit;
 
   try {
     const conditions = [];

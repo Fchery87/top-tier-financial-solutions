@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
+import { recordAdminActivity } from '@/lib/admin-activity';
 import { onAgreementCancelled, onAgreementExpired } from '@/lib/client-requests/hooks';
 
 const AGREEMENT_STATUSES: ReadonlySet<string> = new Set(agreementStatusEnum.enumValues);
@@ -162,11 +163,30 @@ export async function DELETE(
     const { id } = await params;
 
     if (type === 'template') {
-      await db.delete(agreementTemplates).where(eq(agreementTemplates.id, id));
+      await db.transaction(async (tx) => {
+        const deleted = await tx.delete(agreementTemplates).where(eq(agreementTemplates.id, id)).returning({ id: agreementTemplates.id });
+        if (deleted.length === 0) return;
+        await recordAdminActivity(tx, {
+          actorUserId: adminUser.id,
+          action: 'agreement_template.deleted',
+          subjectType: 'agreement_template',
+          subjectId: id,
+        });
+      });
       return NextResponse.json({ message: 'Template deleted successfully' });
     } else {
-      // Delete client agreement and its disclosures (cascade)
-      await db.delete(clientAgreements).where(eq(clientAgreements.id, id));
+      // Delete client agreement and its disclosures (cascade), audited in the same transaction
+      await db.transaction(async (tx) => {
+        const deleted = await tx.delete(clientAgreements).where(eq(clientAgreements.id, id)).returning({ id: clientAgreements.id, clientId: clientAgreements.clientId });
+        if (deleted.length === 0) return;
+        await recordAdminActivity(tx, {
+          actorUserId: adminUser.id,
+          action: 'client_agreement.deleted',
+          subjectType: 'client_agreement',
+          subjectId: id,
+          metadata: { clientId: deleted[0].clientId },
+        });
+      });
       return NextResponse.json({ message: 'Agreement deleted successfully' });
     }
   } catch (error) {

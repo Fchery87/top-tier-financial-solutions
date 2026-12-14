@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { clients, tasks } from '@/db/schema';
-import { auth } from '@/lib/auth';
-import { headers } from 'next/headers';
 import { and, asc, eq, ilike, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { uploadClientDocument } from '@/lib/client-documents/store';
@@ -13,6 +11,7 @@ import { uploadLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { logServerEvent } from '@/lib/server-logger';
 import { readFormData, requiredFile } from '@/lib/request-validation';
+import { getPortalSessionUser } from '@/lib/portal-session';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const ALLOWED_DOCUMENT_TYPES = new Set([
@@ -36,15 +35,7 @@ const ALLOWED_MIME_TYPES = new Set([
 ]);
 
 async function getAuthenticatedUser() {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-  
-  if (!session?.user?.id) {
-    return null;
-  }
-  
-  return session.user;
+  return getPortalSessionUser();
 }
 
 async function postHandler(request: NextRequest) {

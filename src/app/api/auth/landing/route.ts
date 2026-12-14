@@ -3,10 +3,7 @@ import { headers } from 'next/headers';
 import { auth } from '@/lib/auth';
 import { getUserRole } from '@/lib/admin-auth';
 import { isTeamRole } from '@/lib/capabilities';
-
-function isInternalPath(value: string): boolean {
-  return value.startsWith('/') && !value.startsWith('//');
-}
+import { isInternalPath } from '@/lib/internal-path';
 
 export async function GET(request: NextRequest) {
   const session = await auth.api.getSession({ headers: await headers() });

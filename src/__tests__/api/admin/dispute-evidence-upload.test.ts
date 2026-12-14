@@ -64,7 +64,7 @@ describe('POST /api/workspace/disputes/evidence/upload', () => {
       'Content-Disposition: form-data; name="file"; filename="response.pdf"',
       'Content-Type: application/pdf',
       '',
-      'response',
+      '%PDF-1.7 response',
       `--${boundary}--`,
       '',
     ].join('\r\n');
@@ -128,7 +128,7 @@ describe('POST /api/workspace/disputes/evidence/upload', () => {
       'Content-Disposition: form-data; name="file"; filename="response.pdf"',
       'Content-Type: application/pdf',
       '',
-      'response',
+      '%PDF-1.7 response',
       `--${boundary}--`,
       '',
     ].join('\r\n');

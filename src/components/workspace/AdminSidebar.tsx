@@ -188,18 +188,18 @@ export function AdminSidebar({ collapsed = false, onToggle, mobileOpen = false, 
 
   const renderFooter = (isCollapsed: boolean) => (
     <div className="shrink-0 space-y-px border-t border-sidebar-border px-3 py-3">
-      {can('content:write') && (
+      {can('settings:write') && (
         <NavRow
-          item={{ name: 'Admin', href: '/admin', icon: Settings }}
-          active={pathname.startsWith('/admin')}
+          item={{ name: 'Settings', href: '/workspace/settings', icon: Settings }}
+          active={pathname.startsWith('/workspace/settings') && !pathname.startsWith('/workspace/settings/team')}
           collapsed={isCollapsed}
           onNavigate={handleNavClick}
         />
       )}
       {can('team:manage') && (
         <NavRow
-          item={{ name: 'Team & Roles', href: '/admin/team', icon: Users }}
-          active={pathname.startsWith('/admin/team')}
+          item={{ name: 'Team & Roles', href: '/workspace/settings/team', icon: Users }}
+          active={pathname.startsWith('/workspace/settings/team')}
           collapsed={isCollapsed}
           onNavigate={handleNavClick}
         />

@@ -24,6 +24,7 @@ import { auth } from '@/lib/auth';
 import { getUserRole } from '@/lib/admin-auth';
 import { getTwoFactorEnabled } from '@/lib/mfa-status';
 import PortalLayout from '@/app/portal/layout';
+import { isUserBanned } from '@/lib/user-ban';
 import { MfaAdviceBanner } from '@/components/security/MfaAdviceBanner';
 
 const children = <div data-testid="child">child content</div>;
@@ -32,6 +33,25 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(redirect).mockImplementation((url: string) => {
     throw new RedirectSignal(url);
+  });
+});
+
+describe('PortalLayout bans', () => {
+  it('sends an actively banned client to the suspended notice', async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 'client-1', email: 'c@example.com', name: 'C' } } as never);
+    vi.mocked(getUserRole).mockResolvedValue('user');
+    vi.mocked(isUserBanned).mockResolvedValue(true);
+
+    await expect(PortalLayout({ children })).rejects.toThrow('REDIRECT:/sign-in?error=account_suspended');
+    expect(isUserBanned).toHaveBeenCalledWith('client-1');
+  });
+
+  it('renders for a client whose ban has expired', async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 'client-1', email: 'c@example.com', name: 'C' } } as never);
+    vi.mocked(getUserRole).mockResolvedValue('user');
+    vi.mocked(isUserBanned).mockResolvedValue(false);
+
+    await expect(PortalLayout({ children })).resolves.toBeTruthy();
   });
 });
 

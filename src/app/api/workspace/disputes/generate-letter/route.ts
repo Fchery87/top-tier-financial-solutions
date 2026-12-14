@@ -20,6 +20,8 @@ import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/l
 import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/lib/next-round-store';
 
 import type { DisputeItemKind } from '@/lib/high-risk-claim-registry';
+import { sensitiveLimiter } from '@/lib/rate-limit';
+import { rateLimited } from '@/lib/rate-limit-middleware';
 
 interface DisputeItemPayload {
   id: string;
@@ -184,7 +186,7 @@ async function validateAdmin() {
   return requireCapability('disputes:write');
 }
 
-export async function POST(request: NextRequest) {
+async function postHandler(request: NextRequest) {
   const adminUser = await validateAdmin();
   if (!adminUser) {
     return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
@@ -609,3 +611,5 @@ export async function GET() {
     ],
   });
 }
+
+export const POST = rateLimited(sensitiveLimiter)(postHandler);

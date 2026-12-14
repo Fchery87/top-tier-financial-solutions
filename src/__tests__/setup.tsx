@@ -30,3 +30,8 @@ vi.mock('next/image', () => ({
     return <img src={src} alt={alt} {...props} />;
   },
 }));
+
+// The ban check is one DB read per request. Suites that fake `@/db/client` script their reads in order, so the
+// ban read is faked here (not banned) for every suite. Ban behavior is tested by setting `isUserBanned` per test,
+// and the real read in src/lib/__tests__/user-ban.test.ts.
+vi.mock('@/lib/user-ban', () => ({ isUserBanned: vi.fn(async () => false) }));

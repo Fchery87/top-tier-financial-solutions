@@ -1,16 +1,41 @@
 import type { NextConfig } from 'next';
 import { withSentryConfig } from '@sentry/nextjs/config';
 
-// Routes moved from /admin/* to /workspace/* in a prior restructuring task.
-// This list is closed and short by design: enumerate explicitly rather than
-// using a /admin/:path* catch-all, which would incorrectly redirect config
-// routes (e.g. /admin/settings) that legitimately
-// stay at /admin.
+// Casework routes moved from /admin/* to /workspace/* in a prior restructuring task.
 const MOVED_TO_WORKSPACE = [
   'clients', 'agreements', 'messages', 'billing',
   'disputes', 'results', 'compliance',
   'tasks', 'leads', 'bookings',
 ];
+
+// Configuration routes consolidated from /admin/* into /workspace/settings/*
+// (ticket 05, ADR 0010). Anything else under /admin was the retired public CMS
+// and falls through to the settings home.
+const MOVED_TO_SETTINGS: Record<string, string> = {
+  settings: '/workspace/settings',
+  team: '/workspace/settings/team',
+  'letter-library': '/workspace/settings/letter-library',
+  'email-templates': '/workspace/settings/email-templates',
+  'fee-schedules': '/workspace/settings/fee-schedules',
+};
+
+type Redirect = { source: string; destination: string; permanent: boolean };
+
+/** Every /admin redirect, most specific first; the /admin/:path* catch-all is last. */
+export function adminRedirects(): Redirect[] {
+  return [
+    ...MOVED_TO_WORKSPACE.flatMap((s) => [
+      { source: `/admin/${s}`, destination: `/workspace/${s}`, permanent: true },
+      { source: `/admin/${s}/:path*`, destination: `/workspace/${s}/:path*`, permanent: true },
+    ]),
+    ...Object.entries(MOVED_TO_SETTINGS).flatMap(([segment, destination]) => [
+      { source: `/admin/${segment}`, destination, permanent: true },
+      { source: `/admin/${segment}/:path*`, destination, permanent: true },
+    ]),
+    { source: '/admin', destination: '/workspace/settings', permanent: true },
+    { source: '/admin/:path*', destination: '/workspace/settings', permanent: true },
+  ];
+}
 
 const nextConfig: NextConfig = {
   // Image Optimization
@@ -76,18 +101,9 @@ const nextConfig: NextConfig = {
     ];
   },
 
-  // Redirects so /admin bookmarks for routes that moved to /workspace still
-  // resolve. Config routes that legitimately stay at /admin (e.g. settings)
-  // are intentionally absent from MOVED_TO_WORKSPACE and
-  // therefore fall through untouched.
-  redirects: async () => {
-    return [
-      ...MOVED_TO_WORKSPACE.flatMap((s) => [
-        { source: `/admin/${s}`, destination: `/workspace/${s}`, permanent: true },
-        { source: `/admin/${s}/:path*`, destination: `/workspace/${s}/:path*`, permanent: true },
-      ]),
-    ];
-  },
+  // /admin no longer exists as a route tree: every bookmark resolves to its
+  // /workspace or /workspace/settings home. Redirects run before proxy.ts.
+  redirects: async () => adminRedirects(),
 };
 
 export default withSentryConfig(nextConfig, {

@@ -1,7 +1,33 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { resolveApiWorkspaceNamespace } from '@/lib/api-workspace-namespace';
+import { logServerEvent } from '@/lib/server-logger';
 import { REPORT_CSP, isReportHtmlPath } from '@/lib/report-csp';
+
+let warnedMissingAppUrl = false;
+
+/** Warns once per process that production has no app URL, so the HTTP-to-HTTPS redirect is silently off. */
+function warnMissingAppUrlOnce(): void {
+  if (warnedMissingAppUrl) return;
+  warnedMissingAppUrl = true;
+  logServerEvent({
+    level: 'warn',
+    event: 'server.proxy.app_url_missing',
+    metadata: { reason: 'NEXT_PUBLIC_APP_URL is unset or invalid, so the HTTP to HTTPS redirect is disabled' },
+  });
+}
+
+/** The host (and port) of NEXT_PUBLIC_APP_URL, or null when it is unset, invalid or local. */
+function configuredAppHost(): string | null {
+  const configured = process.env.NEXT_PUBLIC_APP_URL;
+  if (!configured) return null;
+  try {
+    const { host, hostname } = new URL(configured);
+    return hostname === 'localhost' || hostname === '127.0.0.1' ? null : host;
+  } catch {
+    return null;
+  }
+}
 
 export function proxy(request: NextRequest) {
   const requestId = crypto.randomUUID();
@@ -9,12 +35,12 @@ export function proxy(request: NextRequest) {
   forwardedHeaders.set('x-request-id', requestId);
   const isDevelopment = process.env.NODE_ENV === 'development';
 
-  // Check if this is the audit-report API route (needs to be embedded in iframe)
-  const isAuditReportRoute = request.nextUrl.pathname.includes('/audit-report');
   // Report HTML API responses get the strict script-less CSP. Next writes proxy headers before the route
   // handler runs and never overrides them, so a route-level CSP would be dropped. Do not use includes('/audit-report'):
   // it also matches the pages that embed the report and need scripts.
   const isReportHtmlRoute = isReportHtmlPath(request.nextUrl.pathname);
+  // Only those exact report API paths are embedded in a same-origin iframe; every other response refuses framing.
+  const isAuditReportRoute = isReportHtmlRoute;
   const scriptSrc = [
     "'self'",
     "'unsafe-inline'",
@@ -95,18 +121,15 @@ export function proxy(request: NextRequest) {
     request: { headers: forwardedHeaders },
   }));
 
-  // Redirect HTTP to HTTPS in production
+  // Redirect HTTP to HTTPS in production, always to the configured app host. The request's Host header is
+  // attacker-controlled and is never used to build the redirect (open redirect / host header injection).
   const proto = request.headers.get('x-forwarded-proto');
-  const host = request.headers.get('host');
-  
-  if (
-    process.env.NODE_ENV === 'production' &&
-    proto === 'http' &&
-    host &&
-    !host.includes('localhost')
-  ) {
+  const appHost = configuredAppHost();
+  if (process.env.NODE_ENV === 'production' && !appHost) warnMissingAppUrlOnce();
+
+  if (process.env.NODE_ENV === 'production' && proto === 'http' && appHost) {
     const redirect = NextResponse.redirect(
-      `https://${host}${request.nextUrl.pathname}${request.nextUrl.search}`,
+      `https://${appHost}${request.nextUrl.pathname}${request.nextUrl.search}`,
       301
     );
     redirect.headers.set('x-request-id', requestId);

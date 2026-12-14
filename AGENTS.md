@@ -6,7 +6,7 @@ Use the nearest AGENTS.md for local conventions. Root boundaries apply throughou
 
 ## What this is
 
-Top Tier Financial Solutions is an internal credit repair CRM for our company, with a staff casework workspace (`/workspace`), configuration routes (`/admin`, consolidating into `/workspace/settings`), and a client collaboration portal (`/portal`). The core differentiators are deterministic CROA/FCRA dispute policy (AI only renders language), per-bureau tradeline analysis, non-destructive item corrections, and services-rendered billing gates.
+Top Tier Financial Solutions is an internal credit repair CRM for our company, with a staff casework workspace (`/workspace`), configuration under `/workspace/settings` (old `/admin/*` URLs redirect there), and a client collaboration portal (`/portal`). The core differentiators are deterministic CROA/FCRA dispute policy (AI only renders language), per-bureau tradeline analysis, non-destructive item corrections, and services-rendered billing gates.
 
 ## Stack
 
@@ -20,7 +20,7 @@ Top Tier Financial Solutions is an internal credit repair CRM for our company, w
 
 ## Map
 
-- `src/app/workspace/` and `src/app/admin/` -> Staff casework & config UI ([guide](src/app/workspace/AGENTS.md))
+- `src/app/workspace/` (config under `src/app/workspace/settings/`) -> Staff casework & config UI ([guide](src/app/workspace/AGENTS.md))
 - `src/app/portal/` -> Client collaboration portal ([guide](src/app/portal/AGENTS.md))
 - `src/app/api/` -> API routes under `/api/workspace/*`, `/api/portal/*`, `/api/cron/*`, `/api/auth/*` ([guide](src/app/api/AGENTS.md))
 - `src/components/` -> UI primitives (`src/components/ui/`), workspace (`src/components/workspace/`), portal (`src/components/portal/`) ([guide](src/components/AGENTS.md))
@@ -31,6 +31,7 @@ Top Tier Financial Solutions is an internal credit repair CRM for our company, w
 
 ## Architecture and data
 
+- **UI design** — Preserve Midnight & Brass from `docs/DESIGN-SYSTEM.md` and `docs/brand-spec.md`. Record approved new screen designs in the root DESIGN.md after selection.
 - **Layers** — Route handlers (`src/app/api/**/route.ts`) check capability or portal session, validate the body with Zod, call a store, and map errors to generic JSON. Stores (`src/lib/<domain>/store.ts`) hold the Drizzle queries and transactions. Pure policy and rules (`rules.ts`, `dispute-policy-decision.ts`, `fcra-clock.ts`) take plain inputs and touch no DB. UI never queries the DB; it calls routes or server loaders (`src/lib/client-workspace/loaders.ts`).
 - **Data shapes** — Every table and enum is defined once in `db/schema.ts` (single file); row types are exported from there (`type ClientRequest`) and imported elsewhere via `@/db/schema`. Request schemas live beside their route and are separate from row types. Route responses use snake_case.
 - **Schema changes** — Edit `db/schema.ts`, run `npm run db:generate` to emit the next numbered SQL file in `drizzle/` (currently up to `0065`), review the SQL, and apply only to a local or throwaway database. Shipped migrations are never edited.
@@ -76,8 +77,9 @@ Run on Windows NTFS (`C:\Coding-Projects\top-tier-financial-solutions`). Do not 
 
 Never do these without a human's explicit yes:
 
-- Merge to `main` or force-push any branch.
-- Commit, push, or open a pull request.
+- Force-push any branch.
+- Merge to main outside the Autopilot authorization below.
+- Commit, push, or open a pull request outside the Autopilot authorization below.
 - Run migrations, scripts, or E2E setup against production `DATABASE_URL`.
 - Edit or delete already-shipped SQL migrations in `drizzle/`.
 - Add, remove, or upgrade dependencies without running Shipwright `vet-dependency`.
@@ -110,13 +112,29 @@ Follow the full Shipwright workflow from context-file and sharpen through write-
 - Handoffs and retros: `docs/handoffs/`, `docs/retros/`
 - Main branch: `main`
 - Sync style: rebase
-- Agents may merge their own PRs: no
+- Autopilot: on
+- Autopilot cap: off
 - Parallel lanes: up to 3
+
+For new or reshaped screens outside the approved design, run `prototype-ui` after `write-spec` and before technical design or ticketing. Show two or three distinct clickable prototypes and pause for the user to choose, even during autopilot. Only then document the choice, link it from the spec and UI tickets, and implement it. For changes already covered, follow the approved design directly. Use `ui-check` to verify changed screens and accessibility before review.
+
+## Autopilot
+
+For a sequential multi-ticket build, start Shipwright `autopilot` by default. Announce the scope first. A single ticket requires an explicit autopilot request. Parallel work uses `run-lanes` with human review.
+
+Starting an autopilot build authorizes commits, pushes to its ticket branches, PR creation, squash merges of eligible tickets and deletion of those branches after confirmed merge. This replaces the previous manual approval requirement only for these steps. Keep all other project boundaries and host protections. Risky changes still require plan approval and a separate merge approval.
+
+Work in dependency order from current main. Run `build-ticket`, `verify-live` as applicable, `ui-check` for screen changes, `review-change`, `security-pass` where required and `ship-it`. Mark the ticket done in its PR. Merge only when the latest reviewed commit is current with main and every check passes. Never bypass checks or force-push. If CI is absent, run the full suite on the synced branch immediately before merging and disclose that no CI ran. Verify main and post-merge checks before starting the next ticket.
+
+- "Pause autopilot" stops before the next merge. Leave the PR open. "Resume autopilot" rechecks the gates before continuing.
+- "Build these tickets with autopilot off" requires manual merge approval for this run. The next build uses the project default.
+- Stop for blockers, flaky checks, unresolved code conflicts, three identical failures in a row or about 45 minutes without progress. Save the build report in the handoffs folder on pause, stop or completion.
+- "Roll back the last ticket" invokes `rollback` through a revert PR. Confirm the target and follow the risk gates.
 
 ## Lessons
 
 - Keep this repo on NTFS (`C:`), not exFAT, because Turbopack junctions and Git fsmonitor break on exFAT. (2026-11-25, scope: repo, review: 2027-06-11)
 - Always qualify columns and use `FOR UPDATE OF <table>` in raw SQL `LEFT JOIN` locks, and verify queries against real Postgres via `verify-live`, because mocked DB tests hide Postgres `42702` and `0A000` errors. (2026-12-06, scope: repo, review: 2027-06-11)
 - Never sanitize user-supplied HTML with regex or interpolate unescaped inputs into `new RegExp()` or HTML report strings, because tag-boundary bypasses (`<svg/onload=...>`) and RegExp metacharacters cause stored XSS and contract tampering. (2026-12-06, scope: repo, review: 2027-06-11)
-- Unlink a lane worktree's `node_modules` junction first (`cmd /c rmdir <worktree>\node_modules`) and only then run `git worktree remove`, because `git worktree remove --force` deletes through the junction and empties the main checkout's `node_modules` (recover with `npm ci`). (2026-12-13, scope: repo, review: 2027-06-13)
+- Unlink a lane worktree's `node_modules` junction first (PowerShell `(Get-Item <worktree>\node_modules -Force).Delete()` or `cmd /c rmdir <worktree>\node_modules`) and only then run `git worktree remove`, because `git worktree remove --force` deletes through the junction and empties the main checkout's `node_modules` (recover with `npm ci`). (2026-12-13, scope: repo, review: 2027-06-13)
 - Check both server enforcement and UI wiring before marking a phase done, because Phases 2 through 4 passed mocked tests while leaving core flows (`service_engagements`, CROA dispute gates, portal `client_cases` fallback) uncallable in real use. (2026-12-06, scope: repo, review: 2027-06-11)

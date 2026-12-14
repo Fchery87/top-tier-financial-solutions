@@ -3,8 +3,10 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { analyzeCreditReport } from '@/lib/credit-analysis';
 import { logServerEvent } from '@/lib/server-logger';
+import { sensitiveLimiter } from '@/lib/rate-limit';
+import { rateLimited } from '@/lib/rate-limit-middleware';
 
-export async function POST(
+async function postHandler(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
@@ -26,3 +28,5 @@ export async function POST(
     );
   }
 }
+
+export const POST = rateLimited(sensitiveLimiter)(postHandler);

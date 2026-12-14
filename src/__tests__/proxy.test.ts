@@ -3,6 +3,9 @@ import { NextRequest } from 'next/server';
 import { proxy } from '@/proxy';
 import { REPORT_CSP } from '@/lib/report-csp';
 
+const logServerEventMock = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/server-logger', () => ({ logServerEvent: logServerEventMock }));
+
 describe('proxy security headers', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -118,5 +121,89 @@ describe('proxy security headers', () => {
     expect(requestId).not.toBe('client-controlled-id');
     expect(response.headers.get('x-middleware-request-x-request-id')).toBe(requestId);
     expect(response.headers.get('x-middleware-override-headers')).toContain('x-request-id');
+  });
+});
+
+describe('proxy framing and HTTPS redirects', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    '/api/workspace/clients/client-1/audit-report',
+    '/api/portal/audit-report/view',
+  ])('lets same-origin pages frame the report HTML API %s', (path) => {
+    const response = proxy(new NextRequest(`https://example.com${path}`));
+    expect(response.headers.get('X-Frame-Options')).toBe('SAMEORIGIN');
+  });
+
+  it.each([
+    '/workspace/clients/client-1/audit-report',
+    '/portal/audit-report',
+    '/api/portal/audit-report',
+    '/api/workspace/clients/client-1/audit-reports',
+    '/api/workspace/audit-reports/r1/release',
+    '/workspace/notes?q=/audit-report',
+    '/evil/audit-report-lookalike',
+  ])('does not let anything frame %s (exact report paths only)', (path) => {
+    const response = proxy(new NextRequest(`https://example.com${path}`));
+    expect(response.headers.get('X-Frame-Options')).toBe('DENY');
+    expect(response.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'");
+  });
+
+  it('redirects HTTP to HTTPS on the configured app host, never the request Host header', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://app.toptier.example');
+    const response = proxy(new NextRequest('http://evil.example/workspace?tab=1', {
+      headers: { 'x-forwarded-proto': 'http', host: 'evil.example' },
+    }));
+    expect(response.status).toBe(301);
+    expect(response.headers.get('location')).toBe('https://app.toptier.example/workspace?tab=1');
+  });
+
+  it('does not redirect at all when no app URL is configured', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', '');
+    const response = proxy(new NextRequest('http://evil.example/workspace', {
+      headers: { 'x-forwarded-proto': 'http', host: 'evil.example' },
+    }));
+    expect(response.status).not.toBe(301);
+    expect(response.headers.get('location')).toBeNull();
+  });
+});
+
+describe('proxy missing app URL warning', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    logServerEventMock.mockClear();
+  });
+
+  const request = () => new NextRequest('https://example.com/workspace');
+
+  it('warns once per process in production when NEXT_PUBLIC_APP_URL is unset', async () => {
+    vi.resetModules();
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', '');
+    const { proxy: freshProxy } = await import('@/proxy');
+    freshProxy(request());
+    freshProxy(request());
+    const warnings = logServerEventMock.mock.calls.filter(([event]) => event.event === 'server.proxy.app_url_missing');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0][0]).toMatchObject({ level: 'warn' });
+  });
+
+  it('does not warn when the app URL is configured or outside production', async () => {
+    vi.resetModules();
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://app.toptier.example');
+    const prod = await import('@/proxy');
+    prod.proxy(request());
+    vi.resetModules();
+    vi.stubEnv('NODE_ENV', 'test');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', '');
+    const dev = await import('@/proxy');
+    dev.proxy(request());
+    expect(logServerEventMock).not.toHaveBeenCalled();
   });
 });

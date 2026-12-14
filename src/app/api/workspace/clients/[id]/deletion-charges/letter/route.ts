@@ -4,15 +4,18 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { recordLetterProof } from '@/lib/deletion-charge-store';
 import { validateProofFile } from '@/lib/deletion-proof-file';
+import { contentMatchesDeclaredType } from '@/lib/client-documents/file-safety';
 import { readFormData, requiredFile } from '@/lib/request-validation';
 import { requestIp } from '@/app/api/workspace/billing/invoices/ledger-response';
+import { uploadLimiter } from '@/lib/rate-limit';
+import { rateLimited } from '@/lib/rate-limit-middleware';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 const itemsSchema = z.array(z.object({ disputeId: z.string().min(1) })).min(1).max(200);
 const bad = (error: string) => NextResponse.json({ error }, { status: 400 });
 
-export async function POST(request: NextRequest, context: RouteContext) {
+async function postHandler(request: NextRequest, context: RouteContext) {
   const user = await requireCapability('billing:client');
   if (!user) return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
 
@@ -39,12 +42,15 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
   const fileCheck = validateProofFile({ name: file.name, type: file.type, size: file.size });
   if (!fileCheck.ok) return bad(fileCheck.error);
+  // The browser-declared type is not trusted: the leading bytes must match it.
+  const buffer = Buffer.from(await file.arrayBuffer());
+  if (!contentMatchesDeclaredType(buffer, file.type)) return bad('The file content does not match its type.');
 
   const { id: clientId } = await context.params;
   const outcome = await recordLetterProof({
     clientId,
     engagementId: engagementId.trim(),
-    file: { buffer: Buffer.from(await file.arrayBuffer()), name: file.name, type: file.type },
+    file: { buffer, name: file.name, type: file.type },
     items,
     actorUserId: user.id,
     ipAddress: requestIp(request.headers),
@@ -53,3 +59,5 @@ export async function POST(request: NextRequest, context: RouteContext) {
   if (outcome.result === 'rejected') return NextResponse.json({ code: outcome.code, error: outcome.error }, { status: outcome.status });
   return NextResponse.json({ created: outcome.created, needsReview: outcome.needsReview, skipped: outcome.skipped }, { status: 201 });
 }
+
+export const POST = rateLimited(uploadLimiter)(postHandler);

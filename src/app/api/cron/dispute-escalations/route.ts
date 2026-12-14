@@ -5,12 +5,10 @@ import {
   writeDisputeEscalationFailure,
 } from '@/lib/dispute-escalation-runner';
 import { logServerEvent } from '@/lib/server-logger';
+import { isAuthorizedCronRequest } from '@/lib/cron-auth';
 
 export async function POST(request: NextRequest) {
-  const authHeader = request.headers.get('authorization');
-  const expected = process.env.CRON_SECRET;
-
-  if (!expected || authHeader !== `Bearer ${expected}`) {
+  if (!isAuthorizedCronRequest(request)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

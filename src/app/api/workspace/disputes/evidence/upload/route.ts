@@ -8,21 +8,14 @@ import { uploadLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { uploadClientDocument } from '@/lib/client-documents/store';
 import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
+import { contentMatchesDeclaredType, DOCUMENT_UPLOAD_MIME_TYPES } from '@/lib/client-documents/file-safety';
 import { logServerEvent } from '@/lib/server-logger';
 import { isUploadedFile, readFormData } from '@/lib/request-validation';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_FILES_PER_UPLOAD = 20;
-const ALLOWED_MIME_TYPES = new Set([
-  'application/pdf',
-  'text/html',
-  'text/plain',
-  'image/jpeg',
-  'image/png',
-  'image/gif',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-]);
+// No HTML: evidence must never be a page that could render in a staff browser.
+const ALLOWED_MIME_TYPES = DOCUMENT_UPLOAD_MIME_TYPES;
 const ALLOWED_DOCUMENT_TYPES = new Set([
   'id_document',
   'proof_of_address',
@@ -148,9 +141,15 @@ async function postHandler(request: NextRequest) {
     if (invalidFile) {
       return NextResponse.json({
         error: !ALLOWED_MIME_TYPES.has(invalidFile.type)
-          ? 'Invalid file type. Allowed: PDF, HTML, TXT, images, Word documents.'
+          ? 'Invalid file type. Allowed: PDF, TXT, images, Word documents.'
           : 'File too large. Maximum size is 10MB.',
       }, { status: 400 });
+    }
+
+    // The browser-declared type is not trusted: each file's leading bytes must match it.
+    const buffers = await Promise.all(files.map(async (file) => Buffer.from(await file.arrayBuffer())));
+    if (buffers.some((buffer, index) => !contentMatchesDeclaredType(buffer, files[index].type))) {
+      return NextResponse.json({ error: 'The file content does not match its type.' }, { status: 400 });
     }
 
     const [client] = await db
@@ -168,12 +167,12 @@ async function postHandler(request: NextRequest) {
     // bank_statement, ...) is kept in evidence_type for the evidence picker and letter enclosures.
     const documentType = mapLegacyFileType(fileType);
     const now = new Date();
-    const documents = await Promise.all(files.map(async (file) => {
+    const documents = await Promise.all(files.map(async (file, index) => {
       const created = await uploadClientDocument({
         clientId: client.id,
         documentType,
         evidenceType: fileType === documentType ? null : fileType,
-        file: { buffer: Buffer.from(await file.arrayBuffer()), name: file.name, type: file.type, size: file.size },
+        file: { buffer: buffers[index], name: file.name, type: file.type, size: file.size },
         uploadedByKind: 'staff',
         uploadedById: adminUser.id,
         notes,

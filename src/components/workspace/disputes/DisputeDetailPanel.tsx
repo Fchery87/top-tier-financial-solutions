@@ -442,7 +442,7 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged }:
                           <input
                             className="sr-only"
                             type="file"
-                            accept="application/pdf,text/html,text/plain,image/jpeg,image/png,image/gif,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                            accept="application/pdf,text/plain,image/jpeg,image/png,image/gif,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                             onChange={handleEvidenceUpload}
                             disabled={uploadingEvidence}
                           />
