@@ -3,7 +3,7 @@
 Spec: [01-security-and-postgres-hardening.md](../../specs/01-security-and-postgres-hardening.md#3-as-the-firm-owner-i-want-secret-settings-consumer-pii-and-error-telemetry-encrypted-and-scrubbed-at-rest-and-in-transit)
 Blocked by: none
 Size: medium
-Status: done (pending PR)
+Status: done
 Branch: `fix/letter-studio-and-data-protection`
 
 ## Goal

@@ -3,7 +3,7 @@
 Spec: [01-security-and-postgres-hardening.md](../../specs/01-security-and-postgres-hardening.md#1-as-a-staff-member-using-letter-studio-i-want-manual-saves-ai-rewrites-and-revision-reverts-to-succeed-on-real-postgresql-without-sql-errors)
 Blocked by: none
 Size: small
-Status: done (pending PR)
+Status: done
 Branch: `fix/letter-studio-and-data-protection`
 
 ## Goal

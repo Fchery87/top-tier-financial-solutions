@@ -3,7 +3,7 @@
 Spec: [01-security-and-postgres-hardening.md](../../specs/01-security-and-postgres-hardening.md#2-as-the-firm-owner-i-want-agreement-signing-and-html-creditaudit-reports-to-be-immune-to-stored-xss-and-contract-tampering)
 Blocked by: none
 Size: medium
-Status: done (pending PR)
+Status: done
 Branch: `fix/letter-studio-and-data-protection`
 
 ## Goal
