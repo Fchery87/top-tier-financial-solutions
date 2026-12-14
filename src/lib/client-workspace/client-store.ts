@@ -176,8 +176,6 @@ export interface ClientUpdateInput {
   ssnLast4?: string | null;
   notes?: string | null;
   status?: string;
-  userId?: string | null;
-  leadId?: string | null;
   assignedTo?: string | null;
 }
 
@@ -200,8 +198,6 @@ export async function updateClient(clientId: string, input: ClientUpdateInput, n
   if (input.email !== undefined) updateData.email = input.email;
   if (input.status !== undefined) updateData.status = input.status;
   if (input.notes !== undefined) updateData.notes = input.notes;
-  if (input.userId !== undefined) updateData.userId = input.userId;
-  if (input.leadId !== undefined) updateData.leadId = input.leadId;
   if (input.assignedTo !== undefined) updateData.assignedTo = input.assignedTo;
 
   const updated = await db.update(clients).set(updateData).where(eq(clients.id, clientId)).returning({ id: clients.id });

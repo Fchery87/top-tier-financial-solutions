@@ -152,6 +152,10 @@ describe('PUT /api/workspace/clients/[id]', () => {
     expect((await put({ stage: 'active' })).status).toBe(400);
     expect((await put({ archived_at: null })).status).toBe(400);
     expect((await put({ id: 'other' })).status).toBe(400);
+    // Portal linkage and lead origin are not editable here: user_id would re-point a client at another login.
+    expect((await put({ user_id: 'other-user' })).status).toBe(400);
+    expect((await put({ lead_id: LEAD_ID })).status).toBe(400);
+    expect(storeMock.updateClient).not.toHaveBeenCalled();
     storeMock.updateClient.mockResolvedValueOnce({ result: 'not_found' });
     expect((await put({ city: 'X' })).status).toBe(404);
     storeMock.updateClient.mockResolvedValueOnce({ result: 'invalid_assignee' });

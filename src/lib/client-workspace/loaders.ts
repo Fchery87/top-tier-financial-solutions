@@ -73,8 +73,6 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
       city: clients.city,
       state: clients.state,
       zipCode: clients.zipCode,
-      dateOfBirth: clients.dateOfBirth,
-      ssnLast4: clients.ssnLast4,
       assignedTo: clients.assignedTo,
       archivedAt: clients.archivedAt,
       status: clients.status,
@@ -100,7 +98,8 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
     requestId,
   });
 
-  // Decrypt client data (the contact card edits address, DOB and SSN last 4; this read is audited above)
+  // Decrypt client data (this read is audited above). Date of birth and SSN last 4 are NOT read here: only the
+  // overview edit form needs them, through loadClientEditableIdentity (clients:write).
   const decryptedClient = decryptClientData({
     firstName: clientResult.firstName,
     lastName: clientResult.lastName,
@@ -109,8 +108,6 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
     city: clientResult.city,
     state: clientResult.state,
     zipCode: clientResult.zipCode,
-    dateOfBirth: clientResult.dateOfBirth,
-    ssnLast4: clientResult.ssnLast4,
   });
   const decryptedText = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null);
 
@@ -237,8 +234,6 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
       city: decryptedText(decryptedClient.city),
       state: decryptedText(decryptedClient.state),
       zip_code: decryptedText(decryptedClient.zipCode),
-      date_of_birth: decryptedText(decryptedClient.dateOfBirth),
-      ssn_last_4: decryptedText(decryptedClient.ssnLast4),
       assigned_to: clientResult.assignedTo,
       archived_at: toISOStringSafe(clientResult.archivedAt),
       status: clientResult.status,
@@ -485,6 +480,32 @@ export type ClientCreditData = Awaited<ReturnType<typeof loadClientCreditDataFor
 export const loadClientCore = cache(async (clientId: string): Promise<ClientCore | null> => {
   const context = await actorContext(`/workspace/clients/${clientId}`);
   return loadClientCoreFor({ clientId, ...context });
+});
+
+export type EditableClientIdentity = { date_of_birth: string | null; ssn_last_4: string | null };
+
+/**
+ * Date of birth and SSN last 4 for the overview edit form only. Needs clients:write (a viewer without it gets null,
+ * and the form hides both fields), decrypts nothing else, and records its own sensitive read.
+ */
+export async function loadClientEditableIdentityFor({ clientId, actorUserId, route, requestId }: LoaderContext): Promise<EditableClientIdentity | null> {
+  const [row] = await db
+    .select({ id: clients.id, dateOfBirth: clients.dateOfBirth, ssnLast4: clients.ssnLast4 })
+    .from(clients)
+    .where(eq(clients.id, clientId))
+    .limit(1);
+  if (!row) return null;
+  await recordSensitiveRead(db, { kind: 'client_record', actorUserId, clientId: row.id, route, requestId });
+  const decrypted = decryptClientData({ dateOfBirth: row.dateOfBirth, ssnLast4: row.ssnLast4 });
+  const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null);
+  return { date_of_birth: text(decrypted.dateOfBirth), ssn_last_4: text(decrypted.ssnLast4) };
+}
+
+export const loadClientEditableIdentity = cache(async (clientId: string): Promise<EditableClientIdentity | null> => {
+  const writer = await requireCapability('clients:write');
+  if (!writer) return null;
+  const requestId = (await headers()).get('x-request-id') ?? 'unavailable';
+  return loadClientEditableIdentityFor({ clientId, actorUserId: writer.id, route: `/workspace/clients/${clientId}/overview`, requestId });
 });
 
 export const loadClientCreditData = cache(async (clientId: string): Promise<ClientCreditData> => {

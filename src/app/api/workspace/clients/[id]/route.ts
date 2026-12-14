@@ -9,15 +9,13 @@ import { z } from 'zod';
 import { setClientArchived, updateClient } from '@/lib/client-workspace/client-store';
 import { optionalDate, optionalText, ssnLast4Field } from '@/lib/client-workspace/client-fields';
 
-// Only the fields staff may edit from the contact card; anything else (stage, archived_at, ids) is refused.
+// Only the fields staff may edit from the contact card; anything else (stage, archived_at, ids, user_id, lead_id) is refused.
 const clientUpdateSchema = z.object({
   first_name: z.string().trim().min(1).max(200).optional(),
   last_name: z.string().trim().min(1).max(200).optional(),
   email: z.string().trim().max(320).pipe(z.email()).optional(),
   phone: optionalText(50),
   notes: optionalText(5_000),
-  lead_id: z.uuid().nullable().optional(),
-  user_id: optionalText(128),
   street_address: optionalText(300),
   city: optionalText(100),
   state: optionalText(100),
@@ -109,8 +107,6 @@ export async function PUT(
       ssnLast4: body.ssn_last_4,
       notes: body.notes,
       status: body.status,
-      userId: body.user_id,
-      leadId: body.lead_id,
       assignedTo: body.assigned_to,
     }, new Date());
 

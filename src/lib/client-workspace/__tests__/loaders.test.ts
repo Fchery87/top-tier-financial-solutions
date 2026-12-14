@@ -25,9 +25,11 @@ vi.mock('@/lib/db-encryption', () => ({
 }));
 
 import { recordMfaEnrollmentDenial } from '@/lib/capability-denial';
-import { decryptCreditAccountData, decryptNegativeItemData } from '@/lib/db-encryption';
+import { decryptClientData, decryptCreditAccountData, decryptNegativeItemData } from '@/lib/db-encryption';
 import {
   loadClientCoreFor,
+  loadClientEditableIdentity,
+  loadClientEditableIdentityFor,
   loadClientCore,
   loadClientCreditDataFor,
   loadClientSummary,
@@ -68,10 +70,36 @@ describe('loadClientCoreFor', () => {
     expect(core?.readiness.has_signed_agreement).toBe(false);
   });
 
+  it('neither selects nor returns date of birth or SSN last 4', async () => {
+    queueSelects([{ ...clientRow, dateOfBirth: 'enc', ssnLast4: 'enc' }]);
+    const core = await loadClientCoreFor(context);
+    expect(core?.client).not.toHaveProperty('date_of_birth');
+    expect(core?.client).not.toHaveProperty('ssn_last_4');
+    const selected = vi.mocked(decryptClientData).mock.calls[0][0] as Record<string, unknown>;
+    expect(selected).not.toHaveProperty('dateOfBirth');
+    expect(selected).not.toHaveProperty('ssnLast4');
+  });
+
   it('returns null for a missing client without recording a read', async () => {
     queueSelects([]);
     expect(await loadClientCoreFor(context)).toBeNull();
     expect(recordSensitiveReadMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('loadClientEditableIdentity', () => {
+  it('decrypts date of birth and SSN last 4 for the edit form and records its own sensitive read', async () => {
+    vi.mocked(decryptClientData).mockReturnValueOnce({ dateOfBirth: '1990-01-02', ssnLast4: '1234' });
+    queueSelects([{ id: 'client-1', dateOfBirth: 'enc', ssnLast4: 'enc' }]);
+    expect(await loadClientEditableIdentityFor(context)).toEqual({ date_of_birth: '1990-01-02', ssn_last_4: '1234' });
+    expect(recordSensitiveReadMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns null and reads nothing without clients:write', async () => {
+    requireCapabilityMock.mockResolvedValue(null);
+    expect(await loadClientEditableIdentity('client-1')).toBeNull();
+    expect(requireCapabilityMock).toHaveBeenCalledWith('clients:write');
+    expect(dbMock.select).not.toHaveBeenCalled();
   });
 });
 

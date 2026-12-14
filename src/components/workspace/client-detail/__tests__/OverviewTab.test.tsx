@@ -59,8 +59,9 @@ describe('OverviewTab recent communications', () => {
 describe('OverviewTab contact editing', () => {
   const fullClient: ClientDetail = {
     ...client, phone: '555-0100', street_address: '1 Main St', city: 'Miami', state: 'FL', zip_code: '33101',
-    date_of_birth: '1990-01-02', ssn_last_4: '1234', assigned_to: null,
+    assigned_to: null,
   };
+  const identity = { date_of_birth: '1990-01-02', ssn_last_4: '1234' };
   const staff = [{ id: 'staff-1', name: 'Sam Staff' }, { id: 'staff-2', name: 'Tia Team' }];
 
   beforeEach(() => {
@@ -76,7 +77,7 @@ describe('OverviewTab contact editing', () => {
 
   it('sends only the editable fields, with a cleared DOB as null and the assigned staff member', async () => {
     global.fetch = vi.fn(async () => new Response(JSON.stringify({ success: true }), { status: 200 })) as never;
-    render(<OverviewTab {...base} client={fullClient} assignableStaff={staff} />);
+    render(<OverviewTab {...base} client={fullClient} assignableStaff={staff} editableIdentity={identity} />);
     await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
     await userEvent.clear(screen.getByLabelText('Date of birth'));
     await userEvent.clear(screen.getByLabelText('City'));
@@ -93,6 +94,18 @@ describe('OverviewTab contact editing', () => {
       street_address: '1 Main St', city: 'Tampa', state: 'FL', zip_code: '33101',
       date_of_birth: null, ssn_last_4: '1234', status: 'active', notes: null, assigned_to: 'staff-2',
     });
+  });
+
+  it('hides date of birth and SSN last 4, and never sends them, without the loaded identity (read-only viewer)', async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ success: true }), { status: 200 })) as never;
+    render(<OverviewTab {...base} client={fullClient} assignableStaff={staff} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(screen.queryByLabelText('Date of birth')).toBeNull();
+    expect(screen.queryByLabelText('SSN last 4')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Save contact details' }));
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled());
+    expect(lastBody().body).not.toHaveProperty('date_of_birth');
+    expect(lastBody().body).not.toHaveProperty('ssn_last_4');
   });
 
   it('shows the refusal in a toast and stays in edit mode', async () => {

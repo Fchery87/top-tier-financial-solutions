@@ -54,6 +54,16 @@ interface OverviewTabProps {
   recentCommunications?: FeedEntry[];
   /** Team members the client can be assigned to; empty hides the choice. */
   assignableStaff?: Array<{ id: string; name: string }>;
+  /**
+   * Date of birth and SSN last 4 for the edit form, loaded only for a viewer with clients:write. Omitted for read-only
+   * viewers, so the page never decrypts or ships them and the form hides those two fields.
+   */
+  editableIdentity?: EditableIdentity | null;
+}
+
+export interface EditableIdentity {
+  date_of_birth: string | null;
+  ssn_last_4: string | null;
 }
 
 /** The contact card's editable fields, exactly what PUT /api/workspace/clients/[id] accepts. */
@@ -73,7 +83,7 @@ interface ContactForm {
   assigned_to: string;
 }
 
-function toContactForm(client: ClientDetail): ContactForm {
+function toContactForm(client: ClientDetail, identity?: EditableIdentity | null): ContactForm {
   return {
     first_name: client.first_name ?? '',
     last_name: client.last_name ?? '',
@@ -83,8 +93,8 @@ function toContactForm(client: ClientDetail): ContactForm {
     city: client.city ?? '',
     state: client.state ?? '',
     zip_code: client.zip_code ?? '',
-    date_of_birth: client.date_of_birth ?? '',
-    ssn_last_4: client.ssn_last_4 ?? '',
+    date_of_birth: identity?.date_of_birth ?? '',
+    ssn_last_4: identity?.ssn_last_4 ?? '',
     status: client.status ?? 'active',
     notes: client.notes ?? '',
     assigned_to: client.assigned_to ?? '',
@@ -92,8 +102,12 @@ function toContactForm(client: ClientDetail): ContactForm {
 }
 
 /** Only editable fields go out; a cleared optional field is sent as null (a blank DOB input is ''). */
-export function toContactPayload(form: ContactForm) {
+export function toContactPayload(form: ContactForm, includeIdentity = true) {
   const orNull = (value: string) => (value.trim() === '' ? null : value.trim());
+  // Without the loaded identity the form never saw DOB or SSN, so it must not send a blank that would clear them.
+  const identity = includeIdentity
+    ? { date_of_birth: orNull(form.date_of_birth), ssn_last_4: orNull(form.ssn_last_4) }
+    : {};
   return {
     first_name: form.first_name.trim(),
     last_name: form.last_name.trim(),
@@ -103,8 +117,7 @@ export function toContactPayload(form: ContactForm) {
     city: orNull(form.city),
     state: orNull(form.state),
     zip_code: orNull(form.zip_code),
-    date_of_birth: orNull(form.date_of_birth),
-    ssn_last_4: orNull(form.ssn_last_4),
+    ...identity,
     status: form.status,
     notes: orNull(form.notes),
     assigned_to: orNull(form.assigned_to),
@@ -126,12 +139,13 @@ export function OverviewTab({
   checklists,
   recentCommunications,
   assignableStaff = [],
+  editableIdentity = null,
 }: OverviewTabProps) {
   const router = useRouter();
   const [sendingNudge, setSendingNudge] = React.useState(false);
   const [editMode, setEditMode] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
-  const [form, setForm] = React.useState<ContactForm>(() => toContactForm(client));
+  const [form, setForm] = React.useState<ContactForm>(() => toContactForm(client, editableIdentity));
   const fieldId = React.useId();
   const id = (name: string) => `${fieldId}-${name}`;
   const set = (key: keyof ContactForm) => (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
@@ -139,8 +153,8 @@ export function OverviewTab({
 
   // router.refresh() keeps this component mounted, so take new server data when it arrives (and drop an abandoned edit).
   React.useEffect(() => {
-    if (!editMode) setForm(toContactForm(client));
-  }, [client, editMode]);
+    if (!editMode) setForm(toContactForm(client, editableIdentity));
+  }, [client, editableIdentity, editMode]);
 
   const assigneeName = assignableStaff.find((member) => member.id === client.assigned_to)?.name;
   const address = [client.street_address, [client.city, client.state].filter(Boolean).join(', '), client.zip_code]
@@ -174,7 +188,7 @@ export function OverviewTab({
       toast.error('First name, last name and email are required');
       return;
     }
-    if (form.ssn_last_4 && !/^\d{4}$/.test(form.ssn_last_4)) {
+    if (editableIdentity && form.ssn_last_4 && !/^\d{4}$/.test(form.ssn_last_4)) {
       toast.error('SSN last 4 must be exactly 4 digits');
       return;
     }
@@ -183,7 +197,7 @@ export function OverviewTab({
       const response = await fetch(`/api/workspace/clients/${clientId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(toContactPayload(form)),
+        body: JSON.stringify(toContactPayload(form, Boolean(editableIdentity))),
       });
       if (!response.ok) {
         const data = await response.json().catch(() => ({})) as { error?: string };
@@ -258,6 +272,7 @@ export function OverviewTab({
                     <Input id={id('zip')} value={form.zip_code} onChange={set('zip_code')} maxLength={10} />
                   </div>
                 </div>
+                {editableIdentity && (
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>
                     <label htmlFor={id('dob')} className="text-sm font-medium">Date of birth</label>
@@ -274,6 +289,7 @@ export function OverviewTab({
                     />
                   </div>
                 </div>
+                )}
                 <div>
                   <label htmlFor={id('status')} className="text-sm font-medium">Status</label>
                   <select id={id('status')} value={form.status} onChange={set('status')} className={fieldClass}>

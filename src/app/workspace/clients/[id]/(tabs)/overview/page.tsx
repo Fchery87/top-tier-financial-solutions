@@ -1,5 +1,5 @@
 import { redirect } from 'next/navigation';
-import { loadAssignableStaff, loadClientCore, loadClientCreditData, loadClientFeed, loadClientTasks, loadOverviewChecklists } from '@/lib/client-workspace/loaders';
+import { loadAssignableStaff, loadClientCore, loadClientEditableIdentity, loadClientCreditData, loadClientFeed, loadClientTasks, loadOverviewChecklists } from '@/lib/client-workspace/loaders';
 import { loadForTab } from '@/lib/client-workspace/tab-access';
 import { toClientDetail, toCreditAnalysis, toCreditReports, toDisputes, toScoreHistory, toTasks } from '@/lib/client-workspace/view-models';
 import { FEED_OVERVIEW_LIMIT } from '@/lib/communications-feed';
@@ -9,7 +9,7 @@ export default async function OverviewPage({ params }: { params: Promise<{ id: s
   const { id } = await params;
   // The page's own capability is clients:read (core and credit). Tasks are an extra: a failure or a missing
   // tasks:read shows empty lists instead of breaking the Overview.
-  const [core, credit, tasks, checklists, feed, assignableStaff] = await loadForTab(() =>
+  const [core, credit, tasks, checklists, feed, assignableStaff, editableIdentity] = await loadForTab(() =>
     Promise.all([
       loadClientCore(id),
       loadClientCreditData(id),
@@ -20,6 +20,8 @@ export default async function OverviewPage({ params }: { params: Promise<{ id: s
       loadClientFeed(id, FEED_OVERVIEW_LIMIT).catch(() => null),
       // The Assigned staff choice; a failure (or no clients:write) hides it.
       loadAssignableStaff().catch(() => []),
+      // Date of birth and SSN last 4 for the edit form: clients:write only; a failure hides those two fields.
+      loadClientEditableIdentity(id).catch(() => null),
     ]),
   );
   if (!core) redirect('/workspace/clients');
@@ -42,6 +44,7 @@ export default async function OverviewPage({ params }: { params: Promise<{ id: s
       checklists={checklists ?? undefined}
       recentCommunications={feed?.entries}
       assignableStaff={assignableStaff}
+      editableIdentity={editableIdentity}
     />
   );
 }
