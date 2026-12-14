@@ -134,4 +134,28 @@ describe('POST /api/workspace/agreements (send to client)', () => {
     expect(response.status).toBe(409);
     expect(attachMock).toHaveBeenCalledWith(dbMock, expect.objectContaining({ engagementId: 'eng-1' }));
   });
+
+  it('refuses with 409 FEE_TERMS_LOCKED_TO_OTHER_AGREEMENT when the current terms are locked', async () => {
+    const { FeeTermsLockedError } = await import('@/lib/client-fee-terms-store');
+    const { POST } = await import('@/app/api/workspace/agreements/route');
+    dbMock.select.mockReturnValueOnce(queryChain([{ serviceType: 'credit_restoration' }]));
+    attachMock.mockRejectedValue(new FeeTermsLockedError());
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+
+    const response = await POST(request({ serviceEngagementId: 'eng-1' }));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({ code: 'FEE_TERMS_LOCKED_TO_OTHER_AGREEMENT' });
+    expect(requestHooksMock.onAgreementSent).not.toHaveBeenCalled();
+  });
+
+  it('rejects a payload with non-string ids before any lookup', async () => {
+    const { POST } = await import('@/app/api/workspace/agreements/route');
+
+    const response = await POST(request({ clientId: 42, serviceEngagementId: 'eng-1' }));
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid request payload' });
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
 });

@@ -6,9 +6,11 @@ import { toast } from 'sonner';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { Textarea } from '@/components/ui/Textarea';
 import { formatCurrency } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { createRoundInvoice, describeError, issueRoundInvoice, type Charge, type RoundInvoice } from './api';
+import { createRoundInvoice, describeError, issueRoundInvoice, voidRoundInvoice, type Charge, type RoundInvoice } from './api';
+import { Dialog, Field } from './Dialog';
 
 const money = (cents: number) => (cents < 0 ? `−${formatCurrency(-cents)}` : formatCurrency(cents));
 
@@ -21,6 +23,7 @@ export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, 
 }) {
   const [busy, setBusy] = React.useState<string | null>(null);
   const [errors, setErrors] = React.useState<Record<string, string[]>>({});
+  const [voiding, setVoiding] = React.useState<RoundInvoice | null>(null);
 
   const mine = invoices.filter((invoice) => invoice.serviceEngagementId === engagementId);
   const invoicedRounds = new Set(mine.map((invoice) => invoice.disputeRound));
@@ -113,13 +116,18 @@ export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-sm">Total <span className="font-semibold">{money(invoice.amountCents)}</span></p>
                 {isDraft && (
-                  <Button size="sm" disabled={busy !== null} onClick={() => void act(key, async () => {
-                    const result = await issueRoundInvoice(invoice.id);
-                    return result.ok ? { ok: true } : fail(result.body);
-                  }, 'Invoice issued')}>
-                    {busy === key && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
-                    Issue invoice
-                  </Button>
+                  <div className="flex gap-2">
+                    <Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" disabled={busy !== null} onClick={() => setVoiding(invoice)}>
+                      Void draft
+                    </Button>
+                    <Button size="sm" disabled={busy !== null} onClick={() => void act(key, async () => {
+                      const result = await issueRoundInvoice(invoice.id);
+                      return result.ok ? { ok: true } : fail(result.body);
+                    }, 'Invoice issued')}>
+                      {busy === key && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
+                      Issue invoice
+                    </Button>
+                  </div>
                 )}
               </div>
               <ErrorList messages={errors[key]} />
@@ -127,7 +135,54 @@ export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, 
           );
         })}
       </CardContent>
+      {voiding && (
+        <VoidDraftDialog
+          invoice={voiding}
+          onClose={() => setVoiding(null)}
+          onSubmit={async (reason) => {
+            const key = `issue-${voiding.id}`;
+            await act(key, async () => {
+              const result = await voidRoundInvoice(voiding.id, reason);
+              return result.ok ? { ok: true } : fail(result.body);
+            }, 'Draft voided; its deletions can be billed again');
+            setVoiding(null);
+          }}
+        />
+      )}
     </Card>
+  );
+}
+
+function VoidDraftDialog({ invoice, onClose, onSubmit }: {
+  invoice: RoundInvoice;
+  onClose: () => void;
+  onSubmit: (reason: string) => Promise<void>;
+}) {
+  const [reason, setReason] = React.useState('');
+  const [submitting, setSubmitting] = React.useState(false);
+
+  const submit = async () => {
+    setSubmitting(true);
+    try {
+      await onSubmit(reason.trim());
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Dialog title="Void draft invoice" description={`${invoice.invoiceNumber} cannot be reopened once voided. Its charges are released so the round can be billed again.`} onClose={onClose}>
+      <Field label="Reason">
+        <Textarea value={reason} onChange={(event) => setReason(event.target.value)} />
+      </Field>
+      <div className="flex gap-2 pt-2">
+        <Button variant="outline" className="flex-1" onClick={onClose}>Cancel</Button>
+        <Button variant="destructive" className="flex-1" onClick={() => void submit()} disabled={!reason.trim() || submitting}>
+          {submitting && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
+          Void draft
+        </Button>
+      </div>
+    </Dialog>
   );
 }
 

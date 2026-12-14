@@ -109,6 +109,8 @@ export const createRoundInvoice = (clientId: string, engagementId: string, round
   call<{ invoice_id: string; total_cents: number }>(`/api/workspace/clients/${clientId}/round-invoices`, json('POST', { engagementId, round }));
 export const issueRoundInvoice = (invoiceId: string) =>
   call<{ status: string }>(`/api/workspace/billing/invoices/${invoiceId}/issue`, json('POST', {}));
+export const voidRoundInvoice = (invoiceId: string, reason: string) =>
+  call<{ status: string }>(`/api/workspace/billing/invoices/${invoiceId}/void`, json('POST', { reason }));
 export const loadClientDisputes = (clientId: string) =>
   call<{ disputes?: Array<{ id: string; bureau: string; round: number | null; status: string; creditor_name: string | null }> }>(`/api/workspace/clients/${clientId}`);
 

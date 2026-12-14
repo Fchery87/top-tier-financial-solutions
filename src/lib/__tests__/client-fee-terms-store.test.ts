@@ -47,11 +47,11 @@ describe('client fee terms store', () => {
       .resolves.toMatchObject({ result: 'rejected', code: 'LOCKED' });
   });
 
-  it('attach returns locked prices without writing, links a draft, and returns null when none', async () => {
+  it('attach refuses locked terms without writing, links a draft, and returns null when none', async () => {
     const { attachTermsToAgreement } = await import('@/lib/client-fee-terms-store');
     const tx = dbMock as unknown as Parameters<typeof attachTermsToAgreement>[0];
     dbMock.select.mockReturnValueOnce(queryChain([row('locked')]));
-    await expect(attachTermsToAgreement(tx, { engagementId: 'e1', agreementId: 'a1', now: new Date() })).resolves.toEqual({ deletion: { other: 10000 } });
+    await expect(attachTermsToAgreement(tx, { engagementId: 'e1', agreementId: 'a1', now: new Date() })).rejects.toThrow('locked');
     expect(dbMock.update).not.toHaveBeenCalled();
 
     const updateChain = queryChain(undefined);

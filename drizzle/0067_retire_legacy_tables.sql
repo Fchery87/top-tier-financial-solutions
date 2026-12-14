@@ -30,11 +30,32 @@
 -- function, so it does not depend on session state shared with other statements.
 -- On an empty database (CI replay) every UPDATE is a no-op. The whole remap is skipped when
 -- client_documents no longer exists.
+--
+-- Evidence types (own self-contained statement, BEFORE client_documents is dropped): 0059 mapped the
+-- finer legacy file_types police_report / ftc_identity_theft_report / bank_statement / payment_receipt to
+-- document_type 'other' and dispute_letter to 'correspondence', and left client_identity_documents.evidence_type
+-- NULL, so dispute-evidence filters would stop recognising them once the legacy table is gone. The legacy
+-- file_type is copied into evidence_type (a free text column) via legacy_client_document_id, only where
+-- evidence_type is still NULL and only for those five dispute-evidence codes.
+DO $$
+BEGIN
+  IF to_regclass('public.client_documents') IS NULL THEN
+    RETURN;
+  END IF;
+  UPDATE "client_identity_documents" cid
+  SET "evidence_type" = cd."file_type"
+  FROM "client_documents" cd
+  WHERE cid."legacy_client_document_id" = cd."id"
+    AND cid."evidence_type" IS NULL
+    AND cd."file_type" IN ('police_report', 'ftc_identity_theft_report', 'bank_statement', 'payment_receipt', 'dispute_letter');
+END;
+$$;--> statement-breakpoint
 DO $$
 DECLARE
   r record;
   parsed jsonb;
   remapped jsonb;
+  raw_hit boolean;
 BEGIN
   IF to_regclass('public.client_documents') IS NULL THEN
     RETURN;
@@ -58,16 +79,23 @@ BEGIN
     SELECT d."id", d."client_id", d."evidence_document_ids" AS ids
     FROM "disputes" d
     WHERE d."evidence_document_ids" IS NOT NULL
-      AND EXISTS (SELECT 1 FROM legacy_document_map m WHERE strpos(d."evidence_document_ids", m.legacy_id) > 0)
   LOOP
     BEGIN
       parsed := r.ids::jsonb;
     EXCEPTION WHEN others THEN
       parsed := NULL;
     END;
+    -- Raw scan: only the fallback for text that is not a JSON array (it cannot see escaped ids).
+    raw_hit := EXISTS (SELECT 1 FROM legacy_document_map m WHERE strpos(r.ids, m.legacy_id) > 0);
     IF parsed IS NULL OR jsonb_typeof(parsed) <> 'array' THEN
-      UPDATE "disputes" SET "evidence_document_ids" = NULL WHERE "id" = r."id";
-    ELSE
+      IF raw_hit THEN
+        UPDATE "disputes" SET "evidence_document_ids" = NULL WHERE "id" = r."id";
+      END IF;
+    ELSIF EXISTS (
+      -- Valid arrays: match the DECODED string elements, so an escaped id ("L1") is found too.
+      SELECT 1 FROM jsonb_array_elements(parsed) AS e(value)
+      JOIN legacy_document_map m ON jsonb_typeof(e.value) = 'string' AND m.legacy_id = e.value #>> '{}'
+    ) THEN
       -- Order-preserving: legacy ids map to their same-client copy or drop out; other ids stay; duplicates drop.
       SELECT coalesce(jsonb_agg(u.v ORDER BY u.ord), '[]'::jsonb) INTO remapped
       FROM (
@@ -94,16 +122,21 @@ BEGIN
   FOR r IN
     SELECT p."id", p."client_id", p."document_ids" AS ids
     FROM "evidence_packets" p
-    WHERE EXISTS (SELECT 1 FROM legacy_document_map m WHERE strpos(p."document_ids", m.legacy_id) > 0)
   LOOP
     BEGIN
       parsed := r.ids::jsonb;
     EXCEPTION WHEN others THEN
       parsed := NULL;
     END;
+    raw_hit := EXISTS (SELECT 1 FROM legacy_document_map m WHERE strpos(r.ids, m.legacy_id) > 0);
     IF parsed IS NULL OR jsonb_typeof(parsed) <> 'array' THEN
-      UPDATE "evidence_packets" SET "document_ids" = '[]' WHERE "id" = r."id";
-    ELSE
+      IF raw_hit THEN
+        UPDATE "evidence_packets" SET "document_ids" = '[]' WHERE "id" = r."id";
+      END IF;
+    ELSIF EXISTS (
+      SELECT 1 FROM jsonb_array_elements(parsed) AS e(value)
+      JOIN legacy_document_map m ON jsonb_typeof(e.value) = 'string' AND m.legacy_id = e.value #>> '{}'
+    ) THEN
       SELECT coalesce(jsonb_agg(u.v ORDER BY u.ord), '[]'::jsonb) INTO remapped
       FROM (
         SELECT DISTINCT ON (x.v) x.v, x.ord

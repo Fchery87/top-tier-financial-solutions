@@ -10,10 +10,29 @@ import { logServerEvent } from '@/lib/server-logger';
 import { DECRYPTION_FAILED, decryptClientData } from '@/lib/db-encryption';
 import { fillAgreementTemplate } from '@/lib/agreement-content';
 import { decryptClientName } from '@/lib/client-display-identity';
-import { attachTermsToAgreement, describeTermsForAgreement } from '@/lib/client-fee-terms-store';
+import { attachTermsToAgreement, describeTermsForAgreement, FeeTermsLockedError } from '@/lib/client-fee-terms-store';
 import { parsePagination } from '@/lib/pagination';
+import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
+import { z } from 'zod';
 
 class FeeTermsMissing extends Error {}
+
+const templateBodySchema = z.object({
+  type: z.literal('template'),
+  name: z.string().trim().min(1),
+  content: z.string().min(1),
+  requiredDisclosures: z.array(z.string()).nullish(),
+  cancellationPeriodDays: z.number().int().positive().nullish(),
+  version: z.string().nullish(),
+  isActive: z.boolean().nullish(),
+});
+
+const sendAgreementBodySchema = z.object({
+  clientId: z.string().min(1),
+  templateId: z.string().min(1),
+  // A missing or malformed engagement id gets the specific ENGAGEMENT_REQUIRED answer, not a generic 400.
+  serviceEngagementId: z.string().min(1).optional().catch(undefined),
+});
 
 // GET - List agreement templates or client agreements
 export async function GET(request: NextRequest) {
@@ -95,25 +114,26 @@ export async function GET(request: NextRequest) {
 // POST - Create agreement template or send agreement to client
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json().catch(() => null);
-    const capability = body?.type === 'template' || !body ? 'templates:write' : 'agreements:write';
+    // Peek at the type only to pick the capability before authorizing; the payload is validated below.
+    const peek = await request.clone().json().catch(() => null);
+    const isTemplate = !peek || peek.type === 'template';
+    const capability = isTemplate ? 'templates:write' : 'agreements:write';
     const adminUser = await requireCapability(capability);
     if (!adminUser) {
       return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 401 }));
     }
-    if (!body) {
+    if (!peek) {
       return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
     }
 
-    const { type } = body;
-
-    if (type === 'template') {
+    if (isTemplate) {
       // Create agreement template
-      const { name, content, requiredDisclosures, cancellationPeriodDays, version, isActive } = body;
-
-      if (!name || !content) {
-        return NextResponse.json({ error: 'Name and content are required' }, { status: 400 });
+      const parsedTemplate = await readJsonBody(request, templateBodySchema);
+      if (parsedTemplate.kind === 'malformed_json') {
+        return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
       }
+      if (parsedTemplate.kind === 'invalid_payload') return validationErrorResponse(parsedTemplate);
+      const { name, content, requiredDisclosures, cancellationPeriodDays, version, isActive } = parsedTemplate.data;
 
       const id = crypto.randomUUID();
       await db.insert(agreementTemplates).values({
@@ -129,13 +149,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ id, message: 'Template created successfully' });
     } else {
       // Send agreement to client
-      const { clientId, templateId, serviceEngagementId } = body;
-
-      if (typeof clientId !== 'string' || !clientId || typeof templateId !== 'string' || !templateId) {
-        return NextResponse.json({ error: 'Client ID and template ID are required' }, { status: 400 });
+      const parsedSend = await readJsonBody(request, sendAgreementBodySchema);
+      if (parsedSend.kind === 'malformed_json') {
+        return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
       }
+      if (parsedSend.kind === 'invalid_payload') return validationErrorResponse(parsedSend);
+      const { clientId, templateId, serviceEngagementId } = parsedSend.data;
       // Fee terms come only from the engagement's client_fee_terms (ADR 0010), so the engagement is required.
-      if (typeof serviceEngagementId !== 'string' || !serviceEngagementId) {
+      if (!serviceEngagementId) {
         return NextResponse.json({
           error: 'Select the service engagement this agreement covers',
           code: 'ENGAGEMENT_REQUIRED',
@@ -243,6 +264,12 @@ export async function POST(request: NextRequest) {
           }
         });
       } catch (error) {
+        if (error instanceof FeeTermsLockedError) {
+          return NextResponse.json({
+            error: "This engagement's fee terms are locked to an earlier agreement. Revise the terms before sending a new agreement",
+            code: 'FEE_TERMS_LOCKED_TO_OTHER_AGREEMENT',
+          }, { status: 409 });
+        }
         if (error instanceof FeeTermsMissing) {
           return NextResponse.json({
             error: "Set this client's fee terms before sending the agreement",

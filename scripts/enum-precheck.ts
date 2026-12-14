@@ -98,25 +98,32 @@ async function reportRestorationFeeTerms(db: typeof import('../db/client').db) {
     console.log('legacy fee models: client_billing_profiles / fee_configurations retired, nothing to compare');
     return;
   }
+  // The retired loader (loadFeePlan) used only the NEWEST profile that joins a fee configuration.
+  const newestPlan = `
+    SELECT DISTINCT ON (p.client_id) p.client_id, f.fee_model
+    FROM client_billing_profiles p
+    JOIN fee_configurations f ON f.id = p.fee_config_id
+    ORDER BY p.client_id, p.created_at DESC, p.id DESC
+  `;
   const mismatched = await db.execute(sql.raw(`
+    WITH newest_plan AS (${newestPlan})
     SELECT count(*) AS n FROM service_engagements e
     WHERE e.service_type = 'credit_restoration'
       AND EXISTS (
-        SELECT 1 FROM client_billing_profiles p
-        JOIN fee_configurations f ON f.id = p.fee_config_id
-        WHERE p.client_id = e.client_id AND f.fee_model <> 'pay_per_delete'
+        SELECT 1 FROM newest_plan np
+        WHERE np.client_id = e.client_id AND np.fee_model <> 'pay_per_delete'
       )
   `));
   console.log(`credit_restoration engagements whose legacy fee model is not pay_per_delete: ${(mismatched.rows as Array<{ n: string | number }>)[0]?.n ?? 0}`);
   const either = await db.execute(sql.raw(`
+    WITH newest_plan AS (${newestPlan})
     SELECT count(*) AS n FROM service_engagements e
     WHERE e.service_type = 'credit_restoration'
       AND (
         NOT EXISTS (SELECT 1 FROM client_fee_terms t WHERE t.service_engagement_id = e.id AND t.status = 'locked')
         OR EXISTS (
-          SELECT 1 FROM client_billing_profiles p
-          JOIN fee_configurations f ON f.id = p.fee_config_id
-          WHERE p.client_id = e.client_id AND f.fee_model <> 'pay_per_delete'
+          SELECT 1 FROM newest_plan np
+          WHERE np.client_id = e.client_id AND np.fee_model <> 'pay_per_delete'
         )
       )
   `));

@@ -214,7 +214,7 @@ describe('POST /api/workspace/billing invoice creation', () => {
     const audit = auditInsert.values.mock.calls[0][0] as { action: string; performedById: string; ipAddress: string; details: string };
     expect(audit).toMatchObject({ action: 'invoice_created', performedById: 'staff-1', ipAddress: '127.0.0.1' });
     expect(JSON.parse(audit.details)).toEqual({
-      invoice_number: body.invoiceNumber,
+      invoice_number: body.invoice_number,
       amount: 9900,
       amount_source: 'fee_terms',
       readiness_reason: 'payable_decision',
@@ -314,7 +314,7 @@ describe('POST /api/workspace/billing invoice creation', () => {
 
     expect(response.status).toBe(200);
     expect(dbMock.transaction).toHaveBeenCalledTimes(2);
-    expect(body.invoiceNumber).toMatch(/^INV-2603-[0-9A-F]{10}$/);
-    expect(invoiceInsert.values).toHaveBeenCalledWith(expect.objectContaining({ amount: 9900, invoiceNumber: body.invoiceNumber }));
+    expect(body.invoice_number).toMatch(/^INV-2603-[0-9A-F]{10}$/);
+    expect(invoiceInsert.values).toHaveBeenCalledWith(expect.objectContaining({ amount: 9900, invoiceNumber: body.invoice_number }));
   });
 });

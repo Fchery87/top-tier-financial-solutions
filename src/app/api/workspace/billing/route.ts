@@ -10,6 +10,21 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { formatClientDisplayIdentity } from '@/lib/client-display-identity';
 import { logServerEvent } from '@/lib/server-logger';
 import { parsePagination } from '@/lib/pagination';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
+import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
+import { z } from 'zod';
+
+const createInvoiceBodySchema = z.object({
+  type: z.literal('invoice').optional(),
+  clientId: z.string().trim().min(1),
+  serviceEngagementId: z.string().trim().min(1),
+  servicesRenderedEventId: z.string().nullish(),
+  invoiceServiceType: z.string().nullish(),
+  // createInvoice owns amount validation (AMOUNT_INVALID / AMOUNT_DIFFERS_FROM_FEE_TERMS).
+  amount: z.unknown().optional(),
+  description: z.string().nullish(),
+  dueDate: z.union([z.string(), z.number()]).nullish(),
+});
 
 // GET - List invoices. Pricing lives in fee schedules and client fee terms (ADR 0010); the legacy
 // fee configuration and billing profile listings are retired.
@@ -53,6 +68,20 @@ export async function GET(request: NextRequest) {
     }
 
     const items = await query;
+
+    // The list carries decrypted client names and emails: audit one read per distinct client, and
+    // fail closed (500 below) when the audit cannot be written.
+    const requestId = request.headers.get('x-request-id') ?? 'unavailable';
+    const readClientIds = [...new Set(items.map((item) => item.client_id).filter((id): id is string => Boolean(id)))];
+    for (const readClientId of readClientIds) {
+      await recordSensitiveRead(db, {
+        kind: 'client_record',
+        actorUserId: adminUser.id,
+        clientId: readClientId,
+        route: request.nextUrl.pathname,
+        requestId,
+      });
+    }
     const formattedItems = items.map(({ client_first_name, client_last_name, client_email, ...item }) => ({
       ...item,
       ...formatClientDisplayIdentity({
@@ -86,16 +115,16 @@ export async function GET(request: NextRequest) {
 // through round invoices of verified deletion charges (`/api/workspace/clients/[id]/round-invoices`).
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json().catch(() => null);
     const adminUser = await requireCapability('billing:client');
     if (!adminUser) {
       return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
     }
-    if (!body || typeof body !== 'object') {
+    const peek = await request.clone().json().catch(() => null);
+    if (!peek || typeof peek !== 'object') {
       return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
     }
 
-    if (body.type !== undefined && body.type !== 'invoice') {
+    if (peek.type !== undefined && peek.type !== 'invoice') {
       // fee_config and billing_profile records were retired with the legacy fee plans (ADR 0010).
       return NextResponse.json({ error: 'Unsupported billing record type', code: 'BILLING_TYPE_RETIRED' }, { status: 410 });
     }
@@ -104,11 +133,12 @@ export async function POST(request: NextRequest) {
     const ipAddress = headersList.get('x-forwarded-for')?.split(',')[0]?.trim() || null;
 
     // feeModel and resultVerified in the body are deliberately ignored: payability comes from stored facts.
-    const { clientId, serviceEngagementId, servicesRenderedEventId, invoiceServiceType, amount, description, dueDate } = body;
-
-    if (!clientId || !serviceEngagementId) {
-      return NextResponse.json({ error: 'Client ID and service engagement ID are required' }, { status: 400 });
+    const parsedBody = await readJsonBody(request, createInvoiceBodySchema);
+    if (parsedBody.kind === 'malformed_json') {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
     }
+    if (parsedBody.kind === 'invalid_payload') return validationErrorResponse(parsedBody);
+    const { clientId, serviceEngagementId, servicesRenderedEventId, invoiceServiceType, amount, description, dueDate } = parsedBody.data;
 
     const parsedDueDate = dueDate ? new Date(dueDate) : null;
     if (parsedDueDate && Number.isNaN(parsedDueDate.getTime())) {
@@ -118,10 +148,10 @@ export async function POST(request: NextRequest) {
     const created = await createInvoice({
       clientId,
       serviceEngagementId,
-      servicesRenderedEventId: typeof servicesRenderedEventId === 'string' ? servicesRenderedEventId : null,
-      invoiceServiceType: typeof invoiceServiceType === 'string' ? invoiceServiceType : null,
+      servicesRenderedEventId: servicesRenderedEventId ?? null,
+      invoiceServiceType: invoiceServiceType ?? null,
       amountCents: amount,
-      description: typeof description === 'string' && description.trim() ? description.trim() : null,
+      description: description?.trim() ? description.trim() : null,
       dueDate: parsedDueDate,
       actorUserId: adminUser.id,
       ipAddress,
@@ -140,7 +170,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       id: created.id,
-      invoiceNumber: created.invoiceNumber,
+      invoice_number: created.invoiceNumber,
       amount: created.amountCents,
       message: 'Invoice created successfully',
     });
