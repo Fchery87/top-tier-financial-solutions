@@ -87,4 +87,25 @@ describe('RoundInvoicesPanel', () => {
     expect(await screen.findByText('Cannot void this invoice.')).toBeInTheDocument();
     expect(props.onChanged).not.toHaveBeenCalled();
   });
+
+  it('keeps the void dialog open with the typed reason when voiding fails', async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ code: 'X', error: 'Cannot void this invoice.' }), { status: 409 })) as never;
+    render(<RoundInvoicesPanel {...props} charges={[]} invoices={[draft] as never} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Void draft' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Reason'), 'Oops');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Void draft' }));
+    expect(await within(dialog).findByText('Cannot void this invoice.')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog')).getByLabelText('Reason')).toHaveValue('Oops');
+  });
+
+  it('closes the void dialog after a successful void', async () => {
+    render(<RoundInvoicesPanel {...props} charges={[]} invoices={[draft] as never} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Void draft' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Reason'), 'Wrong round');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Void draft' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
 });

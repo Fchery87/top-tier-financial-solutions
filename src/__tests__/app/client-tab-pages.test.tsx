@@ -7,6 +7,7 @@ const loaders = vi.hoisted(() => ({
   loadClientCreditData: vi.fn(),
   loadClientTasks: vi.fn(),
   loadClientNotes: vi.fn(),
+  loadAssignableStaff: vi.fn(),
   loadOverviewChecklists: vi.fn(),
   loadClientFeed: vi.fn(),
   loadNextRoundSummary: vi.fn(),
@@ -63,6 +64,7 @@ describe('client tab pages', () => {
     loaders.loadClientCreditData.mockResolvedValue(credit);
     loaders.loadClientTasks.mockResolvedValue([]);
     loaders.loadClientNotes.mockResolvedValue([]);
+    loaders.loadAssignableStaff.mockResolvedValue([]);
     loaders.loadClientAccess.mockResolvedValue(true);
     loaders.loadNextRoundSummary.mockResolvedValue(null);
     loaders.loadClientFeed.mockResolvedValue({ entries: [{ id: 'note:1', at: '2026-12-01T10:00:00.000Z', kind: 'note', title: 'Called the client', detail: null, href: '/workspace/clients/c-1/notes' }], nextBefore: null });

@@ -1,24 +1,9 @@
 import { getBlockingComplianceGateChecks } from '@/lib/compliance-gate';
 import { syncComplianceGate } from '@/lib/compliance-gate-sync';
 import type { EngagementLifecycleStage } from '@/lib/client-workspace/stages';
+import { stageRequiresComplianceGate } from '@/lib/client-workspace/gated-stages';
 
-/**
- * Stages that mean work on the client's file has started or finished. Reaching any of them needs a passed
- * Compliance Gate (CROA: no work before the agreement, disclosures, cancellation window and documents are in).
- * `closed` is not gated: an engagement can always be closed.
- */
-export const COMPLIANCE_GATED_STAGES: ReadonlySet<EngagementLifecycleStage> = new Set<EngagementLifecycleStage>([
-  'ready_for_first_work',
-  'active_dispute_cycle',
-  'awaiting_response',
-  'results_review',
-  'next_round_or_completed',
-  'maintenance_monitoring',
-]);
-
-export function stageRequiresComplianceGate(stage: EngagementLifecycleStage): boolean {
-  return COMPLIANCE_GATED_STAGES.has(stage);
-}
+export { COMPLIANCE_GATED_STAGES, stageRequiresComplianceGate } from '@/lib/client-workspace/gated-stages';
 
 export type StageGateDecision =
   | { allowed: true }

@@ -61,7 +61,7 @@ describe('tab mutations refresh the route', () => {
   });
 
   it('OverviewTab refreshes after saving contact details', async () => {
-    const view = render(<OverviewTab client={client} clientId="c1" latestAnalysis={null} readiness={null} scoreHistory={[]} negativeItemsCount={0} disputes={[]} creditReports={[]} clientNotes={[]} clientTasks={[]} />);
+    const view = render(<OverviewTab client={client} clientId="c1" latestAnalysis={null} readiness={null} scoreHistory={[]} negativeItemsCount={0} disputes={[]} creditReports={[]} clientTasks={[]} />);
     await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
     const save = view.container.querySelector('button svg.lucide-save')!.closest('button')!;
     await userEvent.click(save);
@@ -69,8 +69,8 @@ describe('tab mutations refresh the route', () => {
   });
 
   it('OverviewTab resyncs its edit form when new server data arrives', async () => {
-    const view = render(<OverviewTab client={client} clientId="c1" latestAnalysis={null} readiness={null} scoreHistory={[]} negativeItemsCount={0} disputes={[]} creditReports={[]} clientNotes={[]} clientTasks={[]} />);
-    view.rerender(<OverviewTab client={{ ...client, first_name: 'Grace' }} clientId="c1" latestAnalysis={null} readiness={null} scoreHistory={[]} negativeItemsCount={0} disputes={[]} creditReports={[]} clientNotes={[]} clientTasks={[]} />);
+    const view = render(<OverviewTab client={client} clientId="c1" latestAnalysis={null} readiness={null} scoreHistory={[]} negativeItemsCount={0} disputes={[]} creditReports={[]} clientTasks={[]} />);
+    view.rerender(<OverviewTab client={{ ...client, first_name: 'Grace' }} clientId="c1" latestAnalysis={null} readiness={null} scoreHistory={[]} negativeItemsCount={0} disputes={[]} creditReports={[]} clientTasks={[]} />);
     await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
     expect(screen.getByDisplayValue('Grace')).toBeInTheDocument();
   });

@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clients, engagementLifecycleStageEnum, serviceEngagements } from '@/db/schema';
+import { engagementLifecycleStageEnum, serviceEngagements } from '@/db/schema';
 import { onStageChanged } from '@/lib/client-requests/hooks';
 
 export const ENGAGEMENT_LIFECYCLE_STAGES = engagementLifecycleStageEnum.enumValues;
@@ -26,22 +26,29 @@ export function stageCaption(stage: EngagementLifecycleStage): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** The one stage writer. service_engagements.lifecycle_stage is canonical; callers run checkStageGate first. */
 export async function setEngagementStage(input: {
   engagementId: string;
   stage: EngagementLifecycleStage;
   now: Date;
 }): Promise<{ result: 'updated' } | { result: 'not_found' }> {
-  const outcome = await db.transaction(async (tx) => {
-    const [engagement] = await tx
-      .update(serviceEngagements)
-      .set({ lifecycleStage: input.stage, updatedAt: input.now })
-      .where(eq(serviceEngagements.id, input.engagementId))
-      .returning({ clientId: serviceEngagements.clientId });
-    if (!engagement) return { result: 'not_found' as const };
-    await tx.update(clients).set({ stage: stageGroupFor(input.stage), updatedAt: input.now }).where(eq(clients.id, engagement.clientId));
-    return { result: 'updated' as const };
-  });
-  // After commit; the hook never throws, so request bookkeeping cannot undo the stage change.
-  if (outcome.result === 'updated') await onStageChanged(input.engagementId, input.stage, input.now);
-  return outcome;
+  const [engagement] = await db
+    .update(serviceEngagements)
+    .set({ lifecycleStage: input.stage, updatedAt: input.now })
+    .where(eq(serviceEngagements.id, input.engagementId))
+    .returning({ id: serviceEngagements.id });
+  if (!engagement) return { result: 'not_found' };
+  // The hook never throws, so request bookkeeping cannot undo the stage change.
+  await onStageChanged(input.engagementId, input.stage, input.now);
+  return { result: 'updated' };
 }
+
+/** The lifecycle stage an engagement enters when staff move it into a group (pipeline drag): the group's first stage. */
+export const GROUP_ENTRY_STAGE: Record<StageGroup, EngagementLifecycleStage> = {
+  lead: 'lead',
+  consultation: 'consultation_scheduled',
+  agreement: 'agreement_sent',
+  onboarding: 'onboarding_documents_required',
+  active: 'active_dispute_cycle',
+  completed: 'maintenance_monitoring',
+};

@@ -7,19 +7,18 @@ import { toast } from 'sonner';
 import {
   Mail,
   Phone,
+  MapPin,
+  UserCheck,
   Save,
   Loader2,
   CheckCircle2,
   Lightbulb,
-  Clock,
   AlertTriangle,
   TrendingUp,
   TrendingDown,
   Upload,
   Scale,
   CheckSquare,
-  MessageSquare,
-  FileText,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -31,7 +30,6 @@ import type {
   ScoreHistory,
   Dispute,
   CreditReport,
-  ClientNote,
   Task,
 } from './types';
 import type { ChecklistCardsProps } from '@/lib/client-workspace/checklist-types';
@@ -49,81 +47,71 @@ interface OverviewTabProps {
   negativeItemsCount: number;
   disputes: Dispute[];
   creditReports: CreditReport[];
-  clientNotes: ClientNote[];
   clientTasks: Task[];
   /** Onboarding and required-documents checklists; omitted when the page could not build them. */
   checklists?: ChecklistCardsProps;
   /** The latest communications (up to five), loaded on the server; omitted when they could not be loaded. */
   recentCommunications?: FeedEntry[];
+  /** Team members the client can be assigned to; empty hides the choice. */
+  assignableStaff?: Array<{ id: string; name: string }>;
 }
 
-type TimelineEvent = {
-  id: string;
-  type: 'report' | 'dispute' | 'task' | 'note';
-  icon: React.ElementType;
-  description: string;
-  timestamp: string;
-  color: string;
-};
-
-function buildTimeline(
-  reports: CreditReport[],
-  disputes: Dispute[],
-  tasks: Task[],
-  notes: ClientNote[],
-): TimelineEvent[] {
-  const events: TimelineEvent[] = [];
-
-  for (const r of reports) {
-    events.push({
-      id: `report-${r.id}`,
-      type: 'report',
-      icon: FileText,
-      description: `Credit report uploaded (${r.bureau || 'combined'})`,
-      timestamp: r.uploaded_at ?? '',
-      color: 'text-muted-foreground',
-    });
-  }
-
-  for (const d of disputes) {
-    events.push({
-      id: `dispute-${d.id}`,
-      type: 'dispute',
-      icon: Scale,
-      description: `Dispute created: ${d.dispute_reason?.slice(0, 60)}${d.dispute_reason?.length > 60 ? '...' : ''}`,
-      timestamp: d.created_at ?? '',
-      color: 'text-secondary',
-    });
-  }
-
-  for (const t of tasks) {
-    const verb = t.status === 'done' ? 'completed' : 'created';
-    events.push({
-      id: `task-${t.id}`,
-      type: 'task',
-      icon: CheckSquare,
-      description: `Task ${verb}: ${t.title}`,
-      timestamp: t.created_at ?? '',
-      color: 'text-muted-foreground',
-    });
-  }
-
-  for (const n of notes) {
-    events.push({
-      id: `note-${n.id}`,
-      type: 'note',
-      icon: MessageSquare,
-      description: `Note added by ${n.author_name || 'unknown'}`,
-      timestamp: n.created_at ?? '',
-      color: 'text-muted-foreground',
-    });
-  }
-
-  // Rows without a usable date cannot be placed on the timeline.
-  const dated = events.filter((event) => !Number.isNaN(new Date(event.timestamp).getTime()));
-  dated.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-  return dated;
+/** The contact card's editable fields, exactly what PUT /api/workspace/clients/[id] accepts. */
+interface ContactForm {
+  first_name: string;
+  last_name: string;
+  email: string;
+  phone: string;
+  street_address: string;
+  city: string;
+  state: string;
+  zip_code: string;
+  date_of_birth: string;
+  ssn_last_4: string;
+  status: string;
+  notes: string;
+  assigned_to: string;
 }
+
+function toContactForm(client: ClientDetail): ContactForm {
+  return {
+    first_name: client.first_name ?? '',
+    last_name: client.last_name ?? '',
+    email: client.email ?? '',
+    phone: client.phone ?? '',
+    street_address: client.street_address ?? '',
+    city: client.city ?? '',
+    state: client.state ?? '',
+    zip_code: client.zip_code ?? '',
+    date_of_birth: client.date_of_birth ?? '',
+    ssn_last_4: client.ssn_last_4 ?? '',
+    status: client.status ?? 'active',
+    notes: client.notes ?? '',
+    assigned_to: client.assigned_to ?? '',
+  };
+}
+
+/** Only editable fields go out; a cleared optional field is sent as null (a blank DOB input is ''). */
+export function toContactPayload(form: ContactForm) {
+  const orNull = (value: string) => (value.trim() === '' ? null : value.trim());
+  return {
+    first_name: form.first_name.trim(),
+    last_name: form.last_name.trim(),
+    email: form.email.trim(),
+    phone: orNull(form.phone),
+    street_address: orNull(form.street_address),
+    city: orNull(form.city),
+    state: orNull(form.state),
+    zip_code: orNull(form.zip_code),
+    date_of_birth: orNull(form.date_of_birth),
+    ssn_last_4: orNull(form.ssn_last_4),
+    status: form.status,
+    notes: orNull(form.notes),
+    assigned_to: orNull(form.assigned_to),
+  };
+}
+
+const fieldClass = 'w-full h-10 px-3 rounded-md border border-input bg-background text-sm';
 
 export function OverviewTab({
   client,
@@ -134,26 +122,30 @@ export function OverviewTab({
   negativeItemsCount,
   disputes,
   creditReports,
-  clientNotes,
   clientTasks,
   checklists,
   recentCommunications,
+  assignableStaff = [],
 }: OverviewTabProps) {
   const router = useRouter();
   const [sendingNudge, setSendingNudge] = React.useState(false);
   const [editMode, setEditMode] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
-  const [editedClient, setEditedClient] = React.useState<Partial<ClientDetail>>(client);
+  const [form, setForm] = React.useState<ContactForm>(() => toContactForm(client));
+  const fieldId = React.useId();
+  const id = (name: string) => `${fieldId}-${name}`;
+  const set = (key: keyof ContactForm) => (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
+    setForm((current) => ({ ...current, [key]: event.target.value }));
 
   // router.refresh() keeps this component mounted, so take new server data when it arrives (and drop an abandoned edit).
   React.useEffect(() => {
-    if (!editMode) setEditedClient(client);
+    if (!editMode) setForm(toContactForm(client));
   }, [client, editMode]);
 
-  const timeline = React.useMemo(
-    () => buildTimeline(creditReports, disputes, clientTasks, clientNotes),
-    [creditReports, disputes, clientTasks, clientNotes],
-  );
+  const assigneeName = assignableStaff.find((member) => member.id === client.assigned_to)?.name;
+  const address = [client.street_address, [client.city, client.state].filter(Boolean).join(', '), client.zip_code]
+    .filter(Boolean)
+    .join(' ');
 
   const completedTasks = clientTasks.filter((t) => t.status === 'done').length;
 
@@ -178,19 +170,31 @@ export function OverviewTab({
   };
 
   const handleSave = async () => {
+    if (!form.first_name.trim() || !form.last_name.trim() || !form.email.trim()) {
+      toast.error('First name, last name and email are required');
+      return;
+    }
+    if (form.ssn_last_4 && !/^\d{4}$/.test(form.ssn_last_4)) {
+      toast.error('SSN last 4 must be exactly 4 digits');
+      return;
+    }
     setSaving(true);
     try {
       const response = await fetch(`/api/workspace/clients/${clientId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(editedClient),
+        body: JSON.stringify(toContactPayload(form)),
       });
-      if (response.ok) {
-        router.refresh();
-        setEditMode(false);
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({})) as { error?: string };
+        toast.error(data.error || 'Failed to save the contact details');
+        return;
       }
-    } catch (error) {
-      console.error('Error saving client:', error);
+      toast.success('Contact details saved');
+      setEditMode(false);
+      router.refresh();
+    } catch {
+      toast.error('Failed to save the contact details');
     } finally {
       setSaving(false);
     }
@@ -208,8 +212,8 @@ export function OverviewTab({
               <Button variant="ghost" size="sm" onClick={() => setEditMode(true)}>Edit</Button>
             ) : (
               <div className="flex gap-2">
-                <Button variant="ghost" size="sm" onClick={() => setEditMode(false)}>Cancel</Button>
-                <Button size="sm" onClick={handleSave} disabled={saving}>
+                <Button variant="ghost" size="sm" onClick={() => setEditMode(false)} disabled={saving}>Cancel</Button>
+                <Button size="sm" onClick={handleSave} disabled={saving} aria-label="Save contact details">
                   {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
                 </Button>
               </div>
@@ -218,44 +222,95 @@ export function OverviewTab({
           <CardContent className="space-y-4">
             {editMode ? (
               <>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>
-                    <label className="text-sm font-medium">First Name</label>
-                    <Input value={editedClient.first_name || ''} onChange={(e) => setEditedClient({ ...editedClient, first_name: e.target.value })} />
+                    <label htmlFor={id('first')} className="text-sm font-medium">First name</label>
+                    <Input id={id('first')} value={form.first_name} onChange={set('first_name')} />
                   </div>
                   <div>
-                    <label className="text-sm font-medium">Last Name</label>
-                    <Input value={editedClient.last_name || ''} onChange={(e) => setEditedClient({ ...editedClient, last_name: e.target.value })} />
+                    <label htmlFor={id('last')} className="text-sm font-medium">Last name</label>
+                    <Input id={id('last')} value={form.last_name} onChange={set('last_name')} />
                   </div>
                 </div>
                 <div>
-                  <label className="text-sm font-medium">Email</label>
-                  <Input value={editedClient.email || ''} onChange={(e) => setEditedClient({ ...editedClient, email: e.target.value })} />
+                  <label htmlFor={id('email')} className="text-sm font-medium">Email</label>
+                  <Input id={id('email')} type="email" value={form.email} onChange={set('email')} />
                 </div>
                 <div>
-                  <label className="text-sm font-medium">Phone</label>
-                  <Input value={editedClient.phone || ''} onChange={(e) => setEditedClient({ ...editedClient, phone: e.target.value })} />
+                  <label htmlFor={id('phone')} className="text-sm font-medium">Phone</label>
+                  <Input id={id('phone')} value={form.phone} onChange={set('phone')} />
                 </div>
                 <div>
-                  <label className="text-sm font-medium">Status</label>
-                  <select value={editedClient.status || ''} onChange={(e) => setEditedClient({ ...editedClient, status: e.target.value })} className="w-full h-10 px-3 rounded-md border border-input bg-background text-sm">
+                  <label htmlFor={id('street')} className="text-sm font-medium">Street address</label>
+                  <Input id={id('street')} value={form.street_address} onChange={set('street_address')} />
+                </div>
+                <div className="grid grid-cols-6 gap-4">
+                  <div className="col-span-6 sm:col-span-3">
+                    <label htmlFor={id('city')} className="text-sm font-medium">City</label>
+                    <Input id={id('city')} value={form.city} onChange={set('city')} />
+                  </div>
+                  <div className="col-span-2 sm:col-span-1">
+                    <label htmlFor={id('state')} className="text-sm font-medium">State</label>
+                    <Input id={id('state')} value={form.state} onChange={set('state')} maxLength={2} />
+                  </div>
+                  <div className="col-span-4 sm:col-span-2">
+                    <label htmlFor={id('zip')} className="text-sm font-medium">ZIP code</label>
+                    <Input id={id('zip')} value={form.zip_code} onChange={set('zip_code')} maxLength={10} />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor={id('dob')} className="text-sm font-medium">Date of birth</label>
+                    <Input id={id('dob')} type="date" value={form.date_of_birth} onChange={set('date_of_birth')} />
+                  </div>
+                  <div>
+                    <label htmlFor={id('ssn')} className="text-sm font-medium">SSN last 4</label>
+                    <Input
+                      id={id('ssn')}
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={form.ssn_last_4}
+                      onChange={(event) => setForm((current) => ({ ...current, ssn_last_4: event.target.value.replace(/\D/g, '').slice(0, 4) }))}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor={id('status')} className="text-sm font-medium">Status</label>
+                  <select id={id('status')} value={form.status} onChange={set('status')} className={fieldClass}>
                     {statusOptions.map((s) => <option key={s} value={s}>{s.charAt(0).toUpperCase() + s.slice(1)}</option>)}
                   </select>
                 </div>
+                {assignableStaff.length > 0 && (
+                  <div>
+                    <label htmlFor={id('assignee')} className="text-sm font-medium">Assigned staff</label>
+                    <select id={id('assignee')} value={form.assigned_to} onChange={set('assigned_to')} className={fieldClass}>
+                      <option value="">Unassigned</option>
+                      {assignableStaff.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
+                    </select>
+                  </div>
+                )}
                 <div>
-                  <label className="text-sm font-medium">Notes</label>
-                  <textarea value={editedClient.notes || ''} onChange={(e) => setEditedClient({ ...editedClient, notes: e.target.value })} className="w-full min-h-[80px] px-3 py-2 text-sm rounded-md border border-input bg-background" />
+                  <label htmlFor={id('notes')} className="text-sm font-medium">Notes</label>
+                  <textarea id={id('notes')} value={form.notes} onChange={set('notes')} className="w-full min-h-[80px] px-3 py-2 text-sm rounded-md border border-input bg-background" />
                 </div>
               </>
             ) : (
               <>
                 <div className="flex items-center gap-3 text-sm">
-                  <Mail className="w-4 h-4 text-muted-foreground" />
+                  <Mail className="w-4 h-4 text-muted-foreground" aria-hidden="true" />
                   <span>{client.email}</span>
                 </div>
                 <div className="flex items-center gap-3 text-sm">
-                  <Phone className="w-4 h-4 text-muted-foreground" />
+                  <Phone className="w-4 h-4 text-muted-foreground" aria-hidden="true" />
                   <span>{client.phone || 'No phone number'}</span>
+                </div>
+                <div className="flex items-center gap-3 text-sm">
+                  <MapPin className="w-4 h-4 text-muted-foreground" aria-hidden="true" />
+                  <span>{address || 'No address on file'}</span>
+                </div>
+                <div className="flex items-center gap-3 text-sm">
+                  <UserCheck className="w-4 h-4 text-muted-foreground" aria-hidden="true" />
+                  <span>{assigneeName ? `Assigned to ${assigneeName}` : client.assigned_to ? 'Assigned' : 'Unassigned'}</span>
                 </div>
                 {client.notes && (
                   <div className="pt-2 border-t border-border">
@@ -267,83 +322,19 @@ export function OverviewTab({
           </CardContent>
         </Card>
 
-        {readiness && (
-          <Card className="bg-card border border-border">
-            <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                <Clock className="h-4 w-4 text-secondary" />
-                Onboarding & Readiness
-              </CardTitle>
-              <CardDescription>
-                Snapshot of where this client is in the user-to-client workflow.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <div
-                className={`flex items-center justify-between rounded-lg border px-3 py-2 text-sm ${
-                  readiness.is_ready_for_round
-                    ? 'border-success/30 bg-success/10 text-success'
-                    : readiness.blocking_tasks > 0 || readiness.unfinished_client_tasks > 0
-                      ? 'border-warning/30 bg-warning/10 text-warning'
-                      : 'border-muted bg-muted/30 text-muted-foreground'
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  {readiness.is_ready_for_round ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
-                  <span className="font-medium">
-                    {readiness.is_ready_for_round ? 'Ready for next dispute round' : 'Waiting on client'}
-                  </span>
-                </div>
-                {!readiness.is_ready_for_round && (
-                  <span className="text-xs">
-                    {readiness.blocking_tasks > 0
-                      ? `${readiness.blocking_tasks} blocking task${readiness.blocking_tasks > 1 ? 's' : ''}`
-                      : readiness.unfinished_client_tasks > 0
-                        ? `${readiness.unfinished_client_tasks} open task${readiness.unfinished_client_tasks > 1 ? 's' : ''}`
-                        : 'Setup incomplete'}
-                  </span>
-                )}
-              </div>
-
-              {readiness.at_risk && readiness.waiting_on_client_days !== null && (
-                <div className="mt-2 flex items-center justify-between rounded-lg border px-3 py-2 text-xs border-destructive/30 bg-destructive/10 text-destructive">
-                  <div className="flex items-center gap-2">
-                    <AlertTriangle className="w-3 h-3" />
-                    <span className="font-medium">Client at risk</span>
-                  </div>
-                  <span>Waiting on client for {readiness.waiting_on_client_days} day{readiness.waiting_on_client_days === 1 ? '' : 's'}</span>
-                </div>
-              )}
-
-              <ul className="space-y-1 text-sm">
-                {[
-                  { label: 'Portal account linked', value: readiness.has_portal_user },
-                  { label: 'Service agreement signed', value: readiness.has_signed_agreement },
-                  { label: 'Credit report uploaded', value: readiness.has_credit_report },
-                  { label: 'Credit report analyzed', value: readiness.has_analyzed_report },
-                  { label: 'Service engagement open', value: readiness.has_engagement },
-                  { label: 'At least one dispute created', value: readiness.has_disputes },
-                ].map((item) => (
-                  <li key={item.label} className="flex items-center justify-between">
-                    <span className="text-muted-foreground">{item.label}</span>
-                    <span className={`flex items-center gap-1 text-xs font-medium ${item.value ? 'text-success' : 'text-muted-foreground'}`}>
-                      {item.value ? <CheckCircle2 className="w-3 h-3" /> : <Clock className="w-3 h-3" />}
-                      {item.value ? 'Done' : 'Pending'}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-
-              {readiness.at_risk && (
-                <div className="pt-3 flex justify-end">
-                  <Button variant="outline" size="sm" onClick={onSendNudge} disabled={sendingNudge}>
-                    {sendingNudge ? <Loader2 className="w-3 h-3 animate-spin mr-1" /> : <Mail className="w-3 h-3 mr-1" />}
-                    Send reminder
-                  </Button>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+        {readiness?.at_risk && (
+          <div className="flex flex-col gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive sm:flex-row sm:items-center sm:justify-between">
+            <span className="flex items-center gap-2 font-medium">
+              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+              {readiness.waiting_on_client_days !== null
+                ? `Waiting on client for ${readiness.waiting_on_client_days} day${readiness.waiting_on_client_days === 1 ? '' : 's'}`
+                : 'Client at risk'}
+            </span>
+            <Button variant="outline" size="sm" onClick={onSendNudge} disabled={sendingNudge}>
+              {sendingNudge ? <Loader2 className="w-3 h-3 animate-spin mr-1" /> : <Mail className="w-3 h-3 mr-1" />}
+              Send reminder
+            </Button>
+          </div>
         )}
       </div>
 
@@ -436,35 +427,6 @@ export function OverviewTab({
             </CardContent>
           </Card>
         )}
-
-        <Card className="bg-card border border-border">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-semibold">Activity Timeline</CardTitle>
-            <CardDescription>Recent activity for this client</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {timeline.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-8">No activity yet.</p>
-            ) : (
-              <div className="relative space-y-0">
-                <div className="absolute left-4 top-2 bottom-2 w-px bg-border" />
-                {timeline.slice(0, 20).map((event) => (
-                  <div key={event.id} className="flex items-start gap-4 py-2 relative">
-                    <div className={`w-8 h-8 rounded-full flex items-center justify-center bg-muted flex-shrink-0 z-10 ${event.color}`}>
-                      <event.icon className="w-4 h-4" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm">{event.description}</p>
-                      <p className="text-xs text-muted-foreground mt-0.5">
-                        {new Date(event.timestamp).toLocaleString()}
-                      </p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
 
         {latestAnalysis?.recommendations && latestAnalysis.recommendations.length > 0 && (
           <Card className="bg-card border border-border">

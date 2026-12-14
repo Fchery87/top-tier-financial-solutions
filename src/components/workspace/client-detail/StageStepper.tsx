@@ -1,5 +1,8 @@
 import { Check } from 'lucide-react';
+import { StageControls, type ServiceTypeOption, type StageOption } from './StageControls';
+import { COMPLIANCE_GATED_STAGES } from '@/lib/client-workspace/gated-stages';
 import {
+  ENGAGEMENT_LIFECYCLE_STAGES,
   STAGE_GROUPS,
   stageCaption,
   stageGroupFor,
@@ -16,19 +19,49 @@ const GROUP_LABELS: Record<StageGroup, string> = {
   completed: 'Completed',
 };
 
+const STAGE_OPTIONS: StageOption[] = ENGAGEMENT_LIFECYCLE_STAGES.map((value) => ({
+  value,
+  label: stageCaption(value),
+  gated: COMPLIANCE_GATED_STAGES.has(value),
+}));
+
+interface StageStepperProps {
+  stage: EngagementLifecycleStage | null;
+  round: number | null;
+  /** With canManage, staff can move the stage and open engagements (service_engagements is canonical). */
+  clientId?: string;
+  engagementId?: string | null;
+  activeServiceTypes?: ServiceTypeOption[];
+  canManage?: boolean;
+}
+
 /** Six-step engagement progress. `stage` is the detailed lifecycle stage, grouped here into six steps. */
-export function StageStepper({ stage, round }: { stage: EngagementLifecycleStage | null; round: number | null }) {
+export function StageStepper({ stage, round, clientId, engagementId = null, activeServiceTypes = [], canManage = false }: StageStepperProps) {
+  const controls = canManage && clientId ? (
+    <StageControls
+      clientId={clientId}
+      engagementId={stage ? engagementId : null}
+      stage={stage}
+      stageOptions={STAGE_OPTIONS}
+      activeServiceTypes={activeServiceTypes}
+    />
+  ) : null;
+
   if (!stage) {
     return (
-      <p className="rounded-md border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
-        No active engagement
-      </p>
+      <div className="space-y-3">
+        <p className="rounded-md border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
+          No active engagement
+        </p>
+        {controls}
+      </div>
     );
   }
   const currentGroup = stageGroupFor(stage);
   const currentIndex = STAGE_GROUPS.indexOf(currentGroup);
 
   return (
+    <div className="space-y-3">
     <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Engagement progress">
       <ol aria-label="Engagement stages" className="flex min-w-max gap-2">
         {STAGE_GROUPS.map((group, index) => {
@@ -57,6 +90,8 @@ export function StageStepper({ stage, round }: { stage: EngagementLifecycleStage
           );
         })}
       </ol>
+    </div>
+    {controls}
     </div>
   );
 }

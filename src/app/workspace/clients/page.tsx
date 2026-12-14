@@ -6,11 +6,13 @@ import {
   Mail,
   Phone,
   Eye,
-  Trash2,
+  Archive,
+  ArchiveRestore,
   RefreshCw,
   Plus,
   UserPlus,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/Button';
 import { DataTable } from '@/components/workspace/DataTable';
 import { StatusBadge, getStatusVariant } from '@/components/workspace/StatusBadge';
@@ -37,6 +39,7 @@ interface Client {
   created_at: string;
   updated_at: string;
   user_name: string | null;
+  archived_at: string | null;
 }
 
 const statusOptions = [
@@ -61,45 +64,61 @@ export default function ClientsPage() {
   const [searchQuery, setSearchQuery] = React.useState('');
   const [showAddModal, setShowAddModal] = React.useState(false);
   const [showConvertModal, setShowConvertModal] = React.useState(false);
-  const [pendingDeleteId, setPendingDeleteId] = React.useState<string | null>(null);
+  const [pendingArchiveId, setPendingArchiveId] = React.useState<string | null>(null);
+  const [includeArchived, setIncludeArchived] = React.useState(false);
+  const [searchTruncated, setSearchTruncated] = React.useState(false);
 
   const fetchClients = React.useCallback(async () => {
     setLoading(true);
     try {
       const statusParam = selectedStatus !== 'all' ? `&status=${selectedStatus}` : '';
-      const searchParam = searchQuery ? `&search=${encodeURIComponent(searchQuery)}` : '';
-      const response = await fetch(`/api/workspace/clients?page=1&limit=100${statusParam}${searchParam}`);
-      if (response.ok) {
-        const data = await response.json();
-        setClients(data.items);
+      const searchParam = searchQuery.trim() ? `&search=${encodeURIComponent(searchQuery.trim())}` : '';
+      const archivedParam = includeArchived ? '&include_archived=true' : '';
+      const response = await fetch(`/api/workspace/clients?page=1&limit=100${statusParam}${searchParam}${archivedParam}`);
+      if (!response.ok) {
+        toast.error('Failed to load clients');
+        return;
       }
-    } catch (error) {
-      console.error('Error fetching clients:', error);
+      const data = await response.json();
+      setClients(data.items);
+      setSearchTruncated(Boolean(data.search_truncated));
+    } catch {
+      toast.error('Failed to load clients');
     } finally {
       setLoading(false);
     }
-  }, [selectedStatus, searchQuery]);
+  }, [selectedStatus, searchQuery, includeArchived]);
 
   React.useEffect(() => {
-    fetchClients();
+    // Debounce typing: every search decrypts on the server.
+    const timer = setTimeout(() => { void fetchClients(); }, 250);
+    return () => clearTimeout(timer);
   }, [fetchClients]);
 
-  const handleDelete = (id: string) => {
-    setPendingDeleteId(id);
+  const setArchived = async (id: string, archived: boolean) => {
+    try {
+      const response = await fetch(`/api/workspace/clients/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ archived }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({})) as { error?: string };
+        toast.error(body.error || (archived ? 'Failed to archive the client' : 'Failed to restore the client'));
+        return;
+      }
+      toast.success(archived ? 'Client archived' : 'Client restored');
+      void fetchClients();
+    } catch {
+      toast.error(archived ? 'Failed to archive the client' : 'Failed to restore the client');
+    }
   };
 
-  const confirmDelete = async () => {
-    if (!pendingDeleteId) return;
-    try {
-      const response = await fetch(`/api/workspace/clients/${pendingDeleteId}`, { method: 'DELETE' });
-      if (response.ok) {
-        fetchClients();
-      }
-    } catch (error) {
-      console.error('Error deleting client:', error);
-    } finally {
-      setPendingDeleteId(null);
-    }
+  const confirmArchive = async () => {
+    if (!pendingArchiveId) return;
+    const id = pendingArchiveId;
+    setPendingArchiveId(null);
+    await setArchived(id, true);
   };
 
   const columns = [
@@ -116,7 +135,10 @@ export default function ClientsPage() {
               {initials}
             </div>
             <div>
-              <p className="font-medium">{fullName}</p>
+              <p className="flex items-center gap-2 font-medium">
+                {fullName}
+                {item.archived_at && <StatusBadge status="Archived" variant="default" />}
+              </p>
               <p className="flex items-center gap-1 text-xs text-muted-foreground">
                 <Mail className="h-3 w-3" />
                 {item.email || '—'}
@@ -164,6 +186,7 @@ export default function ClientsPage() {
             variant="ghost"
             size="icon"
             className="h-8 w-8"
+            aria-label="Open client"
             onClick={(e) => {
               e.stopPropagation();
               router.push(`/workspace/clients/${item.id}`);
@@ -171,17 +194,33 @@ export default function ClientsPage() {
           >
             <Eye className="w-4 h-4" />
           </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8 text-destructive hover:text-destructive"
-            onClick={(e) => {
-              e.stopPropagation();
-              handleDelete(item.id);
-            }}
-          >
-            <Trash2 className="w-4 h-4" />
-          </Button>
+          {item.archived_at ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              aria-label="Restore client"
+              onClick={(e) => {
+                e.stopPropagation();
+                void setArchived(item.id, false);
+              }}
+            >
+              <ArchiveRestore className="w-4 h-4" />
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 text-destructive hover:text-destructive"
+              aria-label="Archive client"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPendingArchiveId(item.id);
+              }}
+            >
+              <Archive className="w-4 h-4" />
+            </Button>
+          )}
         </div>
       ),
     },
@@ -230,7 +269,15 @@ export default function ClientsPage() {
         selectedStatus={selectedStatus}
         onStatusChange={setSelectedStatus}
         options={statusOptions}
+        includeArchived={includeArchived}
+        onIncludeArchivedChange={setIncludeArchived}
       />
+
+      {searchTruncated && (
+        <p role="status" className="text-xs text-muted-foreground">
+          Search covered the newest clients only. Narrow it with a status filter or a longer search.
+        </p>
+      )}
 
       <DataTable
         columns={columns}
@@ -253,12 +300,12 @@ export default function ClientsPage() {
       />
 
       <ConfirmDialog
-        open={pendingDeleteId !== null}
-        onOpenChange={(open) => { if (!open) setPendingDeleteId(null); }}
-        title="Delete Client"
-        description="Are you sure you want to delete this client? This will also delete all associated credit reports and analyses."
-        confirmLabel="Delete"
-        onConfirm={confirmDelete}
+        open={pendingArchiveId !== null}
+        onOpenChange={(open) => { if (!open) setPendingArchiveId(null); }}
+        title="Archive Client"
+        description="The client is hidden from lists. Nothing is deleted: signed agreements, disclosures, invoices and billing records are kept, and the client can be restored."
+        confirmLabel="Archive"
+        onConfirm={confirmArchive}
         variant="danger"
       />
     </div>

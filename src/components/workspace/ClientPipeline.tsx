@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { toast } from 'sonner';
 
 interface PipelineClient {
   id: string;
@@ -232,9 +233,9 @@ export function ClientPipeline() {
       setPipeline(updatedPipeline);
     }
 
-    // Update on server
+    // Update on server; a refusal (no engagement, Compliance Gate blockers) reverts the optimistic move.
     try {
-      await fetch('/api/workspace/dashboard/pipeline', {
+      const response = await fetch('/api/workspace/dashboard/pipeline', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -242,9 +243,14 @@ export function ClientPipeline() {
           newStage: newStage,
         }),
       });
-    } catch (error) {
-      console.error('Error updating client stage:', error);
-      // Revert on error
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({})) as { error?: string; blocking_checks?: string[] };
+        const blockers = body.blocking_checks?.length ? `: ${body.blocking_checks.join(', ')}` : '';
+        toast.error(`${body.error || 'Failed to move the client'}${blockers}`);
+        fetchPipeline();
+      }
+    } catch {
+      toast.error('Failed to move the client');
       fetchPipeline();
     }
 

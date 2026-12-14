@@ -144,7 +144,7 @@ describe('loadClientSummary', () => {
     // core: client, reports, analysis, scoreHistory, anyDispute, agreements, tasks, active engagement; then summary queries.
     queueSelects(
       [clientRow], [], [], [], [], [{ status: 'signed' }], [], [{ id: 'eng-1' }],
-      [{ assignedTo: 'staff-2', stage: 'active' }],
+      [{ assignedTo: 'staff-2' }],
       [{ id: 'staff-2', name: 'Sam Staff' }],
       [{ id: 'eng-1', serviceType: 'credit_restoration', lifecycleStage: 'active_dispute_cycle' }],
       [{ round: 1 }, { round: 3 }, { round: 2 }],
@@ -163,6 +163,9 @@ describe('loadClientSummary', () => {
       id: 'client-1', name: 'Ada Lovelace', email: 'ada@example.com',
       assignedTo: { id: 'staff-2', name: 'Sam Staff' },
       engagement: { id: 'eng-1', serviceType: 'credit_restoration', stage: 'active_dispute_cycle', round: 3 },
+      activeEngagements: [{ id: 'eng-1', serviceType: 'credit_restoration', stage: 'active_dispute_cycle' }],
+      canManageEngagements: true,
+      archivedAt: null,
       scores: { transunion: 640, experian: 605, equifax: null, changeSinceFirst: { transunion: 40, experian: -5, equifax: null } },
       balanceDueCents: 7500,
       nextAction: { label: '2 deletions to review', href: '/workspace/clients/client-1/billing' },

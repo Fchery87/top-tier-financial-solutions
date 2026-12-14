@@ -8,7 +8,7 @@ const recordAdminActivityMock = vi.hoisted(() => vi.fn());
 const recordSensitiveReadMock = vi.hoisted(() => vi.fn());
 const deleteFromR2Mock = vi.hoisted(() => vi.fn());
 const state = vi.hoisted(() => ({ selectRows: [] as unknown[], deletedRows: [{ id: 'x' }] as unknown[] }));
-const txMock = vi.hoisted(() => ({ delete: vi.fn(), insert: vi.fn() }));
+const txMock = vi.hoisted(() => ({ delete: vi.fn(), insert: vi.fn(), select: vi.fn(), update: vi.fn() }));
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), delete: vi.fn(), transaction: vi.fn() }));
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
@@ -31,13 +31,16 @@ beforeEach(() => {
   state.deletedRows = [{ id: 'row-1' }];
   dbMock.select.mockImplementation(() => queryChain(state.selectRows));
   txMock.delete.mockImplementation(() => queryChain(state.deletedRows));
+  txMock.select.mockImplementation(() => queryChain(state.selectRows));
+  txMock.update.mockImplementation(() => queryChain(state.deletedRows));
   dbMock.transaction.mockImplementation(async (callback: (tx: typeof txMock) => unknown) => callback(txMock));
 });
 
 type DeleteCase = [string, string, () => Promise<Response>, Record<string, unknown>];
 
 const deletes: DeleteCase[] = [
-  ['clients/[id]', 'client_record', async () => (await import('@/app/api/workspace/clients/[id]/route')).DELETE(del('/api/workspace/clients/row-1'), ctx('row-1')), { action: 'client_record.deleted' }],
+  // A client DELETE archives (soft): the row and its CROA and billing records stay.
+  ['clients/[id]', 'client_record', async () => (await import('@/app/api/workspace/clients/[id]/route')).DELETE(del('/api/workspace/clients/row-1'), ctx('row-1')), { action: 'client_record.archived' }],
   ['credit-reports/[id]', 'credit_report', async () => (await import('@/app/api/workspace/credit-reports/[id]/route')).DELETE(del('/api/workspace/credit-reports/row-1'), ctx('row-1')), { action: 'credit_report.deleted' }],
   ['disputes/[id]', 'dispute', async () => (await import('@/app/api/workspace/disputes/[id]/route')).DELETE(del('/api/workspace/disputes/row-1'), ctx('row-1')), { action: 'dispute.deleted' }],
   ['agreements/[id] (template)', 'agreement_template', async () => (await import('@/app/api/workspace/agreements/[id]/route')).DELETE(del('/api/workspace/agreements/row-1'), ctx('row-1')), { action: 'agreement_template.deleted' }],
@@ -157,5 +160,24 @@ describe('GET /api/workspace/disputes/[id] audits letter reads', () => {
     const response = await GET(get(), ctx('d1'));
     expect(response.status).toBe(500);
     expect(JSON.stringify(await response.json())).not.toContain('Dear Experian');
+  });
+});
+
+describe('client agreement DELETE never removes a CROA record', () => {
+  it.each(['signed', 'cancelled'])('refuses to delete a %s agreement with 409 and writes nothing', async (status) => {
+    state.selectRows = [{ status }];
+    const { DELETE } = await import('@/app/api/workspace/agreements/[id]/route');
+    const response = await DELETE(del('/api/workspace/agreements/row-1?type=agreement'), ctx('row-1'));
+    expect(response.status).toBe(409);
+    expect(txMock.delete).not.toHaveBeenCalled();
+    expect(recordAdminActivityMock).not.toHaveBeenCalled();
+  });
+
+  it('deletes an unsigned agreement after its disclosures (RESTRICT foreign key)', async () => {
+    state.selectRows = [{ status: 'draft' }];
+    const { DELETE } = await import('@/app/api/workspace/agreements/[id]/route');
+    const response = await DELETE(del('/api/workspace/agreements/row-1?type=agreement'), ctx('row-1'));
+    expect(response.status).toBe(200);
+    expect(txMock.delete).toHaveBeenCalledTimes(2);
   });
 });

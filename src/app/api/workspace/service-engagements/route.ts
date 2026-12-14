@@ -9,10 +9,20 @@ import { checkStageGate } from '@/lib/client-workspace/stage-gate';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
+import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
 
 const lifecycleStageSchema = z.enum(engagementLifecycleStageEnum.enumValues);
 
-const allowedServiceTypes = new Set(['credit_audit', 'credit_restoration']);
+const createSchema = z.object({
+  client_id: z.string().trim().min(1).max(128),
+  service_type: z.enum(['credit_audit', 'credit_restoration']),
+  lifecycle_stage: lifecycleStageSchema.optional(),
+}).strict();
+
+const stageChangeSchema = z.object({
+  id: z.string().trim().min(1).max(128),
+  lifecycle_stage: lifecycleStageSchema,
+}).strict();
 
 const GATE_BLOCKED_ERROR = 'Compliance Gate must pass before Ready for First Work';
 
@@ -62,25 +72,13 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const body = await request.json();
-    const clientId = body.client_id;
-    const serviceType = body.service_type;
-
-    if (!clientId || !serviceType) {
-      return NextResponse.json({ error: 'Client ID and service type are required' }, { status: 400 });
-    }
-
-    if (!allowedServiceTypes.has(serviceType)) {
-      return NextResponse.json({ error: 'Invalid service type' }, { status: 400 });
-    }
-
-    const parsedCreateStage = lifecycleStageSchema.safeParse(body.lifecycle_stage ?? 'lead');
-    if (!parsedCreateStage.success) {
-      return NextResponse.json({ error: 'Invalid lifecycle stage' }, { status: 400 });
-    }
+    const parsed = await readJsonBody(request, createSchema);
+    if (parsed.kind !== 'valid') return validationErrorResponse(parsed);
+    const { client_id: clientId, service_type: serviceType } = parsed.data;
+    const createStage = parsed.data.lifecycle_stage ?? 'lead';
 
     // A new engagement cannot start at Ready for First Work or later: its gate has not been run, let alone passed.
-    const createGate = await checkStageGate({ engagementId: null, from: null, to: parsedCreateStage.data });
+    const createGate = await checkStageGate({ engagementId: null, from: null, to: createStage });
     if (!createGate.allowed) {
       return NextResponse.json({
         error: `${GATE_BLOCKED_ERROR}. Create the engagement at an earlier stage, then move it once the gate passes.`,
@@ -88,13 +86,16 @@ export async function POST(request: NextRequest) {
     }
 
     const [client] = await db
-      .select({ id: clients.id })
+      .select({ id: clients.id, archivedAt: clients.archivedAt })
       .from(clients)
       .where(eq(clients.id, clientId))
       .limit(1);
 
     if (!client) {
       return NextResponse.json({ error: 'Client not found' }, { status: 404 });
+    }
+    if (client.archivedAt) {
+      return NextResponse.json({ error: 'Restore the archived client before opening an engagement' }, { status: 409 });
     }
 
     const [activeEngagement] = await db
@@ -126,11 +127,11 @@ export async function POST(request: NextRequest) {
       updatedAt: now,
     }).returning();
 
-    if (parsedCreateStage.data === 'lead') {
+    if (createStage === 'lead') {
       return NextResponse.json(formatEngagement(created), { status: 201 });
     }
 
-    const outcome = await setEngagementStage({ engagementId: created.id, stage: parsedCreateStage.data, now });
+    const outcome = await setEngagementStage({ engagementId: created.id, stage: createStage, now });
     if (outcome.result === 'not_found') {
       return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
     }
@@ -153,18 +154,9 @@ export async function PATCH(request: NextRequest) {
   }
 
   try {
-    const body = await request.json();
-    const id = body.id;
-
-    if (!id || !body.lifecycle_stage) {
-      return NextResponse.json({ error: 'Engagement ID and lifecycle stage are required' }, { status: 400 });
-    }
-
-    const parsedStage = lifecycleStageSchema.safeParse(body.lifecycle_stage);
-    if (!parsedStage.success) {
-      return NextResponse.json({ error: 'Invalid lifecycle stage' }, { status: 400 });
-    }
-    const lifecycleStage = parsedStage.data;
+    const parsed = await readJsonBody(request, stageChangeSchema);
+    if (parsed.kind !== 'valid') return validationErrorResponse(parsed);
+    const { id, lifecycle_stage: lifecycleStage } = parsed.data;
 
     const [engagement] = await db
       .select({ id: serviceEngagements.id, lifecycleStage: serviceEngagements.lifecycleStage })

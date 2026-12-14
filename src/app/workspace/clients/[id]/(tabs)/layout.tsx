@@ -36,7 +36,19 @@ export default async function ClientLayout({
           hasAnalysis={summary.scores.transunion !== null || summary.scores.experian !== null || summary.scores.equifax !== null}
           scores={{ transunion: summary.scores.transunion, experian: summary.scores.experian, equifax: summary.scores.equifax }}
         />
-        <StageStepper stage={summary.engagement?.stage ?? null} round={summary.engagement?.round ?? null} />
+        {summary.archivedAt && (
+          <p role="status" className="rounded-md border border-warning/30 bg-warning/10 px-4 py-2 text-sm text-warning">
+            This client is archived. Its records are kept; restore it from the Clients list to work on it again.
+          </p>
+        )}
+        <StageStepper
+          stage={summary.engagement?.stage ?? null}
+          round={summary.engagement?.round ?? null}
+          clientId={id}
+          engagementId={summary.engagement?.id ?? null}
+          activeServiceTypes={summary.activeEngagements.map((engagement) => engagement.serviceType)}
+          canManage={summary.canManageEngagements && !summary.archivedAt}
+        />
         <ClientTabNav clientId={id} />
         {children}
       </div>
