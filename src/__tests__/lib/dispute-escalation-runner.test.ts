@@ -57,6 +57,16 @@ describe('runDisputeEscalationAutomation', () => {
     buildEscalationPlanMock.mockImplementation(actual.buildEscalationPlan);
   });
 
+  it('never selects disputes of archived clients as escalation candidates', async () => {
+    const where = vi.fn(() => Promise.resolve([]));
+    dbMock.select.mockReturnValueOnce({ from: vi.fn(() => ({ where })) });
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    const { runDisputeEscalationAutomation } = await import('@/lib/dispute-escalation-runner');
+    await runDisputeEscalationAutomation({ dryRun: true });
+    const rendered = new PgDialect().sqlToQuery(where.mock.calls[0][0] as never);
+    expect(rendered.sql).toContain('"clients"."archived_at" is null');
+  });
+
   it('refuses to escalate when the server policy decision is not approved', async () => {
     const candidate = {
       id: 'dispute-2',
