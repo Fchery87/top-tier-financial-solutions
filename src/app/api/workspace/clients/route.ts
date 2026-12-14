@@ -51,7 +51,10 @@ async function getHandler(request: NextRequest) {
       includeArchived: searchParams.get('include_archived') === 'true' || archived === 'only',
       archivedOnly: archived === 'only',
       sortBy: sortParam && SORTS.includes(sortParam) ? sortParam : 'created_at',
-      sortOrder: searchParams.get('sort_order') === 'asc' ? 'asc' : 'desc',
+      // Names read A to Z unless the caller asks for descending; every other sort defaults to newest or largest first.
+      sortOrder: searchParams.get('sort_order') === 'desc' ? 'desc'
+        : searchParams.get('sort_order') === 'asc' ? 'asc'
+        : sortParam === 'name' ? 'asc' : 'desc',
       limit,
       offset,
     });

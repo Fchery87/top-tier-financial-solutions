@@ -60,4 +60,21 @@ describe('ClientsPage null name safety', () => {
       expect(screen.getByText('null-name-client@example.com')).toBeInTheDocument();
     });
   });
+
+  it('explains a truncated search by pointing to the status filter and the archived toggle', async () => {
+    const base = global.fetch as unknown as (input: RequestInfo | URL) => Promise<Response>;
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const response = await base(input);
+      if (!String(input).includes('/api/workspace/clients')) return response;
+      const data = await response.json();
+      return { ok: true, json: async () => ({ ...data, search_truncated: true }) } as Response;
+    }) as typeof fetch;
+
+    render(<ClientsPage />);
+
+    const note = await screen.findByRole('status');
+    expect(note.textContent).toMatch(/status filter/);
+    expect(note.textContent).toMatch(/Include archived/);
+    expect(note.textContent).not.toMatch(/longer search/);
+  });
 });

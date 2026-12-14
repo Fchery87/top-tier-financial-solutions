@@ -335,9 +335,9 @@ export async function listClients(input: ListClientsInput): Promise<{ items: Cli
       .slice(0, SEARCH_SCAN_LIMIT)
       .map(decryptRow)
       .filter((row) => matchesClientSearch(row, search));
-    // Search results are always ordered by decrypted display name.
+    // In-memory results are ordered by decrypted display name, and sort_order=desc reverses it (also with a search).
     matches.sort(compareDisplayName);
-    if (input.sortBy === 'name' && input.sortOrder === 'desc' && !search) matches.reverse();
+    if (input.sortBy === 'name' && input.sortOrder === 'desc') matches.reverse();
     return { items: matches.slice(input.offset, input.offset + input.limit), total: matches.length, searchTruncated };
   }
 

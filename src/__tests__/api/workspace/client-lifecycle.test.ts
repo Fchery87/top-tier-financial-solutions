@@ -138,6 +138,20 @@ describe('GET /api/workspace/clients search and archive filter', () => {
   });
 });
 
+describe('GET /api/workspace/clients sort order', () => {
+  const sortOrderFor = async (query: string) => {
+    storeMock.listClients.mockResolvedValue({ items: [], total: 0, searchTruncated: false });
+    await (await import('@/app/api/workspace/clients/route')).GET(new NextRequest(`http://localhost/api/workspace/clients${query}`));
+    return storeMock.listClients.mock.calls.at(-1)?.[0].sortOrder;
+  };
+
+  it('passes an explicit sort_order, reads names A to Z by default, and keeps newest-first for other sorts', async () => {
+    expect(await sortOrderFor('?search=ada&sort_by=name&sort_order=desc')).toBe('desc');
+    expect(await sortOrderFor('?search=ada&sort_by=name')).toBe('asc');
+    expect(await sortOrderFor('?search=ada')).toBe('desc');
+  });
+});
+
 describe('PUT /api/workspace/clients/[id]', () => {
   const put = async (body: unknown) => (await import('@/app/api/workspace/clients/[id]/route')).PUT(json('/api/workspace/clients/c1', 'PUT', body), ctx('c1'));
 

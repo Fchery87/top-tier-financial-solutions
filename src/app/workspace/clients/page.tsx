@@ -275,7 +275,7 @@ export default function ClientsPage() {
 
       {searchTruncated && (
         <p role="status" className="text-xs text-muted-foreground">
-          Search covered the newest clients only. Narrow it with a status filter or a longer search.
+          Search covered the newest clients only. Narrow the list with a status filter, or turn the Include archived toggle off, to reach older clients.
         </p>
       )}
 

@@ -90,6 +90,19 @@ describe('listClients search', () => {
     expect(byPhone.items.map((item) => item.id)).toEqual(['4', '1']);
   });
 
+  it('honours sort_order=desc for a name sort, with or without a search', async () => {
+    dbMock.select.mockReturnValue(queryChain([
+      row('1', 'Zoe', 'Adams', 'zoe@example.com', null),
+      row('2', 'Adam', 'Young', 'ay@example.com', null),
+      row('3', 'Ada', 'Cole', 'ac@example.com', null),
+    ]));
+    const asc = await listClients({ ...base, sortBy: 'name', sortOrder: 'asc', search: 'ad' });
+    const desc = await listClients({ ...base, sortBy: 'name', sortOrder: 'desc', search: 'ad' });
+    expect(desc.items.map((item) => item.id)).toEqual([...asc.items.map((item) => item.id)].reverse());
+    // The default sort (created_at) with a search stays A to Z.
+    expect((await listClients({ ...base, search: 'ad' })).items.map((item) => item.id)).toEqual(asc.items.map((item) => item.id));
+  });
+
   it('pages the matches and reports when the bounded scan was capped', async () => {
     const many = Array.from({ length: SEARCH_SCAN_LIMIT + 1 }, (_, index) => row(String(index).padStart(5, '0'), 'Ann', `L${index}`, `a${index}@x.io`, null));
     const query = queryChain(many);
