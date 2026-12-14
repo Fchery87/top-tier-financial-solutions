@@ -3,7 +3,7 @@
 Spec: [02-core-crm-and-bloat-removal.md](../../specs/02-core-crm-and-bloat-removal.md#2-as-an-operator-i-want-to-convert-leads-create-and-edit-clients-manage-engagements-and-stages-search-by-name-or-phone-and-archive-clients-safely-without-losing-croa-or-billing-records)
 Blocked by: 06
 Size: medium
-Status: built (pending review)
+Status: done
 Branch: feat/ticket-07-client-lifecycle-and-search
 
 ## Goal
@@ -26,7 +26,7 @@ Make lead conversion, client creation/editing, `service_engagements` creation an
   - `DELETE` and `PATCH {archived}` on `/api/workspace/clients/[id]` archive/restore with an audit row in the same transaction; Clients page has Archive/Restore and "Include archived". Signed or cancelled client agreements can no longer be deleted (409); unsigned ones are deleted after their disclosures. Tests: `client-lifecycle.test.ts`, `client-store.test.ts`, `delete-and-read-audit.test.ts`, `ClientFilters.test.tsx`; FK refusal proven on local Postgres (above).
 - [x] Unhappy paths handled: converting an already-converted lead returns 409; advancing to `ready_for_first_work` with unmet Compliance Gate checks returns 409 listing blockers.
   - Convert: 409 with `client_id` when the lead is `converted` or already has a client. Stage: existing `service-engagements` tests plus the pipeline PATCH (`blocking_checks`).
-- [ ] Tests cover lead conversion, client create/edit with blank DOB, stage transitions, encrypted search, and soft-archive, and the full check suite passes.
+- [x] Tests cover lead conversion, client create/edit with blank DOB, stage transitions, encrypted search, and soft-archive, and the full check suite passes.
   - Tests added for every item. Local gates on the final commit: `npm run typecheck` clean, `npm run lint` clean, targeted `npx vitest run src/__tests__ src/lib src/components/workspace` = 394 files / 3541 tests passed. Full suite and `next build` left for CI (not run locally: RAM).
 
 ## Notes
@@ -76,3 +76,5 @@ Make lead conversion, client creation/editing, `service_engagements` creation an
 | 6 | Policy notes | This section and the policy list above | n/a |
 
 Local gates after the second pass: `npm run typecheck` clean, `npm run lint` clean, targeted `npx vitest run` (api, lib, components, app tests) passing; results in the report. Full suite and `next build` still left for CI.
+
+- Full check suite: PR #60 CI run 49403570240 on c0947a1 passed lint, typecheck, the full Vitest suite (402 files) and `next build`; "Migrations replay on an empty database" passed. CodeRabbit skipped the PR (101 files, over its 100-file limit), so review relied on the Opus review-change + security-pass and two focused re-reviews (all findings fixed or recorded as known gaps).
