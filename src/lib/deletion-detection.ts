@@ -3,7 +3,6 @@ import { and, asc, desc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { clientFeeTerms, creditAccounts, creditReports, deletionCharges, disputes, invoiceLineItems, invoices, negativeItems, paymentAuditLog, serviceEngagements } from '@/db/schema';
 import type { NegativeItemType } from '@/db/schema';
-import { loadFeePlan } from '@/lib/billing-facts';
 import { maskAccountNumber } from '@/lib/account-mask';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
 import { decryptNegativeItemData } from '@/lib/db-encryption';
@@ -559,7 +558,7 @@ export type RunDeletionDetectionResult =
   | { result: 'skipped'; reason: 'not_pay_per_delete' | 'engagement_not_found' | 'report_not_found' };
 
 /**
- * Deletion charges exist only for a Credit Restoration engagement on the pay-per-delete fee model.
+ * Deletion charges exist only for a Credit Restoration engagement: every one is pay-per-delete (ADR 0010).
  * Pass clientId to also require that the engagement belongs to that client.
  */
 export async function assertPayPerDeleteEngagement(
@@ -572,8 +571,7 @@ export async function assertPayPerDeleteEngagement(
     .where(eq(serviceEngagements.id, engagementId))
     .limit(1);
   if (!engagement || (clientId !== undefined && engagement.clientId !== clientId)) return { ok: false, reason: 'engagement_not_found' };
-  const feePlan = await loadFeePlan(engagement.clientId);
-  if (feePlan?.feeModel !== 'pay_per_delete' || engagement.serviceType !== 'credit_restoration') {
+  if (engagement.serviceType !== 'credit_restoration') {
     return { ok: false, reason: 'not_pay_per_delete' };
   }
   return { ok: true, clientId: engagement.clientId };

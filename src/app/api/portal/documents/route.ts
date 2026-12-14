@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clientCases, clients } from '@/db/schema';
+import { clients } from '@/db/schema';
 import { asc, eq } from 'drizzle-orm';
 import { listClientDocuments, recordClientDocument } from '@/lib/client-documents/store';
 import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
@@ -20,6 +20,7 @@ const portalDocumentTypeSchema = z.enum([
   'other',
 ]);
 const portalDocumentRegistrationSchema = z.object({
+  // Accepted and ignored: older portal builds still send the retired legacy case id.
   case_id: z.string().trim().min(1).max(128).optional(),
   file_name: z.string().trim().min(1).max(255).optional(),
   file_type: portalDocumentTypeSchema.optional(),
@@ -87,30 +88,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid document registration' }, { status: 400 });
     }
 
-    const { case_id, file_name, file_type, file_url, storage_key, file_size, notes } = parsed.data;
+    const { file_name, file_type, file_url, storage_key, file_size, notes } = parsed.data;
 
     if (file_url && !storage_key) {
       return NextResponse.json({ error: 'Use a controlled portal upload key, not an arbitrary file URL' }, { status: 400 });
     }
 
-    if (!case_id || !file_name || !file_type || !storage_key || file_size === undefined) {
+    if (!file_name || !file_type || !storage_key || file_size === undefined) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
     }
 
     const expectedPrefix = `portal-documents/${user.id}/`;
     if (typeof storage_key !== 'string' || !storage_key.startsWith(expectedPrefix)) {
       return NextResponse.json({ error: 'Storage key does not belong to authenticated client' }, { status: 403 });
-    }
-
-    // Verify user owns this case
-    const caseOwner = await db
-      .select({ userId: clientCases.userId })
-      .from(clientCases)
-      .where(eq(clientCases.id, case_id))
-      .limit(1);
-
-    if (caseOwner.length === 0 || caseOwner[0].userId !== user.id) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
     const [client] = await db
@@ -141,7 +131,6 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       id: created.id,
-      case_id,
       file_name,
       file_type,
       document_type: documentType,

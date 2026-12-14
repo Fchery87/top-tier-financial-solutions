@@ -142,7 +142,7 @@ export interface ClientReadiness {
   has_signed_agreement: boolean;
   has_credit_report: boolean;
   has_analyzed_report: boolean;
-  has_case: boolean;
+  has_engagement: boolean;
   has_disputes: boolean;
   unfinished_client_tasks: number;
   blocking_tasks: number;

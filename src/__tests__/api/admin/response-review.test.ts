@@ -210,9 +210,12 @@ describe('PUT /api/workspace/disputes/[id] response review intake', () => {
 
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1', clientId: 'client-1', negativeItemId: null, bureau: 'experian', round: 1, responseReceivedAt: null, responseChannel: 'mail', escalationHistory: null }]) }) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', userId: 'user-1', fileUrl: 'client-documents/user-1/evidence/response.pdf' }]) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) })
+      // client_identity_documents (the one documents table since the legacy table was retired).
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{
+        id: 'doc-1', clientId: 'client-1', documentType: 'correspondence', evidenceType: null, fileName: 'response.pdf',
+        fileUrl: 'client-documents/user-1/evidence/response.pdf', fileSize: 1, uploadedByKind: 'staff', reviewStatus: 'accepted',
+        notes: null, createdAt: new Date('2026-02-01T00:00:00.000Z'),
+      }]) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([updatedDispute]) }) }) });
     dbMock.update.mockReturnValue({ set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }) });
     dbMock.insert.mockReturnValue({ values: vi.fn().mockResolvedValue(undefined) });
@@ -310,12 +313,12 @@ describe('PUT /api/workspace/disputes/[id] response review intake', () => {
         id: 'dispute-1', clientId: 'client-1', negativeItemId: null, bureau: 'experian', round: 1,
         responseReceivedAt: null, responseChannel: 'mail', escalationHistory: null,
       }]) }) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
+      // client_identity_documents (the one documents table since the legacy table was retired).
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{
-        id: 'doc-1', userId: 'user-1', fileUrl: 'client-documents/user-1/evidence/response.pdf',
+        id: 'doc-1', clientId: 'client-1', documentType: 'correspondence', evidenceType: null, fileName: 'response.pdf',
+        fileUrl: 'client-documents/user-1/evidence/response.pdf', fileSize: 1, uploadedByKind: 'staff', reviewStatus: 'accepted',
+        notes: null, createdAt: new Date('2026-02-01T00:00:00.000Z'),
       }]) }) })
-      // client_identity_documents: no migrated copy of doc-1.
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([updatedDispute]) }) }) });
     dbMock.update.mockReturnValue({ set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }) });
     dbMock.insert.mockReturnValue({ values: vi.fn().mockResolvedValue(undefined) });
@@ -364,8 +367,6 @@ describe('PUT /api/workspace/disputes/[id] response review intake', () => {
         id: 'dispute-1', clientId: 'client-1', negativeItemId: null, bureau: 'experian', round: 1,
         responseReceivedAt: null, responseChannel: 'mail', escalationHistory: null,
       }]) }) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{
         id: 'new-doc', clientId: 'client-1', documentType: 'correspondence', evidenceType: null, fileName: 'response.pdf',
         fileUrl: key, fileSize: 1, uploadedByKind: 'staff', reviewStatus, notes: null, createdAt: new Date('2026-02-01T00:00:00.000Z'),

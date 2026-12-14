@@ -1,4 +1,4 @@
-import { pgTable, pgEnum, serial, text, timestamp, boolean, integer, index, uniqueIndex, check, uuid, varchar, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { pgTable, pgEnum, text, timestamp, boolean, integer, index, uniqueIndex, check, uuid, varchar, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { relations, sql } from "drizzle-orm";
 
 // Enums
@@ -17,7 +17,6 @@ export const negativeItemSourceEnum = pgEnum('negative_item_source', ['parsed', 
 export const negativeItemDispositionEnum = pgEnum('negative_item_disposition', ['disputable', 'not_disputing']);
 export const disputeCycleStatusEnum = pgEnum('dispute_cycle_status', ['draft', 'ready', 'sent', 'closed']);
 export const disputeOutcomeEnum = pgEnum('dispute_outcome', ['deleted', 'verified', 'updated', 'no_response', 'frivolous']);
-export const billingStatusEnum = pgEnum('billing_status', ['active', 'paused', 'cancelled']);
 export const consultationStatusEnum = pgEnum('consultationstatus', ['new', 'contacted', 'qualified', 'archived']);
 
 // Better Auth - User table
@@ -257,97 +256,9 @@ export const services = pgTable('services', {
 }, (table) => [
   uniqueIndex('ix_services_name').on(table.name),
 ]);
-// Consultation bookings (for tracking Cal.com bookings)
-export const bookings = pgTable('bookings', {
-  id: serial('id').primaryKey(),
-  calEventId: text('cal_event_id'),
-  name: text('name').notNull(),
-  email: text('email').notNull(),
-  phone: text('phone'),
-  scheduledAt: timestamp('scheduled_at'),
-  status: text('status').default('scheduled'), // 'scheduled' | 'completed' | 'cancelled' | 'no-show'
-  notes: text('notes'),
-  createdAt: timestamp('created_at').defaultNow(),
-  updatedAt: timestamp('updated_at').defaultNow(),
-});
-
 // ============================================
 // CLIENT PORTAL TABLES
 // ============================================
-
-// Client cases for credit repair tracking
-export const clientCases = pgTable('client_cases', {
-  id: text('id').primaryKey(),
-  userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
-  caseNumber: text('case_number').notNull().unique(),
-  status: text('status').default('active'), // 'pending' | 'active' | 'in_review' | 'completed' | 'closed'
-  currentPhase: text('current_phase').default('initial_review'), // 'initial_review' | 'dispute_preparation' | 'disputes_sent' | 'awaiting_response' | 'follow_up' | 'completed'
-  creditScoreStart: integer('credit_score_start'),
-  creditScoreCurrent: integer('credit_score_current'),
-  negativeItemsStart: integer('negative_items_start'),
-  negativeItemsRemoved: integer('negative_items_removed').default(0),
-  notes: text('notes'),
-  startedAt: timestamp('started_at').defaultNow(),
-  completedAt: timestamp('completed_at'),
-  createdAt: timestamp('created_at').defaultNow(),
-  updatedAt: timestamp('updated_at').defaultNow(),
-}, (table) => [index("client_cases_userId_idx").on(table.userId)]);
-
-// Case updates/timeline
-export const caseUpdates = pgTable('case_updates', {
-  id: text('id').primaryKey(),
-  caseId: text('case_id').notNull().references(() => clientCases.id, { onDelete: 'cascade' }),
-  title: text('title').notNull(),
-  description: text('description'),
-  updateType: text('update_type').default('general'), // 'general' | 'milestone' | 'dispute_sent' | 'dispute_resolved' | 'score_update' | 'document_added'
-  isVisibleToClient: boolean('is_visible_to_client').default(true),
-  createdAt: timestamp('created_at').defaultNow(),
-}, (table) => [index("case_updates_caseId_idx").on(table.caseId)]);
-
-// Client documents
-export const clientDocuments = pgTable('client_documents', {
-  id: text('id').primaryKey(),
-  caseId: text('case_id').notNull().references(() => clientCases.id, { onDelete: 'cascade' }),
-  userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
-  fileName: text('file_name').notNull(),
-  fileType: text('file_type'), // 'credit_report' | 'id_document' | 'dispute_letter' | 'correspondence' | 'other'
-  fileUrl: text('file_url').notNull(),
-  fileSize: integer('file_size'),
-  uploadedBy: text('uploaded_by').default('client'), // 'client' | 'admin'
-  notes: text('notes'),
-  createdAt: timestamp('created_at').defaultNow(),
-}, (table) => [
-  index("client_documents_caseId_idx").on(table.caseId),
-  index("client_documents_userId_idx").on(table.userId)
-]);
-
-// Client portal relations
-export const clientCasesRelations = relations(clientCases, ({ one, many }) => ({
-  user: one(user, {
-    fields: [clientCases.userId],
-    references: [user.id],
-  }),
-  updates: many(caseUpdates),
-  documents: many(clientDocuments),
-}));
-
-export const caseUpdatesRelations = relations(caseUpdates, ({ one }) => ({
-  case: one(clientCases, {
-    fields: [caseUpdates.caseId],
-    references: [clientCases.id],
-  }),
-}));
-
-export const clientDocumentsRelations = relations(clientDocuments, ({ one }) => ({
-  case: one(clientCases, {
-    fields: [clientDocuments.caseId],
-    references: [clientCases.id],
-  }),
-  user: one(user, {
-    fields: [clientDocuments.userId],
-    references: [user.id],
-  }),
-}));
 
 // ============================================
 // BLOG / EDUCATION HUB TABLES
@@ -578,7 +489,7 @@ export const clientIdentityDocuments = pgTable('client_identity_documents', {
   reviewedAt: timestamp('reviewed_at'),
   rejectionReason: text('rejection_reason'),
   clientRequestId: text('client_request_id').references((): AnyPgColumn => clientRequests.id, { onDelete: 'set null' }), // the request this document fulfils, if any
-  legacyClientDocumentId: text('legacy_client_document_id').unique(), // client_documents.id this row was copied from
+  legacyClientDocumentId: text('legacy_client_document_id').unique(), // retired client_documents.id this row was copied from (0059); kept as history
   evidenceType: text('evidence_type'), // dispute-evidence code (e.g. police_report) when finer than document_type
   notes: text('notes'),
   createdAt: timestamp('created_at').defaultNow(),
@@ -895,24 +806,6 @@ export const creditScoreHistoryRelations = relations(creditScoreHistory, ({ one 
   }),
 }));
 
-// Dispute batches (for grouping multiple disputes)
-export const disputeBatches = pgTable('dispute_batches', {
-  id: text('id').primaryKey(),
-  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
-  round: integer('round').default(1),
-  targetRecipient: text('target_recipient').default('bureau'), // 'bureau' | 'creditor' | 'furnisher' | 'collector'
-  itemsCount: integer('items_count').default(0),
-  lettersGenerated: integer('letters_generated').default(0),
-  status: text('status').default('draft'), // 'draft' | 'ready' | 'sent' | 'completed'
-  generationMethod: text('generation_method').default('ai'), // 'ai' | 'template'
-  sentAt: timestamp('sent_at'),
-  createdAt: timestamp('created_at').defaultNow(),
-  updatedAt: timestamp('updated_at').defaultNow(),
-}, (table) => [
-  index("dispute_batches_clientId_idx").on(table.clientId),
-  index("dispute_batches_status_idx").on(table.status),
-]);
-
 /** Partial unique index: at most one draft dispute cycle (next-round list) per engagement. */
 export const DISPUTE_CYCLE_ONE_DRAFT_INDEX = 'dispute_cycles_one_draft_per_engagement';
 
@@ -956,7 +849,6 @@ export const disputes = pgTable('disputes', {
   id: text('id').primaryKey(),
   clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
   serviceEngagementId: text('service_engagement_id').references(() => serviceEngagements.id, { onDelete: 'set null' }),
-  batchId: text('batch_id').references(() => disputeBatches.id, { onDelete: 'set null' }),
   negativeItemId: text('negative_item_id').references(() => negativeItems.id, { onDelete: 'set null' }),
   disputeCycleId: text('dispute_cycle_id').references(() => disputeCycles.id, { onDelete: 'set null' }),
   bureau: text('bureau').notNull(), // 'transunion' | 'experian' | 'equifax' | secondary CRAs: 'lexisnexis' | 'innovis' | 'chexsystems' | 'ews'
@@ -1000,7 +892,7 @@ export const disputes = pgTable('disputes', {
   priorDisputeId: text('prior_dispute_id'), // Reference to previous dispute in escalation chain
   // NEW: Response clock & evidence tracking
   escalationReadyAt: timestamp('escalation_ready_at'), // When escalation becomes available (30/45 days after sent)
-  evidenceDocumentIds: text('evidence_document_ids'), // JSON array of clientDocuments IDs attached as evidence
+  evidenceDocumentIds: text('evidence_document_ids'), // JSON array of client_identity_documents IDs attached as evidence
   citedFindings: text('cited_findings'), // JSON array of the Finding sentences this letter cited, for New Fact checks
   submissionMethod: text('submission_method'), // certified_mail | online | fax | manual
   submissionRecipient: text('submission_recipient'),
@@ -1010,7 +902,6 @@ export const disputes = pgTable('disputes', {
 }, (table) => [
   index("disputes_clientId_idx").on(table.clientId),
   index("disputes_serviceEngagementId_idx").on(table.serviceEngagementId),
-  index("disputes_batchId_idx").on(table.batchId),
   index("disputes_negativeItemId_idx").on(table.negativeItemId),
   index("disputes_status_idx").on(table.status),
   index("disputes_responseDocumentId_idx").on(table.responseDocumentId),
@@ -1072,7 +963,6 @@ export const letterApprovals = pgTable('letter_approvals', {
   id: text('id').primaryKey(),
   clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
   disputeId: text('dispute_id').references(() => disputes.id, { onDelete: 'cascade' }),
-  batchId: text('batch_id').references(() => disputeBatches.id, { onDelete: 'set null' }),
   round: integer('round'),
   status: text('status').default('pending'), // 'pending' | 'approved' | 'rejected'
   approvalMethod: text('approval_method'), // 'portal_click' | 'verbal' | etc.
@@ -1086,7 +976,6 @@ export const letterApprovals = pgTable('letter_approvals', {
 }, (table) => [
   index('letter_approvals_clientId_idx').on(table.clientId),
   index('letter_approvals_disputeId_idx').on(table.disputeId),
-  index('letter_approvals_batchId_idx').on(table.batchId),
 ]);
 
 // Which table a disputed item lives in: negative_items, personal_info_disputes
@@ -1126,22 +1015,6 @@ export const findingReviews = pgTable('finding_reviews', {
   index('finding_reviews_clientId_idx').on(table.clientId),
   uniqueIndex('finding_reviews_item_text_idx').on(table.negativeItemId, table.findingText),
 ]);
-
-// Deprecated placeholder table. Use disputeLetterLibrary for generation
-// strategies; retained for legacy data and migration compatibility.
-export const disputeLetterTemplates = pgTable('dispute_letter_templates', {
-  id: text('id').primaryKey(),
-  name: text('name').notNull(),
-  description: text('description'),
-  disputeType: text('dispute_type').notNull(), // 'standard' | 'method_of_verification' | 'direct_creditor' | 'goodwill' | 'debt_validation' | 'cease_desist'
-  targetRecipient: text('target_recipient').default('bureau'), // 'bureau' | 'creditor' | 'collector'
-  content: text('content').notNull(), // Template with placeholders like {{client_name}}, {{account_number}}, etc.
-  variables: text('variables'), // JSON array of available variables
-  evidenceRequirements: text('evidence_requirements'), // JSON: { required: boolean, documentTypes: string[], prompt: string }
-  isActive: boolean('is_active').default(true),
-  createdAt: timestamp('created_at').defaultNow(),
-  updatedAt: timestamp('updated_at').defaultNow(),
-});
 
 // Dispute letter library (methodology-specific templates with effectiveness tracking)
 export const disputeLetterLibrary = pgTable('dispute_letter_library', {
@@ -1300,7 +1173,6 @@ export const clientsRelations = relations(clients, ({ one, many }) => ({
   negativeItems: many(negativeItems),
   analyses: many(creditAnalyses),
   disputes: many(disputes),
-  disputeBatches: many(disputeBatches),
   letterApprovals: many(letterApprovals),
   tasks: many(tasks),
   notes: many(clientNotes),
@@ -1443,22 +1315,10 @@ export const creditAnalysesRelations = relations(creditAnalyses, ({ one }) => ({
   }),
 }));
 
-export const disputeBatchesRelations = relations(disputeBatches, ({ one, many }) => ({
-  client: one(clients, {
-    fields: [disputeBatches.clientId],
-    references: [clients.id],
-  }),
-  disputes: many(disputes),
-}));
-
 export const disputesRelations = relations(disputes, ({ one }) => ({
   client: one(clients, {
     fields: [disputes.clientId],
     references: [clients.id],
-  }),
-  batch: one(disputeBatches, {
-    fields: [disputes.batchId],
-    references: [disputeBatches.id],
   }),
   negativeItem: one(negativeItems, {
     fields: [disputes.negativeItemId],
@@ -1495,10 +1355,6 @@ export const letterApprovalsRelations = relations(letterApprovals, ({ one }) => 
     fields: [letterApprovals.disputeId],
     references: [disputes.id],
   }),
-  batch: one(disputeBatches, {
-    fields: [letterApprovals.batchId],
-    references: [disputeBatches.id],
-  }),
 }));
 
 export const evidencePacketsRelations = relations(evidencePackets, ({ one }) => ({
@@ -1524,7 +1380,6 @@ export const evidencePacketsRelations = relations(evidencePackets, ({ one }) => 
 export const agreementStatusEnum = pgEnum('agreement_status', ['draft', 'pending', 'signed', 'cancelled', 'expired']);
 export const disclosureTypeEnum = pgEnum('disclosure_type', ['right_to_cancel', 'no_guarantee', 'credit_bureau_rights', 'written_contract', 'fee_disclosure']);
 export const invoiceStatusEnum = pgEnum('invoice_status', ['draft', 'pending', 'paid', 'void', 'refunded']);
-export const feeModelEnum = pgEnum('fee_model', ['subscription', 'pay_per_delete', 'milestone', 'flat_fee']);
 export const messageThreadStatusEnum = pgEnum('message_thread_status', ['open', 'closed', 'archived']);
 export const senderTypeEnum = pgEnum('sender_type', ['admin', 'client']);
 
@@ -1590,43 +1445,10 @@ export const disclosureAcknowledgments = pgTable('disclosure_acknowledgments', {
 // BILLING & INVOICING MODULE (No Advance Fees)
 // ============================================
 
-// Fee configurations (pricing plans)
-export const feeConfigurations = pgTable('fee_configurations', {
-  id: text('id').primaryKey(),
-  name: text('name').notNull(),
-  description: text('description'),
-  feeModel: feeModelEnum('fee_model').notNull(),
-  amount: integer('amount').notNull(), // Amount in cents
-  frequency: text('frequency'), // 'monthly' | 'per_item' | 'one_time' | null
-  setupFee: integer('setup_fee').default(0), // Initial fee in cents (charged after first service)
-  isActive: boolean('is_active').default(true),
-  createdAt: timestamp('created_at').defaultNow(),
-  updatedAt: timestamp('updated_at').defaultNow(),
-});
-
-// Client billing profiles
-export const clientBillingProfiles = pgTable('client_billing_profiles', {
-  id: text('id').primaryKey(),
-  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
-  feeConfigId: text('fee_config_id').references(() => feeConfigurations.id, { onDelete: 'set null' }),
-  // Payment processor fields (generic - not Stripe specific)
-  externalCustomerId: text('external_customer_id'), // ID from payment processor
-  paymentProcessor: text('payment_processor'), // 'nmi' | 'authorize_net' | 'other'
-  paymentMethodLast4: text('payment_method_last4'),
-  paymentMethodType: text('payment_method_type'), // 'card' | 'ach'
-  billingStatus: billingStatusEnum('billing_status').default('active'),
-  nextBillingDate: timestamp('next_billing_date'),
-  createdAt: timestamp('created_at').defaultNow(),
-  updatedAt: timestamp('updated_at').defaultNow(),
-}, (table) => [
-  index("client_billing_profiles_clientId_idx").on(table.clientId),
-]);
-
 // Invoices
 export const invoices = pgTable('invoices', {
   id: text('id').primaryKey(),
   clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
-  billingProfileId: text('billing_profile_id').references(() => clientBillingProfiles.id, { onDelete: 'set null' }),
   serviceEngagementId: text('service_engagement_id').references(() => serviceEngagements.id, { onDelete: 'set null' }),
   servicesRenderedEventId: text('services_rendered_event_id').references(() => servicesRenderedEvents.id, { onDelete: 'set null' }),
   invoiceNumber: text('invoice_number').notNull().unique(),
@@ -1990,31 +1812,10 @@ export const disclosureAcknowledgmentsRelations = relations(disclosureAcknowledg
   }),
 }));
 
-// Billing relations
-export const feeConfigurationsRelations = relations(feeConfigurations, ({ many }) => ({
-  billingProfiles: many(clientBillingProfiles),
-}));
-
-export const clientBillingProfilesRelations = relations(clientBillingProfiles, ({ one, many }) => ({
-  client: one(clients, {
-    fields: [clientBillingProfiles.clientId],
-    references: [clients.id],
-  }),
-  feeConfig: one(feeConfigurations, {
-    fields: [clientBillingProfiles.feeConfigId],
-    references: [feeConfigurations.id],
-  }),
-  invoices: many(invoices),
-}));
-
 export const invoicesRelations = relations(invoices, ({ one, many }) => ({
   client: one(clients, {
     fields: [invoices.clientId],
     references: [clients.id],
-  }),
-  billingProfile: one(clientBillingProfiles, {
-    fields: [invoices.billingProfileId],
-    references: [clientBillingProfiles.id],
   }),
   auditLogs: many(paymentAuditLog),
 }));
@@ -2193,40 +1994,6 @@ export const goalsRelations = relations(goals, ({ one }) => ({
 // SLA DEFINITIONS & INSTANCES
 // ============================================
 
-export const slaDefinitions = pgTable('sla_definitions', {
-  id: text('id').primaryKey(),
-  name: text('name').notNull(),
-  description: text('description'),
-  // Example values: 'onboarding', 'round_preparation', 'round_in_progress', 'results_review'
-  stage: text('stage').notNull(),
-  maxDays: integer('max_days').notNull(),
-  isActive: boolean('is_active').default(true),
-  createdAt: timestamp('created_at').defaultNow(),
-  updatedAt: timestamp('updated_at').defaultNow(),
-}, (table) => [
-  index('sla_definitions_stage_idx').on(table.stage),
-  index('sla_definitions_isActive_idx').on(table.isActive),
-]);
-
-export const slaInstances = pgTable('sla_instances', {
-  id: text('id').primaryKey(),
-  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
-  definitionId: text('definition_id').notNull().references(() => slaDefinitions.id, { onDelete: 'cascade' }),
-  // Optional denormalized stage for quick reporting
-  stage: text('stage'),
-  startedAt: timestamp('started_at').defaultNow(),
-  dueAt: timestamp('due_at'),
-  completedAt: timestamp('completed_at'),
-  status: text('status').default('active'), // 'active' | 'completed' | 'breached'
-  breachNotifiedAt: timestamp('breach_notified_at'),
-  createdAt: timestamp('created_at').defaultNow(),
-  updatedAt: timestamp('updated_at').defaultNow(),
-}, (table) => [
-  index('sla_instances_clientId_idx').on(table.clientId),
-  index('sla_instances_definitionId_idx').on(table.definitionId),
-  index('sla_instances_status_idx').on(table.status),
-]);
-
 // Client feedback (micro-surveys at key milestones)
 export const clientFeedback = pgTable('client_feedback', {
   id: text('id').primaryKey(),
@@ -2262,21 +2029,6 @@ export const emailSendLogRelations = relations(emailSendLog, ({ one }) => ({
   template: one(emailTemplates, {
     fields: [emailSendLog.templateId],
     references: [emailTemplates.id],
-  }),
-}));
-
-export const slaDefinitionsRelations = relations(slaDefinitions, ({ many }) => ({
-  instances: many(slaInstances),
-}));
-
-export const slaInstancesRelations = relations(slaInstances, ({ one }) => ({
-  client: one(clients, {
-    fields: [slaInstances.clientId],
-    references: [clients.id],
-  }),
-  definition: one(slaDefinitions, {
-    fields: [slaInstances.definitionId],
-    references: [slaDefinitions.id],
   }),
 }));
 

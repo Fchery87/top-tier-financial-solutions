@@ -113,3 +113,6 @@ export async function POST(request: NextRequest) {
     );
   }
 }
+
+/** Vercel Cron calls with GET; the same CRON_SECRET guard applies. */
+export const GET = POST;

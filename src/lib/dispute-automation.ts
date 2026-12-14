@@ -99,14 +99,6 @@ export function buildEscalationPlan(input: EscalationPlanInput): EscalationPlan 
   };
 }
 
-export function getDisputeSlaDefinitionId(): string {
-  return 'system-dispute-response-window';
-}
-
-export function getDisputeSlaInstanceId(disputeId: string): string {
-  return `sla-dispute-${disputeId}`;
-}
-
 export function isDryRunRequested(rawValue: string | null): boolean {
   if (!rawValue) return false;
   return ['1', 'true', 'yes', 'y', 'on'].includes(rawValue.trim().toLowerCase());

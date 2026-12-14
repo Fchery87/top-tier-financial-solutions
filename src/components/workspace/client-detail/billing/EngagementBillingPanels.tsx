@@ -9,18 +9,20 @@ import { loadCharges, loadFeeTerms, loadRoundInvoices, type Charge, type FeeTerm
 
 type Engagement = ClientBillingView['engagements'][number];
 
-/** Per-deletion billing panels for one engagement. Credit audits get fee terms only. */
-export function EngagementBillingPanels({ clientId, engagement, feeModel, reports, invoices, ledger, onChanged }: {
+/**
+ * Per-deletion billing panels for one engagement. Every Credit Restoration engagement is pay-per-delete
+ * (ADR 0010); credit audits get fee terms only.
+ */
+export function EngagementBillingPanels({ clientId, engagement, reports, invoices, ledger, onChanged }: {
   clientId: string;
   engagement: Engagement;
-  feeModel: string | null;
   reports: ClientBillingView['credit_reports'];
   invoices: ClientBillingView['invoices'];
   ledger: ClientBillingView['ledger'];
   onChanged: () => void | Promise<void>;
 }) {
   const isAudit = engagement.service_type === 'credit_audit';
-  const isPerDeletion = engagement.service_type === 'credit_restoration' && feeModel === 'pay_per_delete';
+  const isPerDeletion = engagement.service_type === 'credit_restoration';
   const [terms, setTerms] = React.useState<FeeTermsDto | null>(null);
   const [charges, setCharges] = React.useState<Charge[]>([]);
   const [roundInvoices, setRoundInvoices] = React.useState<RoundInvoice[]>([]);

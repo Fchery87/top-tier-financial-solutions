@@ -121,14 +121,13 @@ describe('controlled document write validation', () => {
   });
 
   it('rejects non-text admin document notes before lookup or storage work', async () => {
-    const { POST } = await import('@/app/api/workspace/clients/documents/route');
+    const { POST } = await import('@/app/api/workspace/clients/[id]/documents/route');
 
-    const response = await POST(multipartRequest('http://localhost/api/workspace/clients/documents', [
+    const response = await POST(multipartRequest('http://localhost/api/workspace/clients/client-1/documents', [
       { name: 'file', ...pdfFile },
-      { name: 'client_id', value: 'client-1' },
       { name: 'document_type', value: 'government_id' },
       { name: 'notes', ...pdfFile },
-    ]));
+    ]), { params: Promise.resolve({ id: 'client-1' }) });
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual({ error: 'Notes must be text' });

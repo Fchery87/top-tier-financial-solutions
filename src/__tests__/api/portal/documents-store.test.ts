@@ -213,17 +213,15 @@ describe('POST /api/portal/documents (registration)', () => {
     getSessionMock.mockResolvedValue({ user: { id: 'user-1', email: 'client@example.com' } });
   });
 
-  it('records a controlled storage key through the documents store, pending review', async () => {
-    dbMock.select
-      .mockReturnValueOnce(queryChain([{ userId: 'user-1' }]))
-      .mockReturnValueOnce(queryChain([{ id: 'client-1' }]));
+  it('records a controlled storage key through the documents store, pending review, with no legacy case lookup', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'client-1' }]));
     storeMock.recordClientDocument.mockResolvedValue({ result: 'created', id: 'doc-2', reviewStatus: 'pending_review' });
     const { POST } = await import('@/app/api/portal/documents/route');
 
     const response = await POST(new NextRequest('http://localhost/api/portal/documents', {
       method: 'POST',
       body: JSON.stringify({
-        case_id: 'case-1', file_name: 'id.pdf', file_type: 'id_document', storage_key: 'portal-documents/user-1/id.pdf', file_size: 100,
+        file_name: 'id.pdf', file_type: 'id_document', storage_key: 'portal-documents/user-1/id.pdf', file_size: 100,
       }),
     }));
 
@@ -232,33 +230,7 @@ describe('POST /api/portal/documents (registration)', () => {
       clientId: 'client-1', documentType: 'government_id', storageKey: 'portal-documents/user-1/id.pdf',
       uploadedByKind: 'client', uploadedById: 'user-1',
     }));
+    expect(dbMock.select).toHaveBeenCalledTimes(1);
     expect(dbMock.insert).not.toHaveBeenCalled();
-  });
-});
-
-describe('POST /api/workspace/clients/documents', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    requireCapabilityMock.mockResolvedValue({ id: 'staff-1', email: 'staff@example.com', role: 'admin' });
-    storeMock.uploadClientDocument.mockResolvedValue({ result: 'created', id: 'doc-3', reviewStatus: 'accepted', storageKey: 'client-documents/client-1/bureau_letter/x.pdf' });
-  });
-
-  it('stores a staff upload through the documents store as accepted', async () => {
-    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'client-1' }]));
-    const { POST } = await import('@/app/api/workspace/clients/documents/route');
-
-    const response = await POST(uploadRequest('http://localhost/api/workspace/clients/documents', {
-      client_id: 'client-1', document_type: 'bureau_letter',
-    }));
-    const body = await response.json();
-
-    expect(response.status).toBe(201);
-    expect(requireCapabilityMock).toHaveBeenCalledWith('clients:write');
-    expect(storeMock.uploadClientDocument).toHaveBeenCalledWith(expect.objectContaining({
-      clientId: 'client-1', documentType: 'bureau_letter', uploadedByKind: 'staff', uploadedById: 'staff-1',
-    }));
-    expect(uploadToR2Mock).not.toHaveBeenCalled();
-    expect(dbMock.insert).not.toHaveBeenCalled();
-    expect(body).toMatchObject({ id: 'doc-3', document_type: 'bureau_letter', review_status: 'accepted' });
   });
 });

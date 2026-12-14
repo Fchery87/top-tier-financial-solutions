@@ -86,10 +86,9 @@ export function CreateClientModal({ open, onClose, onClientCreated }: CreateClie
           for (const doc of pendingDocuments) {
             const formData = new FormData();
             formData.append('file', doc.file);
-            formData.append('client_id', clientData.id);
             formData.append('document_type', doc.type);
 
-            await fetch('/api/workspace/clients/documents', {
+            await fetch(`/api/workspace/clients/${encodeURIComponent(clientData.id)}/documents`, {
               method: 'POST',
               body: formData,
             });

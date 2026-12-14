@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
-const feePlanMock = vi.hoisted(() => vi.fn());
 const pricesMock = vi.hoisted(() => vi.fn());
 const neSpy = vi.hoisted(() => vi.fn());
 vi.mock('drizzle-orm', async (importOriginal) => {
@@ -10,7 +9,6 @@ vi.mock('drizzle-orm', async (importOriginal) => {
   return { ...actual, ne: (...args: Parameters<typeof actual.ne>) => { neSpy(...args); return actual.ne(...args); } };
 });
 vi.mock('@/db/client', () => ({ db: dbMock }));
-vi.mock('@/lib/billing-facts', () => ({ loadFeePlan: feePlanMock }));
 vi.mock('@/lib/client-fee-terms-store', () => ({ loadLockedPrices: pricesMock }));
 
 const now = new Date('2024-06-01');
@@ -35,14 +33,12 @@ function arrange(disputeRows: unknown[], extra: unknown[][] = [], existing: unkn
 describe('runBackfillDetection', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    feePlanMock.mockResolvedValue({ feeModel: 'pay_per_delete' });
     pricesMock.mockResolvedValue({ deletion: { collection: 15000, other: 10000 } });
     dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
   });
 
-  it('refuses an engagement that is not pay per delete', async () => {
-    feePlanMock.mockResolvedValue({ feeModel: 'flat' });
-    dbMock.select.mockReturnValueOnce(queryChain(engagement));
+  it('refuses a credit audit engagement (only Credit Restoration is pay per delete)', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ ...engagement[0], serviceType: 'credit_audit' }]));
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
     await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'skipped', reason: 'not_pay_per_delete' });
     expect(dbMock.insert).not.toHaveBeenCalled();

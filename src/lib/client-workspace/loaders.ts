@@ -4,7 +4,7 @@ import { and, asc, count, desc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   clients, creditReports, creditAnalyses, creditAccounts, disputes, creditScoreHistory, user,
-  personalInfoDisputes, inquiryDisputes, clientAgreements, tasks, clientCases, serviceEngagements, deletionCharges,
+  personalInfoDisputes, inquiryDisputes, clientAgreements, tasks, serviceEngagements, deletionCharges,
   invoices, invoicePayments, clientNotes, servicesRenderedEvents, disputeOutcomes,
 } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
@@ -152,12 +152,12 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
     .from(tasks)
     .where(eq(tasks.clientId, id));
 
-  const casesForClient = clientResult.userId
-    ? await db
-        .select({ id: clientCases.id })
-        .from(clientCases)
-        .where(eq(clientCases.userId, clientResult.userId))
-    : [];
+  // The client's lifecycle lives on service_engagements (ADR 0010); the legacy client_cases table is retired.
+  const engagementsForClient = await db
+    .select({ id: serviceEngagements.id })
+    .from(serviceEngagements)
+    .where(and(eq(serviceEngagements.clientId, id), eq(serviceEngagements.status, 'active')))
+    .limit(1);
 
   // Parse recommendations from latest analysis
   let recommendations: string[] = [];
@@ -173,7 +173,7 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
   const hasSignedAgreement = agreementsForClient.some(a => a.status === 'signed');
   const hasCreditReport = reports.length > 0;
   const hasAnalyzedReport = !!latestAnalysis;
-  const hasCase = casesForClient.length > 0;
+  const hasEngagement = engagementsForClient.length > 0;
   const hasDisputes = !!anyDispute;
 
   const unfinishedClientTasks = tasksForClient.filter(
@@ -204,7 +204,7 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
     has_signed_agreement: hasSignedAgreement,
     has_credit_report: hasCreditReport,
     has_analyzed_report: hasAnalyzedReport,
-    has_case: hasCase,
+    has_engagement: hasEngagement,
     has_disputes: hasDisputes,
     unfinished_client_tasks: unfinishedClientTasks.length,
     blocking_tasks: blockingTasks.length,

@@ -21,14 +21,16 @@ vi.mock('@/lib/dispute-escalation-runner', () => ({
 
 const CRON_DIR = path.join(process.cwd(), 'src', 'app', 'api', 'cron');
 
-const routes: Array<[string, () => Promise<{ POST: (request: NextRequest) => Promise<Response> }>]> = [
+type CronHandler = (request: NextRequest) => Promise<Response>;
+
+const routes: Array<[string, () => Promise<{ GET: CronHandler; POST: CronHandler }>]> = [
   ['client-reminders', () => import('@/app/api/cron/client-reminders/route')],
   ['dispute-escalations', () => import('@/app/api/cron/dispute-escalations/route')],
   ['nudge-stalled-clients', () => import('@/app/api/cron/nudge-stalled-clients/route')],
 ];
 
-const request = (name: string, authorization?: string) => new NextRequest(`http://localhost/api/cron/${name}`, {
-  method: 'POST',
+const request = (name: string, authorization?: string, method: 'GET' | 'POST' = 'POST') => new NextRequest(`http://localhost/api/cron/${name}`, {
+  method,
   headers: authorization ? { authorization } : {},
 });
 
@@ -64,5 +66,34 @@ describe('cron routes authenticate with the shared constant-time check', () => {
     vi.stubEnv('CRON_SECRET', '');
     const { POST } = await load();
     expect((await POST(request(name, 'Bearer '))).status).toBe(401);
+  });
+
+  it.each(routes)('%s exports a GET handler (Vercel Cron) that answers 401 for an invalid CRON_SECRET', async (name, load) => {
+    const { GET } = await load();
+    expect(typeof GET).toBe('function');
+    for (const header of [undefined, 'Bearer wrong-secret', 'cron-secret-123']) {
+      expect((await GET(request(name, header, 'GET'))).status).toBe(401);
+    }
+    expect(work.runClientReminders).not.toHaveBeenCalled();
+    expect(work.runDisputeEscalationAutomation).not.toHaveBeenCalled();
+    expect(work.select).not.toHaveBeenCalled();
+  });
+
+  it.each(routes)('%s runs on GET with a valid CRON_SECRET and answers 200 (never 405)', async (name, load) => {
+    work.select.mockReturnValue({ from: vi.fn(async () => []) });
+    const { GET } = await load();
+    const response = await GET(request(name, 'Bearer cron-secret-123', 'GET'));
+    expect(response.status).toBe(200);
+  });
+});
+
+describe('vercel.json schedules every cron route', () => {
+  it('has a cron entry for each /api/cron route', () => {
+    const config = JSON.parse(readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf8')) as { crons?: Array<{ path: string; schedule: string }> };
+    const scheduled = (config.crons ?? []).map((cron) => cron.path).sort();
+    expect(scheduled).toEqual(routes.map(([name]) => `/api/cron/${name}`).sort());
+    for (const cron of config.crons ?? []) {
+      expect(cron.schedule).toMatch(/^\S+ \S+ \S+ \S+ \S+$/);
+    }
   });
 });

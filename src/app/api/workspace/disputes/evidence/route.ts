@@ -39,7 +39,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Client not found' }, { status: 404 });
     }
 
-    // New uploads (client_identity_documents, never rejected ones) plus legacy client_documents.
+    // Client documents (client_identity_documents), never rejected ones.
     const documents = await listEvidenceDocuments(client);
 
     // Parse document types filter

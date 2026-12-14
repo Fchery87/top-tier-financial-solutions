@@ -141,9 +141,9 @@ describe('cached loaders', () => {
 
 describe('loadClientSummary', () => {
   it('builds the summary', async () => {
-    // core: client, reports, analysis, scoreHistory, anyDispute, agreements, tasks; then summary queries.
+    // core: client, reports, analysis, scoreHistory, anyDispute, agreements, tasks, active engagement; then summary queries.
     queueSelects(
-      [clientRow], [], [], [], [], [{ status: 'signed' }], [],
+      [clientRow], [], [], [], [], [{ status: 'signed' }], [], [{ id: 'eng-1' }],
       [{ assignedTo: 'staff-2', stage: 'active' }],
       [{ id: 'staff-2', name: 'Sam Staff' }],
       [{ id: 'eng-1', serviceType: 'credit_restoration', lifecycleStage: 'active_dispute_cycle' }],

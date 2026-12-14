@@ -470,6 +470,13 @@
       "when": 1796591126312,
       "tag": "0066_narrow_green_goblin",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1797266360427,
+      "tag": "0067_retire_legacy_tables",
+      "breakpoints": true
     }
   ]
 }

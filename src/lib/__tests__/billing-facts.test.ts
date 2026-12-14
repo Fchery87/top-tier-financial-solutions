@@ -51,8 +51,7 @@ describe('loadPayableFacts', () => {
     const eventChain = queryChain([{ id: 'event-1' }]);
     dbMock.select
       .mockReturnValueOnce(queryChain([{ ...engagementRow, serviceType }]))
-      .mockReturnValueOnce(eventChain)
-      .mockReturnValueOnce(queryChain([]));
+      .mockReturnValueOnce(eventChain);
     if (withInvoice) dbMock.select.mockReturnValueOnce(queryChain(lines));
     return eventChain;
   }
@@ -74,6 +73,9 @@ describe('loadPayableFacts', () => {
     const loaded = await loadPayableFacts('engagement-1', now, 'invoice-1');
 
     expect(loaded?.facts.invoiceLines).toEqual(lines);
-    expect(dbMock.select).toHaveBeenCalledTimes(4);
+    // engagement, qualifying event, invoice lines: no fee-plan read (client_billing_profiles is retired).
+    expect(dbMock.select).toHaveBeenCalledTimes(3);
+    expect(loaded).not.toHaveProperty('feePlan');
+    expect(loaded?.facts).not.toHaveProperty('feeModel');
   });
 });

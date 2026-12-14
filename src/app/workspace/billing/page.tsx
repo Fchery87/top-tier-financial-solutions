@@ -1,11 +1,11 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { Card, CardContent } from '@/components/ui/Card';
 import { AdminPageHeader } from '@/components/workspace/AdminPageHeader';
 import { BillingStatsCards } from '@/components/workspace/billing/BillingStatsCards';
 import { InvoiceList } from '@/components/workspace/billing/InvoiceList';
-import { FeeConfigSection } from '@/components/workspace/billing/FeeConfigSection';
 
 interface Invoice {
   id: string;
@@ -24,18 +24,6 @@ interface Invoice {
   client_email: string;
 }
 
-interface FeeConfig {
-  id: string;
-  name: string;
-  description: string | null;
-  fee_model: string;
-  amount: number;
-  frequency: string | null;
-  setup_fee: number;
-  is_active: boolean;
-  created_at: string;
-}
-
 interface BillingStats {
   total_invoices: number;
   total_revenue: number;
@@ -43,44 +31,26 @@ interface BillingStats {
 }
 
 export default function BillingPage() {
-  const [activeTab, setActiveTab] = React.useState<'invoices' | 'fee_configs'>('invoices');
   const [invoices, setInvoices] = React.useState<Invoice[]>([]);
-  const [feeConfigs, setFeeConfigs] = React.useState<FeeConfig[]>([]);
   const [stats, setStats] = React.useState<BillingStats | null>(null);
   const [loading, setLoading] = React.useState(true);
 
-  const fetchInvoices = async () => {
-    try {
-      const response = await fetch('/api/workspace/billing?type=invoices&limit=100');
-      if (response.ok) {
-        const data = await response.json();
-        setInvoices(data.items);
-        setStats(data.stats);
-      }
-    } catch (error) {
-      console.error('Error fetching invoices:', error);
-    }
-  };
-
-  const fetchFeeConfigs = async () => {
-    try {
-      const response = await fetch('/api/workspace/billing?type=fee_configs&limit=100');
-      if (response.ok) {
-        const data = await response.json();
-        setFeeConfigs(data.items);
-      }
-    } catch (error) {
-      console.error('Error fetching fee configs:', error);
-    }
-  };
-
   React.useEffect(() => {
-    const fetchData = async () => {
-      setLoading(true);
-      await Promise.all([fetchInvoices(), fetchFeeConfigs()]);
-      setLoading(false);
+    const fetchInvoices = async () => {
+      try {
+        const response = await fetch('/api/workspace/billing?type=invoices&limit=100');
+        if (response.ok) {
+          const data = await response.json();
+          setInvoices(data.items);
+          setStats(data.stats);
+        }
+      } catch (error) {
+        console.error('Error fetching invoices:', error);
+      } finally {
+        setLoading(false);
+      }
     };
-    fetchData();
+    void fetchInvoices();
   }, []);
 
   return (
@@ -88,7 +58,7 @@ export default function BillingPage() {
       <AdminPageHeader
         eyebrow="Case Management"
         title="Billing & Invoices"
-        description="CROA-compliant billing management — no advance fees."
+        description="Pay-per-deletion and Credit Audit invoices. Open an invoice to work on it from the client's Billing tab."
       />
 
       <BillingStatsCards stats={stats} />
@@ -97,46 +67,17 @@ export default function BillingPage() {
         <CardContent className="p-4">
           <p className="text-sm text-muted-foreground">
             <strong className="text-warning">CROA Compliance:</strong> The Credit Repair Organizations Act
-            prohibits collecting fees before services are rendered. All invoices require documented
-            services before they can be created.
+            prohibits collecting fees before services are rendered. Deletions are billed only after staff verify
+            each one, and Credit Audits only after the report is released. Prices come from the{' '}
+            <Link href="/workspace/settings/fee-schedules" className="font-medium text-secondary underline underline-offset-2">
+              fee schedules
+            </Link>
+            .
           </p>
         </CardContent>
       </Card>
 
-      <div className="flex gap-2 border-b border-border">
-        <button
-          onClick={() => setActiveTab('invoices')}
-          className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
-            activeTab === 'invoices'
-              ? 'border-secondary text-secondary'
-              : 'border-transparent text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          Invoices
-        </button>
-        <button
-          onClick={() => setActiveTab('fee_configs')}
-          className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
-            activeTab === 'fee_configs'
-              ? 'border-secondary text-secondary'
-              : 'border-transparent text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          Fee Plans
-        </button>
-      </div>
-
-      <div>
-        {activeTab === 'invoices' ? (
-          <InvoiceList invoices={invoices} loading={loading} />
-        ) : (
-          <FeeConfigSection
-            feeConfigs={feeConfigs}
-            loading={loading}
-            onConfigChanged={fetchFeeConfigs}
-          />
-        )}
-      </div>
+      <InvoiceList invoices={invoices} loading={loading} />
     </div>
   );
 }

@@ -59,7 +59,7 @@ describe('POST /api/workspace/billing credit audit engagement billing', () => {
     expect(dbMock.insert).not.toHaveBeenCalled();
   }, 30000);
 
-  it('denies a staff-equivalent fee configuration mutation without billing:system', async () => {
+  it('denies a billing mutation without billing:client', async () => {
     requireCapabilityMock.mockResolvedValue(null);
     const { POST } = await import('@/app/api/workspace/billing/route');
 
@@ -69,7 +69,21 @@ describe('POST /api/workspace/billing credit audit engagement billing', () => {
     }));
 
     expect(response.status).toBe(403);
-    expect(requireCapabilityMock).toHaveBeenCalledWith('billing:system');
+    expect(requireCapabilityMock).toHaveBeenCalledWith('billing:client');
     expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('answers 410 for the retired legacy fee configuration and billing profile records', async () => {
+    const { POST } = await import('@/app/api/workspace/billing/route');
+
+    for (const type of ['fee_config', 'billing_profile']) {
+      const response = await POST(new NextRequest('http://localhost/api/workspace/billing', {
+        method: 'POST',
+        body: JSON.stringify({ type, clientId: 'client-1', feeConfigId: 'fee-1', name: 'Monthly', feeModel: 'monthly', amount: 10000 }),
+      }));
+      expect(response.status).toBe(410);
+    }
+    expect(dbMock.insert).not.toHaveBeenCalled();
+    expect(dbMock.select).not.toHaveBeenCalled();
   });
 });

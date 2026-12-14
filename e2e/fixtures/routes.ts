@@ -178,10 +178,6 @@ export async function installWizardApiFixtures(page: Page): Promise<WizardFixtur
 export async function installPortalApiFixtures(page: Page): Promise<void> {
   await page.route('**/api/portal/**', async (route) => {
     const pathname = new URL(route.request().url()).pathname;
-    if (pathname.endsWith('/cases')) {
-      await json(route, { cases: [{ id: 'case-1', status: 'active', phase: 'investigation', progress: 40 }] });
-      return;
-    }
     if (pathname.endsWith('/letters')) {
       await json(route, { letters: [{ id: 'letter-1', approval_id: 'approval-1', status: 'pending', letter_content: 'Review me' }] });
       return;

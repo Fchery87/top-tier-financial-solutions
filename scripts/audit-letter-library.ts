@@ -1,11 +1,11 @@
 import 'dotenv/config';
-import { and, eq, ilike, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/client';
-import { disputeLetterLibrary, disputeLetterTemplates } from '../db/schema';
+import { disputeLetterLibrary } from '../db/schema';
 import { getAllMethodologies } from '../src/lib/dispute-config-loader';
 
 type CountRow = { count: number | string };
-type AuditTable = typeof disputeLetterLibrary | typeof disputeLetterTemplates;
+type AuditTable = typeof disputeLetterLibrary;
 
 function countValue(row: CountRow | undefined): number {
   return Number(row?.count || 0);
@@ -18,11 +18,9 @@ async function countRows(table: AuditTable, condition?: SQL<unknown>): Promise<n
 }
 
 async function main() {
-  const [libraryCount, activeLibraryCount, templateCount, placeholderCount, promptContextCount, citationCount] = await Promise.all([
+  const [libraryCount, activeLibraryCount, promptContextCount, citationCount] = await Promise.all([
     countRows(disputeLetterLibrary),
     countRows(disputeLetterLibrary, eq(disputeLetterLibrary.isActive, true)),
-    countRows(disputeLetterTemplates),
-    countRows(disputeLetterTemplates, ilike(disputeLetterTemplates.content, '%Check dispute_letter_library%')),
     countRows(
       disputeLetterLibrary,
       and(isNotNull(disputeLetterLibrary.promptContext), sql`btrim(${disputeLetterLibrary.promptContext}) <> ''`),
@@ -101,7 +99,6 @@ async function main() {
     generatedAt: new Date().toISOString(),
     tables: {
       disputeLetterLibrary: { total: libraryCount, active: activeLibraryCount },
-      disputeLetterTemplates: { total: templateCount, placeholderRows: placeholderCount },
     },
     enrichment: {
       promptContextRows: promptContextCount,

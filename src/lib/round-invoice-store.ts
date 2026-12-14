@@ -6,7 +6,7 @@ import { db } from '@/db/client';
 import { deletionCharges, invoiceLineItems, invoicePayments, invoices, paymentAuditLog, serviceEngagements } from '@/db/schema';
 import type { DeletionChargeStatus, InvoiceLineKind } from '@/db/schema';
 import { decideInvoicePayable, type Blocker } from '@/lib/billing-readiness';
-import { loadFeePlan, loadPayableFacts } from '@/lib/billing-facts';
+import { loadPayableFacts } from '@/lib/billing-facts';
 import { canTransition } from '@/lib/deletion-charge-status';
 import { triggerAutomation } from '@/lib/email-service';
 import { generateInvoiceNumber, INVOICE_NUMBER_ATTEMPTS } from '@/lib/invoice-number';
@@ -55,8 +55,6 @@ export async function createRoundDraft(input: {
   ipAddress: string | null;
   now: Date;
 }): Promise<CreateRoundDraftResult> {
-  const feePlan = await loadFeePlan(input.clientId);
-
   for (let attempt = 0; attempt < INVOICE_NUMBER_ATTEMPTS; attempt += 1) {
     const invoiceNumber = generateInvoiceNumber(input.now);
     try {
@@ -131,7 +129,6 @@ export async function createRoundDraft(input: {
         await tx.insert(invoices).values({
           id: invoiceId,
           clientId: input.clientId,
-          billingProfileId: feePlan?.billingProfileId ?? null,
           serviceEngagementId: input.engagementId,
           servicesRenderedEventId: null,
           invoiceNumber,

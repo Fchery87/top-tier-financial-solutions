@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "crons": [
+    { "path": "/api/cron/dispute-escalations", "schedule": "0 13 * * *" },
+    { "path": "/api/cron/client-reminders", "schedule": "0 14 * * *" },
+    { "path": "/api/cron/nudge-stalled-clients", "schedule": "0 15 * * 1" }
+  ]
+}

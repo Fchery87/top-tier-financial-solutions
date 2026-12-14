@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { CreditCard, FileText, Loader2, Receipt, ShieldCheck } from 'lucide-react';
+import { FileText, Loader2, Receipt, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -115,12 +115,11 @@ export function BillingTab({ clientId }: { clientId: string }) {
     return <p className="text-sm text-muted-foreground text-center py-8">Billing is unavailable for this client.</p>;
   }
 
-  const engagementById = new Map(data.engagements.map((engagement) => [engagement.id, engagement]));
+  // Drafts are composed and issued in the round invoices panel; the ledger lists invoices that take payments.
+  const ledgerInvoices = data.invoices.filter((invoice) => invoice.status !== 'draft');
 
   return (
     <div className="space-y-6">
-      <FeePlanCard data={data} clientId={clientId} onSaved={(ok) => done(ok, 'Fee plan saved')} />
-
       {data.engagements.length === 0 ? (
         <Card className="bg-card border border-border">
           <CardContent className="py-8 text-sm text-muted-foreground text-center">
@@ -145,7 +144,6 @@ export function BillingTab({ clientId }: { clientId: string }) {
           key={`panels-${engagement.id}`}
           clientId={clientId}
           engagement={engagement}
-          feeModel={data.fee_plan?.fee_model ?? null}
           reports={data.credit_reports}
           invoices={data.invoices}
           ledger={data.ledger}
@@ -189,7 +187,7 @@ export function BillingTab({ clientId }: { clientId: string }) {
           <CardDescription>Payments received outside the app are recorded here against each invoice.</CardDescription>
         </CardHeader>
         <CardContent>
-          {data.invoices.length === 0 ? (
+          {ledgerInvoices.length === 0 ? (
             <p className="text-sm text-muted-foreground text-center py-4">No invoices yet.</p>
           ) : (
             <div className="overflow-x-auto">
@@ -205,9 +203,8 @@ export function BillingTab({ clientId }: { clientId: string }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.invoices.map((invoice) => {
-                    const engagement = invoice.service_engagement_id ? engagementById.get(invoice.service_engagement_id) : undefined;
-                    const payable = engagement?.payable === true;
+                  {ledgerInvoices.map((invoice) => {
+                    const payable = invoice.payable;
                     return (
                       <tr key={invoice.id} id={`invoice-${invoice.id}`} className="border-b border-border/50 align-top">
                         <td className="py-2 pr-3 font-mono text-xs">{invoice.invoice_number}</td>
@@ -236,9 +233,12 @@ export function BillingTab({ clientId }: { clientId: string }) {
                             )}
                           </div>
                           {invoice.status === 'pending' && !payable && (
-                            <p className="mt-1 text-xs text-muted-foreground text-right">
-                              Payments are blocked until the engagement is payable. See the reasons above.
-                            </p>
+                            <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground text-right">
+                              {(invoice.payment_blockers.length > 0
+                                ? invoice.payment_blockers
+                                : ['Payments are blocked until this invoice is payable.']
+                              ).map((message) => <li key={message}>{message}</li>)}
+                            </ul>
                           )}
                         </td>
                       </tr>
@@ -280,7 +280,6 @@ export function BillingTab({ clientId }: { clientId: string }) {
         <CreateInvoiceDialog
           engagement={dialog.engagement}
           events={data.services_rendered.filter((event) => event.service_engagement_id === dialog.engagement.id && !event.invoice_id)}
-          defaultAmountCents={data.fee_plan?.amount_cents ?? null}
           onClose={() => setDialog(null)}
           onSubmit={async (body) => done(
             await send('/api/workspace/billing', 'POST', { type: 'invoice', clientId, serviceEngagementId: dialog.engagement.id, ...body }),
@@ -289,57 +288,6 @@ export function BillingTab({ clientId }: { clientId: string }) {
         />
       )}
     </div>
-  );
-}
-
-function FeePlanCard({ data, clientId, onSaved }: {
-  data: ClientBillingView;
-  clientId: string;
-  onSaved: (ok: boolean) => void;
-}) {
-  const [feeConfigId, setFeeConfigId] = React.useState(data.fee_plan?.fee_config_id ?? '');
-  const [saving, setSaving] = React.useState(false);
-
-  const save = async () => {
-    setSaving(true);
-    try {
-      onSaved(await send('/api/workspace/billing', 'POST', { type: 'billing_profile', clientId, feeConfigId }));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Card className="bg-card border border-border">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-          <CreditCard className="h-4 w-4 text-secondary" />
-          Fee plan
-        </CardTitle>
-        <CardDescription>
-          {data.fee_plan
-            ? `${data.fee_plan.name}: ${formatCurrency(data.fee_plan.amount_cents)}${data.fee_plan.frequency ? ` (${data.fee_plan.frequency.replace(/_/g, ' ')})` : ''}`
-            : 'No fee plan. Agreements cannot be sent until one is set.'}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-end">
-        <div className="flex-1">
-          <Select
-            value={feeConfigId}
-            onChange={(e) => setFeeConfigId(e.target.value)}
-            placeholder="Choose a fee plan"
-            options={data.fee_configs.map((config) => ({
-              value: config.id,
-              label: `${config.name} (${formatCurrency(config.amount_cents)})`,
-            }))}
-          />
-        </div>
-        <Button onClick={save} disabled={saving || !feeConfigId || feeConfigId === data.fee_plan?.fee_config_id}>
-          {saving && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
-          Save fee plan
-        </Button>
-      </CardContent>
-    </Card>
   );
 }
 
@@ -436,9 +384,15 @@ function EngagementCard({ engagement, clientId, reports, onSaved, onCreateInvoic
               {engagement.blockers.map((blocker) => <li key={blocker.kind}>{blocker.message}</li>)}
             </ul>
           )}
-          <div className="flex justify-end">
-            <Button onClick={onCreateInvoice} disabled={!engagement.payable}>Create invoice</Button>
-          </div>
+          {engagement.service_type === 'credit_audit' ? (
+            <div className="flex justify-end">
+              <Button onClick={onCreateInvoice} disabled={!engagement.payable}>Create invoice</Button>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Credit restoration is billed per verified deletion, one invoice per dispute round, from the panels below.
+            </p>
+          )}
         </div>
       </CardContent>
     </Card>
@@ -547,22 +501,23 @@ function VoidDialog({ invoice, onClose, onSubmit }: {
   );
 }
 
-function CreateInvoiceDialog({ engagement, events, defaultAmountCents, onClose, onSubmit }: {
+function CreateInvoiceDialog({ engagement, events, onClose, onSubmit }: {
   engagement: Engagement;
   events: ClientBillingView['services_rendered'];
-  defaultAmountCents: number | null;
   onClose: () => void;
   onSubmit: (body: Record<string, unknown>) => Promise<void>;
 }) {
   const [form, setForm] = React.useState({
     eventId: events[0]?.id ?? '',
-    amount: defaultAmountCents !== null ? (defaultAmountCents / 100).toFixed(2) : '',
+    amount: '',
     description: '',
     dueDate: '',
   });
   const [submitting, setSubmitting] = React.useState(false);
-  const amountCents = dollarsToCents(form.amount);
-  const valid = Boolean(form.eventId) && amountCents !== null && amountCents > 0;
+  // Blank amount: the server prices the audit from the engagement's locked fee terms.
+  const amountBlank = form.amount.trim() === '';
+  const amountCents = amountBlank ? null : dollarsToCents(form.amount);
+  const valid = Boolean(form.eventId) && (amountBlank || (amountCents !== null && amountCents > 0));
 
   const submit = async () => {
     if (!valid) return;
@@ -570,7 +525,7 @@ function CreateInvoiceDialog({ engagement, events, defaultAmountCents, onClose, 
     try {
       await onSubmit({
         servicesRenderedEventId: form.eventId,
-        amount: amountCents,
+        ...(amountCents !== null ? { amount: amountCents } : {}),
         description: form.description,
         dueDate: dayToIso(form.dueDate),
       });
@@ -600,7 +555,7 @@ function CreateInvoiceDialog({ engagement, events, defaultAmountCents, onClose, 
         </Field>
       )}
       <div className="grid grid-cols-2 gap-4">
-        <Field label="Amount ($)">
+        <Field label="Amount ($, blank uses the fee terms)">
           <Input inputMode="decimal" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
         </Field>
         <Field label="Due date">

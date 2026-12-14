@@ -1,5 +1,7 @@
 'use client';
 
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { FileText, AlertTriangle, CheckCircle } from 'lucide-react';
 import { DataTable } from '@/components/workspace/DataTable';
 import { StatusBadge } from '@/components/workspace/StatusBadge';
@@ -7,6 +9,7 @@ import { formatCurrency } from '@/lib/format';
 
 interface Invoice {
   id: string;
+  client_id: string;
   invoice_number: string;
   amount: number;
   status: string;
@@ -20,6 +23,11 @@ interface Invoice {
 interface InvoiceListProps {
   invoices: Invoice[];
   loading: boolean;
+}
+
+/** Every invoice is worked on from its client's Billing tab. */
+function clientBillingHref(clientId: string): string {
+  return `/workspace/clients/${encodeURIComponent(clientId)}/billing`;
 }
 
 function getStatusVariant(status: string) {
@@ -42,7 +50,13 @@ const invoiceColumns = [
           <FileText className="w-4 h-4 text-muted-foreground" />
         </div>
         <div>
-          <p className="font-medium font-mono">{item.invoice_number}</p>
+          <Link
+            href={clientBillingHref(item.client_id)}
+            onClick={(event) => event.stopPropagation()}
+            className="font-medium font-mono text-foreground underline-offset-2 hover:underline focus-visible:underline"
+          >
+            {item.invoice_number}
+          </Link>
           <p className="text-xs text-muted-foreground">
             {new Date(item.created_at).toLocaleDateString()}
           </p>
@@ -111,11 +125,13 @@ const invoiceColumns = [
 ];
 
 export function InvoiceList({ invoices, loading }: InvoiceListProps) {
+  const router = useRouter();
   return (
     <DataTable
       columns={invoiceColumns}
       data={invoices}
       loading={loading}
+      onRowClick={(item) => router.push(clientBillingHref(item.client_id))}
       emptyMessage="No invoices yet. Invoices are created from the client detail page after services are documented."
     />
   );
