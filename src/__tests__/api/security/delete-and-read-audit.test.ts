@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
@@ -184,6 +185,27 @@ describe('client agreement DELETE never removes a CROA record', () => {
     const response = await DELETE(del('/api/workspace/agreements/row-1?type=agreement'), ctx('row-1'));
     expect(response.status).toBe(409);
     expect(txMock.delete).not.toHaveBeenCalled();
+    expect(recordAdminActivityMock).not.toHaveBeenCalled();
+  });
+
+  it('deletes only unacknowledged disclosures so a concurrent acknowledgment is never removed', async () => {
+    txMock.select.mockImplementationOnce(() => queryChain([{ status: 'draft' }])).mockImplementationOnce(() => queryChain([]));
+    const { DELETE } = await import('@/app/api/workspace/agreements/[id]/route');
+    await DELETE(del('/api/workspace/agreements/row-1?type=agreement'), ctx('row-1'));
+    const firstDeleteWhere = (txMock.delete.mock.results[0].value as ReturnType<typeof queryChain>).where.mock.calls[0][0];
+    const { sql, params } = new PgDialect().sqlToQuery(firstDeleteWhere);
+    expect(sql).toContain('"acknowledged"');
+    expect(params).toEqual(['row-1', false]);
+  });
+
+  it('maps the RESTRICT foreign key error (23503) to 409, not 500', async () => {
+    txMock.select.mockImplementationOnce(() => queryChain([{ status: 'draft' }])).mockImplementationOnce(() => queryChain([]));
+    txMock.delete
+      .mockImplementationOnce(() => queryChain([]))
+      .mockImplementationOnce(() => { throw Object.assign(new Error('Failed query'), { cause: { code: '23503' } }); });
+    const { DELETE } = await import('@/app/api/workspace/agreements/[id]/route');
+    const response = await DELETE(del('/api/workspace/agreements/row-1?type=agreement'), ctx('row-1'));
+    expect(response.status).toBe(409);
     expect(recordAdminActivityMock).not.toHaveBeenCalled();
   });
 

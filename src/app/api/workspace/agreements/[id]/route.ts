@@ -11,6 +11,15 @@ import { onAgreementCancelled, onAgreementExpired } from '@/lib/client-requests/
 const AGREEMENT_STATUSES: ReadonlySet<string> = new Set(agreementStatusEnum.enumValues);
 const PROTECTED_AGREEMENT_STATUSES: ReadonlySet<string> = new Set(['signed', 'cancelled']);
 
+function isForeignKeyViolation(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  for (let current: unknown = error; current && typeof current === 'object' && !seen.has(current); current = (current as { cause?: unknown }).cause) {
+    seen.add(current);
+    if ((current as { code?: unknown }).code === '23503') return true;
+  }
+  return false;
+}
+
 // GET - Get single agreement template or client agreement
 export async function GET(
   request: NextRequest,
@@ -193,7 +202,9 @@ export async function DELETE(
           .where(and(eq(disclosureAcknowledgments.agreementId, id), eq(disclosureAcknowledgments.acknowledged, true)))
           .limit(1);
         if (acknowledged) return 'acknowledged' as const;
-        await tx.delete(disclosureAcknowledgments).where(eq(disclosureAcknowledgments.agreementId, id));
+        // Unacknowledged only: an acknowledgment recorded after the check above is never deleted, and the RESTRICT
+        // foreign key then blocks the agreement delete (mapped to 409 below).
+        await tx.delete(disclosureAcknowledgments).where(and(eq(disclosureAcknowledgments.agreementId, id), eq(disclosureAcknowledgments.acknowledged, false)));
         const deleted = await tx.delete(clientAgreements).where(eq(clientAgreements.id, id)).returning({ id: clientAgreements.id, clientId: clientAgreements.clientId });
         if (deleted.length === 0) return 'missing' as const;
         await recordAdminActivity(tx, {
@@ -217,6 +228,9 @@ export async function DELETE(
       return NextResponse.json({ message: 'Agreement deleted successfully' });
     }
   } catch (error) {
+    if (isForeignKeyViolation(error)) {
+      return NextResponse.json({ error: 'This agreement has acknowledged CROA disclosures, which are records and cannot be deleted' }, { status: 409 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.agreements.id.error', error: error });
     return NextResponse.json({ error: 'Failed to delete agreement' }, { status: 500 });
   }

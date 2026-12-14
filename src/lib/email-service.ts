@@ -21,6 +21,7 @@ import { eq, and } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { logServerEvent } from '@/lib/server-logger';
+import { isClientArchived } from '@/lib/client-workspace/client-active';
 
 export type EmailTriggerType = 
   | 'welcome'
@@ -453,6 +454,8 @@ export async function triggerAutomation(
   metadata?: Record<string, unknown>
 ): Promise<number> {
   let sent = 0;
+  // Archived-client policy (ticket 07): an archived client gets no automated email, whatever triggered it.
+  if (await isClientArchived(clientId)) return 0;
   // Check if there are any active automation rules for this trigger
   const rules = await db
     .select()

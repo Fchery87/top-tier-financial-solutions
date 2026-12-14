@@ -61,6 +61,7 @@ beforeEach(() => {
 
 describe('already-sent disputes reject Letter Studio writes with 409 and leave letter_content unchanged', () => {
   it('PUT /letter uses the same revision and immutability checks', async () => {
+    dbMock.select.mockReturnValueOnce(selectReturning([sentDispute]));
     saveDisputeLetterMock.mockResolvedValue({ kind: 'immutable' });
     const { PUT } = await import('@/app/api/workspace/disputes/[id]/letter/route');
     const response = await PUT(new NextRequest('http://localhost/api/workspace/disputes/dispute-1/letter', {

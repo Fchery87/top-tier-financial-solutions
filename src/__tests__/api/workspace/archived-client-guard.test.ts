@@ -80,6 +80,72 @@ describe('archived clients get no new billing', () => {
   });
 });
 
+describe('collect preview and letter rewrite refuse archived clients', () => {
+  it('previewCollection refuses CLIENT_ARCHIVED without evaluating the gate', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'i1', clientId: 'c1', serviceEngagementId: 'e1', status: 'pending', amount: 1000, issuedAt: new Date(), invoiceNumber: 'INV-1' }]))
+      .mockReturnValueOnce(archivedRow());
+    const { previewCollection } = await import('@/lib/payments/collect-invoice');
+    const result = await previewCollection({ invoiceId: 'i1', clientId: 'c1', method: 'ach', now: new Date() });
+    expect(result).toMatchObject({ result: 'refused', code: 'CLIENT_ARCHIVED' });
+    expect(dbMock.select).toHaveBeenCalledTimes(2);
+  });
+
+  it('POST /api/workspace/disputes/[id]/letter/rewrite returns 409 CLIENT_ARCHIVED before reading the letter', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'd1', clientId: 'c1', letterContent: 'Letter', status: 'draft', sentAt: null }])).mockReturnValueOnce(archivedRow());
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
+    const response = await POST(post('/api/workspace/disputes/d1/letter/rewrite', { mode: 'rewrite' }), { params: Promise.resolve({ id: 'd1' }) });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'CLIENT_ARCHIVED' });
+    expect(dbMock.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('archived clients: mark-sent, manual letter save and automation email', () => {
+  const put = (url: string, body: unknown) => new NextRequest(`http://localhost${url}`, { method: 'PUT', body: JSON.stringify(body) });
+  const dispute = { id: 'd1', clientId: 'c1', negativeItemId: null, status: 'draft', sentAt: null, responseDeadline: null };
+  const idCtx = { params: Promise.resolve({ id: 'd1' }) };
+
+  it('PUT /disputes/[id] refuses to mark a dispute sent (409) and writes nothing', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([dispute])).mockReturnValueOnce(archivedRow());
+    const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+    const response = await PUT(put('/api/workspace/disputes/d1', { status: 'sent', submissionMethod: 'mail', submissionRecipient: 'Experian', submissionDate: '2026-12-01' }), idCtx);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'CLIENT_ARCHIVED' });
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(dbMock.transaction).not.toHaveBeenCalled();
+  });
+
+  it('PUT /disputes/[id] refuses a manual letter save (409) before the workflow runs', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([dispute])).mockReturnValueOnce(archivedRow());
+    const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+    const response = await PUT(put('/api/workspace/disputes/d1', { letterContent: 'Edited' }), idCtx);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'CLIENT_ARCHIVED' });
+    expect(dbMock.transaction).not.toHaveBeenCalled();
+  });
+
+  it('PUT /disputes/[id] recording a response outcome is not blocked by the archived guard', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([dispute]));
+    const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+    const response = await PUT(put('/api/workspace/disputes/d1', { outcome: 'verified' }), idCtx);
+    // Reaches its own response-review validation (400), never the archived check.
+    expect(response.status).toBe(400);
+    expect(dbMock.select).toHaveBeenCalledTimes(1);
+  });
+
+  it('PUT /disputes/[id]/letter refuses a manual save (409) and 404s a missing dispute', async () => {
+    const { PUT } = await import('@/app/api/workspace/disputes/[id]/letter/route');
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1' }])).mockReturnValueOnce(archivedRow());
+    const archived = await PUT(put('/api/workspace/disputes/d1/letter', { letterContent: 'Edited' }), idCtx);
+    expect(archived.status).toBe(409);
+    expect(await archived.json()).toMatchObject({ code: 'CLIENT_ARCHIVED' });
+    dbMock.select.mockReturnValueOnce(queryChain([]));
+    const missing = await PUT(put('/api/workspace/disputes/d1/letter', { letterContent: 'Edited' }), idCtx);
+    expect(missing.status).toBe(404);
+  });
+});
+
 describe('archived clients get no new letter work', () => {
   it('POST /api/workspace/disputes returns 409 CLIENT_ARCHIVED', async () => {
     dbMock.select.mockReturnValueOnce(archivedRow());

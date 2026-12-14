@@ -45,8 +45,9 @@ Make lead conversion, client creation/editing, `service_engagements` creation an
 - **Archived-client policy (owner to confirm).** An archived client is treated as closed, with no extra state: restoring (clearing `archived_at`) reverses all of it.
   - Cron: excluded from `nudge-stalled-clients`, `client-reminders` (open requests and re-import candidates) and `dispute-escalations`.
   - Portal: `getPortalSessionUser()` (the one shared guard every `/api/portal/*` route already uses) returns null for an archived client, so every portal route answers its existing 401 and reads nothing; the portal layout shows "Your account is closed. Contact the firm for help." The routes return 401, not a distinct 403 `ACCOUNT_CLOSED`, because that keeps the check in one place; say so if a distinct code is wanted.
-  - New billing and letter work is refused with 409 `CLIENT_ARCHIVED` through one helper (`src/lib/client-workspace/client-active.ts`): invoice create, round-invoice draft and issue, payments collect (and its preview), dispute create, generate-letter and drafts/generate, dispute-cycle create, quick-redispute, letter rewrite, engagement create and stage change, pipeline move. Reads, voids, payments recording and history stay available to staff.
-  - Not covered (follow-up if wanted): invoice void, manual payment recording and refunds on an archived client's existing invoices; global search and dashboard counts.
+  - New billing and letter work is refused with 409 `CLIENT_ARCHIVED` through one helper (`src/lib/client-workspace/client-active.ts`): invoice create, round-invoice draft and issue, payments collect (and its preview), dispute create, generate-letter and drafts/generate, dispute-cycle create, quick-redispute, letter rewrite, engagement create and stage change, pipeline move, dispute mark-sent (status `sent`/`submitted` or `sentAt`), manual letter save (Letter Studio PUT and `letterContent` in the dispute PUT), and every automation email through `triggerAutomation` (nudge, client-visible task emails, document rejected, dispute sent). Recording a response outcome stays allowed. Reads, voids, payments recording and history stay available to staff.
+  - Not covered (known gaps, low, follow-up if wanted): invoice void, manual payment recording and refunds on an archived client's existing invoices; deletion-charges detect, backfill and letter proof; next-round; evidence-packets; agreements POST; client requests and messages POST; fee-terms; global search and dashboard counts.
+  - Portal closed check with several client rows for one user: closed only when every linked client is archived (portal routes pick a row with an unordered `limit(1)`, so this is the only deterministic rule).
 - **Concurrent convert.** The lock (`FOR UPDATE` on the lead) is asserted in `client-store.test.ts` and the post-lock replay (second caller sees the first caller's client and gets `already_converted`, writing nothing) is covered with mocks. True interleaving needs real Postgres and was not exercised.
 
 ## Review follow-ups (second pass)
@@ -62,5 +63,16 @@ Make lead conversion, client creation/editing, `service_engagements` creation an
 | 7 | Search truncation copy, messages page, sort order (low) | Clients banner points to the status filter and the Include archived toggle; the new-thread client search shows the truncation notice; `sort_order=desc` reverses a name sort with a search (name sorts default to A to Z) | `ClientsPage.null-names.test.tsx`, `MessagesPage.test.tsx`, `client-store.test.ts`, `client-lifecycle.test.ts` |
 | 8 | Lesson on enum migrations | Notes above and AGENTS.md Lessons | n/a |
 | 9 | Engagement POST and pipeline move for an archived client | Covered by 6 | `service-engagements.test.ts`, `pipeline-store.test.ts` |
+
+## Review follow-ups (re-review)
+
+| # | Finding | Change | Evidence |
+|---|---|---|---|
+| 1 | Automation emails still reached archived clients (medium) | `triggerAutomation` returns 0 for an archived client before reading rules | `email-request-reminder.test.ts` |
+| 2 | Dispute mark-sent and manual letter save ignored archived clients (low-medium) | 409 `CLIENT_ARCHIVED` in the dispute PUT (mark-sent, `letterContent`) and the letter PUT; response outcomes still allowed | `workspace/archived-client-guard.test.ts`, `letter-sent-dispute-409.test.ts` |
+| 3 | Agreement delete could race a new acknowledgment (low) | Disclosure delete is limited to `acknowledged = false`; the RESTRICT foreign key error (23503) maps to 409 | `delete-and-read-audit.test.ts` |
+| 4 | `isPortalAccountClosed` read one arbitrary row (low) | Closed only when every linked client is archived | `portal/archived-client.test.ts` |
+| 5 | Missing guard tests (low) | Letter rewrite and collect preview refuse archived clients | `workspace/archived-client-guard.test.ts` |
+| 6 | Policy notes | This section and the policy list above | n/a |
 
 Local gates after the second pass: `npm run typecheck` clean, `npm run lint` clean, targeted `npx vitest run` (api, lib, components, app tests) passing; results in the report. Full suite and `next build` still left for CI.

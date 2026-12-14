@@ -24,6 +24,7 @@ import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { formatLetterDate } from '@/lib/letter-rendering/letter-dates';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { moveCycleToSentIfComplete } from '@/lib/next-round-store';
+import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 
 const STRUCTURED_RESPONSE_OUTCOMES: ReadonlySet<string> = new Set([
   'deleted',
@@ -208,6 +209,14 @@ export async function PUT(
       }, { status: 400 });
     }
 
+    // Archived-client policy: no manual letter save and no mark-sent for an archived client. Recording a response
+    // outcome stays allowed, so only these two writes are refused.
+    const isMarkingSubmitted = status === 'sent' || status === 'submitted' || sentAt !== undefined;
+    if (letterContent !== undefined || isMarkingSubmitted) {
+      const archived = await clientArchivedResponse(currentDispute.clientId);
+      if (archived) return archived;
+    }
+
     let negativeItem: typeof negativeItems.$inferSelect | null = null;
     if (currentDispute.negativeItemId) {
       const [item] = await db
@@ -244,7 +253,6 @@ export async function PUT(
       }
     }
 
-    const isMarkingSubmitted = status === 'sent' || status === 'submitted' || sentAt !== undefined;
     const hasSubmissionTracking = Boolean(submissionMethod && submissionRecipient && (submissionDate || sentAt));
     if (isMarkingSubmitted && !hasSubmissionTracking) {
       return NextResponse.json({ error: 'Submission tracking is required before marking a dispute submitted' }, { status: 400 });

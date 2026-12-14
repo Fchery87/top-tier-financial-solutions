@@ -39,6 +39,16 @@ describe('portal access for archived clients (closed account)', () => {
     await expect(getPortalSessionUser()).resolves.toMatchObject({ id: 'u1' });
   });
 
+  it('with several client rows the account is closed only when every one is archived', async () => {
+    const archived = { archivedAt: new Date('2026-12-01T00:00:00Z') };
+    dbMock.select.mockReturnValueOnce(queryChain([archived, { archivedAt: null }]));
+    await expect(isPortalAccountClosed('u1')).resolves.toBe(false);
+    dbMock.select.mockReturnValueOnce(queryChain([{ archivedAt: null }, archived]));
+    await expect(isPortalAccountClosed('u1')).resolves.toBe(false);
+    dbMock.select.mockReturnValueOnce(queryChain([archived, archived]));
+    await expect(isPortalAccountClosed('u1')).resolves.toBe(true);
+  });
+
   it('a user with no client row is not closed, and a failed read fails closed', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([]));
     await expect(isPortalAccountClosed('u1')).resolves.toBe(false);
