@@ -18,6 +18,9 @@ Client-facing collaboration portal (`/portal`) where clients track progress, com
 
 ## Key files
 - Portal layout & nav: `src/app/portal/layout.tsx`, `src/components/portal/PortalNav.tsx`
-- Portal pages: `src/app/portal/page.tsx`, `agreement/page.tsx`, `audit-report/page.tsx`, `payment-method/page.tsx`
+- Portal tabs (`PORTAL_TABS` in `PortalNav.tsx`): Overview `page.tsx`, `documents/`, `messages/`, `agreement/`, `audit-report/`, `payment-method/` (Billing & Payment), `preferences/`
+- Server loaders: `src/lib/portal/overview.ts` (Overview and Documents render on the server from these; the matching `/api/portal/*` GET routes call the same functions), `src/lib/portal/client.ts` (`findPortalClientId`)
+- Cancellation: `POST /api/portal/agreement/cancel` -> `src/lib/client-agreements/cancel-store.ts` (uses the deadline stored at signing; closes the engagement with `closure_reason = 'cancelled_by_client'`)
+- Upload types: `src/lib/client-documents/portal-upload-types.ts` is the only list of portal document types (route, registration route and modal)
 - Portal APIs: `src/app/api/portal/`
 - Agreement template: `src/lib/service-agreement-template.ts`

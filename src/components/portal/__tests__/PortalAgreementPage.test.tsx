@@ -1,0 +1,91 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import AgreementPage from '@/app/portal/agreement/page';
+import { AGREEMENT_INITIAL_FIELDS } from '@/lib/service-agreement-template';
+
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }) }));
+vi.mock('@/components/ui/AnimatedBackground', () => ({ GradientOrbs: () => null, AnimatedGrid: () => null, NoiseOverlay: () => null }));
+
+const json = (body: unknown, status = 200) => Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(body) });
+
+const pending = {
+  id: 'agr-1', status: 'pending', content: '<p>Terms {{initial_documents}}</p>', sent_at: '2026-12-01T00:00:00.000Z',
+  expires_at: '2027-01-01T00:00:00.000Z', signed_at: null, cancellation_deadline: null, cancellation_window: 'not_applicable',
+  disclosures: [
+    { id: 'd-1', disclosure_type: 'right_to_cancel', disclosure_text: 'You may cancel within 3 business days.', acknowledged: false },
+    { id: 'd-2', disclosure_type: 'no_guarantee', disclosure_text: 'No results are guaranteed.', acknowledged: false },
+  ],
+};
+
+const signed = {
+  ...pending, status: 'signed', signed_at: '2026-12-14T15:00:00.000Z',
+  cancellation_deadline: '2026-12-17T15:00:00.000Z', cancellation_window: 'open',
+};
+
+describe('/portal/agreement signing', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('applies the typed initials to every section on one click, but never ticks a disclosure for the client', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => json({ agreement: pending })));
+    render(<AgreementPage />);
+
+    await userEvent.type(await screen.findByLabelText('Your initials'), 'jd');
+    await userEvent.click(screen.getByRole('button', { name: 'Apply my initials' }));
+
+    for (let index = 0; index < AGREEMENT_INITIAL_FIELDS.length; index += 1) {
+      expect(screen.getByLabelText(`Initials for section ${String.fromCharCode(65 + index)}`)).toHaveValue('JD');
+    }
+    // Disclosures are reviewed inline and stay unacknowledged until the client ticks each one.
+    expect(screen.getByText('You may cancel within 3 business days.')).toBeVisible();
+    for (const checkbox of screen.getAllByRole('checkbox', { name: /cancel within|guaranteed/ })) expect(checkbox).not.toBeChecked();
+    expect(screen.getByRole('button', { name: /Sign Agreement/ })).toBeDisabled();
+  });
+});
+
+describe('/portal/agreement cancellation', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('cancels a signed agreement inside the window after an explicit confirmation', async () => {
+    let current: unknown = signed;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/portal/agreement/cancel') {
+        current = { ...signed, status: 'cancelled', cancellation_window: 'not_applicable', cancelled_at: '2026-12-15T10:00:00.000Z' };
+        return json({ status: 'cancelled', cancelled_at: '2026-12-15T10:00:00.000Z', closure_reason: 'cancelled_by_client', closed_engagement_count: 1 });
+      }
+      void init;
+      return json({ agreement: current });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<AgreementPage />);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel Agreement' }));
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/portal/agreement/cancel', expect.anything());
+    await userEvent.click(screen.getByRole('button', { name: 'Yes, cancel my agreement' }));
+
+    const call = fetchMock.mock.calls.find(([url]) => url === '/api/portal/agreement/cancel');
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({ agreement_id: 'agr-1' });
+    expect(await screen.findByText('Agreement cancelled')).toBeInTheDocument();
+    expect(screen.getByText(/no fees will be charged/)).toBeInTheDocument();
+  });
+
+  it('shows the 409 reason inline when the window has already closed on the server', async () => {
+    vi.stubGlobal('fetch', vi.fn((url: string) => (url === '/api/portal/agreement/cancel'
+      ? json({ error: 'The 3-business-day cancellation window for this agreement has ended.', code: 'window_closed' }, 409)
+      : json({ agreement: signed }))));
+    render(<AgreementPage />);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel Agreement' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Yes, cancel my agreement' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('cancellation window for this agreement has ended');
+  });
+
+  it('offers no cancel button once the window is closed', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => json({ agreement: { ...signed, cancellation_window: 'closed' } })));
+    render(<AgreementPage />);
+
+    expect(await screen.findByText('Agreement Signed')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancel Agreement' })).not.toBeInTheDocument();
+  });
+});

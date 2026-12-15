@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Loader2, Landmark } from 'lucide-react';
+import PortalInvoices from '@/components/portal/PortalInvoices';
 
 interface MaskedAuthorization {
   id: string;
@@ -153,10 +154,12 @@ export default function PaymentMethodPage() {
       <div>
         <h1 className="font-display text-2xl md:text-3xl font-light flex items-center gap-2">
           <Landmark className="w-6 h-6" aria-hidden="true" />
-          Payment method
+          Billing &amp; Payment
         </h1>
-        <p className="text-sm text-muted-foreground mt-1">Save a bank account so your invoices can be paid by ACH.</p>
+        <p className="text-sm text-muted-foreground mt-1">Your invoices, and the bank account your invoices can be paid from by ACH.</p>
       </div>
+
+      <PortalInvoices />
 
       {loading && (
         <div className="flex items-center gap-2 text-muted-foreground" role="status">
