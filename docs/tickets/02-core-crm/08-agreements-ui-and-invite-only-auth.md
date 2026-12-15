@@ -3,7 +3,7 @@
 Spec: [02-core-crm-and-bloat-removal.md](../../specs/02-core-crm-and-bloat-removal.md#3-as-an-operator-i-want-to-send-croa-agreements-from-the-client-profile-and-manage-invite-only-access-for-both-clients-and-team-members)
 Blocked by: 06
 Size: medium
-Status: built (review and CodeRabbit findings applied; pending CI)
+Status: done
 Branch: feat/ticket-08-agreements-and-invite-only-auth
 
 ## Goal
@@ -84,3 +84,5 @@ Live verification (2026-12-14): throwaway local Postgres, 70 migrations replayed
 | CR9 | Email changed between precheck and lock returned `CLIENT_ALREADY_LINKED` | The lock query now re-reads the client and refuses before claiming: changed email or archived gives 400 `INVITE_REVOKED`, linked gives 409 `CLIENT_ALREADY_LINKED`. | `portal-invite-store.test.ts` (3 cases, no update or insert). |
 | CR10 | Team invite list capped at 50 rows could hide pending invites | `listTeamInvites` reads pending invites uncapped and caps only closed history (50). | `team-invite-store.test.ts`. |
 | Flake | `e2e/workspace-search.spec.ts:8` failed once in CI run 49444823274 | Pre-existing, not caused by this branch: the spec, `CommandPalette`, `AdminTopBar`, `WorkspaceShell` and the `/workspace` layout are unchanged versus main, and `LayoutWrapper` only changes `/invite/*`. The first palette click had no hydration retry (the second did). Both now use one `openPalette` retry helper. | Diff against main; Playwright not run locally. |
+
+- Full check suite: PR #63 CI run 49449041498 on caa6b27 passed lint, typecheck, the full Vitest suite (416 files) and `next build`; "Migrations replay on an empty database" passed. E2E workflow run 49449034352 on caa6b27: 33/33 passed with the new seed script, no flakes. Reviews: Opus review-change + security-pass, three focused re-reviews (all ready), CodeRabbit 17/17 fixed.
