@@ -15,12 +15,14 @@ const token = 'A'.repeat(43);
 const openInvite = { id: 'inv-1', clientId: 'c-1', email: 'pat@example.com', expiresAt: new Date(now.getTime() + 60_000), usedAt: null, revokedAt: null };
 const client = { id: 'c-1', email: 'Pat@Example.com', userId: null, archivedAt: null, firstName: 'enc', lastName: 'enc' };
 
-function readsFor(invite: unknown, clientRow: unknown, registered: boolean) {
+function readsFor(invite: unknown, clientRow: unknown, registered: boolean, ...inTransaction: unknown[]) {
   dbMock.select
     .mockReturnValueOnce(queryChain(invite ? [invite] : []))
     .mockReturnValueOnce(queryChain(clientRow ? [clientRow] : []))
     .mockReturnValueOnce(queryChain(registered ? [{ id: 'u-x' }] : []));
+  for (const rows of inTransaction) dbMock.select.mockReturnValueOnce(queryChain(rows));
 }
+const lockRow = [{ id: 'c-1' }];
 
 describe('acceptPortalInvite', () => {
   beforeEach(() => {
@@ -29,7 +31,7 @@ describe('acceptPortalInvite', () => {
   });
 
   it('creates the account, marks the invite used and links the client in one transaction', async () => {
-    readsFor(openInvite, client, false);
+    readsFor(openInvite, client, false, lockRow);
     const claim = queryChain([{ id: 'inv-1' }]);
     const usedBy = queryChain(undefined);
     const link = queryChain([{ id: 'c-1' }]);
@@ -48,6 +50,27 @@ describe('acceptPortalInvite', () => {
     expect(accountRow).toMatchObject({ providerId: 'credential', userId: userRow.id, accountId: userRow.id, password: 'hashed:17' });
     expect(link.set).toHaveBeenCalledWith({ userId: userRow.id, updatedAt: now });
     expect(insert.values.mock.calls[2][0]).toMatchObject({ action: 'portal_invite.accepted', actorUserId: userRow.id, subjectId: 'c-1' });
+  });
+
+  it('locks the client row FOR UPDATE before claiming the invite, the same order as issuing', async () => {
+    readsFor(openInvite, client, false, lockRow);
+    dbMock.update.mockReturnValueOnce(queryChain([{ id: 'inv-1' }])).mockReturnValueOnce(queryChain(undefined)).mockReturnValueOnce(queryChain([{ id: 'c-1' }]));
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { acceptPortalInvite } = await import('@/lib/invites/portal-invite-store');
+    await acceptPortalInvite({ token, password: 'a-strong-password', now });
+    const lock = dbMock.select.mock.results[3].value as ReturnType<typeof queryChain>;
+    expect(lock.for).toHaveBeenCalledWith('update');
+    expect(lock.for.mock.invocationCallOrder[0]).toBeLessThan(dbMock.update.mock.invocationCallOrder[0]);
+  });
+
+  it('answers 409 INVITE_RETRY when Postgres reports a deadlock or serialization failure', async () => {
+    for (const code of ['40P01', '40001']) {
+      vi.resetAllMocks();
+      dbMock.transaction.mockRejectedValueOnce(Object.assign(new Error('deadlock detected'), { code }));
+      readsFor(openInvite, client, false);
+      const { acceptPortalInvite } = await import('@/lib/invites/portal-invite-store');
+      await expect(acceptPortalInvite({ token, password: 'a-strong-password', now })).resolves.toMatchObject({ ok: false, status: 409, code: 'INVITE_RETRY', message: 'Please try again.' });
+    }
   });
 
   it('looks the invite up by the SHA-256 hash of the token', async () => {
@@ -83,16 +106,20 @@ describe('acceptPortalInvite', () => {
     expect(dbMock.select).not.toHaveBeenCalled();
   });
 
-  it('answers 409 used when a concurrent redemption claimed the invite first', async () => {
-    readsFor(openInvite, client, false);
+  it.each([
+    ['used', { ...openInvite, usedAt: now }, 409, 'INVITE_USED'],
+    ['revoked', { ...openInvite, revokedAt: now }, 400, 'INVITE_REVOKED'],
+    ['expired', { ...openInvite, expiresAt: new Date(now.getTime() - 1) }, 400, 'INVITE_EXPIRED'],
+  ])('reports the accurate reason when the claim matches no row (%s in the meantime)', async (_label, current, status, code) => {
+    readsFor(openInvite, client, false, lockRow, [current]);
     dbMock.update.mockReturnValueOnce(queryChain([]));
     const { acceptPortalInvite } = await import('@/lib/invites/portal-invite-store');
-    await expect(acceptPortalInvite({ token, password: 'a-strong-password', now })).resolves.toMatchObject({ status: 409, code: 'INVITE_USED' });
+    await expect(acceptPortalInvite({ token, password: 'a-strong-password', now })).resolves.toMatchObject({ ok: false, status, code });
     expect(dbMock.insert).not.toHaveBeenCalled();
   });
 
   it('rolls back when the client was linked concurrently', async () => {
-    readsFor(openInvite, client, false);
+    readsFor(openInvite, client, false, lockRow);
     dbMock.update.mockReturnValueOnce(queryChain([{ id: 'inv-1' }])).mockReturnValueOnce(queryChain(undefined)).mockReturnValueOnce(queryChain([]));
     dbMock.insert.mockReturnValue(queryChain(undefined));
     const { acceptPortalInvite } = await import('@/lib/invites/portal-invite-store');
@@ -100,7 +127,7 @@ describe('acceptPortalInvite', () => {
   });
 
   it('maps a concurrent registration of the same email to 409', async () => {
-    readsFor(openInvite, client, false);
+    readsFor(openInvite, client, false, lockRow);
     dbMock.update.mockReturnValueOnce(queryChain([{ id: 'inv-1' }]));
     const failing = queryChain(undefined);
     failing.values.mockImplementation(() => { throw Object.assign(new Error('dup'), { code: '23505', constraint: 'user_email_unique' }); });

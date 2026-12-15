@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { checkThrowawayTarget } from '../../scripts/e2e-seed-users.mjs';
+import { REFUSE_REAL_USERS_SQL, buildPsqlInvocation, checkThrowawayTarget } from '../../scripts/e2e-seed-users.mjs';
 
-const ok = { E2E_SEED_THROWAWAY: '1', NODE_ENV: 'development', PGHOST: 'localhost', E2E_PASSWORD: 'E2e-ci-Passw0rd-Not-Real!' };
+const ok = { E2E_SEED_THROWAWAY: '1', NODE_ENV: 'development', PGHOST: 'localhost', PGUSER: 'e2e', PGDATABASE: 'e2e', E2E_PASSWORD: 'E2e-ci-Passw0rd-Not-Real!' };
 
 describe('E2E seed helper guard (test-only; never runs against production)', () => {
   it('runs against the CI service container or a local throwaway Postgres', () => {
@@ -19,7 +19,32 @@ describe('E2E seed helper guard (test-only; never runs against production)', () 
     ['when DATABASE_URL points at a remote host', { ...ok, DATABASE_URL: 'postgresql://u:p@ep-x.neon.tech/db' }],
     ['when DATABASE_URL is not a URL', { ...ok, DATABASE_URL: 'not a url' }],
     ['without a password', { ...ok, E2E_PASSWORD: undefined }],
+    ['when PGHOSTADDR could redirect psql', { ...ok, PGHOSTADDR: '203.0.113.9' }],
+    ['when PGSERVICE could redirect psql', { ...ok, PGSERVICE: 'prod' }],
+    ['when PGSERVICEFILE could redirect psql', { ...ok, PGSERVICEFILE: '/tmp/pg_service.conf' }],
+    ['without an explicit PGUSER', { ...ok, PGUSER: undefined }],
+    ['without an explicit PGDATABASE', { ...ok, PGDATABASE: undefined }],
+    ['with a non-numeric PGPORT', { ...ok, PGPORT: '5432; drop' }],
+    ['when a seeded email is not an @example.test address', { ...ok, E2E_ADMIN_EMAIL: 'admin@realcompany.com' }],
   ])('refuses %s', (_label, env) => {
     expect(checkThrowawayTarget(env)).toEqual(expect.any(String));
+  });
+});
+
+describe('E2E seed psql invocation', () => {
+  const env = { ...ok, PGPORT: '5433', PGPASSWORD: 'pw', PATH: '/usr/bin', SystemRoot: 'C:\Windows', PGSSLMODE: 'require', PGOPTIONS: '-c x=1', DATABASE_URL: 'postgresql://x@localhost/db', BETTER_AUTH_SECRET: 'secret', E2E_PASSWORD: 'E2e-ci-Passw0rd-Not-Real!' };
+
+  it('passes the connection explicitly as arguments', () => {
+    expect(buildPsqlInvocation(env).args).toEqual(['-h', 'localhost', '-p', '5433', '-U', 'e2e', '-d', 'e2e', '-v', 'ON_ERROR_STOP=1', '-q']);
+    expect(buildPsqlInvocation({ ...env, PGPORT: undefined }).args).toContain('5432');
+  });
+
+  it('does not inherit the process environment: only PATH, Windows essentials and PGPASSWORD', () => {
+    expect(buildPsqlInvocation(env).env).toEqual({ PATH: '/usr/bin', SystemRoot: 'C:\Windows', PGPASSWORD: 'pw' });
+  });
+
+  it('aborts when the database already holds a user that is not an @example.test account', () => {
+    expect(REFUSE_REAL_USERS_SQL).toContain(`NOT LIKE '%@example.test'`);
+    expect(REFUSE_REAL_USERS_SQL).toContain('RAISE EXCEPTION');
   });
 });

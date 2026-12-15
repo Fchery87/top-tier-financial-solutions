@@ -167,6 +167,7 @@ describe('POST /api/portal/invite/accept', () => {
     [400, 'INVITE_REVOKED'],
     [400, 'INVITE_INVALID'],
     [409, 'INVITE_USED'],
+    [409, 'INVITE_RETRY'],
     [409, 'CLIENT_ALREADY_LINKED'],
     [409, 'EMAIL_ALREADY_REGISTERED'],
   ])('answers %i for %s', async (status, code) => {

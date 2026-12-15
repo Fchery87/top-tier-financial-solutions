@@ -65,6 +65,19 @@ describe('auth admin surface', () => {
     expect(response.status).toBe(200);
   });
 
+  it('uses the same 12 to 128 character password bounds as invite redemption', async () => {
+    const options = buildAuthOptions().emailAndPassword;
+    expect(options.minPasswordLength).toBe(12);
+    expect(options.maxPasswordLength).toBe(128);
+
+    const { auth } = createTestAuth();
+    const { cookie } = await seedAndSignIn(auth, 'member@example.com', 'correct-horse-battery');
+    const tooShort = await auth.handler(jsonRequest('/change-password', { currentPassword: 'correct-horse-battery', newPassword: 'eleven-char' }, cookie));
+    expect(tooShort.status).toBe(400);
+    const longEnough = await auth.handler(jsonRequest('/change-password', { currentPassword: 'correct-horse-battery', newPassword: 'twelve-chars' }, cookie));
+    expect(longEnough.status).toBe(200);
+  });
+
   it.each([
     '/admin/set-user-password',
     '/admin/impersonate-user',

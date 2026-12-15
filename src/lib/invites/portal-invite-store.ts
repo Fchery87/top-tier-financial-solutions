@@ -7,7 +7,7 @@ import { decryptClientName } from '@/lib/client-display-identity';
 import { DECRYPTION_FAILED } from '@/lib/db-encryption';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
 import { hashCredentialPassword, insertCredentialUser, isEmailRegistered } from './credential-account';
-import { INVITE_TTL_MS, decidePortalInviteAcceptance, inviteState, refuse, type InviteDecision, type InviteRefusalCode, type InviteState } from './rules';
+import { INVITE_TTL_MS, decidePortalInviteAcceptance, inviteState, isRetryableTransactionError, refusalForFailedClaim, refuse, type InviteDecision, type InviteRefusalCode, type InviteState } from './rules';
 import { generateInviteToken, hashInviteToken, isWellFormedInviteToken } from './tokens';
 
 export type IssuePortalInviteResult =
@@ -163,6 +163,8 @@ export async function acceptPortalInvite(input: { token: string; password: strin
 
   try {
     await db.transaction(async (tx) => {
+      // Same lock order as issuePortalInvite (client first, then invite) so the two can never deadlock.
+      await tx.select({ id: clients.id }).from(clients).where(eq(clients.id, invite.clientId)).limit(1).for('update');
       const claimed = await tx
         .update(portalInvites)
         .set({ usedAt: input.now })
@@ -173,7 +175,14 @@ export async function acceptPortalInvite(input: { token: string; password: strin
           gt(portalInvites.expiresAt, input.now),
         ))
         .returning({ id: portalInvites.id });
-      if (!claimed.length) throw new AcceptRefused('INVITE_USED');
+      if (!claimed.length) {
+        const [current] = await tx
+          .select({ expiresAt: portalInvites.expiresAt, usedAt: portalInvites.usedAt, revokedAt: portalInvites.revokedAt })
+          .from(portalInvites)
+          .where(eq(portalInvites.id, invite.id))
+          .limit(1);
+        throw new AcceptRefused(refusalForFailedClaim(current, input.now).code);
+      }
 
       const userId = await insertCredentialUser(tx, { email: invite.email, name, role: 'user', passwordHash, now: input.now });
       await tx.update(portalInvites).set({ usedByUserId: userId }).where(eq(portalInvites.id, invite.id));
@@ -200,6 +209,7 @@ export async function acceptPortalInvite(input: { token: string; password: strin
   } catch (error) {
     if (error instanceof AcceptRefused) return refuse(error.code);
     if (uniqueViolationConstraint(error) === 'user_email_unique') return refuse('EMAIL_ALREADY_REGISTERED');
+    if (isRetryableTransactionError(error)) return refuse('INVITE_RETRY');
     throw error;
   }
   return { ok: true, email: invite.email };

@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, gt, isNull } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { teamInvites } from '@/db/schema';
+import { teamInvites, user } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
 import { hashCredentialPassword, insertCredentialUser, isEmailRegistered } from './credential-account';
-import { INVITE_TTL_MS, decideTeamInviteAcceptance, inviteState, refuse, type InvitableTeamRole, type InviteDecision, type InviteRefusalCode, type InviteState } from './rules';
+import { INVITE_TTL_MS, decideTeamInviteAcceptance, decideTeamInviteCreator, inviteState, isRetryableTransactionError, refusalForFailedClaim, refuse, type InvitableTeamRole, type InviteDecision, type InviteRefusalCode, type InviteState } from './rules';
 import { generateInviteToken, hashInviteToken, isWellFormedInviteToken } from './tokens';
 
 export type IssueTeamInviteResult =
@@ -94,7 +94,7 @@ class AcceptRefused extends Error {
 export async function acceptTeamInvite(input: { token: string; name: string; password: string; now: Date }): Promise<InviteDecision & { email?: string }> {
   if (!isWellFormedInviteToken(input.token)) return refuse('INVITE_INVALID');
   const [invite] = await db
-    .select({ id: teamInvites.id, email: teamInvites.email, role: teamInvites.role, expiresAt: teamInvites.expiresAt, usedAt: teamInvites.usedAt, revokedAt: teamInvites.revokedAt })
+    .select({ id: teamInvites.id, email: teamInvites.email, role: teamInvites.role, createdById: teamInvites.createdById, expiresAt: teamInvites.expiresAt, usedAt: teamInvites.usedAt, revokedAt: teamInvites.revokedAt })
     .from(teamInvites)
     .where(eq(teamInvites.tokenHash, hashInviteToken(input.token)))
     .limit(1);
@@ -106,12 +106,32 @@ export async function acceptTeamInvite(input: { token: string; name: string; pas
 
   try {
     await db.transaction(async (tx) => {
+      // An invite is only as good as its issuer: re-check the issuer's current standing before claiming. The row is
+      // locked FOR SHARE so a concurrent demotion or ban waits for this redemption (issue and revoke never lock
+      // user rows, so this adds no lock-order cycle).
+      const [creator] = invite.createdById
+        ? await tx
+            .select({ role: user.role, banned: user.banned })
+            .from(user)
+            .where(eq(user.id, invite.createdById))
+            .limit(1)
+            .for('share')
+        : [];
+      const creatorDecision = decideTeamInviteCreator(creator, role);
+      if (!creatorDecision.ok) throw new AcceptRefused(creatorDecision.code);
       const claimed = await tx
         .update(teamInvites)
         .set({ usedAt: input.now })
         .where(and(eq(teamInvites.id, invite.id), isNull(teamInvites.usedAt), isNull(teamInvites.revokedAt), gt(teamInvites.expiresAt, input.now)))
         .returning({ id: teamInvites.id });
-      if (!claimed.length) throw new AcceptRefused('INVITE_USED');
+      if (!claimed.length) {
+        const [current] = await tx
+          .select({ expiresAt: teamInvites.expiresAt, usedAt: teamInvites.usedAt, revokedAt: teamInvites.revokedAt })
+          .from(teamInvites)
+          .where(eq(teamInvites.id, invite.id))
+          .limit(1);
+        throw new AcceptRefused(refusalForFailedClaim(current, input.now).code);
+      }
       const userId = await insertCredentialUser(tx, { email: invite.email, name: input.name, role, passwordHash, now: input.now });
       await tx.update(teamInvites).set({ usedByUserId: userId }).where(eq(teamInvites.id, invite.id));
       await recordAdminActivity(tx, {
@@ -125,6 +145,7 @@ export async function acceptTeamInvite(input: { token: string; name: string; pas
   } catch (error) {
     if (error instanceof AcceptRefused) return refuse(error.code);
     if (uniqueViolationConstraint(error) === 'user_email_unique') return refuse('EMAIL_ALREADY_REGISTERED');
+    if (isRetryableTransactionError(error)) return refuse('INVITE_RETRY');
     throw error;
   }
   return { ok: true, email: invite.email };

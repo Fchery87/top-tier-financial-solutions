@@ -5,6 +5,9 @@ import {
   canInviteTeamRole,
   decidePortalInviteAcceptance,
   decideTeamInviteAcceptance,
+  decideTeamInviteCreator,
+  isRetryableTransactionError,
+  refusalForFailedClaim,
   inviteState,
 } from '@/lib/invites/rules';
 
@@ -103,5 +106,49 @@ describe('canInviteTeamRole', () => {
     expect(canInviteTeamRole('staff', 'staff')).toBe(true);
     expect(canInviteTeamRole('user', 'staff')).toBe(false);
     expect(canInviteTeamRole(null, 'staff')).toBe(false);
+  });
+});
+
+describe('decideTeamInviteCreator', () => {
+  it('accepts a live super_admin inviting staff or admin', () => {
+    expect(decideTeamInviteCreator({ role: 'super_admin', banned: false }, 'admin')).toEqual({ ok: true });
+    expect(decideTeamInviteCreator({ role: 'super_admin', banned: null }, 'staff')).toEqual({ ok: true });
+  });
+
+  it.each([
+    ['missing', null],
+    ['banned', { role: 'super_admin', banned: true }],
+    ['demoted to admin', { role: 'admin', banned: false }],
+    ['demoted to staff', { role: 'staff', banned: false }],
+    ['a client', { role: 'user', banned: false }],
+    ['without a role', { role: null, banned: false }],
+  ])('refuses 400 INVITE_REVOKED when the creator is %s', (_label, creator) => {
+    expect(decideTeamInviteCreator(creator, 'staff')).toMatchObject({ ok: false, status: 400, code: 'INVITE_REVOKED' });
+  });
+
+  it('refuses a role that is not invitable even for a super_admin', () => {
+    expect(decideTeamInviteCreator({ role: 'super_admin', banned: false }, 'super_admin')).toMatchObject({ ok: false, code: 'INVITE_REVOKED' });
+  });
+});
+
+describe('refusalForFailedClaim', () => {
+  it.each([
+    ['used', { ...open, usedAt: now }, 409, 'INVITE_USED'],
+    ['revoked', { ...open, revokedAt: now }, 400, 'INVITE_REVOKED'],
+    ['expired', { ...open, expiresAt: now }, 400, 'INVITE_EXPIRED'],
+    ['still open (unknown cause)', open, 409, 'INVITE_USED'],
+    ['gone', null, 400, 'INVITE_INVALID'],
+  ])('maps a %s invite', (_label, invite, status, code) => {
+    expect(refusalForFailedClaim(invite, now)).toMatchObject({ ok: false, status, code });
+  });
+});
+
+describe('isRetryableTransactionError', () => {
+  it('recognises deadlock and serialization failures, also as a wrapped cause', () => {
+    expect(isRetryableTransactionError({ code: '40P01' })).toBe(true);
+    expect(isRetryableTransactionError({ code: '40001' })).toBe(true);
+    expect(isRetryableTransactionError(new Error('x', { cause: { code: '40P01' } }))).toBe(true);
+    expect(isRetryableTransactionError({ code: '23505' })).toBe(false);
+    expect(isRetryableTransactionError(null)).toBe(false);
   });
 });

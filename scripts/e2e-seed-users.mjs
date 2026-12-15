@@ -6,7 +6,11 @@
 //   - E2E_SEED_THROWAWAY=1 is set explicitly,
 //   - NODE_ENV is not "production",
 //   - PGHOST is one of the hard-coded throwaway hosts below (local or the CI service container),
-//   - DATABASE_URL, when set, also points at one of those hosts (never Neon or any remote database).
+//   - DATABASE_URL, when set, also points at one of those hosts (never Neon or any remote database),
+//   - PGHOSTADDR, PGSERVICE and PGSERVICEFILE are unset (they can silently redirect psql to another server),
+//   - PGUSER and PGDATABASE are set, and every seeded email ends with @example.test.
+// psql is then invoked with an explicit host/port/user/database and a minimal environment (never process.env), and
+// the transaction aborts if the target database already holds any user whose email does not end with @example.test.
 //
 // Usage (CI, see .github/workflows/e2e.yml):
 //   E2E_SEED_THROWAWAY=1 PGHOST=localhost PGUSER=e2e PGPASSWORD=e2e PGDATABASE=e2e E2E_PASSWORD=... node scripts/e2e-seed-users.mjs
@@ -16,6 +20,10 @@ import { randomUUID } from 'node:crypto';
 import { hashPassword } from 'better-auth/crypto';
 
 const THROWAWAY_HOSTS = new Set(['localhost', '127.0.0.1', '::1', 'postgres']);
+const TEST_EMAIL_SUFFIX = '@example.test';
+const REDIRECTING_PG_VARIABLES = ['PGHOSTADDR', 'PGSERVICE', 'PGSERVICEFILE'];
+// Only what psql needs to start (PATH lookup and Windows runtime); no PG* variable and no secrets.
+const PSQL_PASSTHROUGH = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'windir', 'TEMP', 'TMP'];
 
 function refuse(reason) {
   console.error(`e2e-seed-users: refusing to run: ${reason}`);
@@ -35,9 +43,31 @@ export function checkThrowawayTarget(env) {
     }
     if (!THROWAWAY_HOSTS.has(host)) return 'DATABASE_URL points at a non-throwaway host';
   }
+  for (const name of REDIRECTING_PG_VARIABLES) if (env[name]) return `${name} is set and could redirect psql to another server`;
+  if (!env.PGUSER || !env.PGDATABASE) return 'PGUSER and PGDATABASE must be set explicitly';
+  if (!/^\d{1,5}$/.test(String(env.PGPORT ?? '5432'))) return 'PGPORT is not a port number';
   if (!env.E2E_PASSWORD || env.E2E_PASSWORD.length < 12) return 'E2E_PASSWORD must be set (12+ characters)';
+  for (const { email } of E2E_USERS(env)) {
+    if (!email.trim().toLowerCase().endsWith(TEST_EMAIL_SUFFIX)) return `seeded email ${email} does not end with ${TEST_EMAIL_SUFFIX}`;
+  }
   return null;
 }
+
+/** psql arguments and a minimal environment: nothing from process.env except what psql needs to start. */
+export function buildPsqlInvocation(env) {
+  const args = ['-h', String(env.PGHOST), '-p', String(env.PGPORT ?? '5432'), '-U', String(env.PGUSER), '-d', String(env.PGDATABASE), '-v', 'ON_ERROR_STOP=1', '-q'];
+  const childEnv = {};
+  for (const name of PSQL_PASSTHROUGH) if (env[name] !== undefined) childEnv[name] = env[name];
+  if (env.PGPASSWORD) childEnv.PGPASSWORD = env.PGPASSWORD;
+  return { args, env: childEnv };
+}
+
+/** Aborts the seeding transaction when the database holds anything but throwaway test users. */
+export const REFUSE_REAL_USERS_SQL = `DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM "user" WHERE lower(email) NOT LIKE '%${TEST_EMAIL_SUFFIX}') THEN
+    RAISE EXCEPTION 'e2e-seed-users: database contains a user that is not a test account';
+  END IF;
+END $$;`;
 
 const literal = (value) => `'${String(value).replace(/'/g, "''")}'`;
 
@@ -53,7 +83,7 @@ async function main() {
   if (problem) refuse(problem);
 
   const passwordHash = await hashPassword(process.env.E2E_PASSWORD);
-  const statements = ['BEGIN;'];
+  const statements = ['BEGIN;', REFUSE_REAL_USERS_SQL];
   for (const { email, role } of E2E_USERS(process.env)) {
     const normalized = email.trim().toLowerCase();
     const userId = randomUUID();

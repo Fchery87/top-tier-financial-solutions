@@ -135,7 +135,7 @@ describe('POST /api/public/team-invite/accept', () => {
     await expect(response.json()).resolves.toEqual({ success: true, email: 'new@example.com', redirect_to: '/workspace' });
   });
 
-  it.each([[400, 'INVITE_EXPIRED'], [400, 'INVITE_REVOKED'], [409, 'INVITE_USED'], [409, 'EMAIL_ALREADY_REGISTERED']])('answers %i for %s', async (status, code) => {
+  it.each([[400, 'INVITE_EXPIRED'], [400, 'INVITE_REVOKED'], [409, 'INVITE_USED'], [409, 'INVITE_RETRY'], [409, 'EMAIL_ALREADY_REGISTERED']])('answers %i for %s', async (status, code) => {
     storeMock.acceptTeamInvite.mockResolvedValue({ ok: false, status, code, message: 'no' });
     const { POST } = await import('@/app/api/public/team-invite/accept/route');
     const response = await POST(post(url, { token, name: 'New Member', password: 'a-strong-password' }));

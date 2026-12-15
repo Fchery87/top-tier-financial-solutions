@@ -7,8 +7,7 @@ import { auth } from '@/lib/auth';
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Executor = Pick<Tx, 'select'>;
 
-export const MIN_INVITE_PASSWORD_LENGTH = 12;
-export const MAX_INVITE_PASSWORD_LENGTH = 128;
+export { MAX_INVITE_PASSWORD_LENGTH, MIN_INVITE_PASSWORD_LENGTH } from './password-policy';
 
 /** Hashes with the password hasher Better Auth is configured with, so the account signs in through Better Auth. */
 export async function hashCredentialPassword(password: string): Promise<string> {
@@ -34,7 +33,7 @@ export async function isEmailRegistered(executor: Executor, email: string): Prom
 export async function insertCredentialUser(tx: Tx, input: {
   email: string;
   name: string;
-  role: 'user' | 'staff' | 'admin';
+  role: 'user' | 'staff' | 'admin' | 'super_admin';
   passwordHash: string;
   now: Date;
 }): Promise<string> {

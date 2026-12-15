@@ -9,7 +9,8 @@ vi.mock('@/lib/auth', () => ({ auth: { $context: Promise.resolve({ password: { h
 
 const now = new Date('2026-12-14T12:00:00.000Z');
 const token = 'B'.repeat(43);
-const openInvite = { id: 'ti-1', email: 'new.staff@example.com', role: 'admin', expiresAt: new Date(now.getTime() + 60_000), usedAt: null, revokedAt: null };
+const creator = { role: 'super_admin', banned: false };
+const openInvite = { id: 'ti-1', email: 'new.staff@example.com', role: 'admin', createdById: 'owner-1', expiresAt: new Date(now.getTime() + 60_000), usedAt: null, revokedAt: null };
 
 describe('team invite store', () => {
   beforeEach(() => {
@@ -42,7 +43,7 @@ describe('team invite store', () => {
   });
 
   it('creates the user with the invited role and marks the invite used', async () => {
-    dbMock.select.mockReturnValueOnce(queryChain([openInvite])).mockReturnValueOnce(queryChain([]));
+    dbMock.select.mockReturnValueOnce(queryChain([openInvite])).mockReturnValueOnce(queryChain([])).mockReturnValueOnce(queryChain([creator]));
     const claim = queryChain([{ id: 'ti-1' }]);
     dbMock.update.mockReturnValueOnce(claim).mockReturnValueOnce(queryChain(undefined));
     const insert = queryChain(undefined);
@@ -68,11 +69,36 @@ describe('team invite store', () => {
     expect(dbMock.transaction).not.toHaveBeenCalled();
   });
 
-  it('answers 409 used when the claim loses a race', async () => {
-    dbMock.select.mockReturnValueOnce(queryChain([openInvite])).mockReturnValueOnce(queryChain([]));
+  it.each([
+    ['used', { ...openInvite, usedAt: now }, 409, 'INVITE_USED'],
+    ['revoked', { ...openInvite, revokedAt: now }, 400, 'INVITE_REVOKED'],
+    ['expired', { ...openInvite, expiresAt: new Date(now.getTime() - 1) }, 400, 'INVITE_EXPIRED'],
+  ])('reports the accurate reason when the claim loses a race (%s in the meantime)', async (_label, current, status, code) => {
+    dbMock.select.mockReturnValueOnce(queryChain([openInvite])).mockReturnValueOnce(queryChain([])).mockReturnValueOnce(queryChain([creator])).mockReturnValueOnce(queryChain([current]));
     dbMock.update.mockReturnValueOnce(queryChain([]));
     const { acceptTeamInvite } = await import('@/lib/invites/team-invite-store');
-    await expect(acceptTeamInvite({ token, name: 'X', password: 'a-strong-password', now })).resolves.toMatchObject({ status: 409, code: 'INVITE_USED' });
+    await expect(acceptTeamInvite({ token, name: 'X', password: 'a-strong-password', now })).resolves.toMatchObject({ ok: false, status, code });
     expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the inviter was deleted (created_by_id nulled)', { ...openInvite, createdById: null }, undefined],
+    ['the inviter row is gone', openInvite, null],
+    ['the inviter is banned', openInvite, { role: 'super_admin', banned: true }],
+    ['the inviter was demoted to admin (no team:manage)', openInvite, { role: 'admin', banned: false }],
+    ['the inviter is now a client', openInvite, { role: 'user', banned: false }],
+  ])('refuses 400 INVITE_REVOKED, without claiming or creating a user, when %s', async (_label, invite, creatorRow) => {
+    dbMock.select.mockReturnValueOnce(queryChain([invite])).mockReturnValueOnce(queryChain([])).mockReturnValueOnce(queryChain(creatorRow ? [creatorRow] : []));
+    const { acceptTeamInvite } = await import('@/lib/invites/team-invite-store');
+    await expect(acceptTeamInvite({ token, name: 'X', password: 'a-strong-password', now })).resolves.toMatchObject({ ok: false, status: 400, code: 'INVITE_REVOKED' });
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('answers 409 INVITE_RETRY on a deadlock or serialization failure', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([openInvite])).mockReturnValueOnce(queryChain([]));
+    dbMock.transaction.mockRejectedValueOnce(Object.assign(new Error('deadlock detected'), { code: '40P01' }));
+    const { acceptTeamInvite } = await import('@/lib/invites/team-invite-store');
+    await expect(acceptTeamInvite({ token, name: 'X', password: 'a-strong-password', now })).resolves.toMatchObject({ ok: false, status: 409, code: 'INVITE_RETRY' });
   });
 });

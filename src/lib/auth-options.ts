@@ -1,6 +1,7 @@
 import type { BetterAuthOptions } from "better-auth";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { twoFactor } from "better-auth/plugins/two-factor";
+import { MAX_INVITE_PASSWORD_LENGTH, MIN_INVITE_PASSWORD_LENGTH } from "./invites/password-policy";
 import { isMfaRequiredForRole } from "./mfa";
 
 export const TWO_FACTOR_ISSUER = "Top Tier Financial Solutions";
@@ -19,6 +20,9 @@ export function buildAuthOptions() {
       // Invite-only (ADR 0010): accounts are created only by redeeming a Portal or Team Invite
       // (src/lib/invites/), never through Better Auth's public sign-up endpoint.
       disableSignUp: true,
+      // Same bounds as invite redemption, so a password set or changed through Better Auth is never weaker.
+      minPasswordLength: MIN_INVITE_PASSWORD_LENGTH,
+      maxPasswordLength: MAX_INVITE_PASSWORD_LENGTH,
     },
     user: {
       additionalFields: {

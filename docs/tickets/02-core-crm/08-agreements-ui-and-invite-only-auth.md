@@ -3,7 +3,7 @@
 Spec: [02-core-crm-and-bloat-removal.md](../../specs/02-core-crm-and-bloat-removal.md#3-as-an-operator-i-want-to-send-croa-agreements-from-the-client-profile-and-manage-invite-only-access-for-both-clients-and-team-members)
 Blocked by: 06
 Size: medium
-Status: built (pending review)
+Status: built (review findings applied; pending CI)
 Branch: feat/ticket-08-agreements-and-invite-only-auth
 
 ## Goal
@@ -48,3 +48,18 @@ Give staff a dedicated client Agreements workflow to send CROA contracts populat
 - E2E seed: `scripts/e2e-seed-users.mjs` (CLI only, no HTTP route) runs in `.github/workflows/e2e.yml` after the migration replay. It refuses unless `E2E_SEED_THROWAWAY=1`, `NODE_ENV` is not production, `PGHOST` is a hard-coded local/CI host and `DATABASE_URL` (if set) points at one too. `e2e/setup/auth.setup.ts` now only signs in and enrolls TOTP.
 - Rate limits: accept endpoints use `authLimiter` (per IP); invite creation uses `sensitiveLimiter`.
 - Follow-ups: `POST /api/workspace/agreements` does not refuse archived clients (the tab hides sending for them); `GET /api/workspace/agreements?type=agreements` returns client name/email without `recordSensitiveRead` (existing code, unchanged).
+
+## Review findings applied (2026-12-14)
+
+| # | Finding | Change | Evidence |
+|---|---|---|---|
+| 1 | E2E seed could be redirected by libpq env, inherited the full env, and could touch a real database | `scripts/e2e-seed-users.mjs` refuses when `PGHOSTADDR`, `PGSERVICE` or `PGSERVICEFILE` is set, requires explicit `PGUSER`/`PGDATABASE`, a numeric `PGPORT` and `@example.test` seed emails. psql gets `-h -p -U -d` args and an env of only `PATH`, `SystemRoot`/`windir`, `TEMP`/`TMP` and `PGPASSWORD`. The seeding transaction starts with a `DO` block that raises if any user's email does not end with `@example.test`. | `src/__tests__/e2e-seed-guard.test.ts` (19 tests: each redirect variable, missing user/db, bad port, real-looking email, explicit args, minimal env, guard SQL). Not run against a live database in this pass. |
+| 2 | Better Auth accepted shorter passwords than invites | `emailAndPassword.minPasswordLength: 12`, `maxPasswordLength: 128` from the shared `src/lib/invites/password-policy.ts` (re-exported by `credential-account.ts`). CI `E2E_PASSWORD` is 25 characters; test fixtures use 21+. | `auth-admin-surface.test.ts`: real handler answers 400 to an 11-character `change-password` and 200 to 12. |
+| 3 | Portal accept (invite then client) vs issue/resend (client then invite) deadlock | Accept locks the client row `FOR UPDATE` (id from the pre-check) before claiming the invite. Postgres `40P01`/`40001` map to 409 `INVITE_RETRY` "Please try again." (store result, passed through by both accept routes). Team invites have no such pair: issue/revoke/accept only touch `team_invites` rows (and `user` rows are only read `FOR SHARE`). | `portal-invite-store.test.ts` (lock precedes claim by call order; both SQLSTATEs), `team-invite-store.test.ts`, both route tests (`INVITE_RETRY` 409), `rules.test.ts` (`isRetryableTransactionError`). |
+| 4 | Team invite outlived its inviter | At accept, inside the transaction and before the claim, the creator row is read `FOR SHARE`; `decideTeamInviteCreator` refuses 400 `INVITE_REVOKED` when the creator is gone (FK nulled), banned, lacks `team:manage`, or may no longer invite the role. | `rules.test.ts` and `team-invite-store.test.ts` (deleted, missing, banned, demoted to admin, now a client): no claim, no user created. |
+| 5 | No way to create the first super_admin on a fresh database | `scripts/bootstrap-first-super-admin.ts` (`npm run security:bootstrap-super-admin`, tsx is an existing dev dependency). Needs `BOOTSTRAP_SUPER_ADMIN_TOKEN` plus a matching `--token` (SHA-256 digests, `timingSafeEqual`), refuses when any super_admin exists (re-checked in the transaction under `pg_advisory_xact_lock`), password from `BOOTSTRAP_SUPER_ADMIN_PASSWORD` (12-128), prints only the email. Guard is the pure `decideFirstSuperAdminBootstrap` in `src/lib/bootstrap-super-admin.ts`. Runbook in `env.example`. The `set-role` header-token path remains for an already-signed-in first user. | `src/__tests__/lib/bootstrap-super-admin.test.ts` (15 tests). The CLI itself was not executed (no production or local DB touched). |
+| 6 | Failed claim always reported "used" | When the conditional claim updates 0 rows, the invite is re-read in the same transaction and `refusalForFailedClaim` returns revoked (400), expired (400), used (409) or invalid (400). | Store tests for both invite kinds, plus `rules.test.ts`. |
+
+Runbook, fresh environment: set `BOOTSTRAP_SUPER_ADMIN_TOKEN`, run `npm run security:bootstrap-super-admin -- --token <token> --email <email>` with `BOOTSTRAP_SUPER_ADMIN_PASSWORD` in the environment, sign in, enroll two-factor authentication, then unset the token. Further team members are invited from `/workspace/settings/team`.
+
+Full-suite run is left for CI.
