@@ -255,6 +255,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+type FixtureFinding = { code: string; severity: 'block' | 'warn'; message: string };
+
+function lintFixtureLetter(text: string): FixtureFinding[] {
+  if (text.includes('not-on-file')) {
+    return [{ code: 'creditor_not_on_file', severity: 'block', message: 'The letter references a creditor that is not in the client file.' }];
+  }
+  if (text.includes('legal action')) {
+    return [{ code: 'threat_language', severity: 'warn', message: 'The letter uses legal-threat language and requires acknowledgement.' }];
+  }
+  return [];
+}
+
+function fixtureRevisionTimestamp(revision: number): string {
+  return new Date(Date.UTC(2026, 7, 2, 0, revision)).toISOString();
+}
+
 export async function installLetterStudioApiFixtures(page: Page, sent = false): Promise<LetterStudioFixtureState> {
   await installDisputeListFixture(page, sent ? 'sent' : 'draft');
 
@@ -267,7 +283,7 @@ export async function installLetterStudioApiFixtures(page: Page, sent = false): 
   let content = sent ? 'Sent fixture letter.' : 'Original fixture letter.';
   let revision = 1;
   let immutableReason = sent ? 'This dispute has been sent and its letter is immutable.' : null;
-  let findings: Array<{ code: string; severity: 'block' | 'warn'; message: string }> = [];
+  let findings: FixtureFinding[] = [];
   const revisions: Array<Record<string, unknown>> = [{
     id: 'studio-revision-1',
     revision: 1,
@@ -291,6 +307,16 @@ export async function installLetterStudioApiFixtures(page: Page, sent = false): 
       }
       if (typeof input.letterContent === 'string') {
         state.saveRequests.push(input);
+        const submittedFindings = lintFixtureLetter(input.letterContent);
+        if (submittedFindings.some(finding => finding.severity === 'block')) {
+          await json(route, { error: 'Letter blocked', findings: submittedFindings }, 422);
+          return;
+        }
+        if (submittedFindings.length > 0 && input.acknowledgeWarnings !== true) {
+          await json(route, { error: 'needs_acknowledgement', findings: submittedFindings }, 409);
+          return;
+        }
+        findings = submittedFindings;
         content = input.letterContent;
         revision += 1;
         revisions.push({
@@ -300,11 +326,11 @@ export async function installLetterStudioApiFixtures(page: Page, sent = false): 
           tone_label: null,
           warnings_acknowledged: input.acknowledgeWarnings === true,
           created_by: 'fixture-admin',
-          created_at: `2026-08-02T00:0${revision}:00.000Z`,
+          created_at: fixtureRevisionTimestamp(revision),
           content,
         });
       }
-      await json(route, { content, revision, findings: [] });
+      await json(route, { content, revision, findings });
       return;
     }
     await json(route, {
@@ -320,11 +346,7 @@ export async function installLetterStudioApiFixtures(page: Page, sent = false): 
   await page.route('**/api/workspace/disputes/e2e-generated-dispute/letter/lint', async (route) => {
     const body: unknown = route.request().postDataJSON();
     const proposed = isRecord(body) && typeof body.content === 'string' ? body.content : '';
-    findings = proposed.includes('not-on-file')
-      ? [{ code: 'creditor_not_on_file', severity: 'block', message: 'The letter references a creditor that is not in the client file.' }]
-      : proposed.includes('legal action')
-        ? [{ code: 'threat_language', severity: 'warn', message: 'The letter uses legal-threat language and requires acknowledgement.' }]
-        : [];
+    findings = lintFixtureLetter(proposed);
     await json(route, { findings, blocked: findings.some(finding => finding.severity === 'block') });
   });
 
@@ -346,7 +368,7 @@ export async function installLetterStudioApiFixtures(page: Page, sent = false): 
       tone_label: tone,
       warnings_acknowledged: false,
       created_by: 'fixture-admin',
-      created_at: `2026-08-02T00:0${revision}:00.000Z`,
+      created_at: fixtureRevisionTimestamp(revision),
       content,
     });
     findings = [];
@@ -365,7 +387,7 @@ export async function installLetterStudioApiFixtures(page: Page, sent = false): 
       tone_label: null,
       warnings_acknowledged: false,
       created_by: 'fixture-admin',
-      created_at: `2026-08-02T00:0${revision}:00.000Z`,
+      created_at: fixtureRevisionTimestamp(revision),
       content,
     });
     await json(route, { content, revision, findings: [] });
@@ -389,7 +411,7 @@ export async function installLetterStudioApiFixtures(page: Page, sent = false): 
         tone_label: null,
         warnings_acknowledged: input.acknowledgeWarnings === true,
         created_by: 'fixture-admin',
-        created_at: `2026-08-02T00:0${revision}:00.000Z`,
+        created_at: fixtureRevisionTimestamp(revision),
         content,
       });
     }
