@@ -73,4 +73,46 @@ describe('POST /api/portal/messages', () => {
       senderIpAddress: '127.0.0.1',
     }));
   }, 30000);
+
+  it.each([
+    ['malformed JSON', '{'],
+    ['empty content', { subject: 'Hi', content: '   ' }],
+    ['non-text content', { subject: 'Hi', content: 42 }],
+    ['over-long content', { subject: 'Hi', content: 'x'.repeat(10_001) }],
+    ['an over-long subject', { subject: 'x'.repeat(201), content: 'Hello' }],
+    ['unknown fields', { subject: 'Hi', content: 'Hello', client_id: 'client-2' }],
+  ])('refuses %s with a 400 before touching the database', async (_label, body) => {
+    const { POST } = await import('@/app/api/portal/messages/route');
+
+    const response = await POST(new NextRequest('http://localhost/api/portal/messages', {
+      method: 'POST',
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    }));
+
+    expect(response.status).toBe(400);
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it("cannot post into another client's thread: the thread lookup is scoped to the session's client", async () => {
+    const { POST } = await import('@/app/api/portal/messages/route');
+    const { headers } = await import('next/headers');
+    vi.mocked(headers).mockResolvedValue(new Headers() as never);
+    const { messageThreads } = await import('@/db/schema');
+    // Threads are looked up by id AND the session's client id; a thread of another client matches no row.
+    dbMock.select.mockImplementation(() => ({
+      from: (table: unknown) => ({
+        where: () => ({
+          limit: async () => (table === messageThreads ? [] : [{ id: 'client-1', userId: 'user-1' }]),
+        }),
+      }),
+    }));
+
+    const response = await POST(new NextRequest('http://localhost/api/portal/messages', {
+      method: 'POST',
+      body: JSON.stringify({ thread_id: 'thread-of-client-2', content: 'Hello' }),
+    }));
+
+    expect(response.status).toBe(404);
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
 });

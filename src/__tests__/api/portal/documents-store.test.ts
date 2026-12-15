@@ -52,6 +52,7 @@ describe('POST /api/portal/documents/upload', () => {
     ['id_document', 'government_id'],
     ['identity_document', 'government_id'],
     ['proof_of_address', 'proof_of_address'],
+    ['ssn_card', 'ssn_card'],
     ['dispute_letter', 'correspondence'],
   ])('stores a %s upload through the documents store as %s, pending review', async (fileType, documentType) => {
     const { POST } = await import('@/app/api/portal/documents/upload/route');
@@ -150,6 +151,47 @@ describe('POST /api/portal/documents/upload', () => {
     }));
   });
 
+  it('opens a high-priority internal review task for a Social Security card, never visible to the client', async () => {
+    const { POST } = await import('@/app/api/portal/documents/upload/route');
+    const taskInsert = queryChain(undefined);
+    dbMock.insert.mockReturnValue(taskInsert);
+
+    await POST(uploadRequest('http://localhost/api/portal/documents/upload', { file_type: 'ssn_card' }));
+
+    expect(taskInsert.values).toHaveBeenCalledWith(expect.objectContaining({
+      clientId: 'client-1', title: 'Review client Social Security card', priority: 'high', visibleToClient: false,
+    }));
+  });
+
+  it.each(['id_document', 'ssn_card', 'proof_of_address'])('accepts only images and PDFs for an identity document (%s): a Word file is a 400 with a clear message', async (fileType) => {
+    const { POST } = await import('@/app/api/portal/documents/upload/route');
+    const word = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], 'card.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+
+    const response = await POST(uploadRequest('http://localhost/api/portal/documents/upload', { file_type: fileType }, word));
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe('For this document type, upload a photo (JPEG, PNG, GIF or WebP) or a PDF.');
+    expect(storeMock.uploadClientDocument).not.toHaveBeenCalled();
+  });
+
+  it('accepts a real WebP photo of an identity document', async () => {
+    const { POST } = await import('@/app/api/portal/documents/upload/route');
+    const webp = new File([new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50])], 'card.webp', { type: 'image/webp' });
+
+    const response = await POST(uploadRequest('http://localhost/api/portal/documents/upload', { file_type: 'ssn_card' }, webp));
+
+    expect(response.status).toBe(201);
+  });
+
+  it('refuses an unknown document type with a 400', async () => {
+    const { POST } = await import('@/app/api/portal/documents/upload/route');
+
+    const response = await POST(uploadRequest('http://localhost/api/portal/documents/upload', { file_type: 'passport_scan' }));
+
+    expect(response.status).toBe(400);
+    expect(storeMock.uploadClientDocument).not.toHaveBeenCalled();
+  });
+
   it("picks the user's oldest client, as the migration did", async () => {
     dbMock.select.mockReset();
     const clientLookup = queryChain([{ id: 'client-1' }]);
@@ -244,5 +286,21 @@ describe('POST /api/portal/documents (registration)', () => {
     }));
     expect(dbMock.select).toHaveBeenCalledTimes(1);
     expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('records a Social Security card registration as ssn_card', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'client-1' }]));
+    storeMock.recordClientDocument.mockResolvedValue({ result: 'created', id: 'doc-3', reviewStatus: 'pending_review' });
+    const { POST } = await import('@/app/api/portal/documents/route');
+
+    const response = await POST(new NextRequest('http://localhost/api/portal/documents', {
+      method: 'POST',
+      body: JSON.stringify({
+        file_name: 'card.jpg', file_type: 'ssn_card', storage_key: 'portal-documents/user-1/card.jpg', file_size: 100,
+      }),
+    }));
+
+    expect(response.status).toBe(201);
+    expect(storeMock.recordClientDocument).toHaveBeenCalledWith(expect.objectContaining({ documentType: 'ssn_card' }));
   });
 });

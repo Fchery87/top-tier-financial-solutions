@@ -4,6 +4,7 @@ import { clientAgreements, disclosureAcknowledgments, clients } from '@/db/schem
 import { eq, and, desc, or } from 'drizzle-orm';
 import { getPortalSessionUser } from '@/lib/portal-session';
 import { logServerEvent } from '@/lib/server-logger';
+import { cancellationWindow } from '@/lib/client-agreements/cancellation-window';
 
 // GET - Get client's pending or most recent agreement
 export async function GET(_request: NextRequest) {
@@ -27,7 +28,7 @@ export async function GET(_request: NextRequest) {
       });
     }
 
-    // Get the most recent pending or signed agreement
+    // Get the most recent pending, signed or cancelled agreement
     const [agreement] = await db
       .select({
         id: clientAgreements.id,
@@ -37,6 +38,7 @@ export async function GET(_request: NextRequest) {
         expires_at: clientAgreements.expiresAt,
         signed_at: clientAgreements.signedAt,
         cancellation_deadline: clientAgreements.cancellationDeadline,
+        cancelled_at: clientAgreements.cancelledAt,
       })
       .from(clientAgreements)
       .where(
@@ -44,7 +46,9 @@ export async function GET(_request: NextRequest) {
           eq(clientAgreements.clientId, client.id),
           or(
             eq(clientAgreements.status, 'pending'),
-            eq(clientAgreements.status, 'signed')
+            eq(clientAgreements.status, 'signed'),
+            // A cancelled agreement stays visible so the client sees that the cancellation took effect.
+            eq(clientAgreements.status, 'cancelled'),
           )
         )
       )
@@ -72,6 +76,10 @@ export async function GET(_request: NextRequest) {
     return NextResponse.json({
       agreement: {
         ...agreement,
+        cancellation_window: cancellationWindow(
+          { status: agreement.status, cancellationDeadline: agreement.cancellation_deadline },
+          new Date(),
+        ),
         disclosures,
       },
     });

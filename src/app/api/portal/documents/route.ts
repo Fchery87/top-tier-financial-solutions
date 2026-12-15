@@ -2,23 +2,17 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { clients } from '@/db/schema';
 import { asc, eq } from 'drizzle-orm';
-import { listClientDocuments, recordClientDocument } from '@/lib/client-documents/store';
+import { recordClientDocument } from '@/lib/client-documents/store';
+import { loadPortalDocuments } from '@/lib/portal/overview';
 import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
+import { PORTAL_UPLOAD_DOCUMENT_TYPES } from '@/lib/client-documents/portal-upload-types';
 import { logServerEvent } from '@/lib/server-logger';
 import { readJsonBody } from '@/lib/request-validation';
 import { z } from 'zod';
 import { getPortalSessionUser } from '@/lib/portal-session';
 
 const MAX_PORTAL_DOCUMENT_SIZE = 10 * 1024 * 1024;
-const portalDocumentTypeSchema = z.enum([
-  'identity_document',
-  'id_document',
-  'proof_of_address',
-  'credit_report',
-  'dispute_letter',
-  'correspondence',
-  'other',
-]);
+const portalDocumentTypeSchema = z.enum(PORTAL_UPLOAD_DOCUMENT_TYPES);
 const portalDocumentRegistrationSchema = z.object({
   // Accepted and ignored: older portal builds still send the retired legacy case id.
   case_id: z.string().trim().min(1).max(128).optional(),
@@ -53,23 +47,7 @@ export async function GET(_request: NextRequest) {
       return NextResponse.json({ documents: [] });
     }
 
-    const documents = await listClientDocuments(client.id);
-
-    return NextResponse.json({
-      documents: documents.map((d) => ({
-        id: d.id,
-        file_name: d.fileName,
-        file_type: d.documentType,
-        document_type: d.documentType,
-        mime_type: d.mimeType,
-        file_size: d.fileSize,
-        uploaded_by: d.uploadedByKind,
-        review_status: d.reviewStatus,
-        rejection_reason: d.rejectionReason,
-        created_at: d.createdAt?.toISOString() ?? null,
-        reviewed_at: d.reviewedAt?.toISOString() ?? null,
-      })),
-    });
+    return NextResponse.json({ documents: await loadPortalDocuments(client.id) });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.portal.documents.error', error: error });
     return NextResponse.json({ error: 'Failed to fetch documents' }, { status: 500 });

@@ -6,6 +6,16 @@ import { clients, messages, messageThreads } from '@/db/schema';
 import { headers } from 'next/headers';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
+import { readJsonBody } from '@/lib/request-validation';
+import { userLimiter } from '@/lib/rate-limit';
+import { rateLimited } from '@/lib/rate-limit-middleware';
+import { z } from 'zod';
+
+const messageSchema = z.object({
+  thread_id: z.string().trim().min(1).max(128).optional(),
+  subject: z.string().trim().min(1).max(200).optional(),
+  content: z.string().trim().min(1).max(10_000),
+}).strict();
 
 async function getAuthenticatedUser() {
   return getPortalSessionUser();
@@ -115,21 +125,19 @@ export async function GET(request: NextRequest) {
   }
 }
 
-export async function POST(request: NextRequest) {
+async function postHandler(request: NextRequest) {
   const user = await getAuthenticatedUser();
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  try {
-    const body = await request.json();
-    const threadId = body.thread_id as string | undefined;
-    const subject = (body.subject as string | undefined)?.trim();
-    const content = (body.content as string | undefined)?.trim();
+  const parsed = await readJsonBody(request, messageSchema);
+  if (parsed.kind !== 'valid') {
+    return NextResponse.json({ error: 'Write a message (up to 10,000 characters) and a subject (up to 200).' }, { status: 400 });
+  }
+  const { thread_id: threadId, subject, content } = parsed.data;
 
-    if (!content) {
-      return NextResponse.json({ error: 'Message content is required' }, { status: 400 });
-    }
+  try {
 
     const client = await getAuthenticatedClient(user.id);
     if (!client) {
@@ -212,3 +220,5 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Failed to send message' }, { status: 500 });
   }
 }
+
+export const POST = rateLimited(userLimiter)(postHandler);

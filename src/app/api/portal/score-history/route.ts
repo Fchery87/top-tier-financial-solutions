@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { creditScoreHistory, clients } from '@/db/schema';
-import { and, eq, desc, lte } from 'drizzle-orm';
-import { releasedScoreCutoff } from '@/lib/audit-report-release';
-import { excludeManualScores } from '@/lib/client-visible-scores';
+import { clients } from '@/db/schema';
+import { eq } from 'drizzle-orm';
+import { loadPortalScoreHistory } from '@/lib/portal/overview';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
 
@@ -33,49 +32,7 @@ export async function GET() {
     }
 
     // Clients only see scores recorded up to their latest released audit report.
-    const cutoff = await releasedScoreCutoff(client.id);
-    if (!cutoff) {
-      return NextResponse.json({ history: [], summary: null });
-    }
-
-    // Fetch score history
-    const history = await db
-      .select()
-      .from(creditScoreHistory)
-      .where(and(eq(creditScoreHistory.clientId, client.id), lte(creditScoreHistory.recordedAt, cutoff), excludeManualScores()))
-      .orderBy(desc(creditScoreHistory.recordedAt))
-      .limit(12);
-
-    // Calculate summary
-    let summary = null;
-    if (history.length > 0) {
-      const latest = history[0];
-      const oldest = history[history.length - 1];
-      
-      summary = {
-        current_average: latest.averageScore,
-        starting_average: oldest.averageScore,
-        total_change: (latest.averageScore || 0) - (oldest.averageScore || 0),
-        current_scores: {
-          transunion: latest.scoreTransunion,
-          experian: latest.scoreExperian,
-          equifax: latest.scoreEquifax,
-        },
-        records_count: history.length,
-      };
-    }
-
-    return NextResponse.json({ 
-      history: history.map(h => ({
-        id: h.id,
-        score_transunion: h.scoreTransunion,
-        score_experian: h.scoreExperian,
-        score_equifax: h.scoreEquifax,
-        average_score: h.averageScore,
-        recorded_at: h.recordedAt?.toISOString(),
-      })),
-      summary,
-    });
+    return NextResponse.json(await loadPortalScoreHistory(client.id));
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.portal.score.history.error', error: error });
     return NextResponse.json({ error: 'Failed to fetch score history' }, { status: 500 });

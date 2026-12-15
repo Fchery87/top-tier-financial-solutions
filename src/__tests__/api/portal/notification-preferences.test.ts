@@ -76,4 +76,22 @@ describe('PUT /api/portal/notification-preferences', () => {
       progressReports: true,
     }));
   }, 30000);
+
+  it.each([
+    ['malformed JSON', '{'],
+    ['a non-boolean flag', { email_enabled: 'no' }],
+    ['an unknown frequency', { preferred_frequency: 'hourly' }],
+    ['unknown fields', { email_enabled: true, client_id: 'client-2' }],
+  ])('refuses %s with a 400 and writes nothing', async (_label, body) => {
+    const { PUT } = await import('@/app/api/portal/notification-preferences/route');
+
+    const response = await PUT(new NextRequest('http://localhost/api/portal/notification-preferences', {
+      method: 'PUT',
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    }));
+
+    expect(response.status).toBe(400);
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
 });

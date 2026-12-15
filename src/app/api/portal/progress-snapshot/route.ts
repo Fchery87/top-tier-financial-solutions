@@ -1,17 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { and, asc, eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import {
-  clients,
-  creditReports,
-  disputeCycles,
-  disputes,
-  serviceEngagements,
-  tasks,
-} from '@/db/schema';
-import { buildDocumentChecklist } from '@/lib/document-checklist';
-import { listChecklistDocuments } from '@/lib/client-documents/store';
-import { buildClientProgressSnapshot } from '@/lib/client-progress-snapshot';
+import { clients } from '@/db/schema';
+import { loadPortalProgressSnapshot } from '@/lib/portal/overview';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
 
@@ -38,57 +29,7 @@ export async function GET(_request: NextRequest) {
       return NextResponse.json({ snapshot: null });
     }
 
-    const [engagement] = await db
-      .select({ id: serviceEngagements.id, lifecycleStage: serviceEngagements.lifecycleStage })
-      .from(serviceEngagements)
-      .where(and(
-        eq(serviceEngagements.clientId, client.id),
-        eq(serviceEngagements.status, 'active'),
-      ))
-      .limit(1);
-
-    const visibleTasks = await db
-      .select({
-        status: tasks.status,
-        visibleToClient: tasks.visibleToClient,
-        isBlocking: tasks.isBlocking,
-      })
-      .from(tasks)
-      .where(eq(tasks.clientId, client.id));
-
-    const documents = await listChecklistDocuments(client.id);
-
-    const cycles = await db
-      .select({ status: disputeCycles.status })
-      .from(disputeCycles)
-      .where(eq(disputeCycles.clientId, client.id));
-
-    const reviewedDisputes = await db
-      .select({ outcome: disputes.outcome })
-      .from(disputes)
-      .where(eq(disputes.clientId, client.id));
-
-    const reportPulls = await db
-      .select({ id: creditReports.id })
-      .from(creditReports)
-      .where(
-        engagement
-          ? eq(creditReports.serviceEngagementId, engagement.id)
-          : eq(creditReports.clientId, client.id),
-      );
-
-    const documentChecklist = buildDocumentChecklist(documents);
-
-    return NextResponse.json({
-      snapshot: buildClientProgressSnapshot({
-        engagement,
-        tasks: visibleTasks,
-        documentChecklist,
-        cycles,
-        disputes: reviewedDisputes,
-        reportPulls,
-      }),
-    });
+    return NextResponse.json({ snapshot: await loadPortalProgressSnapshot(client.id) });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.portal.progress.snapshot.error', error: error });
     return NextResponse.json({ error: 'Failed to fetch progress snapshot' }, { status: 500 });
