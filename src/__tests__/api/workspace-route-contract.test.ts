@@ -41,6 +41,7 @@ describe('workspace API route contract', () => {
   });
 
   it('serves an authenticated canonical write route', async () => {
+    vi.stubEnv('BOOTSTRAP_SUPER_ADMIN_TOKEN', 'contract-test-bootstrap-token-0123456789');
     authMock.api.getSession.mockResolvedValue({ user: { id: 'owner-1', email: 'owner@example.com' } });
     dbMock.execute
       .mockResolvedValueOnce({ rows: [{ count: '0' }] })
@@ -50,7 +51,7 @@ describe('workspace API route contract', () => {
 
     const response = await POST(workspaceRequest('/set-role', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-bootstrap-token': 'contract-test-bootstrap-token-0123456789' },
       body: JSON.stringify({ email: 'owner@example.com', role: 'super_admin' }),
     }));
 

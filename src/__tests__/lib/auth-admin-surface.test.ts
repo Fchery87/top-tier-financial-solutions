@@ -33,24 +33,49 @@ function jsonRequest(path: string, body: unknown, cookie?: string) {
   });
 }
 
-async function signUp(auth: ReturnType<typeof createTestAuth>['auth'], body: Record<string, unknown>) {
-  const response = await auth.handler(jsonRequest('/sign-up/email', body));
+/** Open sign-up is closed (invite-only), so tests seed a credential user the way the invite flow does. */
+async function seedAndSignIn(auth: ReturnType<typeof createTestAuth>['auth'], email: string, password: string) {
+  const context = await auth.$context;
+  const created = await context.internalAdapter.createUser({ email, name: email.split('@')[0], emailVerified: false }, { method: 'admin' });
+  await context.internalAdapter.linkAccount({ userId: created.id, providerId: 'credential', accountId: created.id, password: await context.password.hash(password) });
+  const response = await auth.handler(jsonRequest('/sign-in/email', { email, password }));
   const cookie = response.headers.getSetCookie().map((value) => value.split(';')[0]).join('; ');
   return { response, cookie };
 }
 
 describe('auth admin surface', () => {
-  it('never lets sign-up choose a role', async () => {
+  it('refuses open public sign-up with 403 and creates no user (invite-only, ADR 0010)', async () => {
     const { auth, store } = createTestAuth();
 
-    await signUp(auth, {
+    const response = await auth.handler(jsonRequest('/sign-up/email', {
       email: 'attacker@example.com',
       password: 'correct-horse-battery',
       name: 'Attacker',
       role: 'super_admin',
-    });
+    }));
 
-    expect(store.user.map((user) => user.role)).toEqual(['user']);
+    expect(response.status).toBe(403);
+    expect(store.user).toHaveLength(0);
+    expect(store.account).toHaveLength(0);
+  });
+
+  it('still signs in an invited (seeded) credential user', async () => {
+    const { auth } = createTestAuth();
+    const { response } = await seedAndSignIn(auth, 'invited@example.com', 'correct-horse-battery');
+    expect(response.status).toBe(200);
+  });
+
+  it('uses the same 12 to 128 character password bounds as invite redemption', async () => {
+    const options = buildAuthOptions().emailAndPassword;
+    expect(options.minPasswordLength).toBe(12);
+    expect(options.maxPasswordLength).toBe(128);
+
+    const { auth } = createTestAuth();
+    const { cookie } = await seedAndSignIn(auth, 'member@example.com', 'correct-horse-battery');
+    const tooShort = await auth.handler(jsonRequest('/change-password', { currentPassword: 'correct-horse-battery', newPassword: 'eleven-char' }, cookie));
+    expect(tooShort.status).toBe(400);
+    const longEnough = await auth.handler(jsonRequest('/change-password', { currentPassword: 'correct-horse-battery', newPassword: 'twelve-chars' }, cookie));
+    expect(longEnough.status).toBe(200);
   });
 
   it.each([
@@ -62,11 +87,7 @@ describe('auth admin surface', () => {
     '/admin/create-user',
   ])('does not serve the better-auth admin endpoint %s', async (path) => {
     const { auth, store } = createTestAuth();
-    const { cookie } = await signUp(auth, {
-      email: 'admin@example.com',
-      password: 'correct-horse-battery',
-      name: 'Admin',
-    });
+    const { cookie } = await seedAndSignIn(auth, 'admin@example.com', 'correct-horse-battery');
     store.user[0].role = 'admin';
     const userId = String(store.user[0].id);
 

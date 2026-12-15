@@ -12,6 +12,7 @@ export const CLIENT_TABS = [
   { slug: 'messages', label: 'Messages' },
   { slug: 'tasks', label: 'Tasks' },
   { slug: 'notes', label: 'Notes' },
+  { slug: 'agreements', label: 'Agreements' },
   { slug: 'billing', label: 'Billing' },
 ] as const;
 

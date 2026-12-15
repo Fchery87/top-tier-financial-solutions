@@ -1,6 +1,7 @@
 import type { BetterAuthOptions } from "better-auth";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { twoFactor } from "better-auth/plugins/two-factor";
+import { MAX_INVITE_PASSWORD_LENGTH, MIN_INVITE_PASSWORD_LENGTH } from "./invites/password-policy";
 import { isMfaRequiredForRole } from "./mfa";
 
 export const TWO_FACTOR_ISSUER = "Top Tier Financial Solutions";
@@ -16,6 +17,12 @@ export function buildAuthOptions() {
     baseURL: appBaseUrl,
     emailAndPassword: {
       enabled: true,
+      // Invite-only (ADR 0010): accounts are created only by redeeming a Portal or Team Invite
+      // (src/lib/invites/), never through Better Auth's public sign-up endpoint.
+      disableSignUp: true,
+      // Same bounds as invite redemption, so a password set or changed through Better Auth is never weaker.
+      minPasswordLength: MIN_INVITE_PASSWORD_LENGTH,
+      maxPasswordLength: MAX_INVITE_PASSWORD_LENGTH,
     },
     user: {
       additionalFields: {
@@ -47,6 +54,13 @@ export function buildAuthOptions() {
     ],
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path.startsWith("/sign-up")) {
+          // disableSignUp alone answers 400; refuse with an explicit 403 so the closure is unambiguous.
+          throw APIError.from("FORBIDDEN", {
+            code: "SIGN_UP_INVITE_ONLY",
+            message: "Accounts are created by invitation only. Use your invite link or contact us.",
+          });
+        }
         if (ctx.path === "/two-factor/verify-totp" || ctx.path === "/two-factor/verify-backup-code") {
           // No trusted devices: every sign-in asks for the second factor.
           // Enforced here so a hand-built request cannot opt in.

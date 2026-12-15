@@ -20,6 +20,7 @@ billing/invoices/[id]/payments/route.ts
 billing/invoices/[id]/void/route.ts
 billing/route.ts
 client-outcome-analytics/route.ts
+clients/[id]/agreements/route.ts
 clients/[id]/audit-report/route.ts
 clients/[id]/audit-reports/route.ts
 clients/[id]/billing/route.ts
@@ -44,6 +45,7 @@ clients/[id]/payments/attempts/[attemptId]/route.ts
 clients/[id]/payments/authorizations/[authId]/route.ts
 clients/[id]/payments/collect/route.ts
 clients/[id]/payments/route.ts
+clients/[id]/portal-invite/route.ts
 clients/[id]/requests/[requestId]/route.ts
 clients/[id]/requests/route.ts
 clients/[id]/round-invoices/route.ts
@@ -110,6 +112,8 @@ settings/route.ts
 stats/route.ts
 tasks/[id]/route.ts
 tasks/route.ts
+team/invite/[id]/route.ts
+team/invite/route.ts
 team/route.ts`.split('\n');
 
 describe('workspace API route tree', () => {

@@ -528,6 +528,54 @@ export const clientRequests = pgTable('client_requests', {
 ]);
 export type ClientRequest = typeof clientRequests.$inferSelect;
 
+// Invite-only access (ADR 0010). Only the SHA-256 hash of an invite token is stored; the raw token lives only in
+// the invite link. An invite is single use (used_at), can be revoked (revoked_at), and expires after 7 days.
+// Issuing a new invite revokes the open one in the same transaction, so at most one is open at a time.
+export const portalInvites = pgTable('portal_invites', {
+  id: text('id').primaryKey(),
+  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
+  // The client's email (lowercased) when the invite was issued; the account is created with exactly this email.
+  email: text('email').notNull(),
+  tokenHash: text('token_hash').notNull(),
+  expiresAt: timestamp('expires_at').notNull(),
+  usedAt: timestamp('used_at'),
+  usedByUserId: text('used_by_user_id').references(() => user.id, { onDelete: 'set null' }),
+  revokedAt: timestamp('revoked_at'),
+  createdById: text('created_by_id').references(() => user.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('portal_invites_token_hash_key').on(table.tokenHash),
+  index('portal_invites_clientId_idx').on(table.clientId),
+  uniqueIndex('portal_invites_one_open_per_client')
+    .on(table.clientId)
+    .where(sql`${table.usedAt} is null and ${table.revokedAt} is null`),
+]);
+export type PortalInvite = typeof portalInvites.$inferSelect;
+
+export const teamInvites = pgTable('team_invites', {
+  id: text('id').primaryKey(),
+  email: text('email').notNull(),
+  // Invites never grant super_admin; that role is only assigned by an existing super admin or the bootstrap path.
+  role: text('role').notNull(),
+  tokenHash: text('token_hash').notNull(),
+  expiresAt: timestamp('expires_at').notNull(),
+  usedAt: timestamp('used_at'),
+  usedByUserId: text('used_by_user_id').references(() => user.id, { onDelete: 'set null' }),
+  revokedAt: timestamp('revoked_at'),
+  createdById: text('created_by_id').references(() => user.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('team_invites_token_hash_key').on(table.tokenHash),
+  index('team_invites_email_idx').on(table.email),
+  uniqueIndex('team_invites_one_open_per_email')
+    .on(table.email)
+    .where(sql`${table.usedAt} is null and ${table.revokedAt} is null`),
+  check('team_invites_role_check', sql`${table.role} in ('staff', 'admin')`),
+]);
+export type TeamInvite = typeof teamInvites.$inferSelect;
+
 // Credit reports (uploaded files)
 export const creditReports = pgTable('credit_reports', {
   id: text('id').primaryKey(),

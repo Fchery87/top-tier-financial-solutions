@@ -152,6 +152,7 @@ export async function PATCH(request: NextRequest) {
     invalid_role: 400,
     not_found: 404,
     last_super_admin: 409,
+    super_admin_exists: 409,
   }[result.code];
 
   return NextResponse.json({ error: result.code }, { status });

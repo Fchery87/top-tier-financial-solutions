@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation';
 
 import { TeamManager } from '@/components/workspace/team/TeamManager';
+import { TeamInvitePanel } from '@/components/workspace/team/TeamInvitePanel';
 import { AdminPageHeader } from '@/components/workspace/AdminPageHeader';
 import { isMfaEnrollmentTheDenial, requireCapability } from '@/lib/admin-session';
 import { MFA_ENROLLMENT_PATH } from '@/lib/mfa';
@@ -22,6 +23,7 @@ export default async function TeamPage() {
         title="Team & Roles"
         description="Manage workspace access and review recent administrative changes."
       />
+      <TeamInvitePanel />
       <TeamManager currentUserId={adminUser.id} />
     </div>
   );
