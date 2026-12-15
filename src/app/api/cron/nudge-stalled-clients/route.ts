@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { clients, emailSendLog, tasks } from '@/db/schema';
-import { and, eq, gte, inArray } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNull } from 'drizzle-orm';
 import { triggerAutomation } from '@/lib/email-service';
 import { logServerEvent } from '@/lib/server-logger';
 import { isAuthorizedCronRequest } from '@/lib/cron-auth';
@@ -55,7 +55,7 @@ export async function POST(request: NextRequest) {
         email: clients.email,
       })
       .from(clients)
-      .where(inArray(clients.id, clientIds));
+      .where(and(inArray(clients.id, clientIds), isNull(clients.archivedAt)));
 
     const clientById = new Map<string, (typeof clientRows)[number]>();
     for (const c of clientRows) {

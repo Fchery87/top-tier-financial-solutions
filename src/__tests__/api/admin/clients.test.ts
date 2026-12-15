@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 
 const dbMock = vi.hoisted(() => ({
   insert: vi.fn(),
+  transaction: vi.fn(),
 }));
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const encryptClientDataMock = vi.hoisted(() => vi.fn());
@@ -64,6 +65,8 @@ describe('POST /api/workspace/clients - Create Client', () => {
       returning: vi.fn().mockResolvedValue([{ id: 'client-1' }]),
     });
     dbMock.insert.mockReturnValue({ values: insertValuesMock });
+    // createClient writes inside a transaction; the mock runs it against the same insert mock.
+    dbMock.transaction.mockImplementation(async (fn: (tx: typeof dbMock) => unknown) => fn(dbMock));
     encryptClientDataMock.mockImplementation((data: Record<string, unknown>) => ({
       ...data,
       dateOfBirth: 'v3:current_2026:aaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:cc',
@@ -195,14 +198,14 @@ describe('POST /api/workspace/clients - Create Client', () => {
     expect(emailAutomation).toHaveProperty('clientId');
   });
 
-  it('should update lead status to "archived" if converting from lead', () => {
+  it('marks a lead "converted" when it becomes a client (POST /api/workspace/leads/[id]/convert)', () => {
     const leadConversion = {
       leadId: 'lead-123',
       leadStatusBefore: 'open',
-      leadStatusAfter: 'archived',
+      leadStatusAfter: 'converted',
     };
 
-    expect(leadConversion.leadStatusAfter).toBe('archived');
+    expect(leadConversion.leadStatusAfter).toBe('converted');
   });
 
   it('should accept optional notes field', () => {

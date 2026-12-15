@@ -17,7 +17,8 @@ export const negativeItemSourceEnum = pgEnum('negative_item_source', ['parsed', 
 export const negativeItemDispositionEnum = pgEnum('negative_item_disposition', ['disputable', 'not_disputing']);
 export const disputeCycleStatusEnum = pgEnum('dispute_cycle_status', ['draft', 'ready', 'sent', 'closed']);
 export const disputeOutcomeEnum = pgEnum('dispute_outcome', ['deleted', 'verified', 'updated', 'no_response', 'frivolous']);
-export const consultationStatusEnum = pgEnum('consultationstatus', ['new', 'contacted', 'qualified', 'archived']);
+// 'converted': the lead became a client (POST /api/workspace/leads/[id]/convert); a converted lead cannot convert again.
+export const consultationStatusEnum = pgEnum('consultationstatus', ['new', 'contacted', 'qualified', 'archived', 'converted']);
 
 // Better Auth - User table
 export const user = pgTable("user", {
@@ -178,7 +179,7 @@ export const consultationRequests = pgTable('consultation_requests', {
   phoneNumber: varchar('phone_number', { length: 50 }),
   message: varchar('message'),
   sourcePageSlug: varchar('source_page_slug', { length: 255 }),
-  status: consultationStatusEnum('status'), // 'new' | 'contacted' | 'qualified' | 'archived'
+  status: consultationStatusEnum('status'), // 'new' | 'contacted' | 'qualified' | 'archived' | 'converted'
   requestedAt: timestamp('requested_at').notNull(),
   updatedAt: timestamp('updated_at').notNull(),
 }, (table) => [
@@ -352,16 +353,6 @@ export const emailCampaigns = pgTable('email_campaigns', {
 // CREDIT ANALYSIS SYSTEM TABLES
 // ============================================
 
-// Client stage enum for pipeline tracking
-export const clientStageEnum = pgEnum('client_stage', [
-  'lead',
-  'consultation', 
-  'agreement',
-  'onboarding',
-  'active',
-  'completed'
-]);
-
 export const engagementLifecycleStageEnum = pgEnum('engagement_lifecycle_stage', [
   'lead', 'consultation_scheduled', 'qualified', 'agreement_sent', 'agreement_signed', 'cancellation_window',
   'onboarding_documents_required', 'ready_for_first_work', 'active_dispute_cycle', 'awaiting_response',
@@ -420,16 +411,17 @@ export const clients = pgTable('clients', {
   dateOfBirth: text('date_of_birth'),
   ssnLast4: text('ssn_last_4'), // Last 4 digits only for security
   status: text('status').default('active'), // 'pending' | 'active' | 'paused' | 'completed' | 'cancelled'
-  stage: clientStageEnum('stage').default('lead'), // Pipeline stage for CRM tracking
   assignedTo: text('assigned_to').references(() => user.id, { onDelete: 'set null' }), // Staff assignment
   notes: text('notes'),
+  // Archiving is soft: the row and every CROA and billing record that references it stay (those FKs are restrict).
+  archivedAt: timestamp('archived_at'),
   convertedAt: timestamp('converted_at').defaultNow(),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
 }, (table) => [
   index("clients_userId_idx").on(table.userId),
   index("clients_email_idx").on(table.email),
-  index("clients_stage_idx").on(table.stage),
+  index("clients_archivedAt_idx").on(table.archivedAt),
   index("clients_assignedTo_idx").on(table.assignedTo),
 ]);
 
@@ -1403,7 +1395,8 @@ export const agreementTemplates = pgTable('agreement_templates', {
 // Client agreements (signed contracts)
 export const clientAgreements = pgTable('client_agreements', {
   id: text('id').primaryKey(),
-  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
+  // restrict: a signed CROA contract must never disappear with its client; clients are archived, not deleted.
+  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'restrict' }),
   templateId: text('template_id').references(() => agreementTemplates.id, { onDelete: 'set null' }),
   templateVersion: text('template_version'), // Snapshot of version at signing
   status: agreementStatusEnum('status').default('draft'),
@@ -1430,7 +1423,7 @@ export const clientAgreements = pgTable('client_agreements', {
 // Disclosure acknowledgments (tracking CROA required disclosures)
 export const disclosureAcknowledgments = pgTable('disclosure_acknowledgments', {
   id: text('id').primaryKey(),
-  agreementId: text('agreement_id').notNull().references(() => clientAgreements.id, { onDelete: 'cascade' }),
+  agreementId: text('agreement_id').notNull().references(() => clientAgreements.id, { onDelete: 'restrict' }),
   disclosureType: disclosureTypeEnum('disclosure_type').notNull(),
   disclosureText: text('disclosure_text').notNull(), // The actual text shown to client
   acknowledged: boolean('acknowledged').default(false),
@@ -1448,7 +1441,7 @@ export const disclosureAcknowledgments = pgTable('disclosure_acknowledgments', {
 // Invoices
 export const invoices = pgTable('invoices', {
   id: text('id').primaryKey(),
-  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
+  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'restrict' }),
   serviceEngagementId: text('service_engagement_id').references(() => serviceEngagements.id, { onDelete: 'set null' }),
   servicesRenderedEventId: text('services_rendered_event_id').references(() => servicesRenderedEvents.id, { onDelete: 'set null' }),
   invoiceNumber: text('invoice_number').notNull().unique(),
@@ -1516,7 +1509,7 @@ export const invoicePayments = pgTable('invoice_payments', {
 
 export const servicesRenderedEvents = pgTable('services_rendered_events', {
   id: text('id').primaryKey(),
-  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
+  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'restrict' }),
   serviceEngagementId: text('service_engagement_id').references(() => serviceEngagements.id, { onDelete: 'set null' }),
   eventType: text('event_type').notNull(),
   sourceDisputeId: text('source_dispute_id').references(() => disputes.id, { onDelete: 'set null' }),
@@ -1654,7 +1647,7 @@ export const feeScheduleItems = pgTable('fee_schedule_items', {
 
 export const clientFeeTerms = pgTable('client_fee_terms', {
   id: text('id').primaryKey(),
-  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
+  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'restrict' }),
   serviceEngagementId: text('service_engagement_id').notNull().references(() => serviceEngagements.id, { onDelete: 'cascade' }),
   sourceFeeScheduleId: text('source_fee_schedule_id').references(() => feeSchedules.id, { onDelete: 'set null' }),
   sourceFeeScheduleVersion: integer('source_fee_schedule_version'),

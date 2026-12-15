@@ -11,6 +11,7 @@ import { buildLetterLintContextForDispute } from '@/lib/letter-lint-context';
 import { lintGeneratedLetter } from '@/lib/letter-lint';
 import { logServerEvent } from '@/lib/server-logger';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
+import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -29,6 +30,10 @@ export async function PUT(request: NextRequest, context: RouteContext) {
   if (body.kind !== 'valid') return NextResponse.json({ error: 'Invalid letter edit' }, { status: 400 });
   const { id } = await context.params;
   try {
+    const [existing] = await db.select({ clientId: disputes.clientId }).from(disputes).where(eq(disputes.id, id)).limit(1);
+    if (!existing) return NextResponse.json({ error: 'Dispute not found' }, { status: 404 });
+    const archived = await clientArchivedResponse(existing.clientId);
+    if (archived) return archived;
     const result = await saveDisputeLetter({
       disputeId: id, actorUserId: user.id, source: 'manual', content: body.data.letterContent,
       expectedRevision: body.data.expectedRevision, acknowledgeWarnings: body.data.acknowledgeWarnings,

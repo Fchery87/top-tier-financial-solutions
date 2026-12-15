@@ -87,6 +87,7 @@ email-automation-rules/route.ts
 email-templates/[id]/route.ts
 email-templates/route.ts
 evidence-packets/route.ts
+leads/[id]/convert/route.ts
 leads/[id]/route.ts
 leads/route.ts
 letter-library/[id]/route.ts

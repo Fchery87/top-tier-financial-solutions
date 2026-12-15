@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { bankAuthorizations, invoices, paymentAttempts, paymentAuditLog } from '@/db/schema';
+import { CLIENT_ARCHIVED_CODE, CLIENT_ARCHIVED_MESSAGE, isClientArchived } from '@/lib/client-workspace/client-active';
 import { loadPayableFacts } from '@/lib/billing-facts';
 import { decideInvoicePayable, type PayableDecision, type SalesChannel } from '@/lib/billing-readiness';
 import { summarizeInvoice, type InvoiceStatus } from '@/lib/invoice-ledger';
@@ -13,7 +14,7 @@ import { uniqueViolationConstraint } from '@/lib/unique-violation';
 
 type Executor = Pick<typeof db, 'select'>;
 
-export type CollectRefusal = { result: 'refused'; code: CollectionRefusalCode | 'NOT_FOUND' | 'INVOICE_CHANGED' | 'AMOUNT_CHANGED'; reason: string };
+export type CollectRefusal = { result: 'refused'; code: CollectionRefusalCode | typeof CLIENT_ARCHIVED_CODE | 'NOT_FOUND' | 'INVOICE_CHANGED' | 'AMOUNT_CHANGED'; reason: string };
 export type CollectResult =
   | { result: 'created'; attemptId: string; method: PaymentMethodKind; amountCents: number; status: 'pending'; holdUntil: Date }
   | CollectRefusal;
@@ -149,6 +150,7 @@ export async function previewCollection(input: { invoiceId: string; clientId: st
     .where(and(eq(invoices.id, input.invoiceId), eq(invoices.clientId, input.clientId)))
     .limit(1);
   if (!invoice) return NOT_FOUND;
+  if (await isClientArchived(invoice.clientId)) return { result: 'refused', code: CLIENT_ARCHIVED_CODE, reason: CLIENT_ARCHIVED_MESSAGE };
 
   const config = await getPaymentsConfig();
   const facts = await loadFacts(invoice, input.now);
@@ -173,6 +175,7 @@ export async function collectInvoice(input: {
     .where(and(eq(invoices.id, input.invoiceId), eq(invoices.clientId, input.clientId)))
     .limit(1);
   if (!found) return NOT_FOUND;
+  if (await isClientArchived(found.clientId)) return { result: 'refused', code: CLIENT_ARCHIVED_CODE, reason: CLIENT_ARCHIVED_MESSAGE };
 
   const config = await getPaymentsConfig();
   const facts = await loadFacts(found, input.now);

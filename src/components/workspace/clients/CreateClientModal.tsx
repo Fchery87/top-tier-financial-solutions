@@ -24,6 +24,54 @@ const DOCUMENT_TYPES = [
   { value: 'other', label: 'Other Document' },
 ];
 
+export const ENGAGEMENT_OPTIONS = [
+  { value: 'credit_restoration', label: 'Credit Restoration' },
+  { value: 'credit_audit', label: 'Credit Audit' },
+  { value: '', label: 'None for now' },
+] as const;
+
+type ServiceTypeChoice = (typeof ENGAGEMENT_OPTIONS)[number]['value'];
+
+const EMPTY_FORM = {
+  first_name: '',
+  last_name: '',
+  email: '',
+  phone: '',
+  street_address: '',
+  city: '',
+  state: '',
+  zip_code: '',
+  date_of_birth: '',
+  ssn_last_4: '',
+  notes: '',
+};
+
+type ClientForm = typeof EMPTY_FORM;
+
+/** The POST body: trimmed values, every blank optional field (a cleared DOB input is '') sent as null. */
+export function toCreateClientPayload(form: ClientForm, serviceType: ServiceTypeChoice) {
+  const blankToNull = (value: string) => (value.trim() === '' ? null : value.trim());
+  return {
+    first_name: form.first_name.trim(),
+    last_name: form.last_name.trim(),
+    email: form.email.trim(),
+    phone: blankToNull(form.phone),
+    street_address: blankToNull(form.street_address),
+    city: blankToNull(form.city),
+    state: blankToNull(form.state),
+    zip_code: blankToNull(form.zip_code),
+    date_of_birth: blankToNull(form.date_of_birth),
+    ssn_last_4: blankToNull(form.ssn_last_4),
+    notes: blankToNull(form.notes),
+    ...(serviceType ? { service_type: serviceType } : {}),
+  };
+}
+
+async function readError(response: Response, fallback: string): Promise<string> {
+  const body = await response.json().catch(() => null) as { error?: unknown } | null;
+  return typeof body?.error === 'string' && body.error ? body.error : fallback;
+}
+
 interface CreateClientModalProps {
   open: boolean;
   onClose: () => void;
@@ -31,19 +79,8 @@ interface CreateClientModalProps {
 }
 
 export function CreateClientModal({ open, onClose, onClientCreated }: CreateClientModalProps) {
-  const [newClient, setNewClient] = React.useState({
-    first_name: '',
-    last_name: '',
-    email: '',
-    phone: '',
-    street_address: '',
-    city: '',
-    state: '',
-    zip_code: '',
-    date_of_birth: '',
-    ssn_last_4: '',
-    notes: '',
-  });
+  const [newClient, setNewClient] = React.useState<ClientForm>(EMPTY_FORM);
+  const [serviceType, setServiceType] = React.useState<ServiceTypeChoice>('credit_restoration');
   const [pendingDocuments, setPendingDocuments] = React.useState<Array<{
     file: File;
     type: string;
@@ -52,13 +89,18 @@ export function CreateClientModal({ open, onClose, onClientCreated }: CreateClie
   const [saving, setSaving] = React.useState(false);
   // Set once the client exists, so a retry after a failed document upload never creates it twice.
   const [createdClientId, setCreatedClientId] = React.useState<string | null>(null);
+  const locked = createdClientId !== null;
+  const fieldId = React.useId();
 
   const resetForm = () => {
-    setNewClient({
-      first_name: '', last_name: '', email: '', phone: '',
-      street_address: '', city: '', state: '', zip_code: '',
-      date_of_birth: '', ssn_last_4: '', notes: '',
-    });
+    setNewClient(EMPTY_FORM);
+    setServiceType('credit_restoration');
+    setPendingDocuments([]);
+    setCreatedClientId(null);
+  };
+
+  const dismiss = () => {
+    onClose();
     setPendingDocuments([]);
     setCreatedClientId(null);
   };
@@ -84,7 +126,7 @@ export function CreateClientModal({ open, onClose, onClientCreated }: CreateClie
 
   const handleAddClient = async () => {
     if (!createdClientId) {
-      if (!newClient.first_name || !newClient.last_name || !newClient.email) {
+      if (!newClient.first_name.trim() || !newClient.last_name.trim() || !newClient.email.trim()) {
         toast.error('Please fill in required fields');
         return;
       }
@@ -102,9 +144,12 @@ export function CreateClientModal({ open, onClose, onClientCreated }: CreateClie
         const response = await fetch('/api/workspace/clients', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(newClient),
+          body: JSON.stringify(toCreateClientPayload(newClient, serviceType)),
         });
-        if (!response.ok) return;
+        if (!response.ok) {
+          toast.error(await readError(response, 'Failed to create the client'));
+          return;
+        }
         const clientData = await response.json();
         clientId = clientData.id as string;
         setCreatedClientId(clientId);
@@ -120,8 +165,8 @@ export function CreateClientModal({ open, onClose, onClientCreated }: CreateClie
 
       onClose();
       resetForm();
-    } catch (error) {
-      console.error('Error adding client:', error);
+    } catch {
+      toast.error('Failed to create the client');
     } finally {
       setSaving(false);
     }
@@ -151,13 +196,15 @@ export function CreateClientModal({ open, onClose, onClientCreated }: CreateClie
 
   if (!open) return null;
 
+  const id = (name: string) => `${fieldId}-${name}`;
+
   return (
     <motion.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm overflow-y-auto"
-      onClick={() => { onClose(); setPendingDocuments([]); setCreatedClientId(null); }}
+      onClick={dismiss}
     >
       <motion.div
         initial={{ scale: 0.95, opacity: 0 }}
@@ -172,119 +219,151 @@ export function CreateClientModal({ open, onClose, onClientCreated }: CreateClie
             <CardDescription>Enter client information to create a new record.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
-            <div>
-              <h3 className="text-sm font-semibold text-muted-foreground mb-3">Basic Information</h3>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="text-sm font-medium">First Name *</label>
-                  <Input
-                    value={newClient.first_name}
-                    onChange={(e) => setNewClient({ ...newClient, first_name: e.target.value })}
-                    placeholder="John"
-                  />
-                </div>
-                <div>
-                  <label className="text-sm font-medium">Last Name *</label>
-                  <Input
-                    value={newClient.last_name}
-                    onChange={(e) => setNewClient({ ...newClient, last_name: e.target.value })}
-                    placeholder="Doe"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-4 mt-4">
-                <div>
-                  <label className="text-sm font-medium">Email *</label>
-                  <Input
-                    type="email"
-                    value={newClient.email}
-                    onChange={(e) => setNewClient({ ...newClient, email: e.target.value })}
-                    placeholder="john@example.com"
-                  />
-                </div>
-                <div>
-                  <label className="text-sm font-medium">Phone</label>
-                  <Input
-                    value={newClient.phone}
-                    onChange={(e) => setNewClient({ ...newClient, phone: e.target.value })}
-                    placeholder="(555) 123-4567"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <h3 className="text-sm font-semibold text-muted-foreground mb-3">Address</h3>
-              <div className="space-y-4">
-                <div>
-                  <label className="text-sm font-medium">Street Address</label>
-                  <Input
-                    value={newClient.street_address}
-                    onChange={(e) => setNewClient({ ...newClient, street_address: e.target.value })}
-                    placeholder="123 Main St, Apt 4B"
-                  />
-                </div>
-                <div className="grid grid-cols-6 gap-4">
-                  <div className="col-span-3">
-                    <label className="text-sm font-medium">City</label>
+            {locked && (
+              <p role="status" className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning">
+                The client was created. Only the documents below can still be changed; edit other details from the client&apos;s Overview.
+              </p>
+            )}
+            <fieldset disabled={locked} className="space-y-6 disabled:opacity-70">
+              <div>
+                <h3 className="text-sm font-semibold text-muted-foreground mb-3">Basic Information</h3>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor={id('first')} className="text-sm font-medium">First Name *</label>
                     <Input
-                      value={newClient.city}
-                      onChange={(e) => setNewClient({ ...newClient, city: e.target.value })}
-                      placeholder="New York"
+                      id={id('first')}
+                      value={newClient.first_name}
+                      onChange={(e) => setNewClient({ ...newClient, first_name: e.target.value })}
+                      placeholder="John"
                     />
                   </div>
-                  <div className="col-span-1">
-                    <label className="text-sm font-medium">State</label>
-                    <select
-                      value={newClient.state}
-                      onChange={(e) => setNewClient({ ...newClient, state: e.target.value })}
-                      className="w-full h-10 px-3 py-2 text-sm rounded-md border border-input bg-background"
-                    >
-                      <option value="">--</option>
-                      {US_STATES.map((state) => (
-                        <option key={state} value={state}>{state}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="col-span-2">
-                    <label className="text-sm font-medium">ZIP Code</label>
+                  <div>
+                    <label htmlFor={id('last')} className="text-sm font-medium">Last Name *</label>
                     <Input
-                      value={newClient.zip_code}
-                      onChange={(e) => setNewClient({ ...newClient, zip_code: e.target.value })}
-                      placeholder="10001"
-                      maxLength={10}
+                      id={id('last')}
+                      value={newClient.last_name}
+                      onChange={(e) => setNewClient({ ...newClient, last_name: e.target.value })}
+                      placeholder="Doe"
                     />
                   </div>
                 </div>
+                <div className="grid grid-cols-1 gap-4 mt-4 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor={id('email')} className="text-sm font-medium">Email *</label>
+                    <Input
+                      id={id('email')}
+                      type="email"
+                      value={newClient.email}
+                      onChange={(e) => setNewClient({ ...newClient, email: e.target.value })}
+                      placeholder="john@example.com"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor={id('phone')} className="text-sm font-medium">Phone</label>
+                    <Input
+                      id={id('phone')}
+                      value={newClient.phone}
+                      onChange={(e) => setNewClient({ ...newClient, phone: e.target.value })}
+                      placeholder="(555) 123-4567"
+                    />
+                  </div>
+                </div>
+                <div className="mt-4">
+                  <label htmlFor={id('engagement')} className="text-sm font-medium">Initial engagement</label>
+                  <select
+                    id={id('engagement')}
+                    value={serviceType}
+                    onChange={(e) => setServiceType(e.target.value as ServiceTypeChoice)}
+                    className="w-full h-10 px-3 py-2 text-sm rounded-md border border-input bg-background"
+                  >
+                    {ENGAGEMENT_OPTIONS.map((option) => (
+                      <option key={option.value || 'none'} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                  <p className="text-xs text-muted-foreground mt-1">Opened at the Lead stage together with the client record.</p>
+                </div>
               </div>
-            </div>
 
-            <div>
-              <h3 className="text-sm font-semibold text-muted-foreground mb-3">Personal Identification</h3>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="text-sm font-medium">Date of Birth</label>
-                  <Input
-                    type="date"
-                    value={newClient.date_of_birth}
-                    onChange={(e) => setNewClient({ ...newClient, date_of_birth: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label className="text-sm font-medium">SSN (Last 4 digits)</label>
-                  <Input
-                    value={newClient.ssn_last_4}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/\D/g, '').slice(0, 4);
-                      setNewClient({ ...newClient, ssn_last_4: val });
-                    }}
-                    placeholder="1234"
-                    maxLength={4}
-                  />
-                  <p className="text-xs text-muted-foreground mt-1">For verification purposes only</p>
+              <div>
+                <h3 className="text-sm font-semibold text-muted-foreground mb-3">Address</h3>
+                <div className="space-y-4">
+                  <div>
+                    <label htmlFor={id('street')} className="text-sm font-medium">Street Address</label>
+                    <Input
+                      id={id('street')}
+                      value={newClient.street_address}
+                      onChange={(e) => setNewClient({ ...newClient, street_address: e.target.value })}
+                      placeholder="123 Main St, Apt 4B"
+                    />
+                  </div>
+                  <div className="grid grid-cols-6 gap-4">
+                    <div className="col-span-6 sm:col-span-3">
+                      <label htmlFor={id('city')} className="text-sm font-medium">City</label>
+                      <Input
+                        id={id('city')}
+                        value={newClient.city}
+                        onChange={(e) => setNewClient({ ...newClient, city: e.target.value })}
+                        placeholder="New York"
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-1">
+                      <label htmlFor={id('state')} className="text-sm font-medium">State</label>
+                      <select
+                        id={id('state')}
+                        value={newClient.state}
+                        onChange={(e) => setNewClient({ ...newClient, state: e.target.value })}
+                        className="w-full h-10 px-3 py-2 text-sm rounded-md border border-input bg-background"
+                      >
+                        <option value="">--</option>
+                        {US_STATES.map((state) => (
+                          <option key={state} value={state}>{state}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="col-span-4 sm:col-span-2">
+                      <label htmlFor={id('zip')} className="text-sm font-medium">ZIP Code</label>
+                      <Input
+                        id={id('zip')}
+                        value={newClient.zip_code}
+                        onChange={(e) => setNewClient({ ...newClient, zip_code: e.target.value })}
+                        placeholder="10001"
+                        maxLength={10}
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
-            </div>
+
+              <div>
+                <h3 className="text-sm font-semibold text-muted-foreground mb-3">Personal Identification</h3>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor={id('dob')} className="text-sm font-medium">Date of Birth</label>
+                    <Input
+                      id={id('dob')}
+                      type="date"
+                      value={newClient.date_of_birth}
+                      onChange={(e) => setNewClient({ ...newClient, date_of_birth: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor={id('ssn')} className="text-sm font-medium">SSN (Last 4 digits)</label>
+                    <Input
+                      id={id('ssn')}
+                      value={newClient.ssn_last_4}
+                      onChange={(e) => {
+                        const val = e.target.value.replace(/\D/g, '').slice(0, 4);
+                        setNewClient({ ...newClient, ssn_last_4: val });
+                      }}
+                      placeholder="1234"
+                      maxLength={4}
+                      inputMode="numeric"
+                    />
+                    <p className="text-xs text-muted-foreground mt-1">For verification purposes only</p>
+                  </div>
+                </div>
+              </div>
+            </fieldset>
 
             <div>
               <h3 className="text-sm font-semibold text-muted-foreground mb-3">Identity Documents</h3>
@@ -292,7 +371,7 @@ export function CreateClientModal({ open, onClose, onClientCreated }: CreateClie
                 Upload copies of ID, SSN card, and proof of address (required for credit dispute letters)
               </p>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {DOCUMENT_TYPES.map((docType) => (
                   <label
                     key={docType.value}
@@ -343,6 +422,7 @@ export function CreateClientModal({ open, onClose, onClientCreated }: CreateClie
                         variant="ghost"
                         size="icon"
                         className="h-8 w-8"
+                        aria-label={`Remove ${doc.file.name}`}
                         onClick={() => removeDocument(index)}
                       >
                         <X className="w-4 h-4" />
@@ -354,22 +434,24 @@ export function CreateClientModal({ open, onClose, onClientCreated }: CreateClie
             </div>
 
             <div>
-              <label className="text-sm font-medium">Notes</label>
+              <label htmlFor={id('notes')} className="text-sm font-medium">Notes</label>
               <textarea
+                id={id('notes')}
                 value={newClient.notes}
+                disabled={locked}
                 onChange={(e) => setNewClient({ ...newClient, notes: e.target.value })}
                 placeholder="Additional notes..."
-                className="w-full min-h-[80px] px-3 py-2 text-sm rounded-md border border-input bg-background"
+                className="w-full min-h-[80px] px-3 py-2 text-sm rounded-md border border-input bg-background disabled:opacity-70"
               />
             </div>
 
             <div className="flex gap-2 pt-4">
-              <Button variant="outline" className="flex-1" onClick={() => { onClose(); setPendingDocuments([]); setCreatedClientId(null); }}>
-                Cancel
+              <Button variant="outline" className="flex-1" onClick={dismiss}>
+                {locked ? 'Close' : 'Cancel'}
               </Button>
               <Button className="flex-1" onClick={handleAddClient} disabled={saving}>
                 {saving ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
-                Add Client
+                {locked ? 'Retry uploads' : 'Add Client'}
               </Button>
             </div>
           </CardContent>

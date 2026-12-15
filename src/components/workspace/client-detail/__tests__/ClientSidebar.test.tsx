@@ -10,6 +10,9 @@ const summary: ClientSummary = {
   phone: '555-0100',
   assignedTo: { id: 'u1', name: 'Sam Staff' },
   engagement: { id: 'e1', serviceType: 'credit_restoration', stage: 'awaiting_response', round: 2 },
+  activeEngagements: [{ id: 'e1', serviceType: 'credit_restoration', stage: 'awaiting_response' }],
+  canManageEngagements: true,
+  archivedAt: null,
   scores: {
     transunion: 600,
     experian: 642,

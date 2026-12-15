@@ -65,6 +65,7 @@ export default function MessagesPage() {
   const [showNewThreadModal, setShowNewThreadModal] = React.useState(false);
   const [clients, setClients] = React.useState<Client[]>([]);
   const [loadingClients, setLoadingClients] = React.useState(false);
+  const [clientSearchTruncated, setClientSearchTruncated] = React.useState(false);
   const [clientSearch, setClientSearch] = React.useState('');
   const [selectedClient, setSelectedClient] = React.useState<Client | null>(null);
   const [newThreadSubject, setNewThreadSubject] = React.useState('');
@@ -112,6 +113,7 @@ export default function MessagesPage() {
       if (response.ok) {
         const data = await response.json();
         setClients(asArray<Client>(data.items));
+        setClientSearchTruncated(Boolean(data.search_truncated));
       }
     } catch (error) {
       console.error('Error fetching clients:', error);
@@ -480,6 +482,11 @@ export default function MessagesPage() {
                               </div>
                             </div>
                           ))}
+                          {clientSearchTruncated && (
+                            <p role="status" className="p-3 text-xs text-muted-foreground">
+                              Search covered the newest clients only. Type more of the name or email to find an older client.
+                            </p>
+                          )}
                         </div>
                       )}
                       {loadingClients && (

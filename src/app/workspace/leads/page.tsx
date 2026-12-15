@@ -23,14 +23,19 @@ import type { ContactFormSubmission, ConsultationStatus } from '@/lib/leads-type
 import { formatTimeAgo } from '@/lib/format';
 import { getSafeFullName, getSafeInitials } from '@/lib/client-utils';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { ConvertLeadAction } from '@/components/workspace/leads/ConvertLeadAction';
 
 const statusOptions: { value: ConsultationStatus | 'all'; label: string }[] = [
   { value: 'all', label: 'All Leads' },
   { value: 'new', label: 'New' },
   { value: 'contacted', label: 'Contacted' },
   { value: 'qualified', label: 'Qualified' },
+  { value: 'converted', label: 'Converted' },
   { value: 'archived', label: 'Archived' },
 ];
+
+// Staff set these by hand; 'converted' is only ever set by Convert to Client.
+const MANUAL_STATUSES: ConsultationStatus[] = ['new', 'contacted', 'qualified', 'archived'];
 
 export default function LeadsPage() {
   const [leads, setLeads] = React.useState<ContactFormSubmission[]>([]);
@@ -220,7 +225,7 @@ export default function LeadsPage() {
       {/* Filters */}
       <div className="flex items-center gap-2">
         <Filter className="w-4 h-4 text-muted-foreground" />
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {statusOptions.map((option) => (
             <Button
               key={option.value}
@@ -301,11 +306,24 @@ export default function LeadsPage() {
                   <span>Received: {new Date(selectedLead.requested_at).toLocaleString()}</span>
                 </div>
                 
+                {/* Convert to Client: creates the client and its first engagement in one step */}
+                {selectedLead.status === 'converted' ? (
+                  <p className="pt-4 border-t border-border text-sm text-muted-foreground">
+                    This lead has been converted to a client.
+                  </p>
+                ) : (
+                  <div className="space-y-2 pt-4 border-t border-border">
+                    <p className="text-sm font-medium">Convert to Client</p>
+                    <ConvertLeadAction leadId={selectedLead.id} onConverted={() => setSelectedLead(null)} />
+                  </div>
+                )}
+
                 {/* Status Update Buttons */}
+                {selectedLead.status !== 'converted' && (
                 <div className="space-y-2 pt-4 border-t border-border">
                   <p className="text-sm font-medium">Update Status:</p>
                   <div className="flex flex-wrap gap-2">
-                    {(['new', 'contacted', 'qualified', 'archived'] as ConsultationStatus[]).map((status) => (
+                    {MANUAL_STATUSES.map((status) => (
                       <Button
                         key={status}
                         variant={selectedLead.status === status ? 'secondary' : 'outline'}
@@ -319,6 +337,7 @@ export default function LeadsPage() {
                     ))}
                   </div>
                 </div>
+                )}
 
                 <div className="flex gap-2 pt-4">
                   <Button 

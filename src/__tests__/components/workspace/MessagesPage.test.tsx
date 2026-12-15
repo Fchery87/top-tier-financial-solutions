@@ -58,4 +58,20 @@ describe('MessagesPage', () => {
 
     expect(await screen.findByText('Question')).toBeInTheDocument();
   });
+
+  it('tells staff when the new-thread client search only covered the newest clients', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/workspace/clients')) {
+        return { ok: true, json: async () => ({ items: [{ id: 'c1', first_name: 'Ann', last_name: 'Lee', email: 'ann@example.com' }], search_truncated: true }) } as Response;
+      }
+      return { ok: true, json: async () => ({ items: [], total_unread: 0 }) } as Response;
+    });
+
+    render(<MessagesPage />);
+    fireEvent.click((await screen.findAllByRole('button', { name: /new/i }))[0]);
+    fireEvent.change(await screen.findByPlaceholderText('Search clients by name or email...'), { target: { value: 'an' } });
+
+    expect(await screen.findByText(/Search covered the newest clients only/)).toBeInTheDocument();
+  });
 });

@@ -1,45 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { db } from '@/db/client';
-import { clients, creditAnalyses, user } from '@/db/schema';
+import { z } from 'zod';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
-import { eq, desc, sql } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
-import { decryptClientName } from '@/lib/client-display-identity';
-
-interface PipelineClient {
-  id: string;
-  firstName: string;
-  lastName: string;
-  email: string;
-  stage: string;
-  assignedTo: string | null;
-  assignedToName: string | null;
-  latestScore: number | null;
-  daysInStage: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-interface PipelineData {
-  stages: {
-    lead: PipelineClient[];
-    consultation: PipelineClient[];
-    agreement: PipelineClient[];
-    onboarding: PipelineClient[];
-    active: PipelineClient[];
-    completed: PipelineClient[];
-  };
-  counts: {
-    lead: number;
-    consultation: number;
-    agreement: number;
-    onboarding: number;
-    active: number;
-    completed: number;
-    total: number;
-  };
-}
+import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
+import { loadPipeline, moveClientToStageGroup } from '@/lib/client-workspace/pipeline-store';
+import { STAGE_CHANGED_MESSAGE, STAGE_GROUPS } from '@/lib/client-workspace/stages';
+import { CLIENT_ARCHIVED_CODE, CLIENT_ARCHIVED_MESSAGE } from '@/lib/client-workspace/client-active';
 
 export async function GET(_request: NextRequest) {
   const adminUser = await requireCapability('clients:read');
@@ -48,133 +15,53 @@ export async function GET(_request: NextRequest) {
   }
 
   try {
-    // Fetch all clients with their latest score and assigned user name
-    const clientsWithDetails = await db
-      .select({
-        id: clients.id,
-        firstName: clients.firstName,
-        lastName: clients.lastName,
-        email: clients.email,
-        stage: clients.stage,
-        assignedTo: clients.assignedTo,
-        assignedToName: user.name,
-        createdAt: clients.createdAt,
-        updatedAt: clients.updatedAt,
-      })
-      .from(clients)
-      .leftJoin(user, eq(clients.assignedTo, user.id))
-      .orderBy(desc(clients.updatedAt));
-
-    // Get latest scores for each client
-    const latestScores = await db
-      .select({
-        clientId: creditAnalyses.clientId,
-        avgScore: sql<number>`COALESCE(
-          (${creditAnalyses.scoreTransunion} + ${creditAnalyses.scoreExperian} + ${creditAnalyses.scoreEquifax}) / 
-          NULLIF(
-            CASE WHEN ${creditAnalyses.scoreTransunion} IS NOT NULL THEN 1 ELSE 0 END +
-            CASE WHEN ${creditAnalyses.scoreExperian} IS NOT NULL THEN 1 ELSE 0 END +
-            CASE WHEN ${creditAnalyses.scoreEquifax} IS NOT NULL THEN 1 ELSE 0 END,
-            0
-          ),
-          NULL
-        )`.as('avg_score'),
-      })
-      .from(creditAnalyses)
-      .orderBy(desc(creditAnalyses.createdAt));
-
-    // Create a map of client ID to latest score
-    const scoreMap = new Map<string, number>();
-    for (const score of latestScores) {
-      if (!scoreMap.has(score.clientId) && score.avgScore) {
-        scoreMap.set(score.clientId, Math.round(score.avgScore));
-      }
-    }
-
-    // Initialize pipeline data
-    const pipeline: PipelineData = {
-      stages: {
-        lead: [],
-        consultation: [],
-        agreement: [],
-        onboarding: [],
-        active: [],
-        completed: [],
-      },
-      counts: {
-        lead: 0,
-        consultation: 0,
-        agreement: 0,
-        onboarding: 0,
-        active: 0,
-        completed: 0,
-        total: 0,
-      },
-    };
-
-    // Process clients into stages
-    const now = new Date();
-    for (const client of clientsWithDetails) {
-      const stage = (client.stage || 'lead') as keyof typeof pipeline.stages;
-      const updatedAt = client.updatedAt ? new Date(client.updatedAt) : new Date(client.createdAt || now);
-      const daysInStage = Math.floor((now.getTime() - updatedAt.getTime()) / (1000 * 60 * 60 * 24));
-
-      const pipelineClient: PipelineClient = {
-        id: client.id,
-        firstName: decryptClientName(client.firstName, client.lastName).firstName,
-        lastName: decryptClientName(client.firstName, client.lastName).lastName,
-        email: client.email,
-        stage: stage,
-        assignedTo: client.assignedTo,
-        assignedToName: client.assignedToName,
-        latestScore: scoreMap.get(client.id) || null,
-        daysInStage,
-        createdAt: client.createdAt?.toISOString() || '',
-        updatedAt: client.updatedAt?.toISOString() || '',
-      };
-
-      if (pipeline.stages[stage]) {
-        pipeline.stages[stage].push(pipelineClient);
-        pipeline.counts[stage]++;
-        pipeline.counts.total++;
-      }
-    }
-
-    return NextResponse.json(pipeline);
+    return NextResponse.json(await loadPipeline(new Date()));
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.dashboard.pipeline.error', error: error });
     return NextResponse.json({ error: 'Failed to fetch pipeline data' }, { status: 500 });
   }
 }
 
-// Update client stage (drag-drop)
+const moveSchema = z.object({
+  clientId: z.string().trim().min(1).max(128),
+  newStage: z.enum(STAGE_GROUPS as [string, ...string[]]),
+}).strict();
+
+const GATE_BLOCKED_ERROR = 'Compliance Gate must pass before Ready for First Work';
+
+// Move a client's engagement to another stage group (drag-drop). Writes service_engagements.lifecycle_stage only.
 export async function PATCH(request: NextRequest) {
-  const adminUser = await requireCapability('clients:write');
+  const adminUser = await requireCapability('agreements:write');
   if (!adminUser) {
     return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 403 }));
   }
 
   try {
-    const { clientId, newStage } = await request.json();
+    const parsed = await readJsonBody(request, moveSchema);
+    if (parsed.kind !== 'valid') return validationErrorResponse(parsed);
 
-    if (!clientId || !newStage) {
-      return NextResponse.json({ error: 'clientId and newStage are required' }, { status: 400 });
+    const outcome = await moveClientToStageGroup({
+      clientId: parsed.data.clientId,
+      group: parsed.data.newStage as (typeof STAGE_GROUPS)[number],
+      now: new Date(),
+    });
+    switch (outcome.result) {
+      case 'moved':
+      case 'unchanged':
+        return NextResponse.json({ success: true });
+      case 'not_found':
+        return NextResponse.json({ error: 'Client not found' }, { status: 404 });
+      case 'no_active_engagement':
+        return NextResponse.json({ error: 'Open an engagement for this client before moving it' }, { status: 409 });
+      case 'gate_blocked':
+        return NextResponse.json({ error: GATE_BLOCKED_ERROR, blocking_checks: outcome.blockingChecks }, { status: 409 });
+      case 'client_archived':
+        return NextResponse.json({ error: CLIENT_ARCHIVED_MESSAGE, code: CLIENT_ARCHIVED_CODE }, { status: 409 });
+      case 'stage_changed':
+        return NextResponse.json({ error: STAGE_CHANGED_MESSAGE, code: 'STAGE_CHANGED' }, { status: 409 });
+      case 'new_engagement':
+        return NextResponse.json({ error: GATE_BLOCKED_ERROR, blocking_checks: [] }, { status: 409 });
     }
-
-    const validStages = ['lead', 'consultation', 'agreement', 'onboarding', 'active', 'completed'];
-    if (!validStages.includes(newStage)) {
-      return NextResponse.json({ error: 'Invalid stage' }, { status: 400 });
-    }
-
-    await db
-      .update(clients)
-      .set({ 
-        stage: newStage,
-        updatedAt: new Date(),
-      })
-      .where(eq(clients.id, clientId));
-
-    return NextResponse.json({ success: true });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.dashboard.pipeline.error', error: error });
     return NextResponse.json({ error: 'Failed to update client stage' }, { status: 500 });

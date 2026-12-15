@@ -12,6 +12,7 @@ import { triggerAutomation } from '@/lib/email-service';
 import { generateInvoiceNumber, INVOICE_NUMBER_ATTEMPTS } from '@/lib/invoice-number';
 import { composeRoundLines, isBillableInRound } from '@/lib/round-invoice';
 import { loadLiveInvoicedRounds } from '@/lib/round-invoice-rounds';
+import { CLIENT_ARCHIVED_CODE, CLIENT_ARCHIVED_MESSAGE, isClientArchived } from '@/lib/client-workspace/client-active';
 import { logServerEvent } from '@/lib/server-logger';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
 import { Refused } from '@/lib/refused';
@@ -21,11 +22,11 @@ type Actor = { actorUserId: string | null; ipAddress: string | null };
 
 export type CreateRoundDraftResult =
   | { result: 'created'; invoiceId: string; totalCents: number }
-  | { result: 'rejected'; status: 404 | 409; code: 'ENGAGEMENT_NOT_FOUND' | 'NOTHING_TO_BILL' | 'ROUND_ALREADY_INVOICED'; error: string };
+  | { result: 'rejected'; status: 404 | 409; code: 'ENGAGEMENT_NOT_FOUND' | 'NOTHING_TO_BILL' | 'ROUND_ALREADY_INVOICED' | typeof CLIENT_ARCHIVED_CODE; error: string };
 
 export type IssueRoundInvoiceResult =
   | { result: 'issued' }
-  | { result: 'rejected'; status: 404 | 409; code: 'NOT_FOUND' | 'NOT_DRAFT' | 'INVOICE_NOT_PAYABLE' | 'TOTAL_MISMATCH' | 'REINSERTION_FLAGGED' | 'CREDIT_NOT_OPEN'; error: string; blockers?: Blocker[] };
+  | { result: 'rejected'; status: 404 | 409; code: 'NOT_FOUND' | 'NOT_DRAFT' | 'INVOICE_NOT_PAYABLE' | 'TOTAL_MISMATCH' | 'REINSERTION_FLAGGED' | 'CREDIT_NOT_OPEN' | typeof CLIENT_ARCHIVED_CODE; error: string; blockers?: Blocker[] };
 
 type DraftRefusal = Extract<CreateRoundDraftResult, { result: 'rejected' }>;
 type IssueRefusal = Extract<IssueRoundInvoiceResult, { result: 'rejected' }>;
@@ -55,6 +56,9 @@ export async function createRoundDraft(input: {
   ipAddress: string | null;
   now: Date;
 }): Promise<CreateRoundDraftResult> {
+  if (await isClientArchived(input.clientId)) {
+    return { result: 'rejected', status: 409, code: CLIENT_ARCHIVED_CODE, error: CLIENT_ARCHIVED_MESSAGE };
+  }
   for (let attempt = 0; attempt < INVOICE_NUMBER_ATTEMPTS; attempt += 1) {
     const invoiceNumber = generateInvoiceNumber(input.now);
     try {
@@ -238,11 +242,14 @@ export async function issueRoundInvoice(input: {
   const notDraft: IssueRefusal = { result: 'rejected', status: 409, code: 'NOT_DRAFT', error: 'Only a draft round invoice can be issued' };
 
   const [invoice] = await db
-    .select({ id: invoices.id, status: invoices.status, disputeRound: invoices.disputeRound, serviceEngagementId: invoices.serviceEngagementId })
+    .select({ id: invoices.id, clientId: invoices.clientId, status: invoices.status, disputeRound: invoices.disputeRound, serviceEngagementId: invoices.serviceEngagementId })
     .from(invoices)
     .where(eq(invoices.id, input.invoiceId))
     .limit(1);
   if (!invoice) return notFound;
+  if (await isClientArchived(invoice.clientId)) {
+    return { result: 'rejected', status: 409, code: CLIENT_ARCHIVED_CODE, error: CLIENT_ARCHIVED_MESSAGE };
+  }
   if (invoice.status !== 'draft' || invoice.disputeRound === null || !invoice.serviceEngagementId) return notDraft;
 
   const loaded = await loadPayableFacts(invoice.serviceEngagementId, input.now, invoice.id);

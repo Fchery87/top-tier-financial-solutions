@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
-import { and, eq, inArray, isNull, lte } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { disputes, negativeItems, creditAccounts, tasks } from '@/db/schema';
+import { clients, disputes, negativeItems, creditAccounts, tasks } from '@/db/schema';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { setSetting } from '@/lib/settings-service';
@@ -86,7 +86,9 @@ export async function runDisputeEscalationAutomation(
       and(
         inArray(disputes.status, ['sent', 'in_progress', 'responded']),
         isNull(disputes.responseReceivedAt),
-        lte(disputes.escalationReadyAt, now)
+        lte(disputes.escalationReadyAt, now),
+        // Archived clients get no automatic escalation (archived-client policy, ticket 07).
+        sql`exists (select 1 from ${clients} where ${clients.id} = ${disputes.clientId} and ${clients.archivedAt} is null)`,
       )
     );
 

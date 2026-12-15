@@ -69,6 +69,12 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
       lastName: clients.lastName,
       email: clients.email,
       phone: clients.phone,
+      streetAddress: clients.streetAddress,
+      city: clients.city,
+      state: clients.state,
+      zipCode: clients.zipCode,
+      assignedTo: clients.assignedTo,
+      archivedAt: clients.archivedAt,
       status: clients.status,
       notes: clients.notes,
       convertedAt: clients.convertedAt,
@@ -92,18 +98,18 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
     requestId,
   });
 
-  // Decrypt client data
+  // Decrypt client data (this read is audited above). Date of birth and SSN last 4 are NOT read here: only the
+  // overview edit form needs them, through loadClientEditableIdentity (clients:write).
   const decryptedClient = decryptClientData({
     firstName: clientResult.firstName,
     lastName: clientResult.lastName,
     phone: clientResult.phone,
-    streetAddress: undefined, // Not fetched in this query
-    city: undefined,
-    state: undefined,
-    zipCode: undefined,
-    dateOfBirth: undefined,
-    ssnLast4: undefined,
+    streetAddress: clientResult.streetAddress,
+    city: clientResult.city,
+    state: clientResult.state,
+    zipCode: clientResult.zipCode,
   });
+  const decryptedText = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null);
 
   // Get credit reports
   const reports = await db
@@ -224,6 +230,12 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
       last_name: decryptedClient.lastName,
       email: clientResult.email,
       phone: decryptedClient.phone,
+      street_address: decryptedText(decryptedClient.streetAddress),
+      city: decryptedText(decryptedClient.city),
+      state: decryptedText(decryptedClient.state),
+      zip_code: decryptedText(decryptedClient.zipCode),
+      assigned_to: clientResult.assignedTo,
+      archived_at: toISOStringSafe(clientResult.archivedAt),
       status: clientResult.status,
       notes: clientResult.notes,
       converted_at: toISOStringSafe(clientResult.convertedAt),
@@ -470,6 +482,32 @@ export const loadClientCore = cache(async (clientId: string): Promise<ClientCore
   return loadClientCoreFor({ clientId, ...context });
 });
 
+export type EditableClientIdentity = { date_of_birth: string | null; ssn_last_4: string | null };
+
+/**
+ * Date of birth and SSN last 4 for the overview edit form only. Needs clients:write (a viewer without it gets null,
+ * and the form hides both fields), decrypts nothing else, and records its own sensitive read.
+ */
+export async function loadClientEditableIdentityFor({ clientId, actorUserId, route, requestId }: LoaderContext): Promise<EditableClientIdentity | null> {
+  const [row] = await db
+    .select({ id: clients.id, dateOfBirth: clients.dateOfBirth, ssnLast4: clients.ssnLast4 })
+    .from(clients)
+    .where(eq(clients.id, clientId))
+    .limit(1);
+  if (!row) return null;
+  await recordSensitiveRead(db, { kind: 'client_record', actorUserId, clientId: row.id, route, requestId });
+  const decrypted = decryptClientData({ dateOfBirth: row.dateOfBirth, ssnLast4: row.ssnLast4 });
+  const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null);
+  return { date_of_birth: text(decrypted.dateOfBirth), ssn_last_4: text(decrypted.ssnLast4) };
+}
+
+export const loadClientEditableIdentity = cache(async (clientId: string): Promise<EditableClientIdentity | null> => {
+  const writer = await requireCapability('clients:write');
+  if (!writer) return null;
+  const requestId = (await headers()).get('x-request-id') ?? 'unavailable';
+  return loadClientEditableIdentityFor({ clientId, actorUserId: writer.id, route: `/workspace/clients/${clientId}/overview`, requestId });
+});
+
 export const loadClientCreditData = cache(async (clientId: string): Promise<ClientCreditData> => {
   await actorContext(`/workspace/clients/${clientId}`);
   return loadClientCreditDataFor(clientId);
@@ -484,6 +522,11 @@ export interface ClientSummary {
   phone: string | null;
   assignedTo: { id: string; name: string } | null;
   engagement: { id: string; serviceType: 'credit_audit' | 'credit_restoration'; stage: EngagementLifecycleStage; round: number | null } | null;
+  /** Every active engagement, so staff can see which service types are open before opening another. */
+  activeEngagements: Array<{ id: string; serviceType: 'credit_audit' | 'credit_restoration'; stage: EngagementLifecycleStage }>;
+  /** Whether the viewer may change lifecycle stages and open engagements (agreements:write). */
+  canManageEngagements: boolean;
+  archivedAt: string | null;
   scores: BureauScores & { changeSinceFirst: BureauScores };
   balanceDueCents: number;
   nextAction: { label: string; href: string } | null;
@@ -516,7 +559,7 @@ export const loadClientSummary = cache(async (clientId: string): Promise<ClientS
   if (!core) return null;
 
   const [clientRow] = await db
-    .select({ assignedTo: clients.assignedTo, stage: clients.stage })
+    .select({ assignedTo: clients.assignedTo })
     .from(clients)
     .where(eq(clients.id, clientId))
     .limit(1);
@@ -525,12 +568,14 @@ export const loadClientSummary = cache(async (clientId: string): Promise<ClientS
     ? await db.select({ id: user.id, name: user.name }).from(user).where(eq(user.id, clientRow.assignedTo)).limit(1)
     : [];
 
-  const [engagement] = await db
-    .select({ id: serviceEngagements.id, serviceType: serviceEngagements.serviceType, lifecycleStage: serviceEngagements.lifecycleStage })
+  // service_engagements.lifecycle_stage is the canonical stage; the primary engagement is chosen as everywhere else.
+  const activeEngagements = await db
+    .select({ id: serviceEngagements.id, serviceType: serviceEngagements.serviceType, lifecycleStage: serviceEngagements.lifecycleStage, openedAt: serviceEngagements.openedAt })
     .from(serviceEngagements)
     .where(and(eq(serviceEngagements.clientId, clientId), eq(serviceEngagements.status, 'active')))
-    .orderBy(desc(serviceEngagements.openedAt))
-    .limit(1);
+    .orderBy(desc(serviceEngagements.openedAt));
+  const engagement = selectPrimaryEngagement(activeEngagements);
+  const canManageEngagements = Boolean(await requireCapability('agreements:write'));
 
   const sentDisputes = await db
     .select({ round: disputes.round })
@@ -594,6 +639,9 @@ export const loadClientSummary = cache(async (clientId: string): Promise<ClientS
     engagement: engagement
       ? { id: engagement.id, serviceType: engagement.serviceType, stage: engagement.lifecycleStage, round }
       : null,
+    activeEngagements: activeEngagements.map((entry) => ({ id: entry.id, serviceType: entry.serviceType, stage: entry.lifecycleStage })),
+    canManageEngagements,
+    archivedAt: core.client.archived_at ?? null,
     scores: scoresFromHistory(history, {
       transunion: analysis?.score_transunion ?? null,
       experian: analysis?.score_experian ?? null,
@@ -783,6 +831,17 @@ export const loadClientRequests = cache(async (clientId: string) => {
 /** Whether the signed-in staff member may write client data. Never throws; it only gates which controls render. */
 export const loadCanWriteClient = cache(async (): Promise<boolean> => {
   return Boolean(await requireCapability('clients:write'));
+});
+
+/** Team members a client can be assigned to (the contact card's Assigned staff list). Empty without clients:write. */
+export const loadAssignableStaff = cache(async (): Promise<Array<{ id: string; name: string }>> => {
+  if (!(await loadCanWriteClient())) return [];
+  const rows = await db
+    .select({ id: user.id, name: user.name, email: user.email, banned: user.banned })
+    .from(user)
+    .where(inArray(user.role, ['staff', 'admin', 'super_admin']))
+    .orderBy(asc(user.name));
+  return rows.filter((row) => !row.banned).map((row) => ({ id: row.id, name: row.name || row.email }));
 });
 
 /**

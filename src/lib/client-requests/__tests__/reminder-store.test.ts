@@ -52,6 +52,13 @@ describe('listOpenRequestsForReminders', () => {
     expect(prefsWhere.params).toEqual(expect.arrayContaining(['c-1', 'c-2', false]));
   });
 
+  it('never reads requests of archived clients (archived-client policy)', async () => {
+    const requests = queryChain([]);
+    dbMock.select.mockReturnValueOnce(requests);
+    await listOpenRequestsForReminders({ afterId: null, limit: 50 });
+    expect(render(requests.where.mock.calls[0][0]).sql).toContain('"clients"."archived_at" is null');
+  });
+
   it('starts from the beginning without a cursor and skips the preference read for an empty page', async () => {
     const requests = queryChain([]);
     dbMock.select.mockReturnValueOnce(requests);
@@ -186,6 +193,7 @@ describe('listReimportCandidates', () => {
 
     const engagementWhere = render(engagements.where.mock.calls[0][0]);
     expect(engagementWhere.params).toEqual(expect.arrayContaining(['active', 'credit_restoration']));
+    expect(engagementWhere.sql).toContain('"clients"."archived_at" is null');
     const disputeWhere = render(rounds.where.mock.calls[0][0]);
     expect(disputeWhere.sql).toContain('"disputes"."sent_at" is not null');
     expect(disputeWhere.sql).toContain('not in');

@@ -80,12 +80,20 @@ describe('triggerAutomation send count', () => {
   });
 
   it('returns 0 when no active rule matches the trigger', async () => {
-    dbMock.select.mockReturnValueOnce(queryChain([]));
+    dbMock.select.mockReturnValueOnce(queryChain([{ archivedAt: null }])).mockReturnValueOnce(queryChain([]));
     expect(await triggerAutomation('invoice_issued', 'c-1', {})).toBe(0);
+  });
+
+  it('sends nothing for an archived client and reads no rules', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ archivedAt: new Date('2026-12-01T00:00:00Z') }]));
+    expect(await triggerAutomation('invoice_issued', 'c-1', { invoice_number: 'INV-1' })).toBe(0);
+    expect(dbMock.select).toHaveBeenCalledTimes(1);
+    expect(dbMock.insert).not.toHaveBeenCalled();
   });
 
   it('returns the number of emails sent successfully', async () => {
     dbMock.select
+      .mockReturnValueOnce(queryChain([{ archivedAt: null }]))
       .mockReturnValueOnce(queryChain([{ id: 'rule-1', conditions: null, delayMinutes: 0 }]))
       .mockReturnValueOnce(queryChain([{ id: 'c-1', firstName: 'x', lastName: 'y', email: 'a@example.com' }]))
       .mockReturnValueOnce(queryChain([]))
@@ -95,6 +103,7 @@ describe('triggerAutomation send count', () => {
 
   it('does not count a send that failed', async () => {
     dbMock.select
+      .mockReturnValueOnce(queryChain([]))
       .mockReturnValueOnce(queryChain([{ id: 'rule-1', conditions: null, delayMinutes: 0 }]))
       .mockReturnValueOnce(queryChain([]));
     expect(await triggerAutomation('invoice_issued', 'missing-client', {})).toBe(0);

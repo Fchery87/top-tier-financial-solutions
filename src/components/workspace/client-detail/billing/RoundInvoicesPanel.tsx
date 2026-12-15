@@ -36,17 +36,19 @@ export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, 
   }
   const billable = [...unbilled.entries()].filter(([round]) => !invoicedRounds.has(round)).sort(([a], [b]) => a - b);
 
-  const act = async (key: string, request: () => Promise<{ ok: true } | { ok: false; messages: string[] }>, success: string) => {
+  /** Runs one action; resolves true only when it succeeded, so the void dialog can stay open on a refusal. */
+  const act = async (key: string, request: () => Promise<{ ok: true } | { ok: false; messages: string[] }>, success: string): Promise<boolean> => {
     setBusy(key);
     setErrors((current) => ({ ...current, [key]: [] }));
     try {
       const outcome = await request();
       if (!outcome.ok) {
         setErrors((current) => ({ ...current, [key]: outcome.messages }));
-        return;
+        return false;
       }
       toast.success(success);
       await onChanged();
+      return true;
     } finally {
       setBusy(null);
     }
@@ -138,14 +140,15 @@ export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, 
       {voiding && (
         <VoidDraftDialog
           invoice={voiding}
+          errors={errors[`void-${voiding.id}`]}
           onClose={() => setVoiding(null)}
           onSubmit={async (reason) => {
-            const key = `issue-${voiding.id}`;
-            await act(key, async () => {
+            const done = await act(`void-${voiding.id}`, async () => {
               const result = await voidRoundInvoice(voiding.id, reason);
               return result.ok ? { ok: true } : fail(result.body);
             }, 'Draft voided; its deletions can be billed again');
-            setVoiding(null);
+            // A refusal keeps the dialog, and the typed reason, open with the error shown inside it.
+            if (done) setVoiding(null);
           }}
         />
       )}
@@ -153,8 +156,9 @@ export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, 
   );
 }
 
-function VoidDraftDialog({ invoice, onClose, onSubmit }: {
+function VoidDraftDialog({ invoice, errors, onClose, onSubmit }: {
   invoice: RoundInvoice;
+  errors?: string[];
   onClose: () => void;
   onSubmit: (reason: string) => Promise<void>;
 }) {
@@ -175,6 +179,7 @@ function VoidDraftDialog({ invoice, onClose, onSubmit }: {
       <Field label="Reason">
         <Textarea value={reason} onChange={(event) => setReason(event.target.value)} />
       </Field>
+      <ErrorList messages={errors} />
       <div className="flex gap-2 pt-2">
         <Button variant="outline" className="flex-1" onClick={onClose}>Cancel</Button>
         <Button variant="destructive" className="flex-1" onClick={() => void submit()} disabled={!reason.trim() || submitting}>

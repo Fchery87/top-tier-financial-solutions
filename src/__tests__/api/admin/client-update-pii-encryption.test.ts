@@ -52,7 +52,7 @@ describe('PUT /api/workspace/clients/[id] PII encryption boundary', () => {
     adminAuthMock.getUserRole.mockResolvedValue('super_admin');
     dbMock.update.mockReturnValue({
       set: vi.fn().mockReturnValue({
-        where: vi.fn().mockResolvedValue(undefined),
+        where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([{ id: 'client-1' }]) }),
       }),
     });
   });

@@ -11,6 +11,14 @@ export interface ClientDetail {
   converted_at: string | null;
   created_at: string;
   user_name: string | null;
+  street_address?: string | null;
+  city?: string | null;
+  state?: string | null;
+  zip_code?: string | null;
+  date_of_birth?: string | null;
+  ssn_last_4?: string | null;
+  assigned_to?: string | null;
+  archived_at?: string | null;
 }
 
 export interface CreditReport {

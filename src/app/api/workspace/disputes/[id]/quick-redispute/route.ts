@@ -1,3 +1,4 @@
+import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
@@ -34,6 +35,9 @@ export async function POST(
     if (!currentDispute) {
       return NextResponse.json({ error: 'Dispute not found' }, { status: 404 });
     }
+
+    const archived = await clientArchivedResponse(currentDispute.clientId);
+    if (archived) return archived;
 
     if (currentDispute.outcome !== 'verified' && currentDispute.outcome !== 'no_response') {
       return NextResponse.json({ error: 'A verified or no-response review is required before creating a next-cycle draft' }, { status: 400 });

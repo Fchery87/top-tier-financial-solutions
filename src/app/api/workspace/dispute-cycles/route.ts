@@ -1,3 +1,4 @@
+import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -52,6 +53,9 @@ export async function POST(request: NextRequest) {
     if (!clientId || !serviceEngagementId || !cycleNumber) {
       return NextResponse.json({ error: 'Client ID, service engagement ID, and cycle number are required' }, { status: 400 });
     }
+
+    const archived = await clientArchivedResponse(clientId);
+    if (archived) return archived;
 
     const cycleDecision = evaluateDisputeCycleDraft({ itemSelection });
     if (!cycleDecision.allowed) {

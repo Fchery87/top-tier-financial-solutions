@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { clientStageEnum, engagementLifecycleStageEnum } from '@/db/schema';
+import { engagementLifecycleStageEnum } from '@/db/schema';
 import {
   ENGAGEMENT_LIFECYCLE_STAGES,
   STAGE_GROUPS,
   stageCaption,
   stageGroupFor,
-  type StageGroup,
 } from '@/lib/client-workspace/stages';
 
 describe('stage grouping', () => {
@@ -26,9 +25,7 @@ describe('stage grouping', () => {
     expect(stageCaption('next_round_or_completed')).toBe('Next round or completed');
   });
 
-  it('keeps the stage groups identical to the client stage enum', () => {
-    const check: StageGroup[] = [...clientStageEnum.enumValues];
-    expect(check).toEqual([...STAGE_GROUPS]);
+  it('keeps the canonical stage list identical to the engagement lifecycle enum', () => {
     expect([...ENGAGEMENT_LIFECYCLE_STAGES]).toEqual([...engagementLifecycleStageEnum.enumValues]);
   });
 });

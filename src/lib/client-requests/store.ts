@@ -309,7 +309,8 @@ export async function listOpenRequestsForReminders(input: { afterId: string | nu
     })
     .from(clientRequests)
     .innerJoin(clients, eq(clients.id, clientRequests.clientId))
-    .where(and(...conditions))
+    // Archived clients get no reminders or escalations (archived-client policy, ticket 07).
+    .where(and(...conditions, isNull(clients.archivedAt)))
     .orderBy(asc(clientRequests.id))
     .limit(input.limit);
   if (rows.length === 0) return [];
@@ -466,9 +467,11 @@ export async function listReimportCandidates(input: { afterId: string | null; li
   const engagements = await db
     .select({ id: serviceEngagements.id, clientId: serviceEngagements.clientId })
     .from(serviceEngagements)
+    .innerJoin(clients, eq(clients.id, serviceEngagements.clientId))
     .where(and(
       eq(serviceEngagements.status, 'active'),
       eq(serviceEngagements.serviceType, 'credit_restoration'),
+      isNull(clients.archivedAt),
       input.afterId ? gt(serviceEngagements.id, input.afterId) : undefined,
     ))
     .orderBy(asc(serviceEngagements.id))

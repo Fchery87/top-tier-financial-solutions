@@ -1,3 +1,4 @@
+vi.mock('@/lib/client-workspace/client-active', () => import('@/__tests__/fixtures/client-active-open'));
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { getBlockingComplianceGateChecks } from '@/lib/compliance-gate';

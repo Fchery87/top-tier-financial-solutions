@@ -477,6 +477,13 @@
       "when": 1797266360427,
       "tag": "0067_retire_legacy_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1797281760423,
+      "tag": "0068_client_lifecycle_archive",
+      "breakpoints": true
     }
   ]
 }

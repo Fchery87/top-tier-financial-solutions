@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { agreementStatusEnum, agreementTemplates, clientAgreements, disclosureAcknowledgments } from '@/db/schema';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
@@ -9,6 +9,16 @@ import { recordAdminActivity } from '@/lib/admin-activity';
 import { onAgreementCancelled, onAgreementExpired } from '@/lib/client-requests/hooks';
 
 const AGREEMENT_STATUSES: ReadonlySet<string> = new Set(agreementStatusEnum.enumValues);
+const PROTECTED_AGREEMENT_STATUSES: ReadonlySet<string> = new Set(['signed', 'cancelled']);
+
+function isForeignKeyViolation(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  for (let current: unknown = error; current && typeof current === 'object' && !seen.has(current); current = (current as { cause?: unknown }).cause) {
+    seen.add(current);
+    if ((current as { code?: unknown }).code === '23503') return true;
+  }
+  return false;
+}
 
 // GET - Get single agreement template or client agreement
 export async function GET(
@@ -175,10 +185,28 @@ export async function DELETE(
       });
       return NextResponse.json({ message: 'Template deleted successfully' });
     } else {
-      // Delete client agreement and its disclosures (cascade), audited in the same transaction
-      await db.transaction(async (tx) => {
+      // A signed or cancelled agreement is a CROA record and is never deleted. An unsigned one is deleted with its
+      // disclosures (that foreign key is RESTRICT, so they go first), audited in the same transaction.
+      const outcome = await db.transaction(async (tx) => {
+        const [agreement] = await tx
+          .select({ status: clientAgreements.status })
+          .from(clientAgreements)
+          .where(eq(clientAgreements.id, id))
+          .for('update');
+        if (!agreement) return 'missing' as const;
+        if (agreement.status && PROTECTED_AGREEMENT_STATUSES.has(agreement.status)) return 'protected' as const;
+        // A client's acknowledgment of a CROA disclosure is evidence even when the agreement was never signed.
+        const [acknowledged] = await tx
+          .select({ id: disclosureAcknowledgments.id })
+          .from(disclosureAcknowledgments)
+          .where(and(eq(disclosureAcknowledgments.agreementId, id), eq(disclosureAcknowledgments.acknowledged, true)))
+          .limit(1);
+        if (acknowledged) return 'acknowledged' as const;
+        // Unacknowledged only: an acknowledgment recorded after the check above is never deleted, and the RESTRICT
+        // foreign key then blocks the agreement delete (mapped to 409 below).
+        await tx.delete(disclosureAcknowledgments).where(and(eq(disclosureAcknowledgments.agreementId, id), eq(disclosureAcknowledgments.acknowledged, false)));
         const deleted = await tx.delete(clientAgreements).where(eq(clientAgreements.id, id)).returning({ id: clientAgreements.id, clientId: clientAgreements.clientId });
-        if (deleted.length === 0) return;
+        if (deleted.length === 0) return 'missing' as const;
         await recordAdminActivity(tx, {
           actorUserId: adminUser.id,
           action: 'client_agreement.deleted',
@@ -186,10 +214,23 @@ export async function DELETE(
           subjectId: id,
           metadata: { clientId: deleted[0].clientId },
         });
+        return 'deleted' as const;
       });
+      if (outcome === 'missing') {
+        return NextResponse.json({ error: 'Agreement not found' }, { status: 404 });
+      }
+      if (outcome === 'protected') {
+        return NextResponse.json({ error: 'Signed or cancelled agreements are CROA records and cannot be deleted' }, { status: 409 });
+      }
+      if (outcome === 'acknowledged') {
+        return NextResponse.json({ error: 'This agreement has acknowledged CROA disclosures, which are records and cannot be deleted' }, { status: 409 });
+      }
       return NextResponse.json({ message: 'Agreement deleted successfully' });
     }
   } catch (error) {
+    if (isForeignKeyViolation(error)) {
+      return NextResponse.json({ error: 'This agreement has acknowledged CROA disclosures, which are records and cannot be deleted' }, { status: 409 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.agreements.id.error', error: error });
     return NextResponse.json({ error: 'Failed to delete agreement' }, { status: 500 });
   }

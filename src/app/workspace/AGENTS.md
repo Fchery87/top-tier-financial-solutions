@@ -37,4 +37,5 @@ npx vitest run <path>
 ## Gotchas
 - Never store client PII or dispute wizard drafts in `localStorage`.
 - Always decrypt PII (`decryptClientData`, `decryptNegativeItemData`) before returning data to workspace screens or PDFs/HTML reports.
-- `service_engagements.lifecycle_stage` is the canonical lifecycle stage; do not add new reads/writes to legacy `clients.stage` or `client_cases`.
+- `service_engagements.lifecycle_stage` is the canonical lifecycle stage (`clients.stage` was dropped in migration 0068). Change it only through `checkStageGate` + `setEngagementStage`.
+- Clients are archived (`clients.archived_at`), never hard-deleted; CROA and billing records reference them with `onDelete: restrict`.

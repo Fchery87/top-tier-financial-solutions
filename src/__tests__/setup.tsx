@@ -35,3 +35,7 @@ vi.mock('next/image', () => ({
 // ban read is faked here (not banned) for every suite. Ban behavior is tested by setting `isUserBanned` per test,
 // and the real read in src/lib/__tests__/user-ban.test.ts.
 vi.mock('@/lib/user-ban', () => ({ isUserBanned: vi.fn(async () => false) }));
+
+// Same for the closed-account (archived client) check behind the portal session: faked as open for every suite.
+// Tests of it set `isPortalAccountClosed` per test, or use `vi.importActual('@/lib/portal-account')`.
+vi.mock('@/lib/portal-account', () => ({ isPortalAccountClosed: vi.fn(async () => false) }));

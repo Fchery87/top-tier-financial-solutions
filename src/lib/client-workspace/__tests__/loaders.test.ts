@@ -25,9 +25,11 @@ vi.mock('@/lib/db-encryption', () => ({
 }));
 
 import { recordMfaEnrollmentDenial } from '@/lib/capability-denial';
-import { decryptCreditAccountData, decryptNegativeItemData } from '@/lib/db-encryption';
+import { decryptClientData, decryptCreditAccountData, decryptNegativeItemData } from '@/lib/db-encryption';
 import {
   loadClientCoreFor,
+  loadClientEditableIdentity,
+  loadClientEditableIdentityFor,
   loadClientCore,
   loadClientCreditDataFor,
   loadClientSummary,
@@ -68,10 +70,36 @@ describe('loadClientCoreFor', () => {
     expect(core?.readiness.has_signed_agreement).toBe(false);
   });
 
+  it('neither selects nor returns date of birth or SSN last 4', async () => {
+    queueSelects([{ ...clientRow, dateOfBirth: 'enc', ssnLast4: 'enc' }]);
+    const core = await loadClientCoreFor(context);
+    expect(core?.client).not.toHaveProperty('date_of_birth');
+    expect(core?.client).not.toHaveProperty('ssn_last_4');
+    const selected = vi.mocked(decryptClientData).mock.calls[0][0] as Record<string, unknown>;
+    expect(selected).not.toHaveProperty('dateOfBirth');
+    expect(selected).not.toHaveProperty('ssnLast4');
+  });
+
   it('returns null for a missing client without recording a read', async () => {
     queueSelects([]);
     expect(await loadClientCoreFor(context)).toBeNull();
     expect(recordSensitiveReadMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('loadClientEditableIdentity', () => {
+  it('decrypts date of birth and SSN last 4 for the edit form and records its own sensitive read', async () => {
+    vi.mocked(decryptClientData).mockReturnValueOnce({ dateOfBirth: '1990-01-02', ssnLast4: '1234' });
+    queueSelects([{ id: 'client-1', dateOfBirth: 'enc', ssnLast4: 'enc' }]);
+    expect(await loadClientEditableIdentityFor(context)).toEqual({ date_of_birth: '1990-01-02', ssn_last_4: '1234' });
+    expect(recordSensitiveReadMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns null and reads nothing without clients:write', async () => {
+    requireCapabilityMock.mockResolvedValue(null);
+    expect(await loadClientEditableIdentity('client-1')).toBeNull();
+    expect(requireCapabilityMock).toHaveBeenCalledWith('clients:write');
+    expect(dbMock.select).not.toHaveBeenCalled();
   });
 });
 
@@ -144,7 +172,7 @@ describe('loadClientSummary', () => {
     // core: client, reports, analysis, scoreHistory, anyDispute, agreements, tasks, active engagement; then summary queries.
     queueSelects(
       [clientRow], [], [], [], [], [{ status: 'signed' }], [], [{ id: 'eng-1' }],
-      [{ assignedTo: 'staff-2', stage: 'active' }],
+      [{ assignedTo: 'staff-2' }],
       [{ id: 'staff-2', name: 'Sam Staff' }],
       [{ id: 'eng-1', serviceType: 'credit_restoration', lifecycleStage: 'active_dispute_cycle' }],
       [{ round: 1 }, { round: 3 }, { round: 2 }],
@@ -163,6 +191,9 @@ describe('loadClientSummary', () => {
       id: 'client-1', name: 'Ada Lovelace', email: 'ada@example.com',
       assignedTo: { id: 'staff-2', name: 'Sam Staff' },
       engagement: { id: 'eng-1', serviceType: 'credit_restoration', stage: 'active_dispute_cycle', round: 3 },
+      activeEngagements: [{ id: 'eng-1', serviceType: 'credit_restoration', stage: 'active_dispute_cycle' }],
+      canManageEngagements: true,
+      archivedAt: null,
       scores: { transunion: 640, experian: 605, equifax: null, changeSinceFirst: { transunion: 40, experian: -5, equifax: null } },
       balanceDueCents: 7500,
       nextAction: { label: '2 deletions to review', href: '/workspace/clients/client-1/billing' },
