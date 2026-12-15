@@ -8,7 +8,8 @@ CREATE TABLE "portal_invites" (
 	"used_by_user_id" text,
 	"revoked_at" timestamp,
 	"created_by_id" text,
-	"created_at" timestamp DEFAULT now() NOT NULL
+	"created_at" timestamp DEFAULT now() NOT NULL,
+	"updated_at" timestamp DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "team_invites" (
@@ -22,6 +23,7 @@ CREATE TABLE "team_invites" (
 	"revoked_at" timestamp,
 	"created_by_id" text,
 	"created_at" timestamp DEFAULT now() NOT NULL,
+	"updated_at" timestamp DEFAULT now() NOT NULL,
 	CONSTRAINT "team_invites_role_check" CHECK ("team_invites"."role" in ('staff', 'admin'))
 );
 --> statement-breakpoint

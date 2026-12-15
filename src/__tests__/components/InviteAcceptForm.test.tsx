@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -66,5 +67,47 @@ describe('InviteAcceptForm', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('already used');
     expect(fetchMock).toHaveBeenCalledWith('/api/public/team-invite/accept', expect.objectContaining({ body: JSON.stringify({ token, name: 'New Member', password: 'a-strong-password' }) }));
     expect(signInEmailMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the token when React replays the effect (StrictMode)', async () => {
+    render(<StrictMode><InviteAcceptForm kind="portal" /></StrictMode>);
+    await waitFor(() => expect(window.location.hash).toBe(''));
+    expect(screen.getByLabelText('Password')).toBeInTheDocument();
+    expect(screen.queryByText(/link is incomplete/i)).not.toBeInTheDocument();
+  });
+
+  it('wraps the form in a main-content target for the skip link', () => {
+    render(<InviteAcceptForm kind="portal" />);
+    expect(document.getElementById('main-content')?.tagName).toBe('MAIN');
+  });
+
+  async function submitPortal() {
+    await userEvent.type(screen.getByLabelText('Password'), 'a-strong-password');
+    await userEvent.type(screen.getByLabelText('Confirm password'), 'a-strong-password');
+    await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
+  }
+
+  it.each([
+    ['sign-in is refused', () => signInEmailMock.mockResolvedValue({ data: null, error: { message: 'no' } })],
+    ['sign-in throws', () => signInEmailMock.mockRejectedValue(new Error('network'))],
+  ])('says the account was created, not to retry, when %s after the invite was accepted', async (_label, arrange) => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ success: true, email: 'pat@example.com' }), { status: 200 }));
+    arrange();
+    render(<InviteAcceptForm kind="portal" />);
+    await submitPortal();
+
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent('Your account was created');
+    expect(within(status).getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/sign-in');
+    expect(screen.queryByRole('button', { name: 'Create account' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/try again/i)).not.toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('still invites a retry when the redemption request itself fails on the network', async () => {
+    fetchMock.mockRejectedValue(new Error('offline'));
+    render(<InviteAcceptForm kind="portal" />);
+    await submitPortal();
+    expect(await screen.findByRole('alert')).toHaveTextContent('try again');
   });
 });

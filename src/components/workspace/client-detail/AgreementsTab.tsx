@@ -106,8 +106,10 @@ export function AgreementsTab({ clientId, canSend, canInvite }: { clientId: stri
       });
       if (!response.ok) {
         const body = await readJson(response);
+        const message = typeof body.error === 'string' ? body.error : 'The agreement could not be sent. Try again.';
+        toast.error(message);
         setSendError({
-          message: typeof body.error === 'string' ? body.error : 'The agreement could not be sent. Try again.',
+          message,
           reviseLink: body.code === 'FEE_TERMS_LOCKED_TO_OTHER_AGREEMENT',
           feeTermsLink: body.code === 'FEE_TERMS_REQUIRED',
         });
@@ -116,6 +118,7 @@ export function AgreementsTab({ clientId, canSend, canInvite }: { clientId: stri
       toast.success('Agreement sent. The client can sign it in the portal.');
       await load();
     } catch {
+      toast.error('Network error. The agreement may not have been sent.');
       setSendError({ message: 'Network error. Check your connection and try again.', reviseLink: false, feeTermsLink: false });
     } finally {
       setSending(false);
@@ -134,7 +137,9 @@ export function AgreementsTab({ clientId, canSend, canInvite }: { clientId: stri
       });
       const body = await readJson(response);
       if (!response.ok) {
-        setInviteError(typeof body.error === 'string' ? body.error : 'The invite could not be created. Try again.');
+        const message = typeof body.error === 'string' ? body.error : 'The invite could not be created. Try again.';
+        toast.error(message);
+        setInviteError(message);
         return;
       }
       setInviteLink(typeof body.invite_url === 'string' ? body.invite_url : null);
@@ -146,6 +151,7 @@ export function AgreementsTab({ clientId, canSend, canInvite }: { clientId: stri
       }
       await load();
     } catch {
+      toast.error('Network error. The invite may not have been created.');
       setInviteError('Network error. Check your connection and try again.');
     } finally {
       setInviteBusy(false);
@@ -158,12 +164,16 @@ export function AgreementsTab({ clientId, canSend, canInvite }: { clientId: stri
     try {
       const response = await fetch(`/api/workspace/clients/${clientId}/portal-invite`, { method: 'DELETE' });
       if (!response.ok) {
+        toast.error('The invite could not be revoked. Try again.');
         setInviteError('The invite could not be revoked. Try again.');
         return;
       }
       setInviteLink(null);
       toast.success('Invite revoked. The link no longer works.');
       await load();
+    } catch {
+      toast.error('Network error. The invite may still be active.');
+      setInviteError('Network error. Check your connection and try again.');
     } finally {
       setInviteBusy(false);
     }
@@ -213,7 +223,7 @@ export function AgreementsTab({ clientId, canSend, canInvite }: { clientId: stri
             <p className="text-sm text-muted-foreground">This client has no active service engagement yet. Open one from the stage controls first.</p>
           ) : data.templates.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No active agreement template. Add one in <Link className="text-secondary underline" href="/workspace/settings">Settings</Link>.
+              No active agreement template. Create one in <Link className="text-secondary underline" href="/workspace/agreements">Agreement templates</Link>.
             </p>
           ) : (
             <>

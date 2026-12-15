@@ -8,7 +8,6 @@ import { hashInviteToken } from '@/lib/invites/tokens';
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/auth', () => ({ auth: { $context: Promise.resolve({ password: { hash: async (value: string) => `hashed:${value.length}` } }) } }));
-vi.mock('@/lib/client-display-identity', () => ({ decryptClientName: () => ({ fullName: 'Pat Client' }) }));
 
 const now = new Date('2026-12-14T12:00:00.000Z');
 const token = 'A'.repeat(43);
@@ -22,7 +21,7 @@ function readsFor(invite: unknown, clientRow: unknown, registered: boolean, ...i
     .mockReturnValueOnce(queryChain(registered ? [{ id: 'u-x' }] : []));
   for (const rows of inTransaction) dbMock.select.mockReturnValueOnce(queryChain(rows));
 }
-const lockRow = [{ id: 'c-1' }];
+const lockRow = [{ id: 'c-1', email: 'Pat@Example.com', userId: null, archivedAt: null }];
 
 describe('acceptPortalInvite', () => {
   beforeEach(() => {
@@ -44,9 +43,10 @@ describe('acceptPortalInvite', () => {
 
     expect(result).toEqual({ ok: true, email: 'pat@example.com' });
     expect(dbMock.transaction).toHaveBeenCalledTimes(1);
-    expect(claim.set).toHaveBeenCalledWith({ usedAt: now });
+    expect(claim.set).toHaveBeenCalledWith({ usedAt: now, updatedAt: now });
     const [userRow, accountRow] = insert.values.mock.calls.map((call) => call[0]);
-    expect(userRow).toMatchObject({ email: 'pat@example.com', name: 'Pat Client', role: 'user' });
+    expect(userRow).toMatchObject({ email: 'pat@example.com', name: 'pat', role: 'user' });
+    expect(JSON.stringify(userRow)).not.toContain('Pat Client');
     expect(accountRow).toMatchObject({ providerId: 'credential', userId: userRow.id, accountId: userRow.id, password: 'hashed:17' });
     expect(link.set).toHaveBeenCalledWith({ userId: userRow.id, updatedAt: now });
     expect(insert.values.mock.calls[2][0]).toMatchObject({ action: 'portal_invite.accepted', actorUserId: userRow.id, subjectId: 'c-1' });
@@ -61,6 +61,18 @@ describe('acceptPortalInvite', () => {
     const lock = dbMock.select.mock.results[3].value as ReturnType<typeof queryChain>;
     expect(lock.for).toHaveBeenCalledWith('update');
     expect(lock.for.mock.invocationCallOrder[0]).toBeLessThan(dbMock.update.mock.invocationCallOrder[0]);
+  });
+
+  it.each([
+    ['the email changed', { ...lockRow[0], email: 'new@example.com' }, 400, 'INVITE_REVOKED'],
+    ['the client was archived', { ...lockRow[0], archivedAt: now }, 400, 'INVITE_REVOKED'],
+    ['the client was linked', { ...lockRow[0], userId: 'u-other' }, 409, 'CLIENT_ALREADY_LINKED'],
+  ])('rechecks the client under the lock and refuses before claiming when %s', async (_label, locked, status, code) => {
+    readsFor(openInvite, client, false, [locked]);
+    const { acceptPortalInvite } = await import('@/lib/invites/portal-invite-store');
+    await expect(acceptPortalInvite({ token, password: 'a-strong-password', now })).resolves.toMatchObject({ ok: false, status, code });
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
   });
 
   it('answers 409 INVITE_RETRY when Postgres reports a deadlock or serialization failure', async () => {
@@ -155,7 +167,7 @@ describe('issuePortalInvite', () => {
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(revoke.set).toHaveBeenCalledWith({ revokedAt: now });
+    expect(revoke.set).toHaveBeenCalledWith({ revokedAt: now, updatedAt: now });
     const inviteRow = insert.values.mock.calls[0][0];
     expect(inviteRow).toMatchObject({ clientId: 'c-1', email: 'pat@example.com', tokenHash: hashInviteToken(result.token), createdById: 'staff-1' });
     expect(JSON.stringify(insert.values.mock.calls)).not.toContain(result.token);

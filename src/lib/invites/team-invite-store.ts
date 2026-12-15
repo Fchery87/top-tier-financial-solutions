@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, gt, isNull } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, not } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { teamInvites, user } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
@@ -28,9 +28,9 @@ export async function issueTeamInvite(input: { email: string; role: InvitableTea
       }
       await tx
         .update(teamInvites)
-        .set({ revokedAt: input.now })
+        .set({ revokedAt: input.now, updatedAt: input.now })
         .where(and(eq(teamInvites.email, email), isNull(teamInvites.usedAt), isNull(teamInvites.revokedAt)));
-      await tx.insert(teamInvites).values({ id: inviteId, email, role: input.role, tokenHash, expiresAt, createdById: input.actorUserId, createdAt: input.now });
+      await tx.insert(teamInvites).values({ id: inviteId, email, role: input.role, tokenHash, expiresAt, createdById: input.actorUserId, createdAt: input.now, updatedAt: input.now });
       await recordAdminActivity(tx, {
         actorUserId: input.actorUserId,
         action: 'team_invite.issued',
@@ -52,7 +52,7 @@ export async function revokeTeamInvite(input: { inviteId: string; actorUserId: s
   return db.transaction(async (tx) => {
     const revoked = await tx
       .update(teamInvites)
-      .set({ revokedAt: input.now })
+      .set({ revokedAt: input.now, updatedAt: input.now })
       .where(and(eq(teamInvites.id, input.inviteId), isNull(teamInvites.usedAt), isNull(teamInvites.revokedAt)))
       .returning({ id: teamInvites.id });
     if (!revoked.length) return false;
@@ -75,13 +75,20 @@ export interface TeamInviteView {
   expiresAt: Date;
 }
 
+const CLOSED_HISTORY_LIMIT = 50;
+
+/**
+ * Pending invites are always listed in full (they can still be redeemed, so staff must be able to revoke every one);
+ * only closed history (used, revoked, expired) is capped.
+ */
 export async function listTeamInvites(now: Date): Promise<TeamInviteView[]> {
-  const rows = await db
-    .select({ id: teamInvites.id, email: teamInvites.email, role: teamInvites.role, createdAt: teamInvites.createdAt, expiresAt: teamInvites.expiresAt, usedAt: teamInvites.usedAt, revokedAt: teamInvites.revokedAt })
-    .from(teamInvites)
-    .orderBy(desc(teamInvites.createdAt))
-    .limit(50);
-  return rows.map(({ usedAt, revokedAt, ...row }) => ({ ...row, state: inviteState({ usedAt, revokedAt, expiresAt: row.expiresAt }, now) }));
+  const columns = { id: teamInvites.id, email: teamInvites.email, role: teamInvites.role, createdAt: teamInvites.createdAt, expiresAt: teamInvites.expiresAt, usedAt: teamInvites.usedAt, revokedAt: teamInvites.revokedAt };
+  const pending = and(isNull(teamInvites.usedAt), isNull(teamInvites.revokedAt), gt(teamInvites.expiresAt, now));
+  const open = await db.select(columns).from(teamInvites).where(pending).orderBy(desc(teamInvites.createdAt));
+  const closed = await db.select(columns).from(teamInvites).where(not(pending!)).orderBy(desc(teamInvites.createdAt)).limit(CLOSED_HISTORY_LIMIT);
+  return [...open, ...closed]
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+    .map(({ usedAt, revokedAt, ...row }) => ({ ...row, state: inviteState({ usedAt, revokedAt, expiresAt: row.expiresAt }, now) }));
 }
 
 class AcceptRefused extends Error {
@@ -121,7 +128,7 @@ export async function acceptTeamInvite(input: { token: string; name: string; pas
       if (!creatorDecision.ok) throw new AcceptRefused(creatorDecision.code);
       const claimed = await tx
         .update(teamInvites)
-        .set({ usedAt: input.now })
+        .set({ usedAt: input.now, updatedAt: input.now })
         .where(and(eq(teamInvites.id, invite.id), isNull(teamInvites.usedAt), isNull(teamInvites.revokedAt), gt(teamInvites.expiresAt, input.now)))
         .returning({ id: teamInvites.id });
       if (!claimed.length) {
@@ -133,7 +140,7 @@ export async function acceptTeamInvite(input: { token: string; name: string; pas
         throw new AcceptRefused(refusalForFailedClaim(current, input.now).code);
       }
       const userId = await insertCredentialUser(tx, { email: invite.email, name: input.name, role, passwordHash, now: input.now });
-      await tx.update(teamInvites).set({ usedByUserId: userId }).where(eq(teamInvites.id, invite.id));
+      await tx.update(teamInvites).set({ usedByUserId: userId, updatedAt: input.now }).where(eq(teamInvites.id, invite.id));
       await recordAdminActivity(tx, {
         actorUserId: userId,
         action: 'team_invite.accepted',

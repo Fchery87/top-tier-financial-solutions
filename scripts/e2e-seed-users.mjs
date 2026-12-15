@@ -78,31 +78,40 @@ export const E2E_USERS = (env) => [
   { email: env.E2E_CLIENT_EMAIL || 'e2e-client@example.test', role: 'user' },
 ];
 
+/**
+ * The seed transaction. Reseeding also resets MFA (the flag and the two_factor rows) so a rerun against the same
+ * throwaway database can sign in with a password alone and enroll TOTP again, instead of hitting twoFactorRedirect.
+ */
+export function buildSeedStatements(env, passwordHash, newId = randomUUID) {
+  const statements = ['BEGIN;', REFUSE_REAL_USERS_SQL];
+  for (const { email, role } of E2E_USERS(env)) {
+    const normalized = email.trim().toLowerCase();
+    statements.push(
+      `INSERT INTO "user" (id, name, email, email_verified, role, created_at, updated_at)
+       VALUES (${literal(newId())}, ${literal(normalized.split('@')[0])}, ${literal(normalized)}, true, ${literal(role)}, now(), now())
+       ON CONFLICT (email) DO UPDATE SET role = EXCLUDED.role, two_factor_enabled = false, updated_at = now();`,
+      `DELETE FROM "two_factor" WHERE user_id = (SELECT id FROM "user" WHERE email = ${literal(normalized)});`,
+      `DELETE FROM "account" WHERE provider_id = 'credential' AND user_id = (SELECT id FROM "user" WHERE email = ${literal(normalized)});`,
+      `INSERT INTO "account" (id, account_id, provider_id, user_id, password, created_at, updated_at)
+       SELECT ${literal(newId())}, u.id, 'credential', u.id, ${literal(passwordHash)}, now(), now() FROM "user" u WHERE u.email = ${literal(normalized)};`,
+    );
+  }
+  statements.push('COMMIT;');
+  return statements;
+}
+
+/** Runs the SQL through psql using the isolated invocation (explicit args, minimal env), never process.env. */
+export function runSeedSql(sql, env, spawn = spawnSync) {
+  const invocation = buildPsqlInvocation(env);
+  return spawn('psql', invocation.args, { input: sql, stdio: ['pipe', 'inherit', 'inherit'], env: invocation.env });
+}
+
 async function main() {
   const problem = checkThrowawayTarget(process.env);
   if (problem) refuse(problem);
 
   const passwordHash = await hashPassword(process.env.E2E_PASSWORD);
-  const statements = ['BEGIN;', REFUSE_REAL_USERS_SQL];
-  for (const { email, role } of E2E_USERS(process.env)) {
-    const normalized = email.trim().toLowerCase();
-    const userId = randomUUID();
-    statements.push(
-      `INSERT INTO "user" (id, name, email, email_verified, role, created_at, updated_at)
-       VALUES (${literal(userId)}, ${literal(normalized.split('@')[0])}, ${literal(normalized)}, true, ${literal(role)}, now(), now())
-       ON CONFLICT (email) DO UPDATE SET role = EXCLUDED.role, updated_at = now();`,
-      `DELETE FROM "account" WHERE provider_id = 'credential' AND user_id = (SELECT id FROM "user" WHERE email = ${literal(normalized)});`,
-      `INSERT INTO "account" (id, account_id, provider_id, user_id, password, created_at, updated_at)
-       SELECT ${literal(randomUUID())}, u.id, 'credential', u.id, ${literal(passwordHash)}, now(), now() FROM "user" u WHERE u.email = ${literal(normalized)};`,
-    );
-  }
-  statements.push('COMMIT;');
-
-  const result = spawnSync('psql', ['-v', 'ON_ERROR_STOP=1', '-q'], {
-    input: statements.join('\n'),
-    stdio: ['pipe', 'inherit', 'inherit'],
-    env: process.env,
-  });
+  const result = runSeedSql(buildSeedStatements(process.env, passwordHash).join('\n'), process.env);
   if (result.status !== 0) refuse('psql failed while seeding');
   for (const { email, role } of E2E_USERS(process.env)) console.log(`seeded ${role}: ${email}`);
 }

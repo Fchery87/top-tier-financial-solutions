@@ -543,6 +543,7 @@ export const portalInvites = pgTable('portal_invites', {
   revokedAt: timestamp('revoked_at'),
   createdById: text('created_by_id').references(() => user.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => [
   uniqueIndex('portal_invites_token_hash_key').on(table.tokenHash),
   index('portal_invites_clientId_idx').on(table.clientId),
@@ -564,6 +565,7 @@ export const teamInvites = pgTable('team_invites', {
   revokedAt: timestamp('revoked_at'),
   createdById: text('created_by_id').references(() => user.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => [
   uniqueIndex('team_invites_token_hash_key').on(table.tokenHash),
   index('team_invites_email_idx').on(table.email),

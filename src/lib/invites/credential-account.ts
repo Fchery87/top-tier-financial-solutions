@@ -15,6 +15,14 @@ export async function hashCredentialPassword(password: string): Promise<string> 
   return context.password.hash(password);
 }
 
+/**
+ * Portal accounts get a non-PII display label (the email's local part). The client's legal name stays encrypted on
+ * the client record; copying it into the plaintext `user.name` would defeat that.
+ */
+export function portalDisplayName(email: string): string {
+  return email.trim().split('@')[0] || 'Client';
+}
+
 export async function isEmailRegistered(executor: Executor, email: string): Promise<boolean> {
   const rows = await executor
     .select({ id: user.id })

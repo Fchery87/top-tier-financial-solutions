@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
+import { toast } from 'sonner';
 import { AgreementsTab } from '@/components/workspace/client-detail/AgreementsTab';
 
 const fetchMock = vi.fn();
@@ -104,5 +105,49 @@ describe('AgreementsTab', () => {
     render(<AgreementsTab clientId="c-1" canSend canInvite />);
     expect(await screen.findByText('This client has a portal account.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Invite to Portal' })).not.toBeInTheDocument();
+  });
+
+  const openAccess = { linked: false, archived: false, invites: [{ id: 'inv-1', state: 'open', created_at: '2026-12-14T00:00:00.000Z', expires_at: '2026-12-21T00:00:00.000Z', used_at: null, revoked_at: null }] };
+
+  it('toasts and keeps the inline error when sending is refused', async () => {
+    routeFetch({ send: json({ error: 'Template is inactive.', code: 'X' }, 409) });
+    render(<AgreementsTab clientId="c-1" canSend canInvite />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Send agreement' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Template is inactive.');
+    expect(toast.error).toHaveBeenCalledWith('Template is inactive.');
+  });
+
+  it('toasts and keeps the inline error when the invite is refused', async () => {
+    routeFetch({ invite: json({ error: 'This client already has a portal account.' }, 409) });
+    render(<AgreementsTab clientId="c-1" canSend canInvite />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Invite to Portal' }));
+    expect(await screen.findByText('This client already has a portal account.')).toBeInTheDocument();
+    expect(toast.error).toHaveBeenCalledWith('This client already has a portal account.');
+  });
+
+  it('reports a revoke that is refused or fails on the network, and lets staff retry', async () => {
+    routeFetch({ access: openAccess });
+    render(<AgreementsTab clientId="c-1" canSend canInvite />);
+    const revokeButton = await screen.findByRole('button', { name: 'Revoke invite' });
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'DELETE') throw new TypeError('offline');
+      return base(url, init);
+    });
+    await userEvent.click(revokeButton);
+    expect(await screen.findByText(/Network error/)).toBeInTheDocument();
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Network error'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Revoke invite' })).toBeEnabled());
+
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => init?.method === 'DELETE' ? json({}, 500) : base(url, init));
+    await userEvent.click(screen.getByRole('button', { name: 'Revoke invite' }));
+    expect(await screen.findByText('The invite could not be revoked. Try again.')).toBeInTheDocument();
+    expect(toast.error).toHaveBeenCalledWith('The invite could not be revoked. Try again.');
+  });
+
+  it('links the no-template message to the agreement template manager', async () => {
+    routeFetch({ data: { ...baseData, templates: [] } });
+    render(<AgreementsTab clientId="c-1" canSend canInvite />);
+    expect(await screen.findByRole('link', { name: 'Agreement templates' })).toHaveAttribute('href', '/workspace/agreements');
   });
 });

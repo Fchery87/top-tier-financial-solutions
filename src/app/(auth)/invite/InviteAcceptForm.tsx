@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Loader2, Lock, User } from 'lucide-react';
@@ -37,13 +37,20 @@ export function InviteAcceptForm({ kind }: { kind: 'portal' | 'team' }) {
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [created, setCreated] = useState(false);
+  // The fragment is cleared from the address bar on first read, so keep it: React replays effects in development
+  // (StrictMode) and the replay would otherwise see an empty fragment and drop the token.
+  const fragmentRef = useRef<string | null | undefined>(undefined);
   const copy = COPY[kind];
 
   useEffect(() => {
-    const fragment = window.location.hash.replace(/^#/, '');
-    // Reading the fragment after mount is the only way to see it; this runs once per page load.
-    setToken(fragment || null);
-    if (fragment) window.history.replaceState(null, '', window.location.pathname);
+    // Reading the fragment after mount is the only way to see it; it is read once per page load.
+    if (fragmentRef.current === undefined) {
+      const fragment = window.location.hash.replace(/^#/, '');
+      fragmentRef.current = fragment || null;
+      if (fragment) window.history.replaceState(null, '', window.location.pathname);
+    }
+    setToken(fragmentRef.current);
   }, []);
 
   const submit = async (event: React.FormEvent) => {
@@ -53,6 +60,7 @@ export function InviteAcceptForm({ kind }: { kind: 'portal' | 'team' }) {
     if (password.length < MIN_PASSWORD) return setError(`Use at least ${MIN_PASSWORD} characters.`);
     if (kind === 'team' && !name.trim()) return setError('Enter your name.');
     setBusy(true);
+    let accepted = false;
     try {
       const body = kind === 'team' ? { token, name: name.trim(), password } : { token, password };
       const response = await fetch(copy.endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -61,22 +69,25 @@ export function InviteAcceptForm({ kind }: { kind: 'portal' | 'team' }) {
         setError(typeof data.error === 'string' ? data.error : 'Could not accept the invite. Try again.');
         return;
       }
+      // The invite is consumed from here on: a later failure must never ask the user to redeem it again.
+      accepted = true;
       const signedIn = await signIn.email({ email: data.email, password });
       if (signedIn.error) {
-        router.push('/sign-in');
+        setCreated(true);
         return;
       }
       router.push(await resolvePostSignInLanding(null));
       router.refresh();
     } catch {
-      setError('Something went wrong. Check your connection and try again.');
+      if (accepted) setCreated(true);
+      else setError('Something went wrong. Check your connection and try again.');
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-background flex items-center justify-center p-4">
+    <main id="main-content" tabIndex={-1} className="min-h-screen bg-background flex items-center justify-center p-4 outline-none">
       <div className="w-full max-w-md space-y-8">
         <div className="text-center">
           <div className="flex justify-center mb-6">
@@ -86,7 +97,13 @@ export function InviteAcceptForm({ kind }: { kind: 'portal' | 'team' }) {
           <p className="text-muted-foreground mt-2">{copy.subtitle}</p>
         </div>
 
-        {token === null ? (
+        {created ? (
+          <div role="status" className="bg-card border border-border text-foreground px-4 py-3 rounded-lg text-sm space-y-2">
+            <p className="font-medium">Your account was created.</p>
+            <p>Sign in with your email and the password you just chose to continue.</p>
+            <Link href="/sign-in" className="inline-block text-secondary hover:underline font-medium">Sign in</Link>
+          </div>
+        ) : token === null ? (
           <div role="alert" className="bg-destructive/10 border border-destructive/20 text-destructive px-4 py-3 rounded-lg text-sm">
             This invite link is incomplete. Open the full link from your invitation email, or contact us for a new one.
           </div>
@@ -134,6 +151,6 @@ export function InviteAcceptForm({ kind }: { kind: 'portal' | 'team' }) {
           <Link href="/sign-in" className="text-secondary hover:underline font-medium">Sign in</Link>
         </p>
       </div>
-    </div>
+    </main>
   );
 }

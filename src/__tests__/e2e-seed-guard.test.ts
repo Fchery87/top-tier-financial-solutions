@@ -1,6 +1,6 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
-import { REFUSE_REAL_USERS_SQL, buildPsqlInvocation, checkThrowawayTarget } from '../../scripts/e2e-seed-users.mjs';
+import { describe, expect, it, vi } from 'vitest';
+import { REFUSE_REAL_USERS_SQL, buildPsqlInvocation, buildSeedStatements, checkThrowawayTarget, runSeedSql } from '../../scripts/e2e-seed-users.mjs';
 
 const ok = { E2E_SEED_THROWAWAY: '1', NODE_ENV: 'development', PGHOST: 'localhost', PGUSER: 'e2e', PGDATABASE: 'e2e', E2E_PASSWORD: 'E2e-ci-Passw0rd-Not-Real!' };
 
@@ -46,5 +46,27 @@ describe('E2E seed psql invocation', () => {
   it('aborts when the database already holds a user that is not an @example.test account', () => {
     expect(REFUSE_REAL_USERS_SQL).toContain(`NOT LIKE '%@example.test'`);
     expect(REFUSE_REAL_USERS_SQL).toContain('RAISE EXCEPTION');
+  });
+
+  it('is the invocation the real seed run uses: explicit args, minimal env, no PGOPTIONS', () => {
+    const spawn = vi.fn(() => ({ status: 0 }));
+    runSeedSql('SELECT 1;', env, spawn as never);
+    const [command, args, options] = spawn.mock.calls[0] as unknown as [string, string[], { env: Record<string, string>; input: string }];
+    expect(command).toBe('psql');
+    expect(args).toEqual(buildPsqlInvocation(env).args);
+    expect(options.env).toEqual(buildPsqlInvocation(env).env);
+    expect(options.env).not.toHaveProperty('PGOPTIONS');
+    expect(options.env).not.toHaveProperty('DATABASE_URL');
+    expect(options.input).toBe('SELECT 1;');
+  });
+});
+
+describe('E2E seed statements', () => {
+  it('resets MFA state for every seeded user so reruns can enroll TOTP again', () => {
+    const sql = buildSeedStatements(ok, 'hash').join('\n');
+    expect(sql).toContain('two_factor_enabled = false');
+    expect(sql.match(/DELETE FROM "two_factor"/g)).toHaveLength(4);
+    expect(sql.startsWith('BEGIN;')).toBe(true);
+    expect(sql.trimEnd().endsWith('COMMIT;')).toBe(true);
   });
 });

@@ -62,9 +62,16 @@ test.describe('workspace command-palette record search', () => {
       });
     });
 
-    await page.goto('/workspace', { waitUntil: 'domcontentloaded' });
-    await page.getByRole('button', { name: 'Search (open command palette)' }).click();
+    // The trigger can be clicked before React hydrates, and that click is then lost; retry until the palette opens.
+    const openPalette = async () => {
+      await page.goto('/workspace', { waitUntil: 'domcontentloaded' });
+      await expect(async () => {
+        await page.getByRole('button', { name: 'Search (open command palette)' }).click();
+        await expect(page.getByRole('textbox', { name: 'Workspace record search' })).toBeVisible({ timeout: 2000 });
+      }).toPass({ timeout: 20000 });
+    };
 
+    await openPalette();
     const input = page.getByRole('textbox', { name: 'Workspace record search' });
     await input.fill('fixture');
     await expect(page.getByRole('link', { name: /Portal Fixture, portal-fixture@example.test/ })).toBeVisible();
@@ -73,13 +80,8 @@ test.describe('workspace command-palette record search', () => {
     await page.getByRole('link', { name: /Portal Fixture, portal-fixture@example.test/ }).click();
     await expect(page).toHaveURL(/\/workspace\/clients\/e2e-client-record$/);
 
-    await page.goto('/workspace', { waitUntil: 'domcontentloaded' });
+    await openPalette();
     const paletteInput = page.getByRole('textbox', { name: 'Workspace record search' });
-    // The trigger can be clicked before React hydrates; retry until the palette opens.
-    await expect(async () => {
-      await page.getByRole('button', { name: 'Search (open command palette)' }).click();
-      await expect(paletteInput).toBeVisible({ timeout: 2000 });
-    }).toPass({ timeout: 20000 });
     await paletteInput.fill('fixture');
     await page.getByRole('link', { name: /Portal Fixture — Fixture Card Services/ }).click();
     await expect(page).toHaveURL(/\/workspace\/disputes\?dispute=e2e-dispute-record$/);

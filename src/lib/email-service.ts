@@ -424,17 +424,24 @@ export async function sendCustomEmail(
     replyTo: options?.replyTo,
   });
   
-  const logId = await logEmailSend(
-    options?.clientId || null,
-    null,
-    to,
-    subject,
-    'custom',
-    result.success ? 'sent' : 'failed',
-    result.error,
-    options?.metadata
-  );
-  
+  // As in sendAutomatedEmail: the provider has already answered, so a log write failure must not turn a delivered
+  // email into a reported failure. The log failure is recorded without the recipient or any message content.
+  let logId = '';
+  try {
+    logId = await logEmailSend(
+      options?.clientId || null,
+      null,
+      to,
+      subject,
+      'custom',
+      result.success ? 'sent' : 'failed',
+      result.error,
+      options?.metadata
+    );
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'email.send_log.write_failed', resourceType: 'client', resourceId: options?.clientId, error });
+  }
+
   return {
     success: result.success,
     logId,

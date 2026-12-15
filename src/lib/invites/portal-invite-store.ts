@@ -3,10 +3,8 @@ import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { clients, portalInvites } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
-import { decryptClientName } from '@/lib/client-display-identity';
-import { DECRYPTION_FAILED } from '@/lib/db-encryption';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
-import { hashCredentialPassword, insertCredentialUser, isEmailRegistered } from './credential-account';
+import { hashCredentialPassword, insertCredentialUser, isEmailRegistered, portalDisplayName } from './credential-account';
 import { INVITE_TTL_MS, decidePortalInviteAcceptance, inviteState, isRetryableTransactionError, refusalForFailedClaim, refuse, type InviteDecision, type InviteRefusalCode, type InviteState } from './rules';
 import { generateInviteToken, hashInviteToken, isWellFormedInviteToken } from './tokens';
 
@@ -51,7 +49,7 @@ export async function issuePortalInvite(input: { clientId: string; actorUserId: 
 
       await tx
         .update(portalInvites)
-        .set({ revokedAt: input.now })
+        .set({ revokedAt: input.now, updatedAt: input.now })
         .where(and(eq(portalInvites.clientId, input.clientId), isNull(portalInvites.usedAt), isNull(portalInvites.revokedAt)));
       await tx.insert(portalInvites).values({
         id: inviteId,
@@ -61,6 +59,7 @@ export async function issuePortalInvite(input: { clientId: string; actorUserId: 
         expiresAt,
         createdById: input.actorUserId,
         createdAt: input.now,
+        updatedAt: input.now,
       });
       await recordAdminActivity(tx, {
         actorUserId: input.actorUserId,
@@ -82,7 +81,7 @@ export async function revokePortalInvites(input: { clientId: string; actorUserId
   return db.transaction(async (tx) => {
     const revoked = await tx
       .update(portalInvites)
-      .set({ revokedAt: input.now })
+      .set({ revokedAt: input.now, updatedAt: input.now })
       .where(and(eq(portalInvites.clientId, input.clientId), isNull(portalInvites.usedAt), isNull(portalInvites.revokedAt)))
       .returning({ id: portalInvites.id });
     if (revoked.length) {
@@ -148,7 +147,7 @@ export async function acceptPortalInvite(input: { token: string; password: strin
     .limit(1);
   const [client] = invite
     ? await db
-        .select({ id: clients.id, email: clients.email, userId: clients.userId, archivedAt: clients.archivedAt, firstName: clients.firstName, lastName: clients.lastName })
+        .select({ id: clients.id, email: clients.email, userId: clients.userId, archivedAt: clients.archivedAt, })
         .from(clients)
         .where(eq(clients.id, invite.clientId))
         .limit(1)
@@ -157,17 +156,25 @@ export async function acceptPortalInvite(input: { token: string; password: strin
   const decision = decidePortalInviteAcceptance({ invite: invite ?? null, client: client ?? null, emailRegistered, now: input.now });
   if (!decision.ok) return decision;
 
-  const decrypted = decryptClientName(client.firstName, client.lastName).fullName;
-  const name = decrypted && !decrypted.includes(DECRYPTION_FAILED) ? decrypted : invite.email.split('@')[0];
+  // The legal name is encrypted PII on the client record; never copy it into the plaintext user row.
+  const name = portalDisplayName(invite.email);
   const passwordHash = await hashCredentialPassword(input.password);
 
   try {
     await db.transaction(async (tx) => {
       // Same lock order as issuePortalInvite (client first, then invite) so the two can never deadlock.
-      await tx.select({ id: clients.id }).from(clients).where(eq(clients.id, invite.clientId)).limit(1).for('update');
+      const [locked] = await tx
+        .select({ id: clients.id, email: clients.email, userId: clients.userId, archivedAt: clients.archivedAt })
+        .from(clients)
+        .where(eq(clients.id, invite.clientId))
+        .limit(1)
+        .for('update');
+      // Re-decide under the lock: staff may have changed the email or archived the client since the precheck.
+      if (!locked || locked.archivedAt || locked.email.trim().toLowerCase() !== invite.email) throw new AcceptRefused('INVITE_REVOKED');
+      if (locked.userId) throw new AcceptRefused('CLIENT_ALREADY_LINKED');
       const claimed = await tx
         .update(portalInvites)
-        .set({ usedAt: input.now })
+        .set({ usedAt: input.now, updatedAt: input.now })
         .where(and(
           eq(portalInvites.id, invite.id),
           isNull(portalInvites.usedAt),
@@ -185,7 +192,7 @@ export async function acceptPortalInvite(input: { token: string; password: strin
       }
 
       const userId = await insertCredentialUser(tx, { email: invite.email, name, role: 'user', passwordHash, now: input.now });
-      await tx.update(portalInvites).set({ usedByUserId: userId }).where(eq(portalInvites.id, invite.id));
+      await tx.update(portalInvites).set({ usedByUserId: userId, updatedAt: input.now }).where(eq(portalInvites.id, invite.id));
 
       const linked = await tx
         .update(clients)

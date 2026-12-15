@@ -1,5 +1,5 @@
 {
-  "id": "7aee0111-5f35-47bc-8915-88528a53b199",
+  "id": "7ba0e269-0842-4010-9ce4-3689ced596a9",
   "prevId": "b1e27737-3765-4918-b50e-d3e5c4af01b9",
   "version": "7",
   "dialect": "postgresql",
@@ -9563,6 +9563,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         }
       },
       "indexes": {
@@ -10605,6 +10612,13 @@
         },
         "created_at": {
           "name": "created_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
           "type": "timestamp",
           "primaryKey": false,
           "notNull": true,

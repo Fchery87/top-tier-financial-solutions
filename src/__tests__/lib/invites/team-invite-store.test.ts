@@ -30,7 +30,7 @@ describe('team invite store', () => {
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(revoke.set).toHaveBeenCalledWith({ revokedAt: now });
+    expect(revoke.set).toHaveBeenCalledWith({ revokedAt: now, updatedAt: now });
     expect(insert.values.mock.calls[0][0]).toMatchObject({ email: 'new.staff@example.com', role: 'staff', tokenHash: hashInviteToken(result.token), createdById: 'owner' });
     expect(JSON.stringify(insert.values.mock.calls)).not.toContain(result.token);
   });
@@ -51,7 +51,7 @@ describe('team invite store', () => {
     const { acceptTeamInvite } = await import('@/lib/invites/team-invite-store');
 
     await expect(acceptTeamInvite({ token, name: 'New Staff', password: 'a-strong-password', now })).resolves.toEqual({ ok: true, email: 'new.staff@example.com' });
-    expect(claim.set).toHaveBeenCalledWith({ usedAt: now });
+    expect(claim.set).toHaveBeenCalledWith({ usedAt: now, updatedAt: now });
     expect(insert.values.mock.calls[0][0]).toMatchObject({ email: 'new.staff@example.com', name: 'New Staff', role: 'admin' });
   });
 
@@ -100,5 +100,24 @@ describe('team invite store', () => {
     dbMock.transaction.mockRejectedValueOnce(Object.assign(new Error('deadlock detected'), { code: '40P01' }));
     const { acceptTeamInvite } = await import('@/lib/invites/team-invite-store');
     await expect(acceptTeamInvite({ token, name: 'X', password: 'a-strong-password', now })).resolves.toMatchObject({ ok: false, status: 409, code: 'INVITE_RETRY' });
+  });
+});
+
+describe('listTeamInvites', () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it('reads pending invites without a row cap and caps only the closed history', async () => {
+    const at = (day: number) => new Date(`2026-12-${String(day).padStart(2, "0")}T00:00:00.000Z`);
+    const row = (id: string, createdAt: Date, extra: object = {}) => ({ id, email: `${id}@example.com`, role: 'staff', createdAt, expiresAt: new Date(now.getTime() + 60_000), usedAt: null, revokedAt: null, ...extra });
+    const pending = queryChain([row('old-open', at(1))]);
+    const closed = queryChain([row('new-revoked', at(10), { revokedAt: at(11) })]);
+    dbMock.select.mockReturnValueOnce(pending).mockReturnValueOnce(closed);
+    const { listTeamInvites } = await import('@/lib/invites/team-invite-store');
+
+    const invites = await listTeamInvites(now);
+
+    expect(pending.limit).not.toHaveBeenCalled();
+    expect(closed.limit).toHaveBeenCalledWith(50);
+    expect(invites.map((invite) => [invite.id, invite.state])).toEqual([['new-revoked', 'revoked'], ['old-open', 'open']]);
   });
 });

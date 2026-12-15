@@ -3,7 +3,7 @@
 Spec: [02-core-crm-and-bloat-removal.md](../../specs/02-core-crm-and-bloat-removal.md#3-as-an-operator-i-want-to-send-croa-agreements-from-the-client-profile-and-manage-invite-only-access-for-both-clients-and-team-members)
 Blocked by: 06
 Size: medium
-Status: built (review findings applied; pending CI)
+Status: built (review and CodeRabbit findings applied; pending CI)
 Branch: feat/ticket-08-agreements-and-invite-only-auth
 
 ## Goal
@@ -68,3 +68,19 @@ Full-suite run is left for CI.
 | 5c | CLI token check drifted from `bootstrap-token.ts` | One `bootstrapTokenEquals` (trim, SHA-256, `timingSafeEqual`) backs `matchesBootstrapToken` and the CLI guard; a configured token under 32 characters after trim disables bootstrap in both paths (`isUsableBootstrapToken`). `env.example` updated. | `bootstrap-super-admin.test.ts`, `set-role.test.ts` (short token gives 403 `BOOTSTRAP_TOKEN_REQUIRED`). Live: short token refused `BOOTSTRAP_TOKEN_NOT_CONFIGURED`. |
 
 Live verification (2026-12-14): throwaway local Postgres, 70 migrations replayed, the real CLI and real `changeUserRole` code run through the Neon WebSocket driver via a small throwaway ws-to-TCP relay (no wsproxy or docker available; scratchpad only, no dependency added). Results: wrong token refused (`BOOTSTRAP_TOKEN_MISMATCH`); short token refused; correct token on an empty `user` table created a `super_admin` and the stored hash verified true for the right password and false for a wrong one through Better Auth's hasher; a second run refused `SUPER_ADMIN_EXISTS`; existing email refused `EMAIL_ALREADY_REGISTERED` with no extra row; the concurrent set-role bootstrap check above. The CLI-versus-HTTP race itself was not run (both paths share the one lock-key constant). The cluster and test database were stopped and dropped.
+
+## CodeRabbit review findings applied (PR #63, 2026-12-14)
+
+| # | Finding | Change | Evidence |
+|---|---|---|---|
+| CR1 | Portal redemption copied the client's decrypted legal name into plaintext `user.name` (PII) | Portal accounts get `portalDisplayName(email)` (the email local part). Nothing depends on the legal name: the portal header already falls back to the email local part and the profile page reads `user.name` only as a greeting. Team invites keep the name the invitee typed (staff, not client PII). | `portal-invite-store.test.ts` (user row name is `pat`, never the legal name). |
+| CR2 | Invite tables lacked `updated_at` | `updatedAt` on `portal_invites` and `team_invites`, set on issue, resend-revoke, revoke, claim and used-by update. 0069 is unshipped, so it was regenerated as one migration (`drizzle-kit generate --name invite_only_access`; a second generate reports no changes). | Throwaway Postgres: 70 migrations replay cleanly; each 0069 statement ran in its own psql session after dropping the two tables; both columns default `now()`. Store tests assert `updatedAt`. |
+| CR3 | E2E reseed kept MFA state; real seed psql call bypassed the tested isolated invocation | Reseed sets `two_factor_enabled = false` and deletes `two_factor` rows. `runSeedSql` uses `buildPsqlInvocation` (explicit args, minimal env) and `main` calls it. | `e2e-seed-guard.test.ts` (spawn receives the helper's args and env, no `PGOPTIONS`/`DATABASE_URL`; four MFA resets). Not run against a live database. |
+| CR4 | StrictMode replay dropped the token; later failure told user to retry a consumed invite | Fragment read once into a ref. After acceptance, any sign-in or landing failure shows "Your account was created" with a Sign in link and no retry. | `InviteAcceptForm.test.tsx` (StrictMode, refused and thrown sign-in, network failure before acceptance still retries). |
+| CR5 | Invite pages lost the `#main-content` skip-link target | The invite form root is `<main id="main-content" tabIndex={-1}>`; `LayoutWrapper` keeps hiding header and footer. | `InviteAcceptForm.test.tsx`. |
+| CR6 | AgreementsTab: no toasts, revoke network failure silent, wrong template link | `toast.error` on send, invite and revoke failures (inline errors kept), revoke catches network errors, no-template message links to `/workspace/agreements`. | `AgreementsTab.test.tsx` (4 tests). |
+| CR7 | TeamInvitePanel: stale refresh, link cleared early, no toasts, link kept after revoke | Request-sequence guard on `load`; the link is replaced only after a successful issue; `toast.error` on both failure paths; the link is stored with its `invite_id` and cleared when that invite is revoked. | `TeamInvitePanel.test.tsx` (4 tests). |
+| CR8 | Email log failure reported a delivered invite as failed | `sendCustomEmail` now catches the log write failure like `sendAutomatedEmail` (logged via `logServerEvent`, no recipient or link), so `sendInviteEmail` returns true. Provider failures still return false. | `invite-email.test.ts`. |
+| CR9 | Email changed between precheck and lock returned `CLIENT_ALREADY_LINKED` | The lock query now re-reads the client and refuses before claiming: changed email or archived gives 400 `INVITE_REVOKED`, linked gives 409 `CLIENT_ALREADY_LINKED`. | `portal-invite-store.test.ts` (3 cases, no update or insert). |
+| CR10 | Team invite list capped at 50 rows could hide pending invites | `listTeamInvites` reads pending invites uncapped and caps only closed history (50). | `team-invite-store.test.ts`. |
+| Flake | `e2e/workspace-search.spec.ts:8` failed once in CI run 49444823274 | Pre-existing, not caused by this branch: the spec, `CommandPalette`, `AdminTopBar`, `WorkspaceShell` and the `/workspace` layout are unchanged versus main, and `LayoutWrapper` only changes `/invite/*`. The first palette click had no hydration retry (the second did). Both now use one `openPalette` retry helper. | Diff against main; Playwright not run locally. |
