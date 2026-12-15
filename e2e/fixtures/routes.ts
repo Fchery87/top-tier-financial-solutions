@@ -279,7 +279,34 @@ export async function installLetterStudioApiFixtures(page: Page, sent = false): 
     content,
   }];
 
+  // Letter Studio reads the letter with GET and saves it with PUT on this same route
+  // (PUT /api/workspace/disputes/[id]/letter). Record saves here, like the real route.
   await page.route('**/api/workspace/disputes/e2e-generated-dispute/letter', async (route) => {
+    if (route.request().method() === 'PUT') {
+      const body: unknown = route.request().postDataJSON();
+      const input = isRecord(body) ? body : {};
+      if (immutableReason) {
+        await json(route, { error: immutableReason }, 409);
+        return;
+      }
+      if (typeof input.letterContent === 'string') {
+        state.saveRequests.push(input);
+        content = input.letterContent;
+        revision += 1;
+        revisions.push({
+          id: `studio-revision-${revision}`,
+          revision,
+          source: 'manual',
+          tone_label: null,
+          warnings_acknowledged: input.acknowledgeWarnings === true,
+          created_by: 'fixture-admin',
+          created_at: `2026-08-02T00:0${revision}:00.000Z`,
+          content,
+        });
+      }
+      await json(route, { content, revision, findings: [] });
+      return;
+    }
     await json(route, {
       content,
       current_revision: revision,
