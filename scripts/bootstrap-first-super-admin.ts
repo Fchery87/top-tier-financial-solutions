@@ -1,6 +1,6 @@
 // Creates the FIRST super_admin on a fresh database, where sign-up is closed and no invite can mint one (ADR 0010).
 // Operator-run CLI, not an HTTP route. It refuses unless ALL hold:
-//   - BOOTSTRAP_SUPER_ADMIN_TOKEN is set in the environment and `--token <value>` matches it,
+//   - BOOTSTRAP_SUPER_ADMIN_TOKEN is set (32+ characters after trim) and `--token <value>` matches it,
 //   - no super_admin exists (re-checked inside the transaction under an advisory lock),
 //   - the email is valid and the password is 12 to 128 characters.
 //
@@ -10,6 +10,7 @@
 // `--password <value>` is accepted but discouraged. Prints only the email created; never the password or hash.
 // The new account then signs in and is prompted to enroll two-factor authentication.
 import { config } from 'dotenv';
+import { decideFirstSuperAdminBootstrap, describeBootstrapError } from '../src/lib/bootstrap-super-admin';
 
 config({ path: '.env.local', quiet: true });
 config({ path: '.env', quiet: true });
@@ -24,10 +25,10 @@ function argValue(args: string[], name: string): string | undefined {
 async function main() {
   const args = process.argv.slice(2);
   const { eq, sql } = await import('drizzle-orm');
-  const { decideFirstSuperAdminBootstrap } = await import('../src/lib/bootstrap-super-admin');
+  const { BOOTSTRAP_ADVISORY_LOCK_KEY } = await import('../src/lib/bootstrap-token');
   const { db } = await import('../db/client');
   const { user } = await import('../db/schema');
-  const { hashCredentialPassword, insertCredentialUser } = await import('../src/lib/invites/credential-account');
+  const { hashCredentialPassword, insertCredentialUser, isEmailRegistered } = await import('../src/lib/invites/credential-account');
 
   const input = {
     configuredToken: process.env.BOOTSTRAP_SUPER_ADMIN_TOKEN,
@@ -51,9 +52,11 @@ async function main() {
   const name = argValue(args, '--name')?.trim() || first.email.split('@')[0];
   const created = await db.transaction(async (tx) => {
     // Serializes two operators racing; the count is re-read under the lock.
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('bootstrap-first-super-admin'))`);
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${BOOTSTRAP_ADVISORY_LOCK_KEY}))`);
     const decision = decideFirstSuperAdminBootstrap({ ...input, superAdminCount: await countSuperAdmins(tx) });
     if (!decision.ok) return decision;
+    // Checked here so a duplicate never reaches the INSERT, whose error text would carry the hash and email.
+    if (await isEmailRegistered(tx, decision.email)) return { ok: false as const, reason: 'EMAIL_ALREADY_REGISTERED' };
     await insertCredentialUser(tx, { email: decision.email, name, role: 'super_admin', passwordHash, now: new Date() });
     return decision;
   });
@@ -67,7 +70,8 @@ async function main() {
 main().then(
   () => process.exit(0),
   (error) => {
-    console.error(error instanceof Error ? error.message : 'Bootstrap failed');
+    // Never print error.message: drizzle appends the SQL params (hash, email, name) to it.
+    console.error(`Bootstrap failed: ${describeBootstrapError(error)}`);
     process.exit(1);
   },
 );

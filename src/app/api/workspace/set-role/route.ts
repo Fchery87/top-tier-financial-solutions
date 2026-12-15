@@ -47,6 +47,7 @@ function roleChangeResponse(result: Awaited<ReturnType<typeof changeUserRole>>) 
     invalid_role: 400,
     not_found: 404,
     last_super_admin: 409,
+    super_admin_exists: 409,
   }[result.code];
   return NextResponse.json({ success: false, error: result.code }, { status });
 }
@@ -130,5 +131,6 @@ export async function POST(request: NextRequest) {
     actorUserId: session.user.id,
     targetUserId: target.id,
     role: body.role,
+    bootstrap: isBootstrap,
   }));
 }

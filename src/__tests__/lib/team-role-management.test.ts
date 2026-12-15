@@ -11,7 +11,9 @@ function createRepository(initialUsers: TeamRoleMember[]): {
   repository: TeamRoleRepository;
   users: TeamRoleMember[];
   audits: Array<{ actorUserId: string; targetUserId: string; previousRole: string; role: string }>;
+  events: string[];
 } {
+  const events: string[] = [];
   const users = initialUsers.map((member) => ({ ...member }));
   const audits: Array<{ actorUserId: string; targetUserId: string; previousRole: string; role: string }> = [];
   let pendingTransaction = Promise.resolve();
@@ -27,7 +29,11 @@ function createRepository(initialUsers: TeamRoleMember[]): {
       await previousTransaction;
       try {
         return await operation({
+          async acquireBootstrapLock() {
+            events.push('lock');
+          },
           async lockTargetAndSuperAdmins(targetUserId) {
+            events.push('count');
             const target = users.find((member) => member.id === targetUserId) ?? null;
             const superAdmins = users.filter((member) => member.role === 'super_admin');
             return {
@@ -54,7 +60,7 @@ function createRepository(initialUsers: TeamRoleMember[]): {
     },
   };
 
-  return { repository, users, audits };
+  return { repository, users, audits, events };
 }
 
 describe('changeUserRole', () => {
@@ -153,5 +159,44 @@ describe('changeUserRole', () => {
       { ok: false, code: 'last_super_admin' },
     ]);
     expect(users.filter((member) => member.role === 'super_admin')).toHaveLength(1);
+  });
+
+  it('bootstrap takes the shared lock before re-counting super admins, then promotes', async () => {
+    const { repository, users, events } = createRepository([{ id: 'u1', email: 'a@x.com', role: 'user' }]);
+    const result = await createChangeUserRole(repository)({ actorUserId: 'u1', targetUserId: 'u1', role: 'super_admin', bootstrap: true });
+    expect(result).toMatchObject({ ok: true, role: 'super_admin' });
+    expect(events.slice(0, 2)).toEqual(['lock', 'count']);
+    expect(users[0].role).toBe('super_admin');
+  });
+
+  it('bootstrap refuses when a super admin appeared before the lock was won', async () => {
+    const { repository, users, audits } = createRepository([
+      { id: 'u1', email: 'a@x.com', role: 'user' },
+      { id: 'u2', email: 'b@x.com', role: 'super_admin' },
+    ]);
+    const result = await createChangeUserRole(repository)({ actorUserId: 'u1', targetUserId: 'u1', role: 'super_admin', bootstrap: true });
+    expect(result).toEqual({ ok: false, code: 'super_admin_exists' });
+    expect(users[0].role).toBe('user');
+    expect(audits).toEqual([]);
+  });
+
+  it('two concurrent bootstraps promote exactly one account', async () => {
+    const { repository, users } = createRepository([
+      { id: 'u1', email: 'a@x.com', role: 'user' },
+      { id: 'u2', email: 'b@x.com', role: 'user' },
+    ]);
+    const change = createChangeUserRole(repository);
+    const results = await Promise.all([
+      change({ actorUserId: 'u1', targetUserId: 'u1', role: 'super_admin', bootstrap: true }),
+      change({ actorUserId: 'u2', targetUserId: 'u2', role: 'super_admin', bootstrap: true }),
+    ]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(users.filter((u) => u.role === 'super_admin')).toHaveLength(1);
+  });
+
+  it('a normal role change does not take the bootstrap lock', async () => {
+    const { repository, events } = createRepository([{ id: 'u1', email: 'a@x.com', role: 'user' }]);
+    await createChangeUserRole(repository)({ actorUserId: 'a', targetUserId: 'u1', role: 'staff' });
+    expect(events).not.toContain('lock');
   });
 });

@@ -79,7 +79,36 @@ describe('POST /api/workspace/set-role bootstrap compatibility', () => {
       actorUserId: 'owner-1',
       targetUserId: 'owner-1',
       role: 'super_admin',
+      bootstrap: true,
     });
+  });
+
+  it('refuses the bootstrap when the configured token is shorter than 32 characters', async () => {
+    vi.stubEnv('BOOTSTRAP_SUPER_ADMIN_TOKEN', 'short-token');
+    authMock.api.getSession.mockResolvedValue({ user: { id: 'owner-1', email: 'owner@example.com' } });
+    dbMock.execute.mockResolvedValueOnce({ rows: [{ count: '0' }] });
+    const { POST } = await import('@/app/api/workspace/set-role/route');
+
+    const response = await POST(bootstrapRequest({ email: 'owner@example.com', role: 'super_admin' }, 'short-token'));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ error: 'BOOTSTRAP_TOKEN_REQUIRED' });
+    expect(changeUserRoleMock).not.toHaveBeenCalled();
+  });
+
+  it('maps a lost bootstrap race to 409 super_admin_exists', async () => {
+    vi.stubEnv('BOOTSTRAP_SUPER_ADMIN_TOKEN', BOOTSTRAP_TOKEN);
+    authMock.api.getSession.mockResolvedValue({ user: { id: 'owner-1', email: 'owner@example.com' } });
+    dbMock.execute
+      .mockResolvedValueOnce({ rows: [{ count: '0' }] })
+      .mockResolvedValueOnce({ rows: [{ id: 'owner-1', email: 'owner@example.com', role: 'user' }] });
+    changeUserRoleMock.mockResolvedValue({ ok: false, code: 'super_admin_exists' });
+    const { POST } = await import('@/app/api/workspace/set-role/route');
+
+    const response = await POST(bootstrapRequest({ email: 'owner@example.com', role: 'super_admin' }, BOOTSTRAP_TOKEN));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({ error: 'super_admin_exists' });
   });
 
   it('rejects a bootstrap request that attempts to promote another account', async () => {

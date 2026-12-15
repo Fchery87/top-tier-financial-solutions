@@ -1,5 +1,6 @@
 import { recordAdminActivity } from '@/lib/admin-activity';
 import type { UserRole } from '@/lib/admin-auth';
+import { BOOTSTRAP_ADVISORY_LOCK_KEY } from '@/lib/bootstrap-token';
 
 export interface TeamRoleMember {
   id: string;
@@ -15,15 +16,18 @@ export type ChangeRoleResult =
     previousRole: UserRole;
     role: UserRole;
   }
-  | { ok: false; code: 'not_found' | 'last_super_admin' | 'invalid_role' };
+  | { ok: false; code: 'not_found' | 'last_super_admin' | 'invalid_role' | 'super_admin_exists' };
 
 export interface ChangeRoleInput {
   actorUserId: string;
   targetUserId: string;
   role: string;
+  /** First-super_admin bootstrap: serialize with the CLI under the shared advisory lock and re-count inside. */
+  bootstrap?: boolean;
 }
 
 export interface TeamRoleTransaction {
+  acquireBootstrapLock(): Promise<void>;
   lockTargetAndSuperAdmins(targetUserId: string): Promise<{
     target: TeamRoleMember | null;
     superAdmins: TeamRoleMember[];
@@ -71,9 +75,13 @@ export function createChangeUserRole(repository: TeamRoleRepository) {
     const role = input.role;
 
     return repository.transaction(async (transaction) => {
+      if (input.bootstrap) await transaction.acquireBootstrapLock();
       const { target, superAdmins } = await transaction.lockTargetAndSuperAdmins(input.targetUserId);
       if (!target) {
         return { ok: false, code: 'not_found' };
+      }
+      if (input.bootstrap && superAdmins.length > 0) {
+        return { ok: false, code: 'super_admin_exists' };
       }
 
       const wouldRemoveFinalSuperAdmin =
@@ -110,6 +118,9 @@ const databaseRoleRepository: TeamRoleRepository = {
     ]);
 
     return db.transaction(async (tx) => operation({
+      async acquireBootstrapLock() {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${BOOTSTRAP_ADVISORY_LOCK_KEY}))`);
+      },
       async lockTargetAndSuperAdmins(targetUserId) {
         const result = await tx.execute(sql<TeamRoleMember>`
           SELECT id, email, role
