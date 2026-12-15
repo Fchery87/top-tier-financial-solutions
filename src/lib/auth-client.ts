@@ -9,4 +9,5 @@ export const authClient = createAuthClient({
   plugins: [twoFactorClient()],
 });
 
-export const { signIn, signUp, signOut, useSession, getSession, twoFactor } = authClient;
+// No signUp export: accounts are invite-only (src/lib/invites/); the sign-up endpoint answers 403.
+export const { signIn, signOut, useSession, getSession, twoFactor } = authClient;

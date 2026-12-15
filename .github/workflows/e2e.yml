@@ -1,7 +1,8 @@
 name: E2E
 
 # Playwright specs run against a THROWAWAY Postgres created for this job.
-# They sign up users and grant roles, so they must never see a real database:
+# Accounts are seeded straight into it by scripts/e2e-seed-users.mjs (open sign-up is
+# closed, ADR 0010), so it must never see a real database:
 # nothing here reads repository secrets, and DATABASE_URL points at the service
 # container below. Run manually or weekly rather than on every PR.
 on:
@@ -73,6 +74,18 @@ jobs:
           PGPASSWORD: e2e
           PGDATABASE: e2e
         run: node scripts/replay-migrations.mjs
+
+      # Test-only: refuses unless E2E_SEED_THROWAWAY=1, NODE_ENV != production and the
+      # host is the local/CI throwaway Postgres. No HTTP route can trigger it.
+      - name: Seed E2E accounts into the throwaway database
+        env:
+          PGHOST: localhost
+          PGUSER: e2e
+          PGPASSWORD: e2e
+          PGDATABASE: e2e
+          E2E_SEED_THROWAWAY: '1'
+          DATABASE_URL: postgresql://e2e:e2e@localhost:5432/e2e?sslmode=disable
+        run: node scripts/e2e-seed-users.mjs
 
       - name: Install Playwright browser
         run: npx playwright install --with-deps chromium

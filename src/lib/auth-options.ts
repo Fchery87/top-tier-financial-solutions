@@ -16,6 +16,9 @@ export function buildAuthOptions() {
     baseURL: appBaseUrl,
     emailAndPassword: {
       enabled: true,
+      // Invite-only (ADR 0010): accounts are created only by redeeming a Portal or Team Invite
+      // (src/lib/invites/), never through Better Auth's public sign-up endpoint.
+      disableSignUp: true,
     },
     user: {
       additionalFields: {
@@ -47,6 +50,13 @@ export function buildAuthOptions() {
     ],
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path.startsWith("/sign-up")) {
+          // disableSignUp alone answers 400; refuse with an explicit 403 so the closure is unambiguous.
+          throw APIError.from("FORBIDDEN", {
+            code: "SIGN_UP_INVITE_ONLY",
+            message: "Accounts are created by invitation only. Use your invite link or contact us.",
+          });
+        }
         if (ctx.path === "/two-factor/verify-totp" || ctx.path === "/two-factor/verify-backup-code") {
           // No trusted devices: every sign-in asks for the second factor.
           // Enforced here so a hand-built request cannot opt in.

@@ -9,6 +9,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { changeUserRole } from '@/lib/team-role-management';
 import { readJsonBody } from '@/lib/request-validation';
 import { z } from 'zod';
+import { BOOTSTRAP_TOKEN_HEADER, isBootstrapTokenConfigured, matchesBootstrapToken } from '@/lib/bootstrap-token';
 
 const roleValueSchema = z.enum(['user', 'staff', 'admin', 'super_admin']);
 const roleRequestSchema = z.object({
@@ -81,6 +82,17 @@ export async function POST(request: NextRequest) {
   const normalizedEmail = body.email.trim().toLowerCase();
   const normalizedSessionEmail = session.user.email.trim().toLowerCase();
   const isBootstrap = superAdminCount === 0;
+
+  // With no super admin yet, only the holder of BOOTSTRAP_SUPER_ADMIN_TOKEN may claim the role (ADR 0010).
+  if (isBootstrap && !isBootstrapTokenConfigured()) {
+    return NextResponse.json(
+      { success: false, error: 'BOOTSTRAP_TOKEN_REQUIRED', message: 'First super_admin bootstrap is disabled until BOOTSTRAP_SUPER_ADMIN_TOKEN is set on the server' },
+      { status: 403 },
+    );
+  }
+  if (isBootstrap && !matchesBootstrapToken(request.headers.get(BOOTSTRAP_TOKEN_HEADER))) {
+    return NextResponse.json({ success: false, error: 'BOOTSTRAP_TOKEN_INVALID' }, { status: 403 });
+  }
 
   if (isBootstrap && (body.role !== 'super_admin' || normalizedEmail !== normalizedSessionEmail)) {
     return NextResponse.json(

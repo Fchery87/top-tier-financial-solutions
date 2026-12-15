@@ -127,9 +127,9 @@ export function SignInForm({ initialNotice = '' }: { initialNotice?: string }) {
 
         <div className="text-center space-y-4">
           <p className="text-muted-foreground">
-            Don&apos;t have an account?{' '}
+            New here? Accounts are by invitation.{' '}
             <Link href="/sign-up" className="text-secondary hover:underline font-medium">
-              Sign up
+              How to get access
             </Link>
           </p>
           <Link

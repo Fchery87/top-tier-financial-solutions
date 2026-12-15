@@ -7,7 +7,7 @@ import { Footer } from '@/components/Footer';
 export function LayoutWrapper({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const isAdminRoute = pathname?.startsWith('/workspace') || pathname?.startsWith('/portal');
-  const isAuthRoute = pathname?.startsWith('/sign-in') || pathname?.startsWith('/sign-up');
+  const isAuthRoute = pathname?.startsWith('/sign-in') || pathname?.startsWith('/sign-up') || pathname?.startsWith('/invite/');
 
   if (isAdminRoute || isAuthRoute) {
     return <>{children}</>;

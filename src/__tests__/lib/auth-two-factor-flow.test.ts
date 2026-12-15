@@ -72,6 +72,14 @@ async function post(auth: TestAuth, jar: CookieJar, path: string, body: unknown 
   return { response, data };
 }
 
+/** Open sign-up is closed (invite-only), so seed a credential user the way the invite flow does, then sign in. */
+async function seedAndSignIn(auth: TestAuth, jar: CookieJar, email: string, name: string) {
+  const context = await auth.$context;
+  const created = await context.internalAdapter.createUser({ email, name, emailVerified: false }, { method: 'admin' });
+  await context.internalAdapter.linkAccount({ userId: created.id, providerId: 'credential', accountId: created.id, password: await context.password.hash(PASSWORD) });
+  await post(auth, jar, '/sign-in/email', { email, password: PASSWORD });
+}
+
 async function getSession(auth: TestAuth, jar: CookieJar) {
   const cookie = jar.header();
   const response = await auth.handler(
@@ -90,7 +98,7 @@ function totpFromUri(totpURI: string) {
 async function enrolledUser(email = 'client@example.com') {
   const { auth, store } = createTestAuth();
   const jar = new CookieJar();
-  await post(auth, jar, '/sign-up/email', { email, password: PASSWORD, name: 'Test User' });
+  await seedAndSignIn(auth, jar, email, 'Test User');
 
   const enable = await post(auth, jar, '/two-factor/enable', { password: PASSWORD });
   expect(enable.response.status).toBe(200);
@@ -210,7 +218,7 @@ describe('two-factor authentication flow (real better-auth handler)', () => {
   it('does not enable two-factor until a TOTP code confirms enrollment', async () => {
     const { auth, store } = createTestAuth();
     const jar = new CookieJar();
-    await post(auth, jar, '/sign-up/email', { email: 'pending@example.com', password: PASSWORD, name: 'Pending' });
+    await seedAndSignIn(auth, jar, 'pending@example.com', 'Pending');
 
     await post(auth, jar, '/two-factor/enable', { password: PASSWORD });
 
@@ -221,7 +229,7 @@ describe('two-factor authentication flow (real better-auth handler)', () => {
   it('requires the password to start enrollment', async () => {
     const { auth, store } = createTestAuth();
     const jar = new CookieJar();
-    await post(auth, jar, '/sign-up/email', { email: 'nopass@example.com', password: PASSWORD, name: 'No Pass' });
+    await seedAndSignIn(auth, jar, 'nopass@example.com', 'No Pass');
 
     const enable = await post(auth, jar, '/two-factor/enable', { password: 'wrong-password-123' });
 
@@ -275,7 +283,7 @@ describe('two-factor authentication flow (real better-auth handler)', () => {
   it('never lets update-user set twoFactorEnabled', async () => {
     const { auth, store } = createTestAuth();
     const jar = new CookieJar();
-    await post(auth, jar, '/sign-up/email', { email: 'sneaky@example.com', password: PASSWORD, name: 'Sneaky' });
+    await seedAndSignIn(auth, jar, 'sneaky@example.com', 'Sneaky');
 
     await post(auth, jar, '/update-user', { twoFactorEnabled: true });
 

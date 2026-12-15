@@ -1,0 +1,61 @@
+import { randomUUID } from 'node:crypto';
+import { sql } from 'drizzle-orm';
+import { db } from '@/db/client';
+import { account, user } from '@/db/schema';
+import { auth } from '@/lib/auth';
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Executor = Pick<Tx, 'select'>;
+
+export const MIN_INVITE_PASSWORD_LENGTH = 12;
+export const MAX_INVITE_PASSWORD_LENGTH = 128;
+
+/** Hashes with the password hasher Better Auth is configured with, so the account signs in through Better Auth. */
+export async function hashCredentialPassword(password: string): Promise<string> {
+  const context = await auth.$context;
+  return context.password.hash(password);
+}
+
+export async function isEmailRegistered(executor: Executor, email: string): Promise<boolean> {
+  const rows = await executor
+    .select({ id: user.id })
+    .from(user)
+    .where(sql`lower(${user.email}) = ${email.trim().toLowerCase()}`)
+    .limit(1);
+  return rows.length > 0;
+}
+
+/**
+ * Creates a Better Auth email/password user inside the caller's transaction, with the same rows Better Auth's own
+ * sign-up writes (a `user` row and a `credential` account holding the hash). Open sign-up is disabled, so this is
+ * the only way an account is created; it runs in the invite's transaction so the invite claim, the user and the
+ * client link commit or roll back together. A duplicate email fails on `user_email_unique`.
+ */
+export async function insertCredentialUser(tx: Tx, input: {
+  email: string;
+  name: string;
+  role: 'user' | 'staff' | 'admin';
+  passwordHash: string;
+  now: Date;
+}): Promise<string> {
+  const userId = randomUUID();
+  await tx.insert(user).values({
+    id: userId,
+    name: input.name,
+    email: input.email.trim().toLowerCase(),
+    emailVerified: false,
+    role: input.role,
+    createdAt: input.now,
+    updatedAt: input.now,
+  });
+  await tx.insert(account).values({
+    id: randomUUID(),
+    accountId: userId,
+    providerId: 'credential',
+    userId,
+    password: input.passwordHash,
+    createdAt: input.now,
+    updatedAt: input.now,
+  });
+  return userId;
+}

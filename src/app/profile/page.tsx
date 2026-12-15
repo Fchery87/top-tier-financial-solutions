@@ -33,7 +33,7 @@ export default function ProfilePage() {
               <Link href="/sign-in">Sign In</Link>
             </Button>
             <Button asChild variant="outline" className="w-full">
-              <Link href="/sign-up">Create Account</Link>
+              <Link href="/sign-up">Have an invite? Get access</Link>
             </Button>
           </CardContent>
         </Card>
