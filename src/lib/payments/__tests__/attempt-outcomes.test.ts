@@ -103,11 +103,11 @@ describe('attempt outcomes', () => {
     }
   });
 
-  it('locks the invoice FOR UPDATE, then the engagement, and only then moves the attempt (lock order)', async () => {
+  it('locks the invoice FOR NO KEY UPDATE (no deadlock with a revocation), then the engagement, and only then moves the attempt (lock order)', async () => {
     const { sets } = setup({ attempt: attemptRow({ status: 'pending' }), lockedInvoice: LOCKED_INVOICE });
     expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toEqual({ result: 'ok' });
     const invoiceLock = (dbMock.select.mock.results[1].value as { for: ReturnType<typeof vi.fn> }).for;
-    expect(invoiceLock).toHaveBeenCalledWith('update');
+    expect(invoiceLock).toHaveBeenCalledWith('no key update');
     expect(factsMock.lockEngagementBillingFacts).toHaveBeenCalledWith(dbMock, 'eng-1');
     expect(invoiceLock.mock.invocationCallOrder[0]).toBeLessThan(factsMock.lockEngagementBillingFacts.mock.invocationCallOrder[0]);
     expect(factsMock.lockEngagementBillingFacts.mock.invocationCallOrder[0]).toBeLessThan(dbMock.update.mock.invocationCallOrder[0]);

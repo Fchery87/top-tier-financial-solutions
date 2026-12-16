@@ -14,7 +14,7 @@ import {
 } from '@/db/schema';
 import { CLIENT_ARCHIVED_CODE, CLIENT_ARCHIVED_MESSAGE, isClientArchived } from '@/lib/client-workspace/client-active';
 import { decideInvoicePayable, type Blocker, type PayableDecision, type PayableFacts, type SalesChannel } from '@/lib/billing-readiness';
-import { loadPayableFacts, lockEngagementBillingFacts, qualifyingEventFor } from '@/lib/billing-facts';
+import { loadPayableFacts, lockEngagementBillingFacts, qualifyingEventFor, type LoadedPayableFacts } from '@/lib/billing-facts';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
 import {
   decideLedgerCommand,
@@ -281,11 +281,17 @@ export async function applyLedgerCommand(input: {
    * (lock order: invoice, engagement, attempt, charges). A rejection writes nothing, so the caller may retry in the same tx.
    */
   tx?: LedgerTx;
+  /**
+   * With `tx`: the payable facts the caller loaded BEFORE it checked out its transaction (null when the engagement is
+   * missing). Every query here then runs on `tx`, so a settle holding a pool connection never waits for a second one.
+   * The locked engagement row below still re-decides payability, so stale facts cannot make a payment payable.
+   */
+  payableFacts?: LoadedPayableFacts | null;
   actorUserId: string;
   ipAddress: string | null;
   now: Date;
 }): Promise<ApplyLedgerResult> {
-  const [invoice] = await db
+  const [invoice] = await (input.tx ?? db)
     .select({ id: invoices.id, serviceEngagementId: invoices.serviceEngagementId })
     .from(invoices)
     .where(eq(invoices.id, input.invoiceId))
@@ -300,7 +306,9 @@ export async function applyLedgerCommand(input: {
   // payable facts and is rejected as not payable, which is the stricter outcome.
   const settleInOuterTx = input.moneyAlreadyReceived === true && input.tx !== undefined;
   if (invoice.serviceEngagementId && !settleInOuterTx) {
-    const loaded = await loadPayableFacts(invoice.serviceEngagementId, input.now, input.invoiceId);
+    const loaded = input.payableFacts !== undefined
+      ? input.payableFacts
+      : await loadPayableFacts(invoice.serviceEngagementId, input.now, input.invoiceId);
     if (loaded) {
       payable = decideInvoicePayable(loaded.facts);
       payableFacts = loaded.facts;

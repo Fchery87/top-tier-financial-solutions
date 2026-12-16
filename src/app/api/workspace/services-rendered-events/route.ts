@@ -108,6 +108,7 @@ export async function POST(request: NextRequest) {
     // The insert re-checks the engagement under a FOR SHARE lock in the same transaction, so a client cancellation
     // (engagement FOR NO KEY UPDATE) either committed first and is refused here, or waits until the event commits.
     const now = new Date();
+    const occurredAt = sourceDispute.sentAt;
     const outcome = await db.transaction(async (tx) => {
       const refused = await lockActiveEngagementShared(tx, serviceEngagementId, clientId, { requireRestoration: false });
       if (refused) return { refused };
@@ -117,7 +118,7 @@ export async function POST(request: NextRequest) {
         serviceEngagementId,
         eventType,
         sourceDisputeId,
-        occurredAt: sourceDispute.sentAt,
+        occurredAt,
         recordedById: adminUser.id,
         notes,
         createdAt: now,

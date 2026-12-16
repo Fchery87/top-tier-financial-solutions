@@ -111,7 +111,10 @@ export async function markDeposited(input: { attemptId: string; clientId: string
       .from(invoices)
       .where(eq(invoices.id, attempt.invoiceId))
       .limit(1)
-      .for('update');
+      // NO KEY UPDATE still serializes against every other invoice writer (they take FOR UPDATE or NO KEY UPDATE) but
+      // not against the key-share lock a concurrent authorization revocation takes through its audit row's foreign key,
+      // which would otherwise deadlock with this transaction's attempt update.
+      .for('no key update');
     if (!locked || locked.status !== 'pending') {
       return { result: 'rejected', code: 'WRONG_STATE', reason: 'The invoice is no longer open for collection' };
     }
@@ -184,6 +187,11 @@ export async function markSettled(input: { attemptId: string; clientId: string; 
 
   const reference = `attempt:${attempt.id}`;
   const existing = await findLedgerPayment(attempt);
+  // Read the payable facts before the transaction checks out its connection: inside it every query runs on `tx`.
+  // Payability is still re-decided under the invoice and engagement locks, so these facts cannot widen anything.
+  const payableFacts = !existing && attempt.serviceEngagementId
+    ? await loadPayableFacts(attempt.serviceEngagementId, input.now, attempt.invoiceId)
+    : undefined;
 
   let settled: { outcome: OutcomeResult; notify: boolean };
   try {
@@ -207,6 +215,7 @@ export async function markSettled(input: { attemptId: string; clientId: string; 
           ipAddress: input.ipAddress,
           now: input.now,
           tx,
+          payableFacts,
         };
         let applied = await applyLedgerCommand(ledgerInput);
         if (applied.result === 'rejected' && applied.decision.code === 'INVOICE_NOT_PAYABLE') {
