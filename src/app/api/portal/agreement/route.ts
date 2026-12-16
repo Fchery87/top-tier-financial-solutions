@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clientAgreements, disclosureAcknowledgments, clients } from '@/db/schema';
+import { clientAgreements, disclosureAcknowledgments } from '@/db/schema';
 import { eq, and, desc, or } from 'drizzle-orm';
 import { getPortalSessionUser } from '@/lib/portal-session';
+import { findPortalClientId } from '@/lib/portal/client';
 import { logServerEvent } from '@/lib/server-logger';
 import { cancellationWindow } from '@/lib/client-agreements/cancellation-window';
 
@@ -14,14 +15,10 @@ export async function GET(_request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    // Find the client record for this user
-    const [client] = await db
-      .select()
-      .from(clients)
-      .where(eq(clients.userId, sessionUser.id))
-      .limit(1);
+    // The same client the cancel and Overview routes act on (oldest client row of this user).
+    const clientId = await findPortalClientId(sessionUser.id);
 
-    if (!client) {
+    if (!clientId) {
       return NextResponse.json({ 
         agreement: null,
         message: 'No client profile found. Please contact us to get started.' 
@@ -43,7 +40,7 @@ export async function GET(_request: NextRequest) {
       .from(clientAgreements)
       .where(
         and(
-          eq(clientAgreements.clientId, client.id),
+          eq(clientAgreements.clientId, clientId),
           or(
             eq(clientAgreements.status, 'pending'),
             eq(clientAgreements.status, 'signed'),
