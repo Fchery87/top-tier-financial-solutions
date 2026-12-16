@@ -246,7 +246,7 @@ export async function PUT(
       if (letterResult.kind === 'warnings') return NextResponse.json({ error: 'needs_acknowledgement', ...letterResult }, { status: 409 });
     }
 
-    const markingSent = status === 'sent' || (sentAt !== undefined && sentAt !== null);
+    const markingSent = status === 'sent' || status === 'submitted' || (sentAt !== undefined && sentAt !== null);
     if (markingSent) {
       // Marking a dispute sent is external execution: only an active engagement may do it.
       const inactive = await engagementNotActiveResponse(currentDispute.serviceEngagementId);

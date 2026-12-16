@@ -92,6 +92,31 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
     expect(dbMock.update).not.toHaveBeenCalled();
   }, 30000);
 
+  it("treats status 'submitted' like 'sent': inactive engagement and high-risk confirmation checks both apply", async () => {
+    const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+    const rows = (result: unknown[]) => ({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue(result) }) }) });
+    const body = JSON.stringify({ status: 'submitted', submissionMethod: 'certified_mail', submissionRecipient: 'Equifax', submissionDate: '2026-12-14' });
+    const call = () => PUT(
+      new NextRequest('http://localhost/api/workspace/disputes/dispute-1', { method: 'PUT', body }),
+      { params: Promise.resolve({ id: 'dispute-1' }) },
+    );
+
+    dbMock.select
+      .mockReturnValueOnce(rows([{ id: 'dispute-1', clientId: 'client-1', serviceEngagementId: 'eng-1', negativeItemId: null, sentAt: null, escalationHistory: null }]))
+      .mockReturnValueOnce(rows([{ status: 'closed' }]));
+    const inactive = await call();
+    expect(inactive.status).toBe(409);
+    expect(await inactive.json()).toMatchObject({ code: 'ENGAGEMENT_NOT_ACTIVE' });
+
+    findAwaitingClientConfirmationMock.mockResolvedValue(true);
+    dbMock.select.mockReset();
+    dbMock.select.mockReturnValue(rows([{ id: 'dispute-1', clientId: 'client-1', serviceEngagementId: null, negativeItemId: null, sentAt: null, escalationHistory: null }]));
+    const awaiting = await call();
+    expect(awaiting.status).toBe(409);
+    expect(await awaiting.json()).toEqual({ error: 'High-risk evidence packet is awaiting client confirmation' });
+    expect(dbMock.update).not.toHaveBeenCalled();
+  }, 30000);
+
   it('blocks marking a dispute submitted without submission tracking', async () => {
     const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
 
