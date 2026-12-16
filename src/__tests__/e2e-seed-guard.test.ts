@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { REFUSE_REAL_USERS_SQL, buildPsqlInvocation, buildSeedStatements, checkThrowawayTarget, runSeedSql } from '../../scripts/e2e-seed-users.mjs';
+import { E2E_PORTAL_CLIENT_ID, E2E_PORTAL_ENGAGEMENT_ID, REFUSE_REAL_USERS_SQL, buildPortalSeedStatements, buildPsqlInvocation, buildSeedStatements, checkThrowawayTarget, runSeedSql } from '../../scripts/e2e-seed-users.mjs';
 
 const ok = { E2E_SEED_THROWAWAY: '1', NODE_ENV: 'development', PGHOST: 'localhost', PGUSER: 'e2e', PGDATABASE: 'e2e', E2E_PASSWORD: 'E2e-ci-Passw0rd-Not-Real!' };
 
@@ -68,5 +68,25 @@ describe('E2E seed statements', () => {
     expect(sql.match(/DELETE FROM "two_factor"/g)).toHaveLength(4);
     expect(sql.startsWith('BEGIN;')).toBe(true);
     expect(sql.trimEnd().endsWith('COMMIT;')).toBe(true);
+  });
+
+  it('seeds one client file and active engagement for the seeded portal user only, inside the guarded transaction', () => {
+    const statements = buildSeedStatements(ok, 'hash');
+    const portal = buildPortalSeedStatements(ok);
+    expect(portal).toHaveLength(2);
+    // After the real-user check and before COMMIT, so a database with real users never gets them.
+    const refuse = statements.indexOf(REFUSE_REAL_USERS_SQL);
+    for (const statement of portal) {
+      expect(statements.indexOf(statement)).toBeGreaterThan(refuse);
+      expect(statements.indexOf(statement)).toBeLessThan(statements.indexOf('COMMIT;'));
+    }
+    expect(portal[0]).toContain(`WHERE u.email = 'e2e-client@example.test'`);
+    expect(portal[0]).toContain(`'${E2E_PORTAL_CLIENT_ID}'`);
+    expect(portal[1]).toContain(`'${E2E_PORTAL_ENGAGEMENT_ID}'`);
+    expect(portal[1]).toContain(`'credit_restoration', 'active'`);
+  });
+
+  it('links the portal client to an overridden client email, still an @example.test address', () => {
+    expect(buildPortalSeedStatements({ ...ok, E2E_CLIENT_EMAIL: 'Portal-Two@Example.test' })[0]).toContain(`'portal-two@example.test'`);
   });
 });

@@ -1,4 +1,5 @@
-// TEST-ONLY. Seeds the four Playwright accounts (super_admin, admin, staff, client) straight into a THROWAWAY
+// TEST-ONLY. Seeds the four Playwright accounts (super_admin, admin, staff, client), plus one client file and
+// engagement for the client account, straight into a THROWAWAY
 // Postgres, because open sign-up is closed (ADR 0010) and E2E can no longer register through the app.
 // It is a CLI script, not an HTTP route, so nothing in the deployed app can trigger it.
 //
@@ -78,6 +79,28 @@ export const E2E_USERS = (env) => [
   { email: env.E2E_CLIENT_EMAIL || 'e2e-client@example.test', role: 'user' },
 ];
 
+export const E2E_PORTAL_CLIENT_ID = 'e2e-portal-client';
+export const E2E_PORTAL_ENGAGEMENT_ID = 'e2e-portal-engagement';
+
+/**
+ * A throwaway client file and active Credit Restoration engagement for the seeded portal user only, so the portal
+ * Overview renders real server-loaded data in E2E (e2e/portal.spec.ts). Fixed ids make a reseed reset them: the
+ * client is relinked and unarchived and the engagement reopened. Plain-text names are fine here (the app reads
+ * non-ciphertext values as is). Nothing else is seeded: agreements, documents and messages come from route fixtures.
+ */
+export function buildPortalSeedStatements(env) {
+  const client = E2E_USERS(env).find(({ role }) => role === 'user');
+  const email = client.email.trim().toLowerCase();
+  return [
+    `INSERT INTO "clients" (id, user_id, first_name, last_name, email, status, created_at, updated_at)
+       SELECT ${literal(E2E_PORTAL_CLIENT_ID)}, u.id, 'E2E', 'Portal Client', u.email, 'active', now(), now() FROM "user" u WHERE u.email = ${literal(email)}
+       ON CONFLICT (id) DO UPDATE SET user_id = EXCLUDED.user_id, email = EXCLUDED.email, archived_at = NULL, updated_at = now();`,
+    `INSERT INTO "service_engagements" (id, client_id, service_type, status, lifecycle_stage, opened_at, created_at, updated_at)
+       VALUES (${literal(E2E_PORTAL_ENGAGEMENT_ID)}, ${literal(E2E_PORTAL_CLIENT_ID)}, 'credit_restoration', 'active', 'onboarding_documents_required', now(), now(), now())
+       ON CONFLICT (id) DO UPDATE SET status = 'active', lifecycle_stage = 'onboarding_documents_required', closed_at = NULL, closure_reason = NULL, updated_at = now();`,
+  ];
+}
+
 /**
  * The seed transaction. Reseeding also resets MFA (the flag and the two_factor rows) so a rerun against the same
  * throwaway database can sign in with a password alone and enroll TOTP again, instead of hitting twoFactorRedirect.
@@ -96,7 +119,7 @@ export function buildSeedStatements(env, passwordHash, newId = randomUUID) {
        SELECT ${literal(newId())}, u.id, 'credential', u.id, ${literal(passwordHash)}, now(), now() FROM "user" u WHERE u.email = ${literal(normalized)};`,
     );
   }
-  statements.push('COMMIT;');
+  statements.push(...buildPortalSeedStatements(env), 'COMMIT;');
   return statements;
 }
 
@@ -114,6 +137,7 @@ async function main() {
   const result = runSeedSql(buildSeedStatements(process.env, passwordHash).join('\n'), process.env);
   if (result.status !== 0) refuse('psql failed while seeding');
   for (const { email, role } of E2E_USERS(process.env)) console.log(`seeded ${role}: ${email}`);
+  console.log(`seeded portal client file and engagement: ${E2E_PORTAL_CLIENT_ID}`);
 }
 
 // Run only when invoked as a script, so tests can import the guard without seeding anything.

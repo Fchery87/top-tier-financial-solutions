@@ -14,9 +14,9 @@ test.describe('client portal shell', () => {
   test('keeps the portal tabs and pending approvals visible across all portal pages', async ({ page }) => {
     for (const path of ['/portal', '/portal/audit-report', '/portal/agreement']) {
       await page.goto(path, { waitUntil: 'domcontentloaded', timeout: 60000 });
-      const navigation = page.getByRole('navigation');
+      const navigation = page.getByRole('navigation', { name: 'Portal' });
       await expect(navigation).toBeVisible();
-      await expect(navigation.getByRole('link', { name: 'Dashboard' })).toBeVisible();
+      await expect(navigation.getByRole('link', { name: 'Overview' })).toBeVisible();
       await expect(navigation.getByRole('link', { name: 'Audit Report' })).toBeVisible();
       await expect(navigation.getByRole('link', { name: 'Agreement' })).toBeVisible();
       await expect(page.getByRole('link', { name: /pricing|services/i })).not.toBeVisible();
