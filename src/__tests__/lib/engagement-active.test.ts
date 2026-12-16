@@ -130,6 +130,16 @@ describe('dispute engagements are credit restoration only (N1)', () => {
     dbMock.select.mockReturnValueOnce(rows([{ clientId: 'client-1', serviceType: 'credit_restoration' }]));
     expect(await engagementWrongServiceResponse('eng-r', 'client-1')).toBeNull();
   });
+
+  it('engagementWrongServiceResponse refuses a missing engagement (409) and another client\'s engagement (404) instead of binding it', async () => {
+    const { engagementWrongServiceResponse } = await import('@/lib/engagement-active');
+    dbMock.select.mockReturnValueOnce(rows([]));
+    const missing = await engagementWrongServiceResponse('eng-none', 'client-1');
+    expect(missing?.status).toBe(409);
+    expect(await missing?.json()).toMatchObject({ code: 'ENGAGEMENT_NOT_ACTIVE' });
+    dbMock.select.mockReturnValueOnce(rows([{ clientId: 'client-2', serviceType: 'credit_restoration' }]));
+    expect((await engagementWrongServiceResponse('eng-other', 'client-1'))?.status).toBe(404);
+  });
 });
 
 describe('lockRestorationEngagementShared', () => {

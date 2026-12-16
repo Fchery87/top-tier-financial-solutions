@@ -39,14 +39,26 @@ export async function soleActiveRestorationEngagementId(executor: Executor, clie
   return active.length === 1 ? active[0] : null;
 }
 
-/** 409 ENGAGEMENT_WRONG_SERVICE when the client's own engagement is not credit restoration; null otherwise. */
+/**
+ * An explicit engagement named on a dispute that is NOT being marked sent (a draft). It must exist and be the client's
+ * own credit restoration engagement; it is never bound otherwise. Missing: 409 ENGAGEMENT_NOT_ACTIVE. Another client's:
+ * 404 (never confirm it exists). The client's own non-restoration engagement: 409 ENGAGEMENT_WRONG_SERVICE. A draft may
+ * name a non-active (for example closed) restoration engagement; the active check applies when it is marked sent.
+ */
 export async function engagementWrongServiceResponse(engagementId: string, clientId: string): Promise<NextResponse | null> {
   const [engagement] = await db
     .select({ clientId: serviceEngagements.clientId, serviceType: serviceEngagements.serviceType })
     .from(serviceEngagements)
     .where(eq(serviceEngagements.id, engagementId))
     .limit(1);
-  if (engagement && engagement.clientId === clientId && engagement.serviceType !== 'credit_restoration') return wrongServiceResponse();
+  if (!engagement) {
+    return NextResponse.json(
+      { error: 'The service engagement is not active', code: ENGAGEMENT_NOT_ACTIVE_CODE },
+      { status: 409 },
+    );
+  }
+  if (engagement.clientId !== clientId) return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
+  if (engagement.serviceType !== 'credit_restoration') return wrongServiceResponse();
   return null;
 }
 

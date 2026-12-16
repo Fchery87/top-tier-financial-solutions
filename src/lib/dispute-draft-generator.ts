@@ -2,7 +2,8 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { db } from '@/db/client';
 import { disputeLetterRevisions, disputes, evidencePackets } from '@/db/schema';
-import { soleActiveRestorationEngagementId } from '@/lib/engagement-active';
+import type { NextResponse } from 'next/server';
+import { lockRestorationEngagementShared, soleActiveRestorationEngagementId } from '@/lib/engagement-active';
 import type { LetterLintFinding } from '@/lib/letter-lint';
 import type { Selection } from '@/lib/letter-library-selector';
 import type { LetterRevisionSource } from '@/lib/dispute-letter-workflow';
@@ -20,9 +21,22 @@ export interface DraftItemSnapshotInput {
   inquiryDate?: string | null;
 }
 
+/** Thrown by `persistGeneratedDisputeDraft` when the engagement lock refuses; the route sends `response` (409). */
+export class DisputeEngagementRefusedError extends Error {
+  constructor(readonly response: NextResponse) {
+    super('The service engagement refused this dispute');
+  }
+}
+
 export interface PersistGeneratedDisputeDraftInput {
   draftId?: string;
   clientId: string;
+  /**
+   * Set only when the dispute is created already sent or submitted: the engagement is locked FOR SHARE as the first
+   * statement of the write transaction and re-checked (active, the client's own, credit restoration), so a client
+   * cancellation cannot commit between the route's check and this write. Lock order: engagement, then dispute insert.
+   */
+  lockEngagement?: { engagementId: string; clientId: string };
   serviceEngagementId?: string | null;
   /** The next-round list (dispute cycle) the letter was generated from; omitted leaves it unchanged. */
   disputeCycleId?: string | null;
@@ -160,6 +174,10 @@ export async function persistGeneratedDisputeDraft(
   const defaultEngagement = input.serviceEngagementId ? null : await defaultEngagementId(input.clientId);
 
   return db.transaction(async (tx) => {
+    if (input.lockEngagement) {
+      const refusal = await lockRestorationEngagementShared(tx, input.lockEngagement.engagementId, input.lockEngagement.clientId);
+      if (refusal) throw new DisputeEngagementRefusedError(refusal);
+    }
     const existing = input.draftId
       ? (await tx
           .select({ id: disputes.id, status: disputes.status, serviceEngagementId: disputes.serviceEngagementId })
