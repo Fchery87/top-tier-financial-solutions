@@ -1,12 +1,80 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { serviceEngagements } from '@/db/schema';
-import { activeEngagementIds } from '@/lib/client-agreements/legacy-agreement';
 
 export const ENGAGEMENT_NOT_ACTIVE_CODE = 'ENGAGEMENT_NOT_ACTIVE';
 
 export const ENGAGEMENT_REQUIRED_CODE = 'ENGAGEMENT_REQUIRED';
+
+export const ENGAGEMENT_WRONG_SERVICE_CODE = 'ENGAGEMENT_WRONG_SERVICE';
+
+type Executor = Pick<typeof db, 'select'>;
+
+const wrongServiceResponse = () =>
+  NextResponse.json(
+    { error: 'Disputes can only be tied to a credit restoration engagement', code: ENGAGEMENT_WRONG_SERVICE_CODE },
+    { status: 409 },
+  );
+
+/**
+ * The client's active CREDIT RESTORATION engagements. Dispute work is restoration work: another active engagement (for
+ * example a credit audit that stayed open after the restoration engagement was cancelled in the CROA Cancellation
+ * Window) must never gate or receive a dispute. The legacy-agreement helper keeps its own service-type-blind lookup.
+ */
+export async function activeRestorationEngagementIds(executor: Executor, clientId: string): Promise<string[]> {
+  const rows = await executor
+    .select({ id: serviceEngagements.id })
+    .from(serviceEngagements)
+    .where(and(
+      eq(serviceEngagements.clientId, clientId),
+      eq(serviceEngagements.status, 'active'),
+      eq(serviceEngagements.serviceType, 'credit_restoration'),
+    ));
+  return rows.map((row) => row.id);
+}
+
+export async function soleActiveRestorationEngagementId(executor: Executor, clientId: string): Promise<string | null> {
+  const active = await activeRestorationEngagementIds(executor, clientId);
+  return active.length === 1 ? active[0] : null;
+}
+
+/** 409 ENGAGEMENT_WRONG_SERVICE when the client's own engagement is not credit restoration; null otherwise. */
+export async function engagementWrongServiceResponse(engagementId: string, clientId: string): Promise<NextResponse | null> {
+  const [engagement] = await db
+    .select({ clientId: serviceEngagements.clientId, serviceType: serviceEngagements.serviceType })
+    .from(serviceEngagements)
+    .where(eq(serviceEngagements.id, engagementId))
+    .limit(1);
+  if (engagement && engagement.clientId === clientId && engagement.serviceType !== 'credit_restoration') return wrongServiceResponse();
+  return null;
+}
+
+/**
+ * Inside the transaction that writes the dispute: locks the engagement row FOR SHARE and re-checks that it is the
+ * client's own, active, credit restoration engagement. A client cancellation (agreement, then engagement FOR NO KEY
+ * UPDATE) either committed before this lock (refused here) or waits until the dispute update commits. Lock order: take
+ * no invoice or agreement lock after this one.
+ */
+export async function lockRestorationEngagementShared(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  engagementId: string,
+  clientId: string,
+): Promise<NextResponse | null> {
+  const [engagement] = await tx
+    .select({ status: serviceEngagements.status, clientId: serviceEngagements.clientId, serviceType: serviceEngagements.serviceType })
+    .from(serviceEngagements)
+    .where(eq(serviceEngagements.id, engagementId))
+    .limit(1)
+    .for('share');
+  if (!engagement || engagement.clientId !== clientId || engagement.status !== 'active') {
+    return NextResponse.json(
+      { error: 'The service engagement is not active', code: ENGAGEMENT_NOT_ACTIVE_CODE },
+      { status: 409 },
+    );
+  }
+  return engagement.serviceType === 'credit_restoration' ? null : wrongServiceResponse();
+}
 
 /**
  * External execution (dispute submission, Services Rendered) is only allowed for an `active` engagement that belongs to
@@ -17,7 +85,7 @@ export const ENGAGEMENT_REQUIRED_CODE = 'ENGAGEMENT_REQUIRED';
  */
 export async function engagementNotActiveResponse(
   engagementId: string | null | undefined,
-  options: { clientId: string; requireEngagement?: boolean },
+  options: { clientId: string; requireEngagement?: boolean; requireRestoration?: boolean },
 ): Promise<NextResponse | null> {
   if (!engagementId) {
     if (!options.requireEngagement) return null;
@@ -27,11 +95,14 @@ export async function engagementNotActiveResponse(
     );
   }
   const [engagement] = await db
-    .select({ status: serviceEngagements.status, clientId: serviceEngagements.clientId })
+    .select({ status: serviceEngagements.status, clientId: serviceEngagements.clientId, serviceType: serviceEngagements.serviceType })
     .from(serviceEngagements)
     .where(eq(serviceEngagements.id, engagementId))
     .limit(1);
-  if (engagement && engagement.status === 'active' && engagement.clientId === options.clientId) return null;
+  if (engagement && engagement.status === 'active' && engagement.clientId === options.clientId) {
+    if (options.requireRestoration && engagement.serviceType !== 'credit_restoration') return wrongServiceResponse();
+    return null;
+  }
   return NextResponse.json(
     { error: 'The service engagement is not active', code: ENGAGEMENT_NOT_ACTIVE_CODE },
     { status: 409 },
@@ -50,13 +121,14 @@ export async function resolveSubmissionEngagement(
   clientId: string,
 ): Promise<{ engagementId: string; response: null } | { engagementId: null; response: NextResponse }> {
   if (engagementId) {
-    const inactive = await engagementNotActiveResponse(engagementId, { clientId, requireEngagement: true });
+    const inactive = await engagementNotActiveResponse(engagementId, { clientId, requireEngagement: true, requireRestoration: true });
     return inactive ? { engagementId: null, response: inactive } : { engagementId, response: null };
   }
-  const active = await activeEngagementIds(db, clientId);
+  // Only credit restoration engagements: a surviving credit audit must not stand in for a cancelled restoration.
+  const active = await activeRestorationEngagementIds(db, clientId);
   if (active.length === 1) {
     // Same client-ownership and active checks as an explicit engagement.
-    const inactive = await engagementNotActiveResponse(active[0], { clientId, requireEngagement: true });
+    const inactive = await engagementNotActiveResponse(active[0], { clientId, requireEngagement: true, requireRestoration: true });
     return inactive ? { engagementId: null, response: inactive } : { engagementId: active[0], response: null };
   }
   if (active.length === 0) {

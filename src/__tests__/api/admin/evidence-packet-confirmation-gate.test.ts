@@ -5,6 +5,7 @@ import { NextRequest } from 'next/server';
 const dbMock = vi.hoisted(() => ({
   select: vi.fn(),
   update: vi.fn(),
+  transaction: vi.fn(),
 }));
 
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
@@ -17,6 +18,11 @@ vi.mock('@/lib/letter-findings', async (importOriginal) => ({
 }));
 vi.mock('@/db/client', () => ({
   db: dbMock,
+}));
+vi.mock('@/lib/engagement-active', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/engagement-active')>()),
+  // The FOR SHARE lock inside the mark-sent transaction is covered in engagement-active.test.ts.
+  lockRestorationEngagementShared: vi.fn(async () => null),
 }));
 
 vi.mock('@/lib/admin-session', () => ({
@@ -61,6 +67,7 @@ const approvedRequest = {
 describe('high-risk confirmation gates', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
     requireCapabilityMock.mockResolvedValue({ id: 'staff-1', email: 'staff@example.com', role: 'staff' });
     requireLatestApprovedReportForClientMock.mockResolvedValue({ allowed: true });
   });
@@ -115,7 +122,7 @@ describe('high-risk confirmation gates', () => {
         sentAt: null,
         escalationHistory: null,
       }]))
-      .mockReturnValueOnce(rows([{ status: 'active', clientId: 'client-1' }]))
+      .mockReturnValueOnce(rows([{ status: 'active', clientId: 'client-1', serviceType: 'credit_restoration' }]))
       .mockReturnValueOnce(rows([{
         claimType: 'fraud',
         documentIds: JSON.stringify(['doc-1']),
@@ -150,7 +157,7 @@ describe('high-risk confirmation gates', () => {
         sentAt: null,
         escalationHistory: null,
       }]))
-      .mockReturnValueOnce(rows([{ status: 'active', clientId: 'client-1' }]))
+      .mockReturnValueOnce(rows([{ status: 'active', clientId: 'client-1', serviceType: 'credit_restoration' }]))
       .mockReturnValueOnce(rows([]));
 
     const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');

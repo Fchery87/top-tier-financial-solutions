@@ -2,7 +2,7 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { db } from '@/db/client';
 import { disputeLetterRevisions, disputes, evidencePackets } from '@/db/schema';
-import { soleActiveEngagementId } from '@/lib/client-agreements/legacy-agreement';
+import { soleActiveRestorationEngagementId } from '@/lib/engagement-active';
 import type { LetterLintFinding } from '@/lib/letter-lint';
 import type { Selection } from '@/lib/letter-library-selector';
 import type { LetterRevisionSource } from '@/lib/dispute-letter-workflow';
@@ -133,12 +133,13 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
 }
 
 /**
- * Drafts created without an engagement are bound to the client's sole active engagement so that marking them sent
- * later passes the engagement gate. Never fails creation: any lookup problem leaves the dispute unbound.
+ * Drafts created without an engagement are bound to the client's sole active credit restoration engagement so that
+ * marking them sent later passes the engagement gate. Runs before the write transaction (a failed statement inside it
+ * would abort the transaction), and never fails creation: any lookup problem leaves the dispute unbound.
  */
-async function defaultEngagementId(executor: Parameters<typeof soleActiveEngagementId>[0], clientId: string): Promise<string | null> {
+async function defaultEngagementId(clientId: string): Promise<string | null> {
   try {
-    return await soleActiveEngagementId(executor, clientId);
+    return await soleActiveRestorationEngagementId(db, clientId);
   } catch {
     return null;
   }
@@ -155,10 +156,13 @@ export async function persistGeneratedDisputeDraft(
   const generationMetadata = buildGenerationMetadata(input.selection);
   const lintFindings = input.lintFindings ? JSON.stringify(input.lintFindings) : null;
 
+  // N5: resolved before the transaction. N3: a regeneration keeps the stored engagement when the input omits one.
+  const defaultEngagement = input.serviceEngagementId ? null : await defaultEngagementId(input.clientId);
+
   return db.transaction(async (tx) => {
     const existing = input.draftId
       ? (await tx
-          .select({ id: disputes.id, status: disputes.status })
+          .select({ id: disputes.id, status: disputes.status, serviceEngagementId: disputes.serviceEngagementId })
           .from(disputes)
           .where(eq(disputes.id, input.draftId))
           .limit(1))[0]
@@ -181,7 +185,9 @@ export async function persistGeneratedDisputeDraft(
       revision = (lastRevision?.revision || 0) + 1;
     }
     const values = draftValues(
-      input.serviceEngagementId ? input : { ...input, serviceEngagementId: await defaultEngagementId(tx, input.clientId) },
+      input.serviceEngagementId
+        ? input
+        : { ...input, serviceEngagementId: existing ? existing.serviceEngagementId ?? defaultEngagement : defaultEngagement },
       now,
     );
     if (existing) {

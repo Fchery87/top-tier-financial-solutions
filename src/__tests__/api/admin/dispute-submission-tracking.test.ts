@@ -6,6 +6,7 @@ const dbMock = vi.hoisted(() => ({
   select: vi.fn(),
   update: vi.fn(),
   insert: vi.fn(),
+  transaction: vi.fn(),
 }));
 
 const authMock = vi.hoisted(() => ({
@@ -16,9 +17,15 @@ const authMock = vi.hoisted(() => ({
 
 const getUserRoleMock = vi.hoisted(() => vi.fn());
 const findAwaitingClientConfirmationMock = vi.hoisted(() => vi.fn());
+const lockMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/db/client', () => ({
   db: dbMock,
+}));
+vi.mock('@/lib/engagement-active', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/engagement-active')>()),
+  // The FOR SHARE lock inside the mark-sent transaction is covered in engagement-active.test.ts.
+  lockRestorationEngagementShared: lockMock,
 }));
 
 vi.mock('@/lib/auth', () => ({
@@ -47,16 +54,18 @@ vi.mock('@/lib/dispute-evidence', async (importOriginal) => ({
 describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
     authMock.api.getSession.mockResolvedValue({ user: { id: 'admin-1', email: 'admin@example.com' } });
     getUserRoleMock.mockResolvedValue('super_admin');
     findAwaitingClientConfirmationMock.mockResolvedValue(false);
+    lockMock.mockResolvedValue(null);
   });
 
   it('blocks marking a dispute sent while a high-risk packet awaits client confirmation', async () => {
     const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
     findAwaitingClientConfirmationMock.mockResolvedValue(true);
 
-    dbMock.select.mockReturnValue({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1', clientId: 'client-1', serviceEngagementId: 'eng-1', status: 'active', negativeItemId: null, sentAt: null, escalationHistory: null }]) }) }) });
+    dbMock.select.mockReturnValue({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1', clientId: 'client-1', serviceEngagementId: 'eng-1', status: 'active', serviceType: 'credit_restoration', negativeItemId: null, sentAt: null, escalationHistory: null }]) }) }) });
 
     const response = await PUT(
       new NextRequest('http://localhost/api/workspace/disputes/dispute-1', {
@@ -73,7 +82,7 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
   }, 30000);
 
   it.each([
-    ["another client's active engagement", 'eng-b', [{ status: 'active', clientId: 'client-b' }], 'ENGAGEMENT_NOT_ACTIVE'],
+    ["another client's active engagement", 'eng-b', [{ status: 'active', clientId: 'client-b', serviceType: 'credit_restoration' }], 'ENGAGEMENT_NOT_ACTIVE'],
   ])('refuses marking a dispute sent with %s', async (_label, engagementId, engagementRows, code) => {
     const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
     const rows = (result: unknown[]) => ({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue(result) }) }) });
@@ -131,7 +140,7 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
 
     findAwaitingClientConfirmationMock.mockResolvedValue(true);
     dbMock.select.mockReset();
-    dbMock.select.mockReturnValue(rows([{ id: 'dispute-1', clientId: 'client-1', serviceEngagementId: 'eng-1', status: 'active', negativeItemId: null, sentAt: null, escalationHistory: null }]));
+    dbMock.select.mockReturnValue(rows([{ id: 'dispute-1', clientId: 'client-1', serviceEngagementId: 'eng-1', status: 'active', serviceType: 'credit_restoration', negativeItemId: null, sentAt: null, escalationHistory: null }]));
     const awaiting = await call();
     expect(awaiting.status).toBe(409);
     expect(await awaiting.json()).toEqual({ error: 'High-risk evidence packet is awaiting client confirmation' });
@@ -157,7 +166,7 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
       dbMock.select
         .mockReturnValueOnce(limitRows([draft]))
         .mockReturnValueOnce(listRows([{ id: 'eng-9' }]))
-        .mockReturnValueOnce(limitRows([{ status: 'active', clientId: 'client-1' }]))
+        .mockReturnValueOnce(limitRows([{ status: 'active', clientId: 'client-1', serviceType: 'credit_restoration' }]))
         .mockReturnValueOnce(limitRows([{ ...draft, status: 'sent', serviceEngagementId: 'eng-9' }]));
       dbMock.update.mockReturnValue({ set: vi.fn((values) => { updateValues.push(values); return { where: vi.fn().mockResolvedValue(undefined) }; }) });
       dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ onConflictDoNothing: vi.fn().mockResolvedValue(undefined), onConflictDoUpdate: vi.fn().mockResolvedValue(undefined) }) });
@@ -188,7 +197,7 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
   it('blocks marking a dispute submitted without submission tracking', async () => {
     const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
 
-    dbMock.select.mockReturnValue({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1', clientId: 'client-1', serviceEngagementId: 'eng-1', status: 'active', negativeItemId: null, sentAt: null, escalationHistory: null }]) }) }) });
+    dbMock.select.mockReturnValue({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1', clientId: 'client-1', serviceEngagementId: 'eng-1', status: 'active', serviceType: 'credit_restoration', negativeItemId: null, sentAt: null, escalationHistory: null }]) }) }) });
 
     const response = await PUT(
       new NextRequest('http://localhost/api/workspace/disputes/dispute-1', {
@@ -230,7 +239,7 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
 
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1', clientId: 'client-1', negativeItemId: null, serviceEngagementId: 'eng-1', bureau: 'experian', round: 1, sentAt: null, escalationHistory: null, escalationPath: 'bureau' }]) }) }) })
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ status: 'active', clientId: 'client-1' }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ status: 'active', clientId: 'client-1', serviceType: 'credit_restoration' }]) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([updatedDispute]) }) }) });
     dbMock.update.mockReturnValue({ set: vi.fn((values) => { updateValues.push(values); return { where: vi.fn().mockResolvedValue(undefined) }; }) });
     dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ onConflictDoNothing: vi.fn().mockResolvedValue(undefined), onConflictDoUpdate: vi.fn().mockResolvedValue(undefined) }) });
@@ -268,4 +277,65 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
       submission_proof_document_url: 'portal-documents/user-1/certified-proof.pdf',
     });
   }, 30000);
+  describe('N1: dispute work needs an active credit restoration engagement', () => {
+    const limitRows = (result: unknown[]) => ({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue(result) }) }) });
+    const listRows = (result: unknown[]) => ({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(result) }) });
+    const draft = { id: 'dispute-1', clientId: 'client-1', serviceEngagementId: null, negativeItemId: null, bureau: 'experian', round: 1, sentAt: null, escalationHistory: null, escalationPath: 'bureau' };
+    const body = JSON.stringify({ status: 'sent', submissionMethod: 'certified_mail', submissionRecipient: 'Experian', submissionDate: '2026-12-14' });
+    const call = async () => {
+      const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+      return PUT(new NextRequest('http://localhost/api/workspace/disputes/dispute-1', { method: 'PUT', body }), { params: Promise.resolve({ id: 'dispute-1' }) });
+    };
+
+    it('credit audit active, restoration closed: an unbound dispute is refused (409) and not bound or sent', async () => {
+      // The restoration-only default lookup finds no active engagement (the audit is filtered out).
+      dbMock.select.mockReturnValueOnce(limitRows([draft])).mockReturnValueOnce(listRows([]));
+      const response = await call();
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'ENGAGEMENT_NOT_ACTIVE' });
+      expect(dbMock.update).not.toHaveBeenCalled();
+      expect(dbMock.transaction).not.toHaveBeenCalled();
+    }, 30000);
+
+    it('an explicit credit audit engagement is refused with ENGAGEMENT_WRONG_SERVICE', async () => {
+      dbMock.select
+        .mockReturnValueOnce(limitRows([{ ...draft, serviceEngagementId: 'eng-audit' }]))
+        .mockReturnValueOnce(limitRows([{ status: 'active', clientId: 'client-1', serviceType: 'credit_audit' }]));
+      const response = await call();
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'ENGAGEMENT_WRONG_SERVICE' });
+      expect(dbMock.update).not.toHaveBeenCalled();
+    }, 30000);
+
+    it('an active restoration engagement binds and sends inside one transaction, after the FOR SHARE lock', async () => {
+      const order: string[] = [];
+      lockMock.mockImplementation(async () => { order.push('lock'); return null; });
+      const updateValues: Record<string, unknown>[] = [];
+      dbMock.select
+        .mockReturnValueOnce(limitRows([draft]))
+        .mockReturnValueOnce(listRows([{ id: 'eng-r' }]))
+        .mockReturnValueOnce(limitRows([{ status: 'active', clientId: 'client-1', serviceType: 'credit_restoration' }]))
+        .mockReturnValueOnce(limitRows([{ ...draft, status: 'sent', serviceEngagementId: 'eng-r' }]));
+      dbMock.update.mockReturnValue({ set: vi.fn((values) => { order.push('update'); updateValues.push(values); return { where: vi.fn().mockResolvedValue(undefined) }; }) });
+      dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ onConflictDoNothing: vi.fn().mockResolvedValue(undefined), onConflictDoUpdate: vi.fn().mockResolvedValue(undefined) }) });
+      const response = await call();
+      expect(response.status).toBe(200);
+      expect(updateValues[0]).toMatchObject({ status: 'sent', serviceEngagementId: 'eng-r' });
+      expect(lockMock).toHaveBeenCalledWith(dbMock, 'eng-r', 'client-1');
+      expect(order.slice(0, 2)).toEqual(['lock', 'update']);
+      expect(dbMock.transaction).toHaveBeenCalledTimes(1);
+    }, 30000);
+
+    it('a cancellation that commits between the check and the write is caught by the lock: 409 and no update', async () => {
+      lockMock.mockResolvedValue(Response.json({ error: 'The service engagement is not active', code: 'ENGAGEMENT_NOT_ACTIVE' }, { status: 409 }));
+      dbMock.select
+        .mockReturnValueOnce(limitRows([draft]))
+        .mockReturnValueOnce(listRows([{ id: 'eng-r' }]))
+        .mockReturnValueOnce(limitRows([{ status: 'active', clientId: 'client-1', serviceType: 'credit_restoration' }]));
+      const response = await call();
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'ENGAGEMENT_NOT_ACTIVE' });
+      expect(dbMock.update).not.toHaveBeenCalled();
+    }, 30000);
+  });
 });

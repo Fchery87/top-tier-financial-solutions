@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { resolveSubmissionEngagement } from '@/lib/engagement-active';
+import { lockRestorationEngagementShared, resolveSubmissionEngagement } from '@/lib/engagement-active';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
@@ -419,11 +419,23 @@ export async function PUT(
     });
     updateData.escalationHistory = JSON.stringify(existingHistory);
     
-    // Update dispute
-    await db
-      .update(disputes)
-      .set(updateData)
-      .where(eq(disputes.id, id));
+    // Update dispute. Marking it sent re-checks the engagement and writes in ONE transaction that holds the engagement
+    // row FOR SHARE, so a client cancellation cannot slip in between the check and the write.
+    const gateEngagementId = currentDispute.serviceEngagementId ?? submissionEngagementId;
+    if (markingSent && gateEngagementId) {
+      const refused = await db.transaction(async (tx) => {
+        const lockRefusal = await lockRestorationEngagementShared(tx, gateEngagementId, currentDispute.clientId);
+        if (lockRefusal) return lockRefusal;
+        await tx.update(disputes).set(updateData).where(eq(disputes.id, id));
+        return null;
+      });
+      if (refused) return refused;
+    } else {
+      await db
+        .update(disputes)
+        .set(updateData)
+        .where(eq(disputes.id, id));
+    }
 
     logServerEvent({ level: 'info', event: 'server.app.api.admin.disputes.id.log', error: `[AUDIT] Dispute ${id} updated by admin ${adminUser.email}` });
 

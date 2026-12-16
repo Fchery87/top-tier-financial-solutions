@@ -1,5 +1,5 @@
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
-import { resolveSubmissionEngagement } from '@/lib/engagement-active';
+import { engagementWrongServiceResponse, resolveSubmissionEngagement } from '@/lib/engagement-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { disputes, clients } from '@/db/schema';
@@ -263,6 +263,11 @@ async function postHandler(request: NextRequest) {
       const resolved = await resolveSubmissionEngagement(serviceEngagementId, clientId);
       if (resolved.response) return resolved.response;
       resolvedEngagementId = resolved.engagementId;
+    }
+    else if (serviceEngagementId) {
+      // A draft may only name a credit restoration engagement (never, for example, a credit audit).
+      const wrongService = await engagementWrongServiceResponse(serviceEngagementId, clientId);
+      if (wrongService) return wrongService;
     }
 
     // Persist the dispute and its first revision through the shared generation seam.

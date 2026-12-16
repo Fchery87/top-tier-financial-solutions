@@ -71,6 +71,21 @@ describe('POST /api/workspace/disputes policy traceability', () => {
     dbMock.transaction.mockImplementation(async (callback: (tx: typeof txMock) => Promise<unknown>) => callback(txMock));
   });
 
+  it('refuses a draft that names a credit audit engagement (409 ENGAGEMENT_WRONG_SERVICE) before persisting', async () => {
+    const { POST } = await import('@/app/api/workspace/disputes/route');
+    dbMock.select
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', firstName: 'Jane', lastName: 'Client' }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([CLIENT_IDENTITY_ROW]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ clientId: 'client-1', serviceType: 'credit_audit' }]) }) }) });
+    const response = await POST(new NextRequest('http://localhost/api/workspace/disputes', {
+      method: 'POST',
+      body: JSON.stringify({ clientId: 'client-1', bureau: 'experian', disputeReason: 'verification_required', reasonCodes: ['verification_required'], serviceEngagementId: 'eng-audit' }),
+    }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'ENGAGEMENT_WRONG_SERVICE' });
+    expect(dbMock.transaction).not.toHaveBeenCalled();
+  });
+
   it('persists the server-decided policy with generated letter content', async () => {
     const { POST } = await import('@/app/api/workspace/disputes/route');
     const insertedValues: Record<string, unknown>[] = [];
@@ -104,6 +119,8 @@ describe('POST /api/workspace/disputes policy traceability', () => {
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', firstName: 'Jane', lastName: 'Client' }]) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([CLIENT_IDENTITY_ROW]) }) }) })
+      // The default-engagement lookup (runs before the transaction): no active restoration engagement.
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([createdDispute]) }) }) });
     txMock.insert.mockReturnValue({ values: vi.fn((values) => { insertedValues.push(values); return Promise.resolve(); }) });
     dbMock.update.mockReturnValue({ set: vi.fn(() => ({ where: vi.fn().mockResolvedValue(undefined) })) });
@@ -171,6 +188,8 @@ describe('POST /api/workspace/disputes policy traceability', () => {
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', firstName: 'Jane', lastName: 'Client' }]) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([CLIENT_IDENTITY_ROW]) }) }) })
+      // The default-engagement lookup (runs before the transaction): no active restoration engagement.
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) })
       // No active engagement for the client.
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) });
 

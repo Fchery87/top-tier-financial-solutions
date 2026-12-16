@@ -17,6 +17,11 @@ const decideHighRiskClaimsMock = vi.hoisted(() => vi.fn());
 const storeMock = vi.hoisted(() => ({ loadDisputeCycle: vi.fn(), moveCycleToReady: vi.fn(), moveCycleToSentIfComplete: vi.fn() }));
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
+vi.mock('@/lib/engagement-active', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/engagement-active')>()),
+  // The FOR SHARE lock inside the mark-sent transaction is covered in engagement-active.test.ts.
+  lockRestorationEngagementShared: vi.fn(async () => null),
+}));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/next-round-store', () => storeMock);
 vi.mock('@/lib/db-encryption', () => {
@@ -75,7 +80,7 @@ function arrange(itemRow: Record<string, unknown> = item()) {
   rowsByTable.set(clients, [{ id: 'client-1', userId: null, firstName: 'Jane', lastName: 'Client' }]);
   rowsByTable.set(negativeItems, [itemRow]);
   rowsByTable.set(itemCorrections, []);
-  rowsByTable.set(serviceEngagements, [{ id: 'e1', clientId: 'client-1', status: 'active' }]);
+  rowsByTable.set(serviceEngagements, [{ id: 'e1', clientId: 'client-1', status: 'active', serviceType: 'credit_restoration' }]);
 }
 
 const generateUrl = 'http://localhost/api/workspace/disputes/generate-letter';
