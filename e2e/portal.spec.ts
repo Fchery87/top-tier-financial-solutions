@@ -62,9 +62,13 @@ for (const viewport of WIDTHS) {
       const dialog = page.getByRole('dialog');
       await expect(dialog).toBeVisible();
       await expect(dialog.getByRole('combobox', { name: 'Document type' }).locator('option[value="ssn_card"]')).toHaveCount(1);
-      const fileInput = dialog.locator('input[type="file"]');
-      await expect(fileInput).toHaveAttribute('accept', 'image/*,application/pdf');
-      await expect(fileInput).toHaveAttribute('capture', 'environment');
+      // Two inputs: the camera one (capture) and a plain file one so phones can still pick a PDF or a gallery photo.
+      const photoInput = dialog.getByLabel('Take a photo');
+      await expect(photoInput).toHaveAttribute('accept', 'image/*');
+      await expect(photoInput).toHaveAttribute('capture', 'environment');
+      const fileInput = dialog.getByLabel('Choose a file');
+      await expect(fileInput).not.toHaveAttribute('capture', /.*/);
+      await expect(fileInput).toHaveAttribute('accept', /application\/pdf/);
       await expectNoHorizontalScroll(page);
     });
 

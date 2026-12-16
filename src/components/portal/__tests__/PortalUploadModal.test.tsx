@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -15,11 +16,71 @@ describe('PortalUploadModal', () => {
     expect(values).toEqual(['id_document', 'proof_of_address', 'ssn_card', 'credit_report', 'dispute_letter', 'correspondence', 'other']);
   });
 
-  it('opens the rear camera on phones for identity documents through the file input, never getUserMedia', async () => {
+  it('offers a camera input that opens the rear camera and a separate file input without capture', () => {
     render(<PortalUploadModal open onClose={() => {}} onUploadComplete={() => {}} />);
-    const input = screen.getByLabelText('Choose a file or take a photo');
-    expect(input).toHaveAttribute('accept', 'image/*,application/pdf');
-    expect(input).toHaveAttribute('capture', 'environment');
+    const photo = screen.getByLabelText('Take a photo');
+    expect(photo).toHaveAttribute('accept', 'image/*');
+    expect(photo).toHaveAttribute('capture', 'environment');
+    const file = screen.getByLabelText('Choose a file');
+    expect(file).not.toHaveAttribute('capture');
+    expect(file.getAttribute('accept')).toContain('application/pdf');
+    expect(file.getAttribute('accept')).toContain('image/jpeg');
+  });
+
+  it('accepts exactly the MIME set of the selected document type on the file input', async () => {
+    render(<PortalUploadModal open onClose={() => {}} onUploadComplete={() => {}} />);
+    const file = screen.getByLabelText('Choose a file');
+    expect(file.getAttribute('accept')).not.toContain('text/plain');
+    expect(file.getAttribute('accept')).not.toContain('wordprocessingml');
+    await userEvent.selectOptions(screen.getByLabelText('Document type'), 'credit_report');
+    expect(file.getAttribute('accept')).toContain('text/plain');
+    expect(file.getAttribute('accept')).toContain('wordprocessingml');
+  });
+
+  it('lets a phone user pick a PDF through the file input and upload it', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
+    vi.stubGlobal('fetch', fetchMock);
+    const onUploadComplete = vi.fn();
+    render(<PortalUploadModal open onClose={() => {}} onUploadComplete={onUploadComplete} />);
+
+    await userEvent.upload(screen.getByLabelText('Choose a file'), new File(['%PDF-1.4'], 'bill.pdf', { type: 'application/pdf' }));
+    expect(screen.getByText('bill.pdf')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Upload' }));
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(onUploadComplete).toHaveBeenCalled();
+  });
+
+  it('moves focus into the dialog, traps Tab, closes on Escape and returns focus to the trigger', async () => {
+    function Harness() {
+      const [open, setOpen] = React.useState(false);
+      return (
+        <>
+          <button onClick={() => setOpen(true)}>Open upload</button>
+          <PortalUploadModal open={open} onClose={() => setOpen(false)} onUploadComplete={() => {}} />
+        </>
+      );
+    }
+    render(<Harness />);
+    const trigger = screen.getByRole('button', { name: 'Open upload' });
+    await userEvent.click(trigger);
+
+    const dialog = screen.getByRole('dialog', { name: 'Upload a document' });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // Tab never leaves the dialog, in either direction.
+    for (let i = 0; i < 12; i++) {
+      await userEvent.tab();
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    }
+    for (let i = 0; i < 12; i++) {
+      await userEvent.tab({ shift: true });
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    }
+
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
   });
 
   it('shows the server refusal inline when the file type is not allowed', async () => {
@@ -31,7 +92,7 @@ describe('PortalUploadModal', () => {
     const onUploadComplete = vi.fn();
     render(<PortalUploadModal open onClose={() => {}} onUploadComplete={onUploadComplete} />);
 
-    await userEvent.upload(screen.getByLabelText('Choose a file or take a photo'), new File(['%PDF-1.4'], 'card.pdf', { type: 'application/pdf' }));
+    await userEvent.upload(screen.getByLabelText('Choose a file'), new File(['%PDF-1.4'], 'card.pdf', { type: 'application/pdf' }));
     await userEvent.click(screen.getByRole('button', { name: 'Upload' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('upload a photo (JPEG, PNG, GIF or WebP) or a PDF');
@@ -44,7 +105,7 @@ describe('PortalUploadModal', () => {
     render(<PortalUploadModal open onClose={() => {}} onUploadComplete={() => {}} />);
 
     await userEvent.upload(
-      screen.getByLabelText('Choose a file or take a photo'),
+      screen.getByLabelText('Choose a file'),
       new File(['x'], 'card.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }),
       { applyAccept: false },
     );
