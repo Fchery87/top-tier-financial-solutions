@@ -1,3 +1,5 @@
+import { effectiveCancellationDeadline } from '@/lib/client-agreements/business-days';
+
 export type ComplianceGateCheckSource = 'derived' | 'attested';
 
 export const COMPLIANCE_GATE_CHECKS = [
@@ -46,6 +48,7 @@ export type ComplianceGateCheckRecord = {
 export type ComplianceGateFacts = {
   clientUserId: string | null;
   signedAgreement: {
+    signedAt: Date | null;
     cancellationDeadline: Date | null;
     cancelledAt: Date | null;
     feeTermsSnapshot: string | null;
@@ -62,6 +65,8 @@ export function deriveComplianceGateChecks(
   now: Date,
 ): ComplianceGateCheckRecord[] {
   const agreement = facts.signedAgreement;
+  // Later of the stored deadline and the one recomputed from the signing time (business-days.ts).
+  const cancellationDeadline = agreement ? effectiveCancellationDeadline(agreement) : null;
   const documentCompleted = (key: string) =>
     facts.documentChecklist.some((item) => item.key === key && item.completed);
 
@@ -84,16 +89,16 @@ export function deriveComplianceGateChecks(
       agreement ? 'Not every required disclosure is acknowledged' : 'No signed service agreement',
     ),
     cancellation_deadline_calculated: result(
-      Boolean(agreement?.cancellationDeadline),
+      Boolean(cancellationDeadline),
       agreement ? 'Signed agreement has no cancellation deadline' : 'No signed service agreement',
     ),
     cancellation_window_complete: result(
-      Boolean(agreement?.cancellationDeadline)
+      Boolean(cancellationDeadline)
         && !agreement!.cancelledAt
-        && agreement!.cancellationDeadline!.getTime() < now.getTime(),
+        && cancellationDeadline!.getTime() < now.getTime(),
       agreement?.cancelledAt
         ? 'Agreement was cancelled'
-        : agreement?.cancellationDeadline
+        : cancellationDeadline
           ? 'Cancellation window is still open'
           : 'No cancellation deadline',
     ),

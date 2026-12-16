@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { agreementTemplates, clientAgreements, clientFeeTerms, clients, serviceEngagements } from '@/db/schema';
+import { effectiveCancellationDeadline } from './business-days';
 import { cancellationWindow, type CancellationWindowState } from './cancellation-window';
 
 export interface ClientAgreementsView {
@@ -73,6 +74,8 @@ export async function loadClientAgreementsView(clientId: string, now: Date): Pro
     archived: Boolean(client.archivedAt),
     agreements: agreementRows.map((row) => ({
       ...row,
+      // Signed agreements show the effective deadline (later of stored and recomputed).
+      cancellationDeadline: row.status === 'signed' ? effectiveCancellationDeadline(row) : row.cancellationDeadline,
       status: row.status ?? 'draft',
       cancellationWindow: cancellationWindow(row, now),
     })),

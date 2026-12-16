@@ -84,6 +84,13 @@ describe('decideInvoicePayable', () => {
     }))).toEqual({ payable: false, blockers: [{ kind: 'engagement_closed_without_service' }] });
   });
 
+  it('is not payable for a closed engagement even when a services-rendered event exists and the gate passes', () => {
+    expect(decideInvoicePayable(facts({ hasServicesRenderedEvent: true, engagement: { status: 'closed' } })))
+      .toEqual({ payable: false, blockers: [{ kind: 'engagement_not_active' }] });
+    expect(decideInvoicePayable(facts({ hasServicesRenderedEvent: true, engagement: { status: 'superseded' } })))
+      .toEqual({ payable: false, blockers: [{ kind: 'engagement_not_active' }] });
+  });
+
   it('blocks while the sales channel is unknown', () => {
     expect(decideInvoicePayable(facts({ engagement: { salesChannel: null } })))
       .toEqual({ payable: false, blockers: [{ kind: 'sales_channel_unknown' }] });

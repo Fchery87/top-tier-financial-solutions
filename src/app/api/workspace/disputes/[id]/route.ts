@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { engagementNotActiveResponse } from '@/lib/engagement-active';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
@@ -247,6 +248,9 @@ export async function PUT(
 
     const markingSent = status === 'sent' || (sentAt !== undefined && sentAt !== null);
     if (markingSent) {
+      // Marking a dispute sent is external execution: only an active engagement may do it.
+      const inactive = await engagementNotActiveResponse(currentDispute.serviceEngagementId);
+      if (inactive) return inactive;
       const awaitingConfirmation = await findAwaitingClientConfirmation(id);
       if (awaitingConfirmation) {
         return NextResponse.json({ error: 'High-risk evidence packet is awaiting client confirmation' }, { status: 409 });

@@ -72,6 +72,26 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
     expect(dbMock.update).not.toHaveBeenCalled();
   }, 30000);
 
+  it.each(['closed', 'superseded'])('refuses marking a dispute sent when its engagement is %s', async (status) => {
+    const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+    const rows = (result: unknown[]) => ({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue(result) }) }) });
+    dbMock.select
+      .mockReturnValueOnce(rows([{ id: 'dispute-1', clientId: 'client-1', serviceEngagementId: 'eng-1', negativeItemId: null, sentAt: null, escalationHistory: null }]))
+      .mockReturnValueOnce(rows([{ status }]));
+
+    const response = await PUT(
+      new NextRequest('http://localhost/api/workspace/disputes/dispute-1', {
+        method: 'PUT',
+        body: JSON.stringify({ status: 'sent', submissionMethod: 'certified_mail', submissionRecipient: 'Equifax', submissionDate: '2026-12-14' }),
+      }),
+      { params: Promise.resolve({ id: 'dispute-1' }) },
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'ENGAGEMENT_NOT_ACTIVE' });
+    expect(dbMock.update).not.toHaveBeenCalled();
+  }, 30000);
+
   it('blocks marking a dispute submitted without submission tracking', async () => {
     const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
 

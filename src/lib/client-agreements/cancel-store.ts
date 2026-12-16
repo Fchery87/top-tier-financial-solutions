@@ -30,7 +30,7 @@ export async function cancelAgreementByClient(input: {
 }): Promise<ClientCancellationResult> {
   return db.transaction(async (tx) => {
     const [agreement] = await tx
-      .select({ id: clientAgreements.id, status: clientAgreements.status, cancellationDeadline: clientAgreements.cancellationDeadline })
+      .select({ id: clientAgreements.id, status: clientAgreements.status, signedAt: clientAgreements.signedAt, cancellationDeadline: clientAgreements.cancellationDeadline })
       .from(clientAgreements)
       .where(and(eq(clientAgreements.id, input.agreementId), eq(clientAgreements.clientId, input.clientId)))
       .limit(1)

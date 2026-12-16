@@ -2,7 +2,8 @@ import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { disputes, servicesRenderedEvents } from '@/db/schema';
+import { disputes, serviceEngagements, servicesRenderedEvents } from '@/db/schema';
+import { engagementNotActiveResponse } from '@/lib/engagement-active';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { evaluateComplianceGateAction } from '@/lib/compliance-gate';
@@ -73,6 +74,18 @@ export async function POST(request: NextRequest) {
     if (!sourceDispute.sentAt || !sourceDispute.submissionMethod || !['sent', 'in_progress', 'responded', 'resolved'].includes(sourceDispute.status || '')) {
       return NextResponse.json({ error: 'First dispute package submitted requires a submitted dispute package' }, { status: 400 });
     }
+
+    const [engagement] = await db
+      .select({ clientId: serviceEngagements.clientId })
+      .from(serviceEngagements)
+      .where(eq(serviceEngagements.id, serviceEngagementId))
+      .limit(1);
+    if (!engagement || engagement.clientId !== clientId) {
+      return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
+    }
+    // A closed or superseded engagement (e.g. cancelled in the CROA window) never records Services Rendered.
+    const inactive = await engagementNotActiveResponse(serviceEngagementId);
+    if (inactive) return inactive;
 
     const gateRecords = await syncComplianceGate(serviceEngagementId);
     if (!gateRecords) {

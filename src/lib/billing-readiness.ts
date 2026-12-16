@@ -19,7 +19,8 @@ export type Blocker =
   | { kind: 'telemarketing_results_unverified'; reasons: TelemarketingLockReason[]; earliestReportDate: Date | null }
   | { kind: 'pay_per_delete_results_unverified' }
   | { kind: 'pay_per_delete_line_unverified' }
-  | { kind: 'engagement_closed_without_service' };
+  | { kind: 'engagement_closed_without_service' }
+  | { kind: 'engagement_not_active' };
 
 export type PayableDecision = { payable: true } | { payable: false; blockers: Blocker[] };
 
@@ -114,6 +115,10 @@ export function decideInvoicePayable(facts: PayableFacts): PayableDecision {
     blockers.push(facts.engagement.status === 'active'
       ? { kind: 'no_services_rendered' }
       : { kind: 'engagement_closed_without_service' });
+  } else if (facts.engagement.status !== 'active') {
+    // Services were rendered but the engagement is closed or superseded (e.g. cancelled in the CROA window): no
+    // invoice may be created, issued or collected for it.
+    blockers.push({ kind: 'engagement_not_active' });
   }
 
   if (facts.engagement.salesChannel === null) {
@@ -167,6 +172,8 @@ export function describeBlocker(blocker: Blocker): string {
       return 'No services-rendered event is recorded for this engagement.';
     case 'engagement_closed_without_service':
       return 'The engagement closed before any service was rendered, so no fee can be charged.';
+    case 'engagement_not_active':
+      return 'The engagement is no longer active, so no invoice can be created, issued or collected for it.';
     case 'sales_channel_unknown':
       return 'Record how this sale was made (telemarketing, online or in person) before invoicing.';
     case 'telemarketing_results_unverified': {

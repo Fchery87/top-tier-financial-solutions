@@ -1,8 +1,9 @@
 import { randomUUID } from 'crypto';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, ne, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   clientAgreements,
+  clientFeeTerms,
   clients,
   complianceGateChecks,
   disclosureAcknowledgments,
@@ -30,15 +31,25 @@ export async function loadComplianceGateFacts(engagementId: string): Promise<Com
 
   if (!engagement) return null;
 
+  // The engagement's OWN agreement: the one its current (non-superseded) fee terms were locked against. Never the
+  // client's newest signed agreement, which may belong to another engagement. No linked agreement, or one that is
+  // not signed (cancelled, expired), means every agreement check fails.
   const [agreement] = await db
     .select({
       id: clientAgreements.id,
+      signedAt: clientAgreements.signedAt,
       cancellationDeadline: clientAgreements.cancellationDeadline,
       cancelledAt: clientAgreements.cancelledAt,
       feeTermsSnapshot: clientAgreements.feeTermsSnapshot,
     })
-    .from(clientAgreements)
-    .where(and(eq(clientAgreements.clientId, engagement.clientId), eq(clientAgreements.status, 'signed')))
+    .from(clientFeeTerms)
+    .innerJoin(clientAgreements, eq(clientFeeTerms.clientAgreementId, clientAgreements.id))
+    .where(and(
+      eq(clientFeeTerms.serviceEngagementId, engagementId),
+      ne(clientFeeTerms.status, 'superseded'),
+      eq(clientAgreements.clientId, engagement.clientId),
+      eq(clientAgreements.status, 'signed'),
+    ))
     .orderBy(sql`${clientAgreements.signedAt} desc nulls last`)
     .limit(1);
 
@@ -68,6 +79,7 @@ export async function loadComplianceGateFacts(engagementId: string): Promise<Com
     clientUserId: engagement.clientUserId,
     signedAgreement: agreement
       ? {
+        signedAt: agreement.signedAt,
         cancellationDeadline: agreement.cancellationDeadline,
         cancelledAt: agreement.cancelledAt,
         feeTermsSnapshot: agreement.feeTermsSnapshot,

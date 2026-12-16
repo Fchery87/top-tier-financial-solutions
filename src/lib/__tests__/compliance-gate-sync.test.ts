@@ -89,6 +89,39 @@ describe('loadComplianceGateFacts', () => {
     expect(new PgDialect().sqlToQuery(order).sql).toMatch(/"signed_at" desc nulls last/);
   });
 
+  it("loads the engagement's OWN agreement through its fee terms, never the client's newest signed one", async () => {
+    const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
+    queueLoad();
+    await loadComplianceGateFacts('engagement-1');
+    const agreementQuery = dbMock.select.mock.results[1].value as { from: ReturnType<typeof vi.fn>; innerJoin: ReturnType<typeof vi.fn>; where: ReturnType<typeof vi.fn> };
+    expect(getTableName(agreementQuery.from.mock.calls[0][0] as Table)).toBe('client_fee_terms');
+    expect(getTableName(agreementQuery.innerJoin.mock.calls[0][0] as Table)).toBe('client_agreements');
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    const where = new PgDialect().sqlToQuery(agreementQuery.where.mock.calls[0][0]);
+    expect(where.sql).toMatch(/"client_fee_terms"."service_engagement_id" = \$1/);
+    expect(where.sql).toMatch(/"client_fee_terms"."status" <> \$2/);
+    expect(where.sql).toMatch(/"client_agreements"."status" = \$4/);
+    expect(where.params).toEqual(['engagement-1', 'superseded', 'client-1', 'signed']);
+  });
+
+  it('fails every agreement check for a cancelled restoration engagement even when the client has an older signed audit agreement', async () => {
+    const { syncComplianceGate } = await import('@/lib/compliance-gate-sync');
+    // The restoration engagement's own agreement is cancelled, so the engagement-scoped query finds no signed
+    // agreement; the older credit-audit agreement belongs to another engagement and is never consulted.
+    queueLoad({ agreement: [] });
+    dbMock.select.mockReturnValueOnce(queryChain([]));
+    const insertChain = queryChain(undefined);
+    dbMock.insert.mockReturnValue(insertChain);
+
+    await syncComplianceGate('restoration-engagement', now);
+
+    const rows = insertChain.values.mock.calls[0][0] as Array<{ checkKey: string; passed: boolean }>;
+    const passed = (key: string) => rows.find((row) => row.checkKey === key)?.passed;
+    for (const key of ['service_agreement_signed', 'croa_disclosure_acknowledged', 'cancellation_deadline_calculated', 'cancellation_window_complete', 'fee_terms_disclosed']) {
+      expect(passed(key), key).toBe(false);
+    }
+  });
+
   it('returns null for an unknown engagement', async () => {
     const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
     queueLoad({ engagement: [] });
