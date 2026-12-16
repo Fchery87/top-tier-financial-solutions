@@ -243,6 +243,28 @@ describe('issueRoundInvoice', () => {
     expect(sets).toEqual([]);
   });
 
+  it('locks in the order invoice, engagement (shared), then lines and charges', async () => {
+    const { tx } = recordingTx([[locked], [line], [boundCharge]]);
+    await issueRoundInvoice(issueInput);
+    const chain = (index: number) => tx.select.mock.results[index].value as Record<string, ReturnType<typeof vi.fn>>;
+    const invoiceLock = chain(0).for.mock.invocationCallOrder[0];
+    const engagementLock = factsMock.lockEngagementBillingFacts.mock.invocationCallOrder[0];
+    const linesRead = chain(1).where.mock.invocationCallOrder[0];
+    const chargeLock = chain(2).for.mock.invocationCallOrder[0];
+    expect(chain(0).for).toHaveBeenCalledWith('update');
+    expect(chain(2).for).toHaveBeenCalledWith('update');
+    expect(invoiceLock).toBeLessThan(engagementLock);
+    expect(engagementLock).toBeLessThan(linesRead);
+    expect(engagementLock).toBeLessThan(chargeLock);
+  });
+
+  it('refuses a cancelled engagement before locking any charge', async () => {
+    const { tx } = recordingTx([[locked], [line], [boundCharge]]);
+    factsMock.lockEngagementBillingFacts.mockResolvedValue(null);
+    await expect(issueRoundInvoice(issueInput)).resolves.toMatchObject({ status: 404, code: 'NOT_FOUND' });
+    expect(tx.select).toHaveBeenCalledTimes(1);
+  });
+
   it('issues: sets pending and issuedAt, moves charges to invoiced, audits, then emails', async () => {
     const { sets, inserts } = recordingTx([[locked], [line], [boundCharge]]);
     await expect(issueRoundInvoice(issueInput)).resolves.toEqual({ result: 'issued' });

@@ -286,6 +286,12 @@ export async function issueRoundInvoice(input: {
         throw new Refused(notDraft);
       }
 
+      // Lock order everywhere: invoice, then engagement (shared), then lines and charges. A client cancellation that
+      // committed after the facts were read above is seen here, and one still in flight waits until this issue commits
+      // (see lockEngagementBillingFacts).
+      const lockedEngagement = await lockEngagementBillingFacts(tx, locked.serviceEngagementId!);
+      if (!lockedEngagement) throw new Refused(notFound);
+
       const lines = await tx
         .select({ id: invoiceLineItems.id, kind: invoiceLineItems.kind, amountCents: invoiceLineItems.amountCents, deletionChargeId: invoiceLineItems.deletionChargeId })
         .from(invoiceLineItems)
@@ -336,11 +342,6 @@ export async function issueRoundInvoice(input: {
           });
         }
       }
-
-      // Lock order: invoice, then engagement (shared). A client cancellation that committed after the facts were read
-      // above is seen here, and one still in flight waits until this issue commits (see lockEngagementBillingFacts).
-      const lockedEngagement = await lockEngagementBillingFacts(tx, locked.serviceEngagementId!);
-      if (!lockedEngagement) throw new Refused(notFound);
 
       // Re-decide with the line and engagement facts read under lock, so a charge or an engagement changed since the
       // first read cannot be issued.
