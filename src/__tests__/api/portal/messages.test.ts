@@ -16,6 +16,8 @@ const authMock = vi.hoisted(() => ({
 vi.mock('@/db/client', () => ({
   db: dbMock,
 }));
+const portalClientMock = vi.hoisted(() => ({ findPortalClientId: vi.fn() }));
+vi.mock('@/lib/portal/client', () => portalClientMock);
 
 vi.mock('@/lib/auth', () => ({
   auth: authMock,
@@ -28,6 +30,7 @@ vi.mock('next/headers', () => ({
 describe('POST /api/portal/messages', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    portalClientMock.findPortalClientId.mockResolvedValue('client-1');
     authMock.api.getSession.mockResolvedValue({ user: { id: 'user-1', email: 'client@example.com' } });
   });
 

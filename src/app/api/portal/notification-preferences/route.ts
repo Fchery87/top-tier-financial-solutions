@@ -1,8 +1,9 @@
 import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { findPortalClientId } from '@/lib/portal/client';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clients, clientNotificationPreferences } from '@/db/schema';
+import { clientNotificationPreferences } from '@/db/schema';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
 import { readJsonBody } from '@/lib/request-validation';
@@ -24,13 +25,8 @@ async function getAuthenticatedUser() {
 }
 
 async function getAuthenticatedClient(userId: string) {
-  const [client] = await db
-    .select()
-    .from(clients)
-    .where(eq(clients.userId, userId))
-    .limit(1);
-
-  return client ?? null;
+  const id = await findPortalClientId(userId);
+  return id ? { id } : null;
 }
 
 function toBoolean(value: unknown, fallback: boolean) {

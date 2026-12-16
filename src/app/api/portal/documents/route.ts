@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { db } from '@/db/client';
-import { clients } from '@/db/schema';
-import { asc, eq } from 'drizzle-orm';
+
+import { findPortalClientId } from '@/lib/portal/client';
+
+
 import { recordClientDocument } from '@/lib/client-documents/store';
 import { loadPortalDocuments } from '@/lib/portal/overview';
 import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
@@ -36,18 +37,12 @@ export async function GET(_request: NextRequest) {
 
   try {
     // Documents belong to the client record (the legacy per-case table is read-only).
-    const [client] = await db
-      .select({ id: clients.id })
-      .from(clients)
-      .where(eq(clients.userId, user.id))
-      // Oldest client first, the same rule migration 0059 used to place legacy documents.
-      .orderBy(asc(clients.createdAt), asc(clients.id))
-      .limit(1);
-    if (!client) {
+    const clientId = await findPortalClientId(user.id);
+    if (!clientId) {
       return NextResponse.json({ documents: [] });
     }
 
-    return NextResponse.json({ documents: await loadPortalDocuments(client.id) });
+    return NextResponse.json({ documents: await loadPortalDocuments(clientId) });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.portal.documents.error', error: error });
     return NextResponse.json({ error: 'Failed to fetch documents' }, { status: 500 });
@@ -81,21 +76,15 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Storage key does not belong to authenticated client' }, { status: 403 });
     }
 
-    const [client] = await db
-      .select({ id: clients.id })
-      .from(clients)
-      .where(eq(clients.userId, user.id))
-      // Oldest client first, the same rule migration 0059 used to place legacy documents.
-      .orderBy(asc(clients.createdAt), asc(clients.id))
-      .limit(1);
-    if (!client) {
+    const clientId = await findPortalClientId(user.id);
+    if (!clientId) {
       return NextResponse.json({ error: 'No active service engagement found. Please contact support.' }, { status: 400 });
     }
 
     const now = new Date();
     const documentType = mapLegacyFileType(file_type);
     const created = await recordClientDocument({
-      clientId: client.id,
+      clientId: clientId,
       documentType,
       fileName: file_name,
       storageKey: storage_key,

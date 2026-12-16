@@ -29,9 +29,16 @@ interface Agreement {
   expires_at: string | null;
   signed_at: string | null;
   cancellation_deadline: string | null;
+  cancellation_deadline_label?: string | null;
   cancelled_at?: string | null;
   cancellation_window?: 'open' | 'closed' | 'not_applicable';
   disclosures: DisclosureItem[];
+}
+
+interface OpenCancellation {
+  id: string;
+  cancellation_deadline: string;
+  cancellation_deadline_label: string;
 }
 
 interface InitialFields {
@@ -65,6 +72,8 @@ export default function AgreementPage() {
   const [confirmingCancel, setConfirmingCancel] = React.useState(false);
   const [cancelling, setCancelling] = React.useState(false);
   const [cancelError, setCancelError] = React.useState<string | null>(null);
+  // A signed agreement still inside its window, even when a newer agreement is pending.
+  const [openCancellation, setOpenCancellation] = React.useState<OpenCancellation | null>(null);
 
 
   const fetchAgreement = async () => {
@@ -76,6 +85,7 @@ export default function AgreementPage() {
         const data = await response.json();
         if (data.agreement) {
           setAgreement(data.agreement);
+          setOpenCancellation(data.open_cancellation ?? null);
           // Pre-populate acknowledged disclosures
           const acknowledged = new Set<string>();
           data.agreement.disclosures?.forEach((d: DisclosureItem) => {
@@ -172,14 +182,15 @@ export default function AgreementPage() {
   };
 
   const handleCancel = async () => {
-    if (!agreement) return;
+    const targetId = agreement?.status === 'signed' ? agreement.id : openCancellation?.id;
+    if (!targetId) return;
     setCancelling(true);
     setCancelError(null);
     try {
       const response = await fetch('/api/portal/agreement/cancel', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agreement_id: agreement.id }),
+        body: JSON.stringify({ agreement_id: targetId }),
       });
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
@@ -194,6 +205,41 @@ export default function AgreementPage() {
       setCancelling(false);
     }
   };
+
+  const cancelCard = (
+    <Card className="bg-card/80 border-border/50">
+      <CardContent className="p-6 space-y-3">
+        <h2 className="font-semibold text-foreground">Your right to cancel</h2>
+        <p className="text-sm text-muted-foreground">
+          Under the Credit Repair Organizations Act you may cancel this agreement without any charge within 3 business days of signing.
+          Cancelling stops all work on your file and closes your engagement.
+        </p>
+        {agreement?.status !== 'signed' && openCancellation && (
+          <p className="text-sm text-warning">
+            Your earlier signed agreement can be cancelled without charge until {openCancellation.cancellation_deadline_label}.
+          </p>
+        )}
+        {cancelError && (
+          <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">{cancelError}</p>
+        )}
+        {confirmingCancel ? (
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Button variant="destructive" onClick={handleCancel} disabled={cancelling}>
+              {cancelling && <Loader2 className="w-4 h-4 mr-2 animate-spin" aria-hidden="true" />}
+              Yes, cancel my agreement
+            </Button>
+            <Button variant="outline" onClick={() => setConfirmingCancel(false)} disabled={cancelling}>
+              Keep my agreement
+            </Button>
+          </div>
+        ) : (
+          <Button variant="outline" onClick={() => { setConfirmingCancel(true); setCancelError(null); }}>
+            Cancel Agreement
+          </Button>
+        )}
+      </CardContent>
+    </Card>
+  );
 
   const toggleDisclosure = (id: string) => {
     setAcknowledgedDisclosures(prev => {
@@ -349,6 +395,9 @@ export default function AgreementPage() {
       {/* Main Content */}
       <section className="py-8 bg-background relative flex-1">
         <div className="container mx-auto px-4 md:px-6">
+          {!loading && agreement && agreement.status !== 'signed' && openCancellation && (
+            <div className="mb-6">{cancelCard}</div>
+          )}
           {loading ? (
             <div className="flex items-center justify-center py-20">
               <Loader2 className="w-8 h-8 animate-spin text-secondary" />
@@ -400,42 +449,14 @@ export default function AgreementPage() {
                     {agreement.cancellation_window === 'open' && agreement.cancellation_deadline && (
                       <p className="text-sm text-warning mt-1">
                         <Clock className="w-3 h-3 inline mr-1" aria-hidden="true" />
-                        You may cancel without charge until {new Date(agreement.cancellation_deadline).toLocaleString('en-US', { dateStyle: 'long', timeStyle: 'short' })}.
+                        You may cancel without charge until {agreement.cancellation_deadline_label ?? new Date(agreement.cancellation_deadline).toLocaleString('en-US', { dateStyle: 'long', timeStyle: 'short' })}.
                       </p>
                     )}
                   </div>
                 </CardContent>
               </Card>
 
-              {agreement.cancellation_window === 'open' && (
-                <Card className="bg-card/80 border-border/50">
-                  <CardContent className="p-6 space-y-3">
-                    <h2 className="font-semibold text-foreground">Your right to cancel</h2>
-                    <p className="text-sm text-muted-foreground">
-                      Under the Credit Repair Organizations Act you may cancel this agreement without any charge within 3 business days of signing.
-                      Cancelling stops all work on your file and closes your engagement.
-                    </p>
-                    {cancelError && (
-                      <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">{cancelError}</p>
-                    )}
-                    {confirmingCancel ? (
-                      <div className="flex flex-col gap-2 sm:flex-row">
-                        <Button variant="destructive" onClick={handleCancel} disabled={cancelling}>
-                          {cancelling && <Loader2 className="w-4 h-4 mr-2 animate-spin" aria-hidden="true" />}
-                          Yes, cancel my agreement
-                        </Button>
-                        <Button variant="outline" onClick={() => setConfirmingCancel(false)} disabled={cancelling}>
-                          Keep my agreement
-                        </Button>
-                      </div>
-                    ) : (
-                      <Button variant="outline" onClick={() => { setConfirmingCancel(true); setCancelError(null); }}>
-                        Cancel Agreement
-                      </Button>
-                    )}
-                  </CardContent>
-                </Card>
-              )}
+              {agreement.cancellation_window === 'open' && cancelCard}
               
               <Card className="bg-card/80 backdrop-blur-sm border-border/50">
                 <CardContent className="p-6">

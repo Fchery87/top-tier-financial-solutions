@@ -6,6 +6,8 @@ import { getPortalSessionUser } from '@/lib/portal-session';
 import { findPortalClientId } from '@/lib/portal/client';
 import { logServerEvent } from '@/lib/server-logger';
 import { cancellationWindow } from '@/lib/client-agreements/cancellation-window';
+import { effectiveCancellationDeadline, formatCancellationDeadline } from '@/lib/client-agreements/business-days';
+import { findOpenCancellation } from '@/lib/client-agreements/open-cancellation';
 
 // GET - Get client's pending or most recent agreement
 export async function GET(_request: NextRequest) {
@@ -70,15 +72,23 @@ export async function GET(_request: NextRequest) {
       .from(disclosureAcknowledgments)
       .where(eq(disclosureAcknowledgments.agreementId, agreement.id));
 
+    const now = new Date();
+    const deadline = agreement.status === 'signed'
+      ? effectiveCancellationDeadline({ signedAt: agreement.signed_at, cancellationDeadline: agreement.cancellation_deadline })
+      : agreement.cancellation_deadline;
     return NextResponse.json({
       agreement: {
         ...agreement,
+        cancellation_deadline: deadline,
+        cancellation_deadline_label: deadline && agreement.status === 'signed' ? formatCancellationDeadline(deadline) : null,
         cancellation_window: cancellationWindow(
-          { status: agreement.status, cancellationDeadline: agreement.cancellation_deadline },
-          new Date(),
+          { status: agreement.status, signedAt: agreement.signed_at, cancellationDeadline: agreement.cancellation_deadline },
+          now,
         ),
         disclosures,
       },
+      // A signed agreement still inside its window stays cancellable even when a newer agreement is pending.
+      open_cancellation: await findOpenCancellation(clientId, now),
     });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.portal.agreement.error', error: error });

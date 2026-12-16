@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clients, clientFeedback } from '@/db/schema';
+import { findPortalClientId } from '@/lib/portal/client';
+import { clientFeedback } from '@/db/schema';
 import { eq, and, desc } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { logServerEvent } from '@/lib/server-logger';
@@ -19,17 +20,13 @@ export async function GET(request: NextRequest) {
   const context = request.nextUrl.searchParams.get('context') || undefined;
 
   try {
-    const [client] = await db
-      .select()
-      .from(clients)
-      .where(eq(clients.userId, user.id))
-      .limit(1);
+    const clientId = await findPortalClientId(user.id);
 
-    if (!client) {
+    if (!clientId) {
       return NextResponse.json({ feedback: [] });
     }
 
-    const baseWhere = eq(clientFeedback.clientId, client.id);
+    const baseWhere = eq(clientFeedback.clientId, clientId);
     const whereClause = context
       ? and(baseWhere, eq(clientFeedback.context, context))
       : baseWhere;
@@ -79,13 +76,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Rating must be between 1 and 5' }, { status: 400 });
     }
 
-    const [client] = await db
-      .select()
-      .from(clients)
-      .where(eq(clients.userId, user.id))
-      .limit(1);
+    const clientId = await findPortalClientId(user.id);
 
-    if (!client) {
+    if (!clientId) {
       return NextResponse.json({ error: 'Client profile not found' }, { status: 404 });
     }
 
@@ -94,7 +87,7 @@ export async function POST(request: NextRequest) {
 
     await db.insert(clientFeedback).values({
       id,
-      clientId: client.id,
+      clientId: clientId,
       context,
       rating,
       comment,

@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clients, auditReports } from '@/db/schema';
-import { eq, desc } from 'drizzle-orm';
+import { findPortalClientId } from '@/lib/portal/client';
+import { auditReports } from '@/db/schema';
+import { desc } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
 import { releasedAuditReportCondition } from '@/lib/audit-report-release';
 import { REPORT_HTML_HEADERS } from '@/lib/safe-html';
@@ -21,20 +22,16 @@ export async function GET() {
   }
 
   try {
-    const [client] = await db
-      .select()
-      .from(clients)
-      .where(eq(clients.userId, user.id))
-      .limit(1);
+    const clientId = await findPortalClientId(user.id);
 
-    if (!client) {
+    if (!clientId) {
       return new NextResponse('No client profile found', { status: 404 });
     }
 
     const [released] = await db
       .select({ reportHtml: auditReports.reportHtml })
       .from(auditReports)
-      .where(releasedAuditReportCondition(client.id))
+      .where(releasedAuditReportCondition(clientId))
       .orderBy(desc(auditReports.releasedAt))
       .limit(1);
 

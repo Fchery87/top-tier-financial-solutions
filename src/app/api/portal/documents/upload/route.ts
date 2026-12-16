@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clients, tasks } from '@/db/schema';
-import { and, asc, eq, ilike, or } from 'drizzle-orm';
+import { findPortalClientId } from '@/lib/portal/client';
+import { tasks } from '@/db/schema';
+import { and, eq, ilike, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { uploadClientDocument } from '@/lib/client-documents/store';
 import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
@@ -84,15 +85,9 @@ async function postHandler(request: NextRequest) {
     }
 
     // Find the user's client record; documents belong to the client, not to a legacy case.
-    const [clientRecord] = await db
-      .select({ id: clients.id })
-      .from(clients)
-      .where(eq(clients.userId, user.id))
-      // Oldest client first, the same rule migration 0059 used to place legacy documents.
-      .orderBy(asc(clients.createdAt), asc(clients.id))
-      .limit(1);
+    const clientId = await findPortalClientId(user.id);
 
-    if (!clientRecord) {
+    if (!clientId) {
       return NextResponse.json({ 
         error: 'No active service engagement found. Please contact support.' 
       }, { status: 400 });
@@ -101,7 +96,7 @@ async function postHandler(request: NextRequest) {
     const now = new Date();
     const documentType = mapLegacyFileType(fileType);
     const created = await uploadClientDocument({
-      clientId: clientRecord.id,
+      clientId: clientId,
       documentType,
       file: { buffer, name: file.name, type: file.type, size: file.size },
       uploadedByKind: 'client',
@@ -113,13 +108,11 @@ async function postHandler(request: NextRequest) {
     // The client did what a re-import reminder asks: stop reminding. Staff still review and import the file.
     // The hook catches and logs its own failure, so it can never fail the upload.
     if (documentType === 'credit_report') {
-      await onCreditReportImported(clientRecord.id, null, now, 'client');
+      await onCreditReportImported(clientId, null, now, 'client');
     }
 
     // Automatically create an internal review task and complete any matching client-facing upload tasks
     try {
-      const clientId = clientRecord.id;
-
       // Create an internal task for the team to review this document
       // id_document and identity_document both map to government_id.
       const isIdentityDocument = documentType === 'government_id';
@@ -135,7 +128,8 @@ async function postHandler(request: NextRequest) {
         assigneeId: null,
         createdById: null,
         title: `Review client ${humanType}`,
-        description: `Automatically created when the client uploaded ${file.name}.`,
+        // Never the client-supplied file name: it would reach a staff task. The type and id are ours.
+        description: `Automatically created when the client uploaded a document (type ${documentType}, document ${created.id}).`,
         status: 'todo',
         priority: isHighPriority ? 'high' : 'medium',
         dueDate: null,

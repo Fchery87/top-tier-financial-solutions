@@ -66,10 +66,10 @@ function EngagementCard({ overview }: { overview: Loaded }) {
             Review and sign your service agreement
           </Link>
         )}
-        {agreement?.cancellation_window === 'open' && agreement.cancellation_deadline && (
+        {agreement?.open_cancellation && (
           <Link href="/portal/agreement" className="flex items-start gap-2 text-sm text-muted-foreground underline-offset-4 hover:underline">
             <Clock className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-            You can cancel your agreement without charge until {formatDate(agreement.cancellation_deadline)}.
+            You can cancel your agreement without charge until {agreement.open_cancellation.cancellation_deadline_label}.
           </Link>
         )}
         {unread > 0 && (

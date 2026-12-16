@@ -23,21 +23,22 @@ describe('portal audit report release gate', () => {
 
   it('status route reports no report when only drafts exist', async () => {
     const reports = queryChain([]);
-    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'client-1' }])).mockReturnValueOnce(reports);
+    // Client lookup (portal rule), then the client's name row, then the released report.
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'client-1' }])).mockReturnValueOnce(queryChain([{ id: 'client-1' }])).mockReturnValueOnce(reports);
     const { GET } = await import('@/app/api/portal/audit-report/route');
     const response = await GET(new NextRequest('http://localhost/api/portal/audit-report'));
     expect(await response.json()).toEqual({ has_report: false });
     expect(reports.where).toHaveBeenCalledWith('released-condition');
-    expect(dbMock.select).toHaveBeenCalledTimes(2);
+    expect(dbMock.select).toHaveBeenCalledTimes(3);
   });
 
   it('status route returns only the released row stored scores and date, never live analyses', async () => {
     // Released R1 exists; a newer draft R2 and a newer analysis exist but are never queried.
-    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'client-1' }])).mockReturnValueOnce(queryChain([r1]));
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'client-1' }])).mockReturnValueOnce(queryChain([{ id: 'client-1' }])).mockReturnValueOnce(queryChain([r1]));
     const { GET } = await import('@/app/api/portal/audit-report/route');
     const body = await (await GET(new NextRequest('http://localhost/api/portal/audit-report'))).json();
     expect(body).toMatchObject({ has_report: true, report_date: r1.releasedAt.toISOString(), scores: { transunion: 600, experian: 610, equifax: 620 } });
-    expect(dbMock.select).toHaveBeenCalledTimes(2);
+    expect(dbMock.select).toHaveBeenCalledTimes(3);
   });
 
   it('view route serves the released snapshot HTML only and ignores the live comprehensive type', async () => {

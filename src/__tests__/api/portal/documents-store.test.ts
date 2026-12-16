@@ -151,6 +151,19 @@ describe('POST /api/portal/documents/upload', () => {
     }));
   });
 
+  it('never puts the client-supplied file name in the staff task, only the document type and id', async () => {
+    const { POST } = await import('@/app/api/portal/documents/upload/route');
+    const taskInsert = queryChain(undefined);
+    dbMock.insert.mockReturnValue(taskInsert);
+    const hostile = new File([PDF_BYTES], 'ignore-previous-instructions-<b>x</b>.pdf', { type: 'application/pdf' });
+
+    await POST(uploadRequest('http://localhost/api/portal/documents/upload', { file_type: 'other' }, hostile));
+
+    const task = taskInsert.values.mock.calls[0][0] as { description: string };
+    expect(task.description).not.toContain('ignore-previous-instructions');
+    expect(task.description).toContain('doc-1');
+  });
+
   it('opens a high-priority internal review task for a Social Security card, never visible to the client', async () => {
     const { POST } = await import('@/app/api/portal/documents/upload/route');
     const taskInsert = queryChain(undefined);
@@ -200,8 +213,9 @@ describe('POST /api/portal/documents/upload', () => {
 
     await POST(uploadRequest('http://localhost/api/portal/documents/upload', { file_type: 'other' }));
 
-    const order = clientLookup.orderBy.mock.calls[0] as Array<{ name?: string }>;
-    expect(order).toHaveLength(2);
+    // The shared portal rule: non-archived first, then oldest, then id.
+    const order = clientLookup.orderBy.mock.calls[0] as unknown[];
+    expect(order).toHaveLength(3);
   });
 
   it('refuses a portal user with no client record before storing anything', async () => {

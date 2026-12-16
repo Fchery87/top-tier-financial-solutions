@@ -82,11 +82,33 @@ describe('loadPortalAgreementSummary', () => {
   beforeEach(() => dbMock.select.mockReset());
 
   it('reports an open Cancellation Window for a signed agreement before its stored deadline', async () => {
-    dbMock.select.mockReturnValueOnce(queryChain([{
-      id: 'agr-1', status: 'signed', signedAt: now, cancellationDeadline: new Date('2026-12-18T12:00:00.000Z'), cancelledAt: null,
-    }]));
+    const signed = { id: 'agr-1', status: 'signed', signedAt: now, cancellationDeadline: new Date('2026-12-18T12:00:00.000Z'), cancelledAt: null };
+    dbMock.select.mockReturnValueOnce(queryChain([signed])).mockReturnValueOnce(queryChain([signed]));
     const { loadPortalAgreementSummary } = await import('@/lib/portal/overview');
 
-    expect(await loadPortalAgreementSummary('client-1', now)).toMatchObject({ id: 'agr-1', status: 'signed', cancellation_window: 'open' });
+    const summary = await loadPortalAgreementSummary('client-1', now);
+    expect(summary).toMatchObject({ id: 'agr-1', status: 'signed', cancellation_window: 'open' });
+    expect(summary?.open_cancellation).toMatchObject({ id: 'agr-1' });
+    expect(summary?.cancellation_deadline_label).toMatch(/ HST$/);
+  });
+
+  it('still offers cancelling an earlier signed agreement inside its window when a newer one is pending', async () => {
+    const pending = { id: 'agr-2', status: 'pending', signedAt: null, cancellationDeadline: null, cancelledAt: null };
+    const signed = { id: 'agr-1', status: 'signed', signedAt: now, cancellationDeadline: new Date('2026-12-18T12:00:00.000Z'), cancelledAt: null };
+    dbMock.select.mockReturnValueOnce(queryChain([pending])).mockReturnValueOnce(queryChain([signed]));
+    const { loadPortalAgreementSummary } = await import('@/lib/portal/overview');
+
+    const summary = await loadPortalAgreementSummary('client-1', now);
+    expect(summary).toMatchObject({ id: 'agr-2', status: 'pending', cancellation_window: 'not_applicable' });
+    expect(summary?.open_cancellation).toMatchObject({ id: 'agr-1' });
+  });
+
+  it('shows no open cancellation once the window has closed', async () => {
+    const signed = { id: 'agr-1', status: 'signed', signedAt: new Date('2026-11-02T15:00:00.000Z'), cancellationDeadline: new Date('2026-11-05T15:00:00.000Z'), cancelledAt: null };
+    dbMock.select.mockReturnValueOnce(queryChain([signed])).mockReturnValueOnce(queryChain([signed]));
+    const { loadPortalAgreementSummary } = await import('@/lib/portal/overview');
+
+    const summary = await loadPortalAgreementSummary('client-1', now);
+    expect(summary).toMatchObject({ cancellation_window: 'closed', open_cancellation: null });
   });
 });

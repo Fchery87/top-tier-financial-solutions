@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
+import { findPortalClientId } from '@/lib/portal/client';
 import { clientAgreements, disclosureAcknowledgments, clients, tasks } from '@/db/schema';
 import { and, eq, ilike, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
@@ -10,6 +11,7 @@ import { decryptClientName } from '@/lib/client-display-identity';
 import { lockTermsForAgreement } from '@/lib/client-fee-terms-store';
 import { onAgreementExpired, onAgreementSigned } from '@/lib/client-requests/hooks';
 import { escapeHtml } from '@/lib/safe-html';
+import { computeCancellationDeadline, formatCancellationDeadline } from '@/lib/client-agreements/business-days';
 import { AGREEMENT_INITIAL_FIELDS } from '@/lib/service-agreement-template';
 
 const ALLOWED_INITIAL_FIELDS: ReadonlySet<string> = new Set(AGREEMENT_INITIAL_FIELDS);
@@ -26,19 +28,6 @@ class FeeTermsLockFailed extends Error {
 }
 
 class AgreementNotPending extends Error {}
-
-// Calculate business days (excludes weekends)
-function addBusinessDays(date: Date, days: number): Date {
-  const result = new Date(date);
-  let addedDays = 0;
-  while (addedDays < days) {
-    result.setDate(result.getDate() + 1);
-    if (result.getDay() !== 0 && result.getDay() !== 6) {
-      addedDays++;
-    }
-  }
-  return result;
-}
 
 // POST - Sign an agreement (client-facing)
 export async function POST(request: NextRequest) {
@@ -87,12 +76,18 @@ export async function POST(request: NextRequest) {
     }
 
     // Find the client record for this user
-    const [client] = await db
-      .select()
-      .from(clients)
-      .where(eq(clients.userId, sessionUser.id))
-      .limit(1);
+    const clientId = await findPortalClientId(sessionUser.id);
 
+    if (!clientId) {
+      return NextResponse.json({ error: 'Client profile not found' }, { status: 404 });
+    }
+
+    // The signer's identity for the signature block.
+    const [client] = await db
+      .select({ firstName: clients.firstName, lastName: clients.lastName, email: clients.email })
+      .from(clients)
+      .where(eq(clients.id, clientId))
+      .limit(1);
     if (!client) {
       return NextResponse.json({ error: 'Client profile not found' }, { status: 404 });
     }
@@ -104,7 +99,7 @@ export async function POST(request: NextRequest) {
       .where(
         and(
           eq(clientAgreements.id, agreementId),
-          eq(clientAgreements.clientId, client.id)
+          eq(clientAgreements.clientId, clientId)
         )
       )
       .limit(1);
@@ -128,7 +123,7 @@ export async function POST(request: NextRequest) {
         .set({ status: 'expired', updatedAt: new Date() })
         .where(eq(clientAgreements.id, agreementId));
       // After the write; never fails the response.
-      await onAgreementExpired(client.id, new Date());
+      await onAgreementExpired(clientId, new Date());
       return NextResponse.json({ error: 'Agreement has expired' }, { status: 400 });
     }
 
@@ -179,7 +174,8 @@ export async function POST(request: NextRequest) {
     const userAgent = headersList.get('user-agent') || 'unknown';
 
     const signedAt = new Date();
-    const cancellationDeadline = addBusinessDays(signedAt, 3); // CROA requires 3 business days
+    // CROA: before midnight of the 3rd business day; federal holidays skipped, end of day in Honolulu (business-days.ts)
+    const cancellationDeadline = computeCancellationDeadline(signedAt);
 
     // Update content with initials filled in
     let signedContent = agreement.content;
@@ -219,7 +215,7 @@ export async function POST(request: NextRequest) {
           </tr>
           <tr>
             <td style="padding: 5px 0;"><strong>Cancellation Deadline:</strong></td>
-            <td style="color: #dc3545; font-weight: bold;">${cancellationDeadline.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</td>
+            <td style="color: #dc3545; font-weight: bold;">${escapeHtml(formatCancellationDeadline(cancellationDeadline))}</td>
           </tr>
         </table>
         ${signatureType === 'drawn' 
@@ -273,7 +269,7 @@ export async function POST(request: NextRequest) {
     }
 
     // After the signing commit; the hook logs its own failure and never fails the signature.
-    await onAgreementSigned(client.id, signedAt);
+    await onAgreementSigned(clientId, signedAt);
 
     // Automatically complete any "sign agreement" client tasks and create an internal follow-up task
     try {
@@ -294,7 +290,7 @@ export async function POST(request: NextRequest) {
         .set({ status: 'done', completedAt: signedAt, updatedAt: new Date() })
         .where(
           and(
-            eq(tasks.clientId, client.id),
+            eq(tasks.clientId, clientId),
             eq(tasks.visibleToClient, true),
             statusNotDone,
             titleCondition,
@@ -306,7 +302,7 @@ export async function POST(request: NextRequest) {
 
       await db.insert(tasks).values({
         id: followUpTaskId,
-        clientId: client.id,
+        clientId: clientId,
         assigneeId: null,
         createdById: null,
         title: 'Onboard client after agreement signed',
@@ -329,6 +325,7 @@ export async function POST(request: NextRequest) {
       message: 'Agreement signed successfully',
       signed_at: signedAt.toISOString(),
       cancellation_deadline: cancellationDeadline.toISOString(),
+      cancellation_deadline_label: formatCancellationDeadline(cancellationDeadline),
     });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.portal.agreement.sign.error', error: error });

@@ -19,6 +19,8 @@ import { buildClientProgressSnapshot } from '@/lib/client-progress-snapshot';
 import { releasedScoreCutoff } from '@/lib/audit-report-release';
 import { excludeManualScores } from '@/lib/client-visible-scores';
 import { cancellationWindow, type CancellationWindowState } from '@/lib/client-agreements/cancellation-window';
+import { effectiveCancellationDeadline, formatCancellationDeadline } from '@/lib/client-agreements/business-days';
+import { findOpenCancellation, type OpenCancellation } from '@/lib/client-agreements/open-cancellation';
 import { findPortalClientId } from './client';
 import type {
   DisputeStats, Document, PortalDispute, PortalTask, ScoreHistoryEntry, ScoreSummary,
@@ -241,8 +243,12 @@ export type PortalAgreementSummary = {
   status: string;
   signed_at: string | null;
   cancellation_deadline: string | null;
+  /** The effective deadline with time and zone, ready to show (e.g. "... at 11:59 PM HST"). */
+  cancellation_deadline_label: string | null;
   cancellation_window: CancellationWindowState;
   cancelled_at: string | null;
+  /** A signed agreement still inside its window, even when a newer agreement is pending. */
+  open_cancellation: OpenCancellation | null;
 };
 
 /** The client's newest agreement that is not a draft, with its Cancellation Window. */
@@ -263,13 +269,16 @@ export async function loadPortalAgreementSummary(clientId: string, now: Date): P
     .orderBy(desc(clientAgreements.createdAt))
     .limit(1);
   if (!agreement) return null;
+  const deadline = agreement.status === 'signed' ? effectiveCancellationDeadline(agreement) : agreement.cancellationDeadline;
   return {
     id: agreement.id,
     status: agreement.status ?? 'pending',
     signed_at: agreement.signedAt?.toISOString() ?? null,
-    cancellation_deadline: agreement.cancellationDeadline?.toISOString() ?? null,
+    cancellation_deadline: deadline?.toISOString() ?? null,
+    cancellation_deadline_label: deadline ? formatCancellationDeadline(deadline) : null,
     cancellation_window: cancellationWindow(agreement, now),
     cancelled_at: agreement.cancelledAt?.toISOString() ?? null,
+    open_cancellation: await findOpenCancellation(clientId, now),
   };
 }
 

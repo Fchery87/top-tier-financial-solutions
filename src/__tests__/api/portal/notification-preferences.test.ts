@@ -16,6 +16,8 @@ const authMock = vi.hoisted(() => ({
 vi.mock('@/db/client', () => ({
   db: dbMock,
 }));
+const portalClientMock = vi.hoisted(() => ({ findPortalClientId: vi.fn() }));
+vi.mock('@/lib/portal/client', () => portalClientMock);
 
 vi.mock('@/lib/auth', () => ({
   auth: authMock,
@@ -28,6 +30,7 @@ vi.mock('next/headers', () => ({
 describe('PUT /api/portal/notification-preferences', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    portalClientMock.findPortalClientId.mockResolvedValue('client-1');
     authMock.api.getSession.mockResolvedValue({ user: { id: 'user-1', email: 'client@example.com' } });
   });
 
@@ -37,13 +40,6 @@ describe('PUT /api/portal/notification-preferences', () => {
     const updateSet = vi.fn().mockReturnValue({ where: updateWhere });
 
     dbMock.select
-      .mockReturnValueOnce({
-        from: vi.fn().mockReturnValue({
-          where: vi.fn().mockReturnValue({
-            limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]),
-          }),
-        }),
-      })
       .mockReturnValueOnce({
         from: vi.fn().mockReturnValue({
           where: vi.fn().mockReturnValue({

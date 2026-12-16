@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq, inArray, sql } from 'drizzle-orm';
+import { findPortalClientId } from '@/lib/portal/client';
 import { db } from '@/db/client';
-import { clients, evidencePackets, inquiryDisputes, negativeItems, personalInfoDisputes } from '@/db/schema';
+import { evidencePackets, inquiryDisputes, negativeItems, personalInfoDisputes } from '@/db/schema';
 import { decryptNegativeItemData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
 import type { DisputeItemKind } from '@/lib/high-risk-claim-registry';
 import { deriveEvidencePacketState, hasExplicitClientFactualConfirmation, HIGH_RISK_CLAIM_TYPES } from '@/lib/dispute-evidence';
@@ -108,13 +109,9 @@ export async function GET() {
   }
 
   try {
-    const [client] = await db
-      .select({ id: clients.id })
-      .from(clients)
-      .where(eq(clients.userId, user.id))
-      .limit(1);
+    const clientId = await findPortalClientId(user.id);
 
-    if (!client) {
+    if (!clientId) {
       return NextResponse.json({ error: 'Client profile not found' }, { status: 404 });
     }
 
@@ -129,13 +126,13 @@ export async function GET() {
         confirmations: evidencePackets.confirmations,
       })
       .from(evidencePackets)
-      .where(eq(evidencePackets.clientId, client.id));
+      .where(eq(evidencePackets.clientId, clientId));
 
     const awaiting = rows.filter((row) => deriveEvidencePacketState({
       claimType: row.claimType,
       confirmations: parseConfirmations(row.confirmations),
     }).kind === 'awaiting_client_confirmation');
-    const items = await loadClaimItems(client.id, awaiting.flatMap((row) => (
+    const items = await loadClaimItems(clientId, awaiting.flatMap((row) => (
       row.itemKind && row.itemId ? [{ kind: row.itemKind, id: row.itemId }] : []
     )));
 
@@ -172,13 +169,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Evidence packet ID and confirmation text are required' }, { status: 400 });
     }
 
-    const [client] = await db
-      .select({ id: clients.id })
-      .from(clients)
-      .where(eq(clients.userId, user.id))
-      .limit(1);
+    const clientId = await findPortalClientId(user.id);
 
-    if (!client) {
+    if (!clientId) {
       return NextResponse.json({ error: 'Client profile not found' }, { status: 404 });
     }
 
@@ -192,7 +185,7 @@ export async function POST(request: NextRequest) {
       .from(evidencePackets)
       .where(and(
         eq(evidencePackets.id, evidencePacketId),
-        eq(evidencePackets.clientId, client.id),
+        eq(evidencePackets.clientId, clientId),
       ))
       .limit(1);
 
@@ -239,7 +232,7 @@ export async function POST(request: NextRequest) {
         .from(evidencePackets)
         .where(and(
           eq(evidencePackets.id, packet.id),
-          eq(evidencePackets.clientId, client.id),
+          eq(evidencePackets.clientId, clientId),
         ))
         .limit(1);
       const currentConfirmations = parseConfirmations(current?.confirmations ?? null);

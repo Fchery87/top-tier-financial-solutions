@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { findPortalClientId } from '@/lib/portal/client';
 import { db } from '@/db/client';
-import { clients, creditReports, deletionCharges, invoiceLineItems, invoicePayments, invoices } from '@/db/schema';
+import { creditReports, deletionCharges, invoiceLineItems, invoicePayments, invoices } from '@/db/schema';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
 import {
@@ -33,8 +34,8 @@ export async function GET() {
   }
 
   try {
-    const [client] = await db.select({ id: clients.id }).from(clients).where(eq(clients.userId, user.id)).limit(1);
-    if (!client) {
+    const clientId = await findPortalClientId(user.id);
+    if (!clientId) {
       return NextResponse.json({ invoices: [] });
     }
 
@@ -48,7 +49,7 @@ export async function GET() {
         createdAt: invoices.createdAt,
       })
       .from(invoices)
-      .where(and(eq(invoices.clientId, client.id), inArray(invoices.status, ['pending', 'paid', 'refunded'])))
+      .where(and(eq(invoices.clientId, clientId), inArray(invoices.status, ['pending', 'paid', 'refunded'])))
       .orderBy(desc(invoices.issuedAt), desc(invoices.createdAt));
 
     if (invoiceRows.length === 0) {
@@ -86,7 +87,7 @@ export async function GET() {
         reinsertionFlaggedAt: deletionCharges.reinsertionFlaggedAt,
       })
       .from(deletionCharges)
-      .where(and(eq(deletionCharges.clientId, client.id), inArray(deletionCharges.id, chargeIds)));
+      .where(and(eq(deletionCharges.clientId, clientId), inArray(deletionCharges.id, chargeIds)));
 
     const reportIds = [...new Set(chargeRows.flatMap((charge) => [charge.baselineReportId, charge.proofReportId]).filter((id): id is string => id !== null))];
     const reportRows: PortalReportSource[] = reportIds.length === 0 ? [] : await db
@@ -98,7 +99,7 @@ export async function GET() {
         parserReviewStatus: creditReports.parserReviewStatus,
       })
       .from(creditReports)
-      .where(and(eq(creditReports.clientId, client.id), inArray(creditReports.id, reportIds)));
+      .where(and(eq(creditReports.clientId, clientId), inArray(creditReports.id, reportIds)));
 
     const linesByInvoice = groupBy(lineRows, (line) => line.invoiceId);
     const paymentsByInvoice = groupBy(paymentRows, (payment) => payment.invoiceId);
