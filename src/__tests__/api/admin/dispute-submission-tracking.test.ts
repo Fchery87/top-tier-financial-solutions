@@ -73,7 +73,6 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
   }, 30000);
 
   it.each([
-    ['a missing engagement', null, [], 'ENGAGEMENT_REQUIRED'],
     ["another client's active engagement", 'eng-b', [{ status: 'active', clientId: 'client-b' }], 'ENGAGEMENT_NOT_ACTIVE'],
   ])('refuses marking a dispute sent with %s', async (_label, engagementId, engagementRows, code) => {
     const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
@@ -138,6 +137,53 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
     expect(await awaiting.json()).toEqual({ error: 'High-risk evidence packet is awaiting client confirmation' });
     expect(dbMock.update).not.toHaveBeenCalled();
   }, 30000);
+
+  describe('a dispute created without an engagement (generated draft, quick re-dispute, escalation)', () => {
+    const limitRows = (result: unknown[]) => ({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue(result) }) }) });
+    const listRows = (result: unknown[]) => ({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(result) }) });
+    const draft = { id: 'dispute-1', clientId: 'client-1', serviceEngagementId: null, negativeItemId: null, bureau: 'experian', round: 1, sentAt: null, escalationHistory: null, escalationPath: 'bureau' };
+    // The bulk mark-sent UI sends exactly this: a status and tracking, never an engagement.
+    const bulkBody = JSON.stringify({ status: 'sent', submissionMethod: 'certified_mail', submissionRecipient: 'Experian', submissionDate: '2026-12-14' });
+    const call = async () => {
+      const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+      return PUT(
+        new NextRequest('http://localhost/api/workspace/disputes/dispute-1', { method: 'PUT', body: bulkBody }),
+        { params: Promise.resolve({ id: 'dispute-1' }) },
+      );
+    };
+
+    it('binds the sole active engagement and marks the dispute sent in the same update (bulk shape)', async () => {
+      const updateValues: Record<string, unknown>[] = [];
+      dbMock.select
+        .mockReturnValueOnce(limitRows([draft]))
+        .mockReturnValueOnce(listRows([{ id: 'eng-9' }]))
+        .mockReturnValueOnce(limitRows([{ status: 'active', clientId: 'client-1' }]))
+        .mockReturnValueOnce(limitRows([{ ...draft, status: 'sent', serviceEngagementId: 'eng-9' }]));
+      dbMock.update.mockReturnValue({ set: vi.fn((values) => { updateValues.push(values); return { where: vi.fn().mockResolvedValue(undefined) }; }) });
+      dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ onConflictDoNothing: vi.fn().mockResolvedValue(undefined), onConflictDoUpdate: vi.fn().mockResolvedValue(undefined) }) });
+
+      const response = await call();
+
+      expect(response.status).toBe(200);
+      expect(updateValues[0]).toMatchObject({ status: 'sent', serviceEngagementId: 'eng-9' });
+    }, 30000);
+
+    it('refuses with ENGAGEMENT_NOT_ACTIVE when the client has no active engagement', async () => {
+      dbMock.select.mockReturnValueOnce(limitRows([draft])).mockReturnValueOnce(listRows([]));
+      const response = await call();
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'ENGAGEMENT_NOT_ACTIVE' });
+      expect(dbMock.update).not.toHaveBeenCalled();
+    }, 30000);
+
+    it('refuses with ENGAGEMENT_REQUIRED when the client has several active engagements', async () => {
+      dbMock.select.mockReturnValueOnce(limitRows([draft])).mockReturnValueOnce(listRows([{ id: 'eng-1' }, { id: 'eng-2' }]));
+      const response = await call();
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'ENGAGEMENT_REQUIRED' });
+      expect(dbMock.update).not.toHaveBeenCalled();
+    }, 30000);
+  });
 
   it('blocks marking a dispute submitted without submission tracking', async () => {
     const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');

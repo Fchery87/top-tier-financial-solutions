@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { engagementNotActiveResponse } from '@/lib/engagement-active';
+import { resolveSubmissionEngagement } from '@/lib/engagement-active';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
@@ -246,14 +246,13 @@ export async function PUT(
       if (letterResult.kind === 'warnings') return NextResponse.json({ error: 'needs_acknowledgement', ...letterResult }, { status: 409 });
     }
 
+    let submissionEngagementId: string | null = null;
     const markingSent = status === 'sent' || status === 'submitted' || (sentAt !== undefined && sentAt !== null);
     if (markingSent) {
       // Marking a dispute sent is external execution: only an active engagement may do it.
-      const inactive = await engagementNotActiveResponse(currentDispute.serviceEngagementId, {
-        clientId: currentDispute.clientId,
-        requireEngagement: true,
-      });
-      if (inactive) return inactive;
+      const resolved = await resolveSubmissionEngagement(currentDispute.serviceEngagementId, currentDispute.clientId);
+      if (resolved.response) return resolved.response;
+      if (!currentDispute.serviceEngagementId) submissionEngagementId = resolved.engagementId;
       const awaitingConfirmation = await findAwaitingClientConfirmation(id);
       if (awaitingConfirmation) {
         return NextResponse.json({ error: 'High-risk evidence packet is awaiting client confirmation' }, { status: 409 });
@@ -396,6 +395,9 @@ export async function PUT(
     if (escalationReason !== undefined) {
       updateData.escalationReason = escalationReason;
     }
+
+    // A dispute created without an engagement is bound to the client's sole active one in the same update.
+    if (submissionEngagementId) updateData.serviceEngagementId = submissionEngagementId;
 
     // Add admin audit entry to escalation history
     const existingHistory = currentDispute.escalationHistory 

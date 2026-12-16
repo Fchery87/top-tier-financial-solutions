@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { serviceEngagements } from '@/db/schema';
+import { activeEngagementIds } from '@/lib/client-agreements/legacy-agreement';
 
 export const ENGAGEMENT_NOT_ACTIVE_CODE = 'ENGAGEMENT_NOT_ACTIVE';
 
@@ -35,4 +36,43 @@ export async function engagementNotActiveResponse(
     { error: 'The service engagement is not active', code: ENGAGEMENT_NOT_ACTIVE_CODE },
     { status: 409 },
   );
+}
+
+/**
+ * Resolves the engagement that gates recording a dispute as submitted. A dispute that already names one is checked as
+ * before (the client's own, active). A dispute created without one (generated drafts, quick re-disputes, escalations)
+ * falls back to the client's SOLE active engagement: with exactly one it is used (the caller persists it on the
+ * dispute), with none the submission is refused as ENGAGEMENT_NOT_ACTIVE, and with several none is guessed
+ * (ENGAGEMENT_REQUIRED). One helper serves both the PUT and POST dispute routes.
+ */
+export async function resolveSubmissionEngagement(
+  engagementId: string | null | undefined,
+  clientId: string,
+): Promise<{ engagementId: string; response: null } | { engagementId: null; response: NextResponse }> {
+  if (engagementId) {
+    const inactive = await engagementNotActiveResponse(engagementId, { clientId, requireEngagement: true });
+    return inactive ? { engagementId: null, response: inactive } : { engagementId, response: null };
+  }
+  const active = await activeEngagementIds(db, clientId);
+  if (active.length === 1) {
+    // Same client-ownership and active checks as an explicit engagement.
+    const inactive = await engagementNotActiveResponse(active[0], { clientId, requireEngagement: true });
+    return inactive ? { engagementId: null, response: inactive } : { engagementId: active[0], response: null };
+  }
+  if (active.length === 0) {
+    return {
+      engagementId: null,
+      response: NextResponse.json(
+        { error: 'The service engagement is not active', code: ENGAGEMENT_NOT_ACTIVE_CODE },
+        { status: 409 },
+      ),
+    };
+  }
+  return {
+    engagementId: null,
+    response: NextResponse.json(
+      { error: 'A service engagement is required to record a submission', code: ENGAGEMENT_REQUIRED_CODE },
+      { status: 409 },
+    ),
+  };
 }

@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { db } from '@/db/client';
 import { disputeLetterRevisions, disputes, evidencePackets } from '@/db/schema';
+import { soleActiveEngagementId } from '@/lib/client-agreements/legacy-agreement';
 import type { LetterLintFinding } from '@/lib/letter-lint';
 import type { Selection } from '@/lib/letter-library-selector';
 import type { LetterRevisionSource } from '@/lib/dispute-letter-workflow';
@@ -131,6 +132,18 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
   };
 }
 
+/**
+ * Drafts created without an engagement are bound to the client's sole active engagement so that marking them sent
+ * later passes the engagement gate. Never fails creation: any lookup problem leaves the dispute unbound.
+ */
+async function defaultEngagementId(executor: Parameters<typeof soleActiveEngagementId>[0], clientId: string): Promise<string | null> {
+  try {
+    return await soleActiveEngagementId(executor, clientId);
+  } catch {
+    return null;
+  }
+}
+
 export async function persistGeneratedDisputeDraft(
   input: PersistGeneratedDisputeDraftInput,
 ): Promise<PersistedDisputeDraft> {
@@ -141,7 +154,6 @@ export async function persistGeneratedDisputeDraft(
   const now = new Date();
   const generationMetadata = buildGenerationMetadata(input.selection);
   const lintFindings = input.lintFindings ? JSON.stringify(input.lintFindings) : null;
-  const values = draftValues(input, now);
 
   return db.transaction(async (tx) => {
     const existing = input.draftId
@@ -167,6 +179,12 @@ export async function persistGeneratedDisputeDraft(
         .orderBy(desc(disputeLetterRevisions.revision))
         .limit(1);
       revision = (lastRevision?.revision || 0) + 1;
+    }
+    const values = draftValues(
+      input.serviceEngagementId ? input : { ...input, serviceEngagementId: await defaultEngagementId(tx, input.clientId) },
+      now,
+    );
+    if (existing) {
       await tx.update(disputes).set(values).where(eq(disputes.id, disputeId));
     } else {
       await tx.insert(disputes).values({ id: disputeId, ...values });

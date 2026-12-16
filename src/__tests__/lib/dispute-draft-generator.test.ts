@@ -168,4 +168,35 @@ describe('persistGeneratedDisputeDraft', () => {
     });
     expect(txMock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]).not.toHaveProperty('disputeCycleId');
   });
+
+  const baseDraft = {
+    clientId: 'client-1', bureau: 'experian', disputeReason: 'verification_required', disputeType: 'standard', round: 1,
+    reasonCodes: ['verification_required'], policyDecision: APPROVED_DECISION, generatedByAi: false, letterContent: 'A letter',
+    items: [{ kind: 'tradeline' as const, bureau: 'experian' }],
+  };
+  const activeList = (ids: string[]) => ({ from: () => ({ where: () => Promise.resolve(ids.map((id) => ({ id }))) }) });
+
+  it("binds a draft created without an engagement to the client's sole active engagement", async () => {
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    txMock.select.mockImplementationOnce(() => activeList(['eng-1']));
+    await persistGeneratedDisputeDraft(baseDraft);
+    expect(txMock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]).toMatchObject({ serviceEngagementId: 'eng-1' });
+  });
+
+  it('leaves the draft unbound (and still creates it) with several or no active engagements', async () => {
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    txMock.select.mockImplementationOnce(() => activeList(['eng-1', 'eng-2']));
+    await persistGeneratedDisputeDraft(baseDraft);
+    expect(txMock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]).toMatchObject({ serviceEngagementId: null });
+    txMock.select.mockImplementationOnce(() => activeList([]));
+    await persistGeneratedDisputeDraft(baseDraft);
+    expect(txMock.insert.mock.results[2]?.value.values.mock.calls[0]?.[0]).toMatchObject({ serviceEngagementId: null });
+  });
+
+  it('keeps an explicit engagement without looking one up', async () => {
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    await persistGeneratedDisputeDraft({ ...baseDraft, serviceEngagementId: 'eng-explicit' });
+    expect(txMock.select).not.toHaveBeenCalled();
+    expect(txMock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]).toMatchObject({ serviceEngagementId: 'eng-explicit' });
+  });
 });

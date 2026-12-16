@@ -1,5 +1,5 @@
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
-import { engagementNotActiveResponse } from '@/lib/engagement-active';
+import { resolveSubmissionEngagement } from '@/lib/engagement-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { disputes, clients } from '@/db/schema';
@@ -257,9 +257,12 @@ async function postHandler(request: NextRequest) {
       : null;
 
     // A dispute created already submitted is external execution: only an active engagement may do it.
-    if (sentAt || status === 'sent') {
-      const inactive = await engagementNotActiveResponse(serviceEngagementId, { clientId, requireEngagement: true });
-      if (inactive) return inactive;
+    const isMarkingSubmitted = Boolean(sentAt) || status === 'sent' || status === 'submitted';
+    let resolvedEngagementId: string | null = serviceEngagementId ?? null;
+    if (isMarkingSubmitted) {
+      const resolved = await resolveSubmissionEngagement(serviceEngagementId, clientId);
+      if (resolved.response) return resolved.response;
+      resolvedEngagementId = resolved.engagementId;
     }
 
     // Persist the dispute and its first revision through the shared generation seam.
@@ -286,7 +289,7 @@ async function postHandler(request: NextRequest) {
 
     const persistedDraft = await persistGeneratedDisputeDraft({
       clientId,
-      serviceEngagementId,
+      serviceEngagementId: resolvedEngagementId,
       negativeItemId,
       bureau,
       disputeReason,

@@ -165,4 +165,22 @@ describe('POST /api/workspace/disputes policy traceability', () => {
     expect(dbMock.insert).not.toHaveBeenCalled();
     expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
   }, 30000);
+
+  it.each(['sent', 'submitted'])("treats a dispute created with status '%s' as a submission: an engagement is required", async (status) => {
+    const { POST } = await import('@/app/api/workspace/disputes/route');
+    dbMock.select
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', firstName: 'Jane', lastName: 'Client' }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([CLIENT_IDENTITY_ROW]) }) }) })
+      // No active engagement for the client.
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) });
+
+    const response = await POST(new NextRequest('http://localhost/api/workspace/disputes', {
+      method: 'POST',
+      body: JSON.stringify({ clientId: 'client-1', bureau: 'experian', disputeReason: 'verification_required', reasonCodes: ['verification_required'], status }),
+    }));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'ENGAGEMENT_NOT_ACTIVE' });
+    expect(dbMock.transaction).not.toHaveBeenCalled();
+  });
 });
