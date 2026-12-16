@@ -13,8 +13,8 @@ import {
   servicesRenderedEvents,
 } from '@/db/schema';
 import { CLIENT_ARCHIVED_CODE, CLIENT_ARCHIVED_MESSAGE, isClientArchived } from '@/lib/client-workspace/client-active';
-import { decideInvoicePayable, type Blocker, type PayableDecision, type SalesChannel } from '@/lib/billing-readiness';
-import { loadPayableFacts, qualifyingEventFor } from '@/lib/billing-facts';
+import { decideInvoicePayable, type Blocker, type PayableDecision, type PayableFacts, type SalesChannel } from '@/lib/billing-readiness';
+import { loadPayableFacts, lockEngagementBillingFacts, qualifyingEventFor } from '@/lib/billing-facts';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
 import {
   decideLedgerCommand,
@@ -171,7 +171,15 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
     const id = randomUUID();
     const invoiceNumber = generateInvoiceNumber(input.now);
     try {
-      await db.transaction(async (tx) => {
+      const stale = await db.transaction(async (tx) => {
+        // Lock order: engagement (shared) before the new invoice rows. A client cancellation that committed after the
+        // facts were read above is seen here, and one still in flight waits until this invoice commits.
+        const engagement = await lockEngagementBillingFacts(tx, input.serviceEngagementId);
+        const current = engagement ? decideInvoicePayable({ ...loaded.facts, engagement }) : null;
+        if (!current || !current.payable) {
+          return current ? current.blockers : [{ kind: 'no_services_rendered' as const }];
+        }
+
         await tx.insert(invoices).values({
           id,
           clientId: input.clientId,
@@ -218,7 +226,17 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
           servicesRenderedEventId: event.id,
           createdAt: input.now,
         });
+        return null;
       });
+      if (stale) {
+        return {
+          result: 'rejected',
+          status: 409,
+          code: 'INVOICE_NOT_PAYABLE',
+          error: 'This engagement cannot be invoiced yet',
+          blockers: stale,
+        };
+      }
       return { result: 'created', id, invoiceNumber, amountCents };
     } catch (error) {
       const constraint = uniqueViolationConstraint(error);
@@ -264,9 +282,13 @@ export async function applyLedgerCommand(input: {
   if (!invoice) return { result: 'not_found' };
 
   let payable: PayableDecision = { payable: false, blockers: [{ kind: 'no_services_rendered' }] };
+  let payableFacts: PayableFacts | null = null;
   if (invoice.serviceEngagementId) {
     const loaded = await loadPayableFacts(invoice.serviceEngagementId, input.now, input.invoiceId);
-    if (loaded) payable = decideInvoicePayable(loaded.facts);
+    if (loaded) {
+      payable = decideInvoicePayable(loaded.facts);
+      payableFacts = loaded.facts;
+    }
   }
 
   return db.transaction(async (tx) => {
@@ -278,6 +300,15 @@ export async function applyLedgerCommand(input: {
       .for('update');
 
     if (!locked) return { result: 'not_found' as const };
+
+    // Lock order: invoice, then engagement (shared), so a client cancellation that committed after the facts were
+    // read above makes a manual payment unpayable, and one in flight waits for this command to commit.
+    if (locked.serviceEngagementId && payableFacts) {
+      const engagement = await lockEngagementBillingFacts(tx, locked.serviceEngagementId);
+      payable = engagement
+        ? decideInvoicePayable({ ...payableFacts, engagement })
+        : { payable: false, blockers: [{ kind: 'no_services_rendered' }] };
+    }
 
     const entries = await tx
       .select({ kind: invoicePayments.kind, amountCents: invoicePayments.amountCents, receivedAt: invoicePayments.receivedAt })

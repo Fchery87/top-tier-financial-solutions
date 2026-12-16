@@ -6,7 +6,7 @@ import { db } from '@/db/client';
 import { deletionCharges, invoiceLineItems, invoicePayments, invoices, paymentAuditLog, serviceEngagements } from '@/db/schema';
 import type { DeletionChargeStatus, InvoiceLineKind } from '@/db/schema';
 import { decideInvoicePayable, type Blocker } from '@/lib/billing-readiness';
-import { loadPayableFacts } from '@/lib/billing-facts';
+import { loadPayableFacts, lockEngagementBillingFacts } from '@/lib/billing-facts';
 import { canTransition } from '@/lib/deletion-charge-status';
 import { triggerAutomation } from '@/lib/email-service';
 import { generateInvoiceNumber, INVOICE_NUMBER_ATTEMPTS } from '@/lib/invoice-number';
@@ -337,9 +337,16 @@ export async function issueRoundInvoice(input: {
         }
       }
 
-      // Re-decide with the line facts read under lock, so a charge changed since the first read cannot be issued.
+      // Lock order: invoice, then engagement (shared). A client cancellation that committed after the facts were read
+      // above is seen here, and one still in flight waits until this issue commits (see lockEngagementBillingFacts).
+      const lockedEngagement = await lockEngagementBillingFacts(tx, locked.serviceEngagementId!);
+      if (!lockedEngagement) throw new Refused(notFound);
+
+      // Re-decide with the line and engagement facts read under lock, so a charge or an engagement changed since the
+      // first read cannot be issued.
       const lockedDecision = decideInvoicePayable({
         ...loaded.facts,
+        engagement: lockedEngagement,
         invoiceLines: lines.map((line) => {
           const charge = line.deletionChargeId ? chargeById.get(line.deletionChargeId) : undefined;
           return {

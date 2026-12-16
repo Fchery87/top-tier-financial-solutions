@@ -15,9 +15,11 @@ describe('cancelAgreementByClient (store, mocked transaction)', () => {
   it('marks the agreement cancelled, closes the linked engagement and records activity and a staff task', async () => {
     const now = new Date('2026-12-15T10:00:00.000Z');
     const agreementSelect = queryChain([{ id: 'agr-1', status: 'signed', cancellationDeadline: new Date('2026-12-18T10:00:00.000Z') }]);
+    const engagementLock = queryChain([{ id: 'eng-1' }]);
     dbMock.select
       .mockReturnValueOnce(agreementSelect)
-      .mockReturnValueOnce(queryChain([{ engagementId: 'eng-1' }]));
+      .mockReturnValueOnce(queryChain([{ engagementId: 'eng-1' }]))
+      .mockReturnValueOnce(engagementLock);
     const agreementUpdate = queryChain(undefined);
     const engagementUpdate = queryChain([{ id: 'eng-1' }]);
     dbMock.update.mockReturnValueOnce(agreementUpdate).mockReturnValueOnce(engagementUpdate);
@@ -27,6 +29,10 @@ describe('cancelAgreementByClient (store, mocked transaction)', () => {
 
     expect(result).toEqual({ result: 'cancelled', cancelledAt: now, closedEngagementIds: ['eng-1'] });
     expect(agreementSelect.for).toHaveBeenCalledWith('update');
+    // Lock order: agreement, then the engagement rows (shared with billing's FOR SHARE), then the writes.
+    expect(engagementLock.for).toHaveBeenCalledWith('no key update');
+    expect(agreementSelect.for.mock.invocationCallOrder[0]).toBeLessThan(engagementLock.for.mock.invocationCallOrder[0]);
+    expect(engagementLock.for.mock.invocationCallOrder[0]).toBeLessThan(dbMock.update.mock.invocationCallOrder[1]);
     expect(agreementUpdate.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'cancelled', cancelledAt: now }));
     expect(engagementUpdate.set).toHaveBeenCalledWith(expect.objectContaining({
       status: 'closed', lifecycleStage: 'closed', closedAt: now, closureReason: 'cancelled_by_client',

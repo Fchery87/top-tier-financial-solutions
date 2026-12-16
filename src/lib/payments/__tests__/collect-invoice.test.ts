@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), transaction: vi.fn() }));
-const factsMock = vi.hoisted(() => ({ loadPayableFacts: vi.fn() }));
+const factsMock = vi.hoisted(() => ({ loadPayableFacts: vi.fn(), lockEngagementBillingFacts: vi.fn() }));
 const readinessMock = vi.hoisted(() => ({ decideInvoicePayable: vi.fn() }));
 const configMock = vi.hoisted(() => ({ getPaymentsConfig: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
@@ -55,6 +55,7 @@ describe('collectInvoice', () => {
     configMock.getPaymentsConfig.mockResolvedValue({ enabled: true, holdDays: 10, payeeName: 'Top Tier' });
     dbMock.select.mockReturnValue(queryChain([invoice]));
     factsMock.loadPayableFacts.mockResolvedValue({ facts: { engagement: { salesChannel: 'online' } } });
+    factsMock.lockEngagementBillingFacts.mockResolvedValue({ salesChannel: 'online' });
     readinessMock.decideInvoicePayable.mockReturnValue({ payable: true });
   });
 
@@ -81,6 +82,20 @@ describe('collectInvoice', () => {
     expect(inserts.find((row) => row.action === 'payment_collection_refused')).toBeDefined();
   });
 
+  it('re-decides under the shared engagement lock, so a cancellation committed after the first read refuses the collection', async () => {
+    factsMock.lockEngagementBillingFacts.mockResolvedValue({ salesChannel: 'online', status: 'closed', closureReason: 'cancelled_by_client' });
+    readinessMock.decideInvoicePayable.mockImplementation((facts: { engagement: { closureReason?: string } }) => (
+      facts.engagement.closureReason === 'cancelled_by_client'
+        ? { payable: false, blockers: [{ kind: 'engagement_cancelled_by_client' }] }
+        : { payable: true }));
+    const { inserts } = txWith({});
+
+    expect(await collectInvoice(input)).toMatchObject({ result: 'refused', code: 'INVOICE_NOT_PAYABLE' });
+    expect(factsMock.lockEngagementBillingFacts).toHaveBeenCalledWith(expect.anything(), 'e1');
+    expect(inserts.find((row) => 'method' in row)).toBeUndefined();
+    expect(inserts.find((row) => row.action === 'payment_collection_refused')).toBeDefined();
+  });
+
   it('refuses ACH while no processor is connected', async () => {
     txWith({});
     expect(await collectInvoice({ ...input, method: 'ach' })).toMatchObject({ result: 'refused', code: 'ACH_NOT_AVAILABLE' });
@@ -93,6 +108,7 @@ describe('collectInvoice', () => {
 
   it('refuses a draft for a telemarketing engagement', async () => {
     factsMock.loadPayableFacts.mockResolvedValue({ facts: { engagement: { salesChannel: 'telemarketing' } } });
+    factsMock.lockEngagementBillingFacts.mockResolvedValue({ salesChannel: 'telemarketing' });
     txWith({});
     expect(await collectInvoice(input)).toMatchObject({ result: 'refused', code: 'DRAFT_BLOCKED_TELEMARKETING' });
   });
@@ -193,6 +209,7 @@ describe('previewCollection', () => {
     vi.resetAllMocks();
     configMock.getPaymentsConfig.mockResolvedValue({ enabled: true, holdDays: 10, payeeName: 'Top Tier' });
     factsMock.loadPayableFacts.mockResolvedValue({ facts: { engagement: { salesChannel: 'online' } } });
+    factsMock.lockEngagementBillingFacts.mockResolvedValue({ salesChannel: 'online' });
     readinessMock.decideInvoicePayable.mockReturnValue({ payable: true });
   });
 

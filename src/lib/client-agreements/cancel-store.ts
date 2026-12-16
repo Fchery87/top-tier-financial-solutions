@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { clientAgreements, clientFeeTerms, serviceEngagements, tasks } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
@@ -63,6 +63,20 @@ export async function cancelAgreementByClient(input: {
     if (engagementIds.length === 0) {
       const soleActive = await soleActiveEngagementId(tx, input.clientId);
       if (soleActive) engagementIds = [soleActive];
+    }
+
+    // Lock order, shared with billing (see lockEngagementBillingFacts): agreement row, then the engagement rows in id
+    // order (`FOR NO KEY UPDATE`), and never an invoice row. An issue, collection, manual payment or invoice creation
+    // that already holds the engagement shared makes this wait until it commits (the invoice then exists but stays
+    // unpayable, because the gate and the closure reason are re-read at its next step); one that arrives after this
+    // commits sees the engagement closed `cancelled_by_client` under its own lock and refuses.
+    if (engagementIds.length > 0) {
+      await tx
+        .select({ id: serviceEngagements.id })
+        .from(serviceEngagements)
+        .where(and(inArray(serviceEngagements.id, engagementIds), eq(serviceEngagements.clientId, input.clientId)))
+        .orderBy(asc(serviceEngagements.id))
+        .for('no key update');
     }
 
     const closed = engagementIds.length
