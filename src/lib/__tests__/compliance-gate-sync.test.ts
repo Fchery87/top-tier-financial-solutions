@@ -19,12 +19,14 @@ function queueLoad(overrides: {
   activeEngagements?: unknown[];
   /** The client's legacy (no fee terms) signed agreement, read only when this is the sole active engagement. */
   legacyAgreement?: unknown[];
+  /** Fee terms rows of this engagement (any status), read only for a sole active engagement. Default none. */
+  engagementFeeTerms?: unknown[];
   disclosures?: unknown[];
   identityDocuments?: unknown[];
   firstEvent?: unknown[];
   payments?: unknown[];
 } = {}) {
-  const engagement = overrides.engagement ?? [{ clientId: 'client-1', clientUserId: 'user-1' }];
+  const engagement = overrides.engagement ?? [{ clientId: 'client-1', clientUserId: 'user-1', createdAt: new Date('2026-01-01T00:00:00.000Z') }];
   dbMock.select.mockReturnValueOnce(queryChain(engagement));
   if (engagement.length === 0) return;
   const agreement = overrides.agreement ?? [{
@@ -38,9 +40,14 @@ function queueLoad(overrides: {
   if (agreement.length === 0) {
     const active = overrides.activeEngagements ?? [];
     dbMock.select.mockReturnValueOnce(queryChain(active));
-    if (active.length === 1 && (active[0] as { id: string }).id === 'engagement-1') {
-      resolved = overrides.legacyAgreement ?? [];
-      dbMock.select.mockReturnValueOnce(queryChain(resolved));
+    const createdAt = (engagement[0] as { createdAt: Date | null }).createdAt;
+    if (active.length === 1 && (active[0] as { id: string }).id === 'engagement-1' && createdAt) {
+      const terms = overrides.engagementFeeTerms ?? [];
+      dbMock.select.mockReturnValueOnce(queryChain(terms));
+      if (terms.length === 0) {
+        resolved = overrides.legacyAgreement ?? [];
+        dbMock.select.mockReturnValueOnce(queryChain(resolved));
+      }
     }
   }
   if (resolved.length > 0) {
@@ -157,7 +164,7 @@ describe('loadComplianceGateFacts', () => {
     const facts = await loadComplianceGateFacts('engagement-1');
     expect(facts?.signedAgreement).toMatchObject({ feeTermsSnapshot: 'Legacy plan', cancelledAt: null });
     // The fallback query only returns agreements that are signed and not linked to any fee terms.
-    const legacyQuery = dbMock.select.mock.results[3].value as { where: ReturnType<typeof vi.fn> };
+    const legacyQuery = dbMock.select.mock.results[4].value as { where: ReturnType<typeof vi.fn> };
     const { PgDialect } = await import('drizzle-orm/pg-core');
     const where = new PgDialect().sqlToQuery(legacyQuery.where.mock.calls[0][0]);
     expect(where.sql).toMatch(/"client_agreements"."status" = /);
@@ -175,6 +182,48 @@ describe('loadComplianceGateFacts', () => {
     const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
     queueLoad({ agreement: [], activeEngagements: [{ id: 'another-engagement' }] });
     expect((await loadComplianceGateFacts('engagement-1'))?.signedAgreement).toBeNull();
+  });
+
+  const legacy = (signedAt: string) => [{ id: 'legacy-1', signedAt: new Date(signedAt), cancellationDeadline: new Date('2026-02-05T00:00:00.000Z'), cancelledAt: null, feeTermsSnapshot: 'Legacy plan' }];
+
+  it('legacy agreement signed on or after the engagement was created passes for a sole active engagement with no fee terms', async () => {
+    const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
+    queueLoad({ agreement: [], activeEngagements: [{ id: 'engagement-1' }], legacyAgreement: legacy('2026-01-01T00:00:00.000Z') });
+    expect((await loadComplianceGateFacts('engagement-1'))?.signedAgreement).toMatchObject({ feeTermsSnapshot: 'Legacy plan' });
+  });
+
+  it('legacy agreement signed BEFORE the engagement was created never applies (a newer engagement cannot borrow it)', async () => {
+    const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
+    queueLoad({ agreement: [], activeEngagements: [{ id: 'engagement-1' }], legacyAgreement: legacy('2025-12-31T23:59:59.000Z') });
+    expect((await loadComplianceGateFacts('engagement-1'))?.signedAgreement).toBeNull();
+  });
+
+  it('no fallback when the engagement creation time is unknown', async () => {
+    const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
+    queueLoad({
+      engagement: [{ clientId: 'client-1', clientUserId: 'user-1', createdAt: null }],
+      agreement: [], activeEngagements: [{ id: 'engagement-1' }], legacyAgreement: legacy('2026-02-01T00:00:00.000Z'),
+    });
+    expect((await loadComplianceGateFacts('engagement-1'))?.signedAgreement).toBeNull();
+  });
+
+  it.each(['draft', 'pending_signature', 'signed'])('no fallback when the engagement has a %s fee terms row (unsigned or draft terms must be completed, not papered over)', async (status) => {
+    const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
+    queueLoad({
+      agreement: [], activeEngagements: [{ id: 'engagement-1' }],
+      engagementFeeTerms: [{ id: 'terms-1', status }], legacyAgreement: legacy('2026-02-01T00:00:00.000Z'),
+    });
+    expect((await loadComplianceGateFacts('engagement-1'))?.signedAgreement).toBeNull();
+  });
+
+  it('tells staff why the legacy fallback was refused when the client has several active engagements', async () => {
+    const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
+    const { deriveComplianceGateChecks } = await import('@/lib/compliance-gate');
+    queueLoad({ agreement: [], activeEngagements: [{ id: 'engagement-1' }, { id: 'engagement-2' }] });
+    const facts = await loadComplianceGateFacts('engagement-1');
+    expect(facts?.legacyFallbackBlocked).toBe('multiple_active_engagements');
+    const agreementCheck = deriveComplianceGateChecks(facts!, now).find((check) => check.checkKey === 'service_agreement_signed');
+    expect(agreementCheck).toMatchObject({ passed: false, notes: expect.stringMatching(/several active engagements/) });
   });
 
   it('returns null for an unknown engagement', async () => {

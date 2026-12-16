@@ -4,7 +4,7 @@ import { db } from '@/db/client';
 import { clientAgreements, clientFeeTerms, serviceEngagements, tasks } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { CLIENT_CANCELLATION_CLOSURE_REASON } from '@/lib/billing-readiness';
-import { soleActiveEngagementId } from './legacy-agreement';
+import { legacyAgreementCoversEngagement, soleActiveEngagementId } from './legacy-agreement';
 import { decideClientCancellation, type ClientCancellationRefusal } from './cancellation-window';
 
 export { CLIENT_CANCELLATION_CLOSURE_REASON };
@@ -62,7 +62,10 @@ export async function cancelAgreementByClient(input: {
     let engagementIds = [...new Set(linked.map((row) => row.engagementId))];
     if (engagementIds.length === 0) {
       const soleActive = await soleActiveEngagementId(tx, input.clientId);
-      if (soleActive) engagementIds = [soleActive];
+      // Same rule as the Compliance Gate: only an engagement with no fee terms that this agreement postdates.
+      if (soleActive && (await legacyAgreementCoversEngagement(tx, soleActive, agreement.signedAt))) {
+        engagementIds = [soleActive];
+      }
     }
 
     // Lock order, shared with billing (see lockEngagementBillingFacts): agreement row, then the engagement rows in id

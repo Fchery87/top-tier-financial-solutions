@@ -61,4 +61,35 @@ describe('cancelAgreementByClient (store, mocked transaction)', () => {
     expect(result).toEqual({ result: 'not_found' });
     expect(dbMock.update).not.toHaveBeenCalled();
   });
+
+  describe('legacy agreement (no linked fee terms) fallback', () => {
+    const now = new Date('2026-12-15T10:00:00.000Z');
+    const run = async (opts: { createdAt: Date | null; terms: unknown[] }) => {
+      dbMock.select
+        .mockReturnValueOnce(queryChain([{ id: 'agr-1', status: 'signed', signedAt: new Date('2026-12-14T10:00:00.000Z'), cancellationDeadline: new Date('2026-12-18T10:00:00.000Z') }]))
+        .mockReturnValueOnce(queryChain([]))
+        .mockReturnValueOnce(queryChain([{ id: 'eng-1' }]))
+        .mockReturnValueOnce(queryChain([{ createdAt: opts.createdAt }]))
+        .mockReturnValueOnce(queryChain(opts.terms));
+      dbMock.select.mockReturnValue(queryChain([{ id: 'eng-1' }]));
+      dbMock.update.mockReturnValue(queryChain([{ id: 'eng-1' }]));
+      const { cancelAgreementByClient } = await import('@/lib/client-agreements/cancel-store');
+      return cancelAgreementByClient({ clientId: 'client-1', agreementId: 'agr-1', actorUserId: 'user-1', now });
+    };
+
+    it('closes the sole active engagement it was signed for', async () => {
+      const result = await run({ createdAt: new Date('2026-12-01T00:00:00.000Z'), terms: [] });
+      expect(result).toMatchObject({ result: 'cancelled', closedEngagementIds: ['eng-1'] });
+    });
+
+    it('does not close an engagement created after the agreement was signed', async () => {
+      const result = await run({ createdAt: new Date('2026-12-15T00:00:00.000Z'), terms: [] });
+      expect(result).toMatchObject({ result: 'cancelled', closedEngagementIds: [] });
+    });
+
+    it('does not close an engagement that has its own fee terms', async () => {
+      const result = await run({ createdAt: new Date('2026-12-01T00:00:00.000Z'), terms: [{ id: 'terms-1' }] });
+      expect(result).toMatchObject({ result: 'cancelled', closedEngagementIds: [] });
+    });
+  });
 });

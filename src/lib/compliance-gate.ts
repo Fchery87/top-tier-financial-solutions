@@ -54,6 +54,8 @@ export type ComplianceGateFacts = {
     feeTermsSnapshot: string | null;
     disclosures: { acknowledged: boolean }[];
   } | null;
+  /** Set when no agreement was found because the client has several active engagements, so a legacy agreement was not applied. */
+  legacyFallbackBlocked?: 'multiple_active_engagements';
   /** Output of buildDocumentChecklist, so the document rules live in one place. */
   documentChecklist: { key: string; completed: boolean }[];
   firstServicesRenderedAt: Date | null;
@@ -70,6 +72,10 @@ export function deriveComplianceGateChecks(
   const documentCompleted = (key: string) =>
     facts.documentChecklist.some((item) => item.key === key && item.completed);
 
+  const noAgreement = facts.legacyFallbackBlocked === 'multiple_active_engagements'
+    ? 'No signed service agreement for this engagement (the client has several active engagements, so an older agreement is not applied; sign fee terms for this engagement)'
+    : 'No signed service agreement';
+
   const result = (passed: boolean, failure: string): Omit<ComplianceGateCheckRecord, 'checkKey'> => ({
     passed,
     checkedAt: now,
@@ -81,16 +87,16 @@ export function deriveComplianceGateChecks(
       Boolean(facts.clientUserId),
       'Client has no linked portal account',
     ),
-    service_agreement_signed: result(Boolean(agreement), 'No signed service agreement'),
+    service_agreement_signed: result(Boolean(agreement), noAgreement),
     croa_disclosure_acknowledged: result(
       Boolean(agreement)
         && agreement!.disclosures.length > 0
         && agreement!.disclosures.every((disclosure) => disclosure.acknowledged),
-      agreement ? 'Not every required disclosure is acknowledged' : 'No signed service agreement',
+      agreement ? 'Not every required disclosure is acknowledged' : noAgreement,
     ),
     cancellation_deadline_calculated: result(
       Boolean(cancellationDeadline),
-      agreement ? 'Signed agreement has no cancellation deadline' : 'No signed service agreement',
+      agreement ? 'Signed agreement has no cancellation deadline' : noAgreement,
     ),
     cancellation_window_complete: result(
       Boolean(cancellationDeadline)
@@ -112,7 +118,7 @@ export function deriveComplianceGateChecks(
     ),
     fee_terms_disclosed: result(
       Boolean(agreement?.feeTermsSnapshot),
-      agreement ? 'Signed agreement does not include fee terms' : 'No signed service agreement',
+      agreement ? 'Signed agreement does not include fee terms' : noAgreement,
     ),
     no_upfront_payment_collected: result(
       facts.paymentReceivedAts.every((receivedAt) =>
