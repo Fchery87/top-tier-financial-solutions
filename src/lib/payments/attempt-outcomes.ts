@@ -1,8 +1,10 @@
 import { randomUUID } from 'crypto';
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { bankAuthorizations, invoicePayments, invoices, paymentAttempts, paymentAuditLog } from '@/db/schema';
+import { bankAuthorizations, invoicePayments, invoices, paymentAttempts, paymentAuditLog, tasks } from '@/db/schema';
 import { applyLedgerCommand } from '@/lib/billing-store';
+import { decideInvoicePayable, type PayableDecision } from '@/lib/billing-readiness';
+import { loadPayableFacts, lockEngagementBillingFacts } from '@/lib/billing-facts';
 import { revokeBankAuthorization } from '@/lib/payments/authorization-store';
 import { getPaymentsConfig } from '@/lib/payments/config';
 import { holdExpiresAt } from '@/lib/payments/hold';
@@ -14,7 +16,7 @@ type Actor = { actorUserId: string; ipAddress: string | null; now: Date };
 
 export type OutcomeResult =
   | { result: 'ok' }
-  | { result: 'rejected'; code: 'NOT_FOUND' | 'WRONG_STATE' | 'LEDGER_REJECTED' | 'RETURN_CODE_REQUIRED' | 'BALANCE_CHANGED'; reason: string };
+  | { result: 'rejected'; code: 'NOT_FOUND' | 'WRONG_STATE' | 'LEDGER_REJECTED' | 'RETURN_CODE_REQUIRED' | 'BALANCE_CHANGED' | 'INVOICE_NOT_PAYABLE'; reason: string };
 
 const notFound: OutcomeResult = { result: 'rejected', code: 'NOT_FOUND', reason: 'Attempt not found' };
 const wrongState = (needed: string): OutcomeResult => ({ result: 'rejected', code: 'WRONG_STATE', reason: `This attempt must be ${needed} first` });
@@ -24,6 +26,7 @@ async function loadAttempt(attemptId: string, clientId: string) {
     .select({
       id: paymentAttempts.id,
       invoiceId: paymentAttempts.invoiceId,
+      serviceEngagementId: invoices.serviceEngagementId,
       clientId: paymentAttempts.clientId,
       authorizationId: paymentAttempts.authorizationId,
       method: paymentAttempts.method,
@@ -44,9 +47,10 @@ async function loadAttempt(attemptId: string, clientId: string) {
 }
 
 type Attempt = NonNullable<Awaited<ReturnType<typeof loadAttempt>>>;
+type Executor = Pick<typeof db, 'select' | 'insert' | 'update'>;
 
-function audit(attempt: Attempt, action: string, details: Record<string, unknown>, actor: Actor) {
-  return db.insert(paymentAuditLog).values({
+function audit(attempt: Attempt, action: string, details: Record<string, unknown>, actor: Actor, executor: Executor = db) {
+  return executor.insert(paymentAuditLog).values({
     id: randomUUID(),
     clientId: attempt.clientId,
     invoiceId: attempt.invoiceId,
@@ -59,8 +63,8 @@ function audit(attempt: Attempt, action: string, details: Record<string, unknown
 }
 
 /** Moves one attempt between states only if it is still in `from`, so two clicks cannot both win. */
-async function transition(attempt: Attempt, from: 'pending' | 'submitted', values: Record<string, unknown>, now: Date): Promise<boolean> {
-  const rows = await db
+async function transition(attempt: Attempt, from: 'pending' | 'submitted', values: Record<string, unknown>, now: Date, executor: Executor = db): Promise<boolean> {
+  const rows = await executor
     .update(paymentAttempts)
     .set({ ...values, updatedAt: now })
     .where(and(eq(paymentAttempts.id, attempt.id), eq(paymentAttempts.status, from)))
@@ -96,18 +100,48 @@ export async function markDeposited(input: { attemptId: string; clientId: string
   if (attempt.authorizationStatus !== 'active') {
     return { result: 'rejected', code: 'WRONG_STATE', reason: 'The bank authorization for this attempt is no longer active' };
   }
-  // A manual payment recorded after the attempt was created would make this deposit overcharge.
-  const balanceCents = await loadOutstandingBalanceCents(db, { id: attempt.invoiceId, amount: attempt.invoiceAmount, status: attempt.invoiceStatus });
-  if (balanceCents !== attempt.amountCents) {
-    return {
-      result: 'rejected',
-      code: 'BALANCE_CHANGED',
-      reason: 'The invoice balance changed since this attempt was created. Cancel the attempt and collect again',
-    };
-  }
-  if (!(await transition(attempt, 'pending', { status: 'submitted', submittedAt: input.now }, input.now))) return wrongState('pending');
-  await audit(attempt, 'payment_attempt_submitted', {}, input);
-  return { result: 'ok' };
+
+  // An attempt created before a CROA cancellation must not be deposited afterwards: payability is re-decided under the
+  // same locks as every other billing write (invoice FOR UPDATE, then the engagement FOR SHARE).
+  const loaded = attempt.serviceEngagementId ? await loadPayableFacts(attempt.serviceEngagementId, input.now, attempt.invoiceId) : null;
+
+  return db.transaction(async (tx): Promise<OutcomeResult> => {
+    const [locked] = await tx
+      .select({ id: invoices.id, amount: invoices.amount, status: invoices.status })
+      .from(invoices)
+      .where(eq(invoices.id, attempt.invoiceId))
+      .limit(1)
+      .for('update');
+    if (!locked || locked.status !== 'pending') {
+      return { result: 'rejected', code: 'WRONG_STATE', reason: 'The invoice is no longer open for collection' };
+    }
+
+    let payable: PayableDecision = { payable: false, blockers: [{ kind: 'no_services_rendered' }] };
+    if (attempt.serviceEngagementId && loaded) {
+      const engagement = await lockEngagementBillingFacts(tx, attempt.serviceEngagementId);
+      if (engagement) payable = decideInvoicePayable({ ...loaded.facts, engagement });
+    }
+    if (!payable.payable) {
+      return {
+        result: 'rejected',
+        code: 'INVOICE_NOT_PAYABLE',
+        reason: 'This invoice is no longer payable (for example the client cancelled). The attempt stays pending: cancel it instead of depositing',
+      };
+    }
+
+    // A manual payment recorded after the attempt was created would make this deposit overcharge.
+    const balanceCents = await loadOutstandingBalanceCents(tx, { id: locked.id, amount: locked.amount, status: locked.status });
+    if (balanceCents !== attempt.amountCents) {
+      return {
+        result: 'rejected',
+        code: 'BALANCE_CHANGED',
+        reason: 'The invoice balance changed since this attempt was created. Cancel the attempt and collect again',
+      };
+    }
+    if (!(await transition(attempt, 'pending', { status: 'submitted', submittedAt: input.now }, input.now, tx))) return wrongState('pending');
+    await audit(attempt, 'payment_attempt_submitted', {}, input, tx);
+    return { result: 'ok' };
+  });
 }
 
 export async function markSettled(input: { attemptId: string; clientId: string; receivedAt: Date } & Actor): Promise<OutcomeResult> {
@@ -119,13 +153,14 @@ export async function markSettled(input: { attemptId: string; clientId: string; 
   const existing = await findLedgerPayment(attempt);
 
   let ledgerEntryId: string | null = existing?.id ?? null;
+  let refundRequired = false;
   if (!existing) {
     // The ledger re-checks that the invoice is payable and that the amount fits the balance.
-    const applied = await applyLedgerCommand({
+    const ledgerInput = {
       invoiceId: attempt.invoiceId,
       command: {
-        type: 'record_payment',
-        method: attempt.method === 'ach' ? 'bank_ach' : 'check',
+        type: 'record_payment' as const,
+        method: attempt.method === 'ach' ? 'bank_ach' as const : 'check' as const,
         amountCents: attempt.amountCents,
         receivedAt: input.receivedAt,
         reference,
@@ -134,7 +169,15 @@ export async function markSettled(input: { attemptId: string; clientId: string; 
       actorUserId: input.actorUserId,
       ipAddress: input.ipAddress,
       now: input.now,
-    });
+    };
+    let applied = await applyLedgerCommand(ledgerInput);
+    if (applied.result === 'rejected' && applied.decision.code === 'INVOICE_NOT_PAYABLE') {
+      // The money was genuinely received (a draft that cleared, a check that was deposited) but the invoice became
+      // unpayable meanwhile (for example a client cancellation). The ledger must still show what the bank holds, so the
+      // receipt is recorded anyway, and staff are told to refund it. Nothing else about payability is relaxed.
+      applied = await applyLedgerCommand({ ...ledgerInput, moneyAlreadyReceived: true });
+      if (applied.result === 'applied') refundRequired = true;
+    }
     if (applied.result === 'not_found') return notFound;
     if (applied.result === 'rejected') return { result: 'rejected', code: 'LEDGER_REJECTED', reason: applied.decision.reason };
     ledgerEntryId = applied.entryId;
@@ -146,7 +189,27 @@ export async function markSettled(input: { attemptId: string; clientId: string; 
     if (current?.status === 'settled') return { result: 'ok' };
     return { result: 'rejected', code: 'WRONG_STATE', reason: 'This attempt changed while it was being settled. Reload and check its status' };
   }
-  await audit(attempt, 'payment_attempt_settled', { ledger_entry_id: ledgerEntryId }, input);
+  await audit(attempt, 'payment_attempt_settled', { ledger_entry_id: ledgerEntryId, ...(refundRequired ? { refund_required: true } : {}) }, input);
+  if (refundRequired) {
+    // No client notice: the invoice is not payable, so a "payment received" message would be wrong. Staff refund it.
+    await db.insert(tasks).values({
+      id: randomUUID(),
+      clientId: attempt.clientId,
+      assigneeId: null,
+      createdById: null,
+      title: 'Refund a payment received on a non-payable invoice',
+      description: `A bank payment of ${(attempt.amountCents / 100).toFixed(2)} USD for invoice ${attempt.invoiceNumber} was received after the invoice stopped being payable (for example the client cancelled within the CROA Cancellation Window). It is recorded on the ledger. Refund it in full and confirm no fee is kept.`,
+      status: 'todo',
+      priority: 'urgent',
+      dueDate: null,
+      completedAt: null,
+      visibleToClient: false,
+      isBlocking: false,
+      createdAt: input.now,
+      updatedAt: input.now,
+    });
+    return { result: 'ok' };
+  }
   await notifyPaymentSettled(attempt.clientId, attempt.invoiceId, attempt.invoiceNumber, attempt.amountCents);
   return { result: 'ok' };
 }

@@ -6,31 +6,39 @@ const storeMock = vi.hoisted(() => ({ applyLedgerCommand: vi.fn() }));
 const authMock = vi.hoisted(() => ({ revokeBankAuthorization: vi.fn() }));
 const noticeMock = vi.hoisted(() => ({ notifyPaymentSettled: vi.fn(), notifyPaymentReturned: vi.fn() }));
 const configMock = vi.hoisted(() => ({ getPaymentsConfig: vi.fn() }));
+const factsMock = vi.hoisted(() => ({ loadPayableFacts: vi.fn(), lockEngagementBillingFacts: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/billing-store', () => storeMock);
 vi.mock('@/lib/payments/authorization-store', () => authMock);
 vi.mock('@/lib/payments/notices', () => noticeMock);
 vi.mock('@/lib/payments/config', () => configMock);
+vi.mock('@/lib/billing-facts', () => factsMock);
+const decisionMock = vi.hoisted(() => ({ payable: { payable: true } as unknown }));
+vi.mock('@/lib/billing-readiness', () => ({ decideInvoicePayable: () => decisionMock.payable }));
 
 import { cancelPending, markDeposited, markReturned, markSettled } from '@/lib/payments/attempt-outcomes';
 
+const LOCKED_INVOICE = [{ id: 'inv-1', amount: 25000, status: 'pending' }];
 const NOW = new Date('2027-03-20T12:00:00.000Z');
 const actor = { actorUserId: 'u1', ipAddress: '1.2.3.4', now: NOW };
 const attemptRow = (overrides: Record<string, unknown> = {}) => ({
   id: 'att-1', invoiceId: 'inv-1', clientId: 'c1', authorizationId: 'auth-1', method: 'demand_draft',
   amountCents: 25000, status: 'submitted', revealOpenedAt: null, invoiceNumber: 'INV-2703-AAAA', invoiceStatus: 'pending',
-  invoiceAmount: 25000, authorizationStatus: 'active', ...overrides,
+  invoiceAmount: 25000, authorizationStatus: 'active', serviceEngagementId: 'eng-1', ...overrides,
 });
 
 // Select order: 1 = attempt (joined with its invoice and its authorization, so authorizationStatus comes in the
 // same row), 2 = ledger rows: markDeposited's balance entries, markSettled's idempotency check, markReturned's guard,
 // 3 = attempt re-read after a lost settle race.
-function setup(opts: { attempt?: unknown; existingLedger?: unknown[]; updateRows?: unknown[]; reread?: unknown }) {
+function setup(opts: { attempt?: unknown; existingLedger?: unknown[]; updateRows?: unknown[]; reread?: unknown; lockedInvoice?: unknown[] }) {
   const sets: Array<Record<string, unknown>> = [];
   const inserts: Array<Record<string, unknown>> = [];
   dbMock.select.mockReset(); // drop any queued rows a previous setup() in the same test left unread
   dbMock.select
-    .mockReturnValueOnce(queryChain(opts.attempt === undefined ? [attemptRow()] : [opts.attempt].filter(Boolean)))
+    .mockReturnValueOnce(queryChain(opts.attempt === undefined ? [attemptRow()] : [opts.attempt].filter(Boolean)));
+  // markDeposited only: the invoice row locked inside its transaction sits before the balance's ledger rows.
+  if (opts.lockedInvoice) dbMock.select.mockReturnValueOnce(queryChain(opts.lockedInvoice));
+  dbMock.select
     .mockReturnValueOnce(queryChain(opts.existingLedger ?? []))
     .mockReturnValueOnce(queryChain(opts.reread === undefined ? [] : [opts.reread]));
   dbMock.update.mockImplementation(() => {
@@ -50,10 +58,14 @@ describe('attempt outcomes', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     configMock.getPaymentsConfig.mockResolvedValue({ enabled: true, holdDays: 10, payeeName: 'Top Tier' });
+    dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
+    factsMock.loadPayableFacts.mockResolvedValue({ clientId: 'c1', gateRecords: [], facts: { engagementId: 'eng-1' } });
+    factsMock.lockEngagementBillingFacts.mockResolvedValue({ status: 'active' });
+    decisionMock.payable = { payable: true };
   });
 
   it('marks a pending draft deposited', async () => {
-    const { sets, inserts } = setup({ attempt: attemptRow({ status: 'pending' }) });
+    const { sets, inserts } = setup({ attempt: attemptRow({ status: 'pending' }), lockedInvoice: LOCKED_INVOICE });
     expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toEqual({ result: 'ok' });
     expect(sets[0]).toMatchObject({ status: 'submitted', submittedAt: NOW });
     expect(inserts.some((row) => row.action === 'payment_attempt_submitted')).toBe(true);
@@ -87,9 +99,42 @@ describe('attempt outcomes', () => {
     }
   });
 
+  it('locks the invoice FOR UPDATE, then the engagement, and only then moves the attempt (lock order)', async () => {
+    const { sets } = setup({ attempt: attemptRow({ status: 'pending' }), lockedInvoice: LOCKED_INVOICE });
+    expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toEqual({ result: 'ok' });
+    const invoiceLock = (dbMock.select.mock.results[1].value as { for: ReturnType<typeof vi.fn> }).for;
+    expect(invoiceLock).toHaveBeenCalledWith('update');
+    expect(factsMock.lockEngagementBillingFacts).toHaveBeenCalledWith(dbMock, 'eng-1');
+    expect(invoiceLock.mock.invocationCallOrder[0]).toBeLessThan(factsMock.lockEngagementBillingFacts.mock.invocationCallOrder[0]);
+    expect(factsMock.lockEngagementBillingFacts.mock.invocationCallOrder[0]).toBeLessThan(dbMock.update.mock.invocationCallOrder[0]);
+    expect(sets[0]).toMatchObject({ status: 'submitted' });
+  });
+
+  it('refuses INVOICE_NOT_PAYABLE (409) after a CROA cancellation and leaves the attempt pending', async () => {
+    const { sets, inserts } = setup({ attempt: attemptRow({ status: 'pending' }), lockedInvoice: LOCKED_INVOICE });
+    decisionMock.payable = { payable: false, blockers: [{ kind: 'engagement_closed' }] };
+    expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toMatchObject({ result: 'rejected', code: 'INVOICE_NOT_PAYABLE' });
+    expect(sets).toHaveLength(0);
+    expect(inserts).toHaveLength(0);
+  });
+
+  it('refuses INVOICE_NOT_PAYABLE when the engagement row no longer exists', async () => {
+    const { sets } = setup({ attempt: attemptRow({ status: 'pending' }), lockedInvoice: LOCKED_INVOICE });
+    factsMock.lockEngagementBillingFacts.mockResolvedValue(null);
+    expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toMatchObject({ code: 'INVOICE_NOT_PAYABLE' });
+    expect(sets).toHaveLength(0);
+  });
+
+  it('refuses when the locked invoice is no longer pending', async () => {
+    const { sets } = setup({ attempt: attemptRow({ status: 'pending' }), lockedInvoice: [{ id: 'inv-1', amount: 25000, status: 'void' }] });
+    expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toMatchObject({ code: 'WRONG_STATE' });
+    expect(sets).toHaveLength(0);
+  });
+
   it('refuses BALANCE_CHANGED when a manual payment was recorded after the attempt was created', async () => {
     const { sets, inserts } = setup({
       attempt: attemptRow({ status: 'pending' }),
+      lockedInvoice: LOCKED_INVOICE,
       existingLedger: [{ kind: 'payment', amountCents: 5000, receivedAt: NOW }],
     });
     expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toEqual({
@@ -112,6 +157,32 @@ describe('attempt outcomes', () => {
     }));
     expect(sets[0]).toMatchObject({ status: 'settled', ledgerEntryId: 'led-1' });
     expect(noticeMock.notifyPaymentSettled).toHaveBeenCalled();
+  });
+
+  it('records money genuinely received on an invoice that became unpayable, and creates an urgent refund task', async () => {
+    const { sets, inserts } = setup({});
+    storeMock.applyLedgerCommand
+      .mockResolvedValueOnce({ result: 'rejected', decision: { ok: false, code: 'INVOICE_NOT_PAYABLE', reason: 'not payable' } })
+      .mockResolvedValueOnce({ result: 'applied', summary: {}, entryId: 'led-2' });
+    expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toEqual({ result: 'ok' });
+    expect(storeMock.applyLedgerCommand).toHaveBeenCalledTimes(2);
+    expect(storeMock.applyLedgerCommand.mock.calls[0][0].moneyAlreadyReceived).toBeUndefined();
+    expect(storeMock.applyLedgerCommand.mock.calls[1][0]).toMatchObject({ moneyAlreadyReceived: true, command: { reference: 'attempt:att-1', amountCents: 25000 } });
+    expect(sets[0]).toMatchObject({ status: 'settled', ledgerEntryId: 'led-2' });
+    const task = inserts.find((row) => row.title === 'Refund a payment received on a non-payable invoice')!;
+    expect(task).toMatchObject({ priority: 'urgent', visibleToClient: false, clientId: 'c1', status: 'todo' });
+    // No client name, email or bank detail: only the invoice number and the amount.
+    expect(task.description).toContain('INV-2703-AAAA');
+    expect(task.description).not.toMatch(/@|account number|routing/i);
+    expect(noticeMock.notifyPaymentSettled).not.toHaveBeenCalled();
+  });
+
+  it('does not create a refund task for other ledger rejections or a normal settle', async () => {
+    const { inserts } = setup({});
+    storeMock.applyLedgerCommand.mockResolvedValue({ result: 'rejected', decision: { ok: false, code: 'AMOUNT_EXCEEDS_BALANCE', reason: 'x' } });
+    expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toMatchObject({ code: 'LEDGER_REJECTED' });
+    expect(storeMock.applyLedgerCommand).toHaveBeenCalledTimes(1);
+    expect(inserts.some((row) => row.priority === 'urgent')).toBe(false);
   });
 
   it('uses the bank_ach ledger method for ACH', async () => {
@@ -160,7 +231,7 @@ describe('attempt outcomes', () => {
   });
 
   it('writes no audit row when a deposit or cancel loses its update', async () => {
-    const first = setup({ attempt: attemptRow({ status: 'pending' }), updateRows: [] });
+    const first = setup({ attempt: attemptRow({ status: 'pending' }), lockedInvoice: LOCKED_INVOICE, updateRows: [] });
     expect(await markDeposited({ attemptId: 'att-1', clientId: 'c1', ...actor })).toMatchObject({ code: 'WRONG_STATE' });
     expect(first.inserts).toHaveLength(0);
     const second = setup({ attempt: attemptRow({ status: 'pending' }), updateRows: [] });

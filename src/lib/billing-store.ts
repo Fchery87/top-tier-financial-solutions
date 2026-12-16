@@ -269,6 +269,11 @@ const AUDIT_ACTION: Record<LedgerCommand['type'], string> = {
 export async function applyLedgerCommand(input: {
   invoiceId: string;
   command: LedgerCommand;
+  /**
+   * Only for a bank attempt's own settle (`attempt:<id>` reference) whose money was genuinely received: records the
+   * payment even though the invoice is no longer payable, so the ledger matches the bank. Never a way to take payment.
+   */
+  moneyAlreadyReceived?: boolean;
   actorUserId: string;
   ipAddress: string | null;
   now: Date;
@@ -339,10 +344,13 @@ export async function applyLedgerCommand(input: {
       }
     }
 
+    const receivedOnAttempt = input.moneyAlreadyReceived === true
+      && input.command.type === 'record_payment'
+      && input.command.reference?.startsWith('attempt:') === true;
     const decision = decideLedgerCommand({
       invoice: { amountCents: locked.amount, status: (locked.status ?? 'draft') as InvoiceStatus },
       entries,
-      payable,
+      payable: receivedOnAttempt ? { payable: true as const } : payable,
       now: input.now,
     }, input.command);
 
