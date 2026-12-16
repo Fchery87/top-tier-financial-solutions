@@ -3,7 +3,7 @@
 Spec: [02-core-crm-and-bloat-removal.md](../../specs/02-core-crm-and-bloat-removal.md#4-as-a-client-using-portal-i-want-a-working-engagement-dashboard-full-document-uploadreview-visibility-smooth-agreement-signing-and-statutory-cancellation-and-staff-messaging)
 Blocked by: 07, 08
 Size: medium
-Status: built (pending review)
+Status: review fixes applied; pending CI
 Branch: feat/ticket-09-client-portal
 
 ## Goal
@@ -23,6 +23,7 @@ Remove the legacy `client_cases` dead-end on `/portal` so invited clients immedi
 
 - Keep `capture="environment"` on a "Take a photo" `<input type="file">` (never `getUserMedia`, which is blocked by `Permissions-Policy: camera=()`); a separate "Choose a file" input has no `capture` so phones can still pick PDFs and gallery photos (review fix F3).
 - Verify client isolation: portal routes remain strictly scoped by `eq(clients.userId, session.user.id)`.
+- Before deploy, run a read-only check for unsent disputes already bound to a non-restoration engagement (they will get 409 at mark-sent): disputes whose engagement service_type <> 'credit_restoration' AND sent_at IS NULL.
 - PR note (stricter): pre-fee-terms clients whose engagement was created after their agreement was signed now must sign fee terms (the legacy fallback no longer covers them).
 
 ## Evidence (build, 2026-12-15)
@@ -96,6 +97,18 @@ Owner to confirm: opening a second engagement for a legacy client (a client whos
 | N5 (Low) | The try/catch around the default-engagement lookup inside the transaction cannot recover from a Postgres error. | Lookup runs before the transaction; failure still leaves the draft unbound and created. | `dispute-draft-generator.test.ts` (lookup before the transaction; a throwing lookup still creates the draft with a null engagement). |
 
 Real-Postgres check (throwaway local cluster on port 55432, 70 migrations replayed cleanly, then stopped and deleted; the lock statements hand-mirrored in psql, as before, because the repo has no node Postgres driver): mark-sent holding the engagement FOR SHARE makes a concurrent cancel wait (1450 ms) and the dispute update commits first; cancel first makes the mark-sent lock wait (1457 ms) then read `closed`, so the route refuses. A markReturned that commits before a settle's attempt lock leaves the attempt `returned`, which the waiver check refuses. 40 rounds of five concurrent transactions (settle: invoice, engagement, attempt; mark-sent: engagement then dispute; engagement update; attempt update; billing: invoice then engagement): 0 deadlocks, 0 errors. The first run seeded no attempt row (invalid enum), so its attempt results were discarded and the attempt checks rerun.
+
+## Final re-review (Opus, 2026-12-16)
+
+| # | Finding | Fix | Evidence |
+|---|---|---|---|
+| 1 | POST creating a dispute already sent checked the engagement before `persistGeneratedDisputeDraft` wrote it; a cancel could commit in between. | `persistGeneratedDisputeDraft` takes optional `lockEngagement { engagementId, clientId }`; when set, `lockRestorationEngagementShared` (engagement FOR SHARE) is the first statement of its transaction, and a refusal throws `DisputeEngagementRefusedError` (carries the same 409 response as PUT mark-sent). The POST route passes it only when marking sent/submitted and maps the error to the response. Lock order: engagement, then dispute insert. | `dispute-draft-generator.test.ts` (lock is the first statement, before the insert; refusal throws typed 409 and inserts nothing; no lock when not set); `dispute-creation-policy-trace.test.ts` (cancel between check and write: 409 ENGAGEMENT_NOT_ACTIVE, no insert, no update; normal create-as-sent: 201 with the lock taken before the insert). |
+| 2 | Staff could set any manual payment reference, including the reserved `attempt:` prefix; `markSettled` re-derived the refund from note text. | The manual payments route rejects an `attempt:`-prefixed reference (case-insensitive, after trim) with 400 `RESERVED_REFERENCE` before any database access. `markSettled` on retry derives `refundRequired` from the `refund-task:<attemptId>` task or the settled audit row's `refund_required` flag (new `refundWasRequired`, in the settle transaction); the ledger note stays for humans and is never read. | `invoice-ledger-routes.test.ts` (three reserved variants give 400, no db use; the in-flight attempt tests now call `applyLedgerCommand` directly since the route refuses the prefix); `attempt-outcomes.test.ts` (retry from the task; retry from the audit flag only for the matching attempt; note text alone does not make a retry refund-required; normal retry notifies once). |
+| 3 | Double-click settle: the second click's ledger command rejects after the first settled, giving a spurious LEDGER_REJECTED. | When the ledger rejects inside the settle transaction, the attempt status is re-read in the same transaction; `settled` returns the existing ok result (no second audit, task or notice). Any other status stays LEDGER_REJECTED. | `attempt-outcomes.test.ts` (rejected + settled: ok, no writes, no notice; rejected + submitted: LEDGER_REJECTED). |
+| 4 | `applyLedgerCommand` did a pool-side `loadPayableFacts` read even for a settle already holding a transaction connection. | With `moneyAlreadyReceived` and an outer `tx` the pre-transaction read is skipped. The waiver is still decided only under the locks (the attempt row); a receipt that does not qualify gets no payable facts and is rejected as not payable (stricter, never looser). Without an outer tx the read is unchanged. | `billing-store.test.ts` (no `loadPayableFacts` call with an outer tx and the receipt applies; mismatched attempt still INVOICE_NOT_PAYABLE; read still happens without a tx). |
+| 5 | An explicit draft engagement that was missing or another client's was bound on POST. | `engagementWrongServiceResponse` now returns 409 ENGAGEMENT_NOT_ACTIVE for a missing engagement, 404 for another client's, 409 ENGAGEMENT_WRONG_SERVICE for the client's own non-restoration one; otherwise null. Nothing is persisted on refusal. | `engagement-active.test.ts` (missing 409, other client's 404); `dispute-creation-policy-trace.test.ts` (POST draft with a missing engagement 409, other client's 404, no transaction opened). |
+
+No CROA gate, cancellation window or billing lock was loosened. No migration, no dependency change.
 
 ## Follow-ups
 
