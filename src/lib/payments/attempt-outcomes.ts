@@ -73,9 +73,9 @@ async function transition(attempt: Attempt, from: 'pending' | 'submitted', value
 }
 
 /** The ledger entry that recorded this attempt's money coming in, if any. Refund rows share the reference, so filter on kind. */
-async function findLedgerPayment(attempt: Attempt): Promise<{ id: string } | null> {
+async function findLedgerPayment(attempt: Attempt): Promise<{ id: string; notes: string | null } | null> {
   const [row] = await db
-    .select({ id: invoicePayments.id })
+    .select({ id: invoicePayments.id, notes: invoicePayments.notes })
     .from(invoicePayments)
     .where(
       and(
@@ -144,6 +144,18 @@ export async function markDeposited(input: { attemptId: string; clientId: string
   });
 }
 
+/** Written on the ledger entry of money received after the invoice stopped being payable; a retry re-derives the refund from it. */
+const REFUND_REQUIRED_NOTE = 'Received after the invoice stopped being payable. Refund required.';
+
+/** Thrown inside the settle transaction to roll it back when another click already moved the attempt. */
+class SettleLostRace extends Error {}
+
+/**
+ * Settles a deposited attempt. The ledger entry, the attempt transition, the audit row and (when the invoice was no
+ * longer payable) the refund task commit in ONE transaction, so a crash can never leave money on the ledger without its
+ * refund task or the attempt unsettled. Client notices go out only after the commit, and never for a refund-required
+ * receipt. Lock order: invoice, engagement (both inside `applyLedgerCommand`), then the attempt.
+ */
 export async function markSettled(input: { attemptId: string; clientId: string; receivedAt: Date } & Actor): Promise<OutcomeResult> {
   const attempt = await loadAttempt(input.attemptId, input.clientId);
   if (!attempt) return notFound;
@@ -152,66 +164,86 @@ export async function markSettled(input: { attemptId: string; clientId: string; 
   const reference = `attempt:${attempt.id}`;
   const existing = await findLedgerPayment(attempt);
 
-  let ledgerEntryId: string | null = existing?.id ?? null;
-  let refundRequired = false;
-  if (!existing) {
-    // The ledger re-checks that the invoice is payable and that the amount fits the balance.
-    const ledgerInput = {
-      invoiceId: attempt.invoiceId,
-      command: {
-        type: 'record_payment' as const,
-        method: attempt.method === 'ach' ? 'bank_ach' as const : 'check' as const,
-        amountCents: attempt.amountCents,
-        receivedAt: input.receivedAt,
-        reference,
-        notes: null,
-      },
-      actorUserId: input.actorUserId,
-      ipAddress: input.ipAddress,
-      now: input.now,
-    };
-    let applied = await applyLedgerCommand(ledgerInput);
-    if (applied.result === 'rejected' && applied.decision.code === 'INVOICE_NOT_PAYABLE') {
-      // The money was genuinely received (a draft that cleared, a check that was deposited) but the invoice became
-      // unpayable meanwhile (for example a client cancellation). The ledger must still show what the bank holds, so the
-      // receipt is recorded anyway, and staff are told to refund it. Nothing else about payability is relaxed.
-      applied = await applyLedgerCommand({ ...ledgerInput, moneyAlreadyReceived: true });
-      if (applied.result === 'applied') refundRequired = true;
-    }
-    if (applied.result === 'not_found') return notFound;
-    if (applied.result === 'rejected') return { result: 'rejected', code: 'LEDGER_REJECTED', reason: applied.decision.reason };
-    ledgerEntryId = applied.entryId;
-  }
+  let settled: { outcome: OutcomeResult; notify: boolean };
+  try {
+    settled = await db.transaction(async (tx) => {
+      let ledgerEntryId: string | null = existing?.id ?? null;
+      // A retry whose ledger entry already exists re-derives the refund from the entry's own note.
+      let refundRequired = existing?.notes === REFUND_REQUIRED_NOTE;
+      if (!existing) {
+        // The ledger re-checks that the invoice is payable and that the amount fits the balance.
+        const ledgerInput = {
+          invoiceId: attempt.invoiceId,
+          command: {
+            type: 'record_payment' as const,
+            method: attempt.method === 'ach' ? 'bank_ach' as const : 'check' as const,
+            amountCents: attempt.amountCents,
+            receivedAt: input.receivedAt,
+            reference,
+            notes: null as string | null,
+          },
+          actorUserId: input.actorUserId,
+          ipAddress: input.ipAddress,
+          now: input.now,
+          tx,
+        };
+        let applied = await applyLedgerCommand(ledgerInput);
+        if (applied.result === 'rejected' && applied.decision.code === 'INVOICE_NOT_PAYABLE') {
+          // The money was genuinely received (a draft that cleared, a check that was deposited) but the invoice became
+          // unpayable meanwhile (for example a client cancellation). The ledger must still show what the bank holds, so the
+          // receipt is recorded anyway, and staff are told to refund it. Nothing else about payability is relaxed.
+          applied = await applyLedgerCommand({
+            ...ledgerInput,
+            command: { ...ledgerInput.command, notes: REFUND_REQUIRED_NOTE },
+            moneyAlreadyReceived: true,
+          });
+          if (applied.result === 'applied') refundRequired = true;
+        }
+        if (applied.result === 'not_found') return { outcome: notFound, notify: false };
+        if (applied.result === 'rejected') {
+          return { outcome: { result: 'rejected', code: 'LEDGER_REJECTED', reason: applied.decision.reason } as OutcomeResult, notify: false };
+        }
+        ledgerEntryId = applied.entryId;
+      }
 
-  if (!(await transition(attempt, 'submitted', { status: 'settled', settledAt: input.now, ledgerEntryId }, input.now))) {
+      if (!(await transition(attempt, 'submitted', { status: 'settled', settledAt: input.now, ledgerEntryId }, input.now, tx))) {
+        throw new SettleLostRace();
+      }
+      await audit(attempt, 'payment_attempt_settled', { ledger_entry_id: ledgerEntryId, ...(refundRequired ? { refund_required: true } : {}) }, input, tx);
+      if (refundRequired) {
+        // One task per attempt: the deterministic id makes a retry a no-op.
+        await tx.insert(tasks).values({
+          id: `refund-task:${attempt.id}`,
+          clientId: attempt.clientId,
+          assigneeId: null,
+          createdById: null,
+          title: 'Refund a payment received on a non-payable invoice',
+          description: `A bank payment of ${(attempt.amountCents / 100).toFixed(2)} USD for invoice ${attempt.invoiceNumber} was received after the invoice stopped being payable (for example the client cancelled within the CROA Cancellation Window). It is recorded on the ledger. Refund it in full and confirm no fee is kept.`,
+          status: 'todo',
+          priority: 'urgent',
+          dueDate: null,
+          completedAt: null,
+          visibleToClient: false,
+          isBlocking: false,
+          createdAt: input.now,
+          updatedAt: input.now,
+        }).onConflictDoNothing();
+      }
+      // No client notice for a refund-required receipt: the invoice is not payable, so "payment received" would be wrong.
+      return { outcome: { result: 'ok' } as OutcomeResult, notify: !refundRequired };
+    });
+  } catch (error) {
+    if (!(error instanceof SettleLostRace)) throw error;
     // Lost a race: another click may already have settled it (harmless), or something else moved it.
     const current = await loadAttempt(attempt.id, attempt.clientId);
     if (current?.status === 'settled') return { result: 'ok' };
     return { result: 'rejected', code: 'WRONG_STATE', reason: 'This attempt changed while it was being settled. Reload and check its status' };
   }
-  await audit(attempt, 'payment_attempt_settled', { ledger_entry_id: ledgerEntryId, ...(refundRequired ? { refund_required: true } : {}) }, input);
-  if (refundRequired) {
-    // No client notice: the invoice is not payable, so a "payment received" message would be wrong. Staff refund it.
-    await db.insert(tasks).values({
-      id: randomUUID(),
-      clientId: attempt.clientId,
-      assigneeId: null,
-      createdById: null,
-      title: 'Refund a payment received on a non-payable invoice',
-      description: `A bank payment of ${(attempt.amountCents / 100).toFixed(2)} USD for invoice ${attempt.invoiceNumber} was received after the invoice stopped being payable (for example the client cancelled within the CROA Cancellation Window). It is recorded on the ledger. Refund it in full and confirm no fee is kept.`,
-      status: 'todo',
-      priority: 'urgent',
-      dueDate: null,
-      completedAt: null,
-      visibleToClient: false,
-      isBlocking: false,
-      createdAt: input.now,
-      updatedAt: input.now,
-    });
-    return { result: 'ok' };
+
+  if (settled.notify) {
+    await notifyPaymentSettled(attempt.clientId, attempt.invoiceId, attempt.invoiceNumber, attempt.amountCents);
   }
-  await notifyPaymentSettled(attempt.clientId, attempt.invoiceId, attempt.invoiceNumber, attempt.amountCents);
-  return { result: 'ok' };
+  return settled.outcome;
 }
 
 export async function markReturned(input: { attemptId: string; clientId: string; returnCode: string } & Actor): Promise<OutcomeResult> {

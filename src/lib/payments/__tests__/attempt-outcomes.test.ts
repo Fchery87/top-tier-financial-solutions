@@ -206,6 +206,120 @@ describe('attempt outcomes', () => {
     expect(sets[0]).toMatchObject({ status: 'settled', ledgerEntryId: 'led-9' });
   });
 
+  describe('markSettled is one transaction (N2)', () => {
+    // Reads go through db; every write must go through the transaction object, never the bare db.
+    function txSetup(opts: { existingLedger?: unknown[]; taskFails?: boolean; updateRows?: unknown[] } = {}) {
+      const writes: Array<{ kind: string; values: Record<string, unknown> }> = [];
+      const committed: string[] = [];
+      const txMock = {
+        update: vi.fn(() => {
+          const chain = queryChain(opts.updateRows ?? [{ id: 'att-1' }]);
+          chain.set.mockImplementation((values: Record<string, unknown>) => { writes.push({ kind: 'update', values }); return chain; });
+          return chain;
+        }),
+        insert: vi.fn(() => {
+          const chain = queryChain(undefined);
+          chain.values.mockImplementation((values: Record<string, unknown>) => {
+            if (opts.taskFails && values.title === 'Refund a payment received on a non-payable invoice') throw new Error('crash before the refund task');
+            writes.push({ kind: 'insert', values });
+            return chain;
+          });
+          return chain;
+        }),
+        select: vi.fn(),
+      };
+      dbMock.select.mockReset();
+      dbMock.select
+        .mockReturnValueOnce(queryChain([attemptRow()]))
+        .mockReturnValueOnce(queryChain(opts.existingLedger ?? []))
+        .mockReturnValueOnce(queryChain([]));
+      dbMock.transaction.mockImplementation(async (callback: (tx: typeof txMock) => unknown) => {
+        const result = await callback(txMock);
+        committed.push('commit');
+        return result;
+      });
+      return { txMock, writes, committed };
+    }
+    const unpayable = () => storeMock.applyLedgerCommand
+      .mockResolvedValueOnce({ result: 'rejected', decision: { ok: false, code: 'INVOICE_NOT_PAYABLE', reason: 'not payable' } })
+      .mockResolvedValueOnce({ result: 'applied', summary: {}, entryId: 'led-2' });
+
+    it('runs the ledger write in the same transaction as the attempt transition, audit row and refund task', async () => {
+      const { txMock, writes } = txSetup();
+      unpayable();
+      expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toEqual({ result: 'ok' });
+      expect(dbMock.transaction).toHaveBeenCalledTimes(1);
+      for (const call of storeMock.applyLedgerCommand.mock.calls) expect(call[0].tx).toBe(txMock);
+      expect(storeMock.applyLedgerCommand.mock.calls[1][0].command.notes).toMatch(/Refund required/);
+      expect(dbMock.update).not.toHaveBeenCalled();
+      expect(dbMock.insert).not.toHaveBeenCalled();
+      expect(writes.map((write) => write.values.title ?? write.values.action ?? write.values.status)).toEqual([
+        'settled', 'payment_attempt_settled', 'Refund a payment received on a non-payable invoice',
+      ]);
+      expect(writes[2].values.id).toBe('refund-task:att-1');
+    });
+
+    it('a crash before the refund task rolls everything back: no notice, error surfaces, nothing committed', async () => {
+      const { committed } = txSetup({ taskFails: true });
+      unpayable();
+      await expect(markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).rejects.toThrow('crash before the refund task');
+      expect(committed).toEqual([]);
+      expect(noticeMock.notifyPaymentSettled).not.toHaveBeenCalled();
+    });
+
+    it('sends the client notice only after the commit, and never for a refund-required receipt', async () => {
+      const { committed } = txSetup();
+      noticeMock.notifyPaymentSettled.mockImplementation(() => { expect(committed).toEqual(['commit']); });
+      storeMock.applyLedgerCommand.mockResolvedValue({ result: 'applied', summary: {}, entryId: 'led-1' });
+      await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor });
+      expect(noticeMock.notifyPaymentSettled).toHaveBeenCalledTimes(1);
+
+      vi.mocked(noticeMock.notifyPaymentSettled).mockClear();
+      txSetup();
+      unpayable();
+      await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor });
+      expect(noticeMock.notifyPaymentSettled).not.toHaveBeenCalled();
+    });
+
+    it('a retry whose refund-required ledger entry already exists creates the missing task idempotently and sends no notice', async () => {
+      const { writes } = txSetup({ existingLedger: [{ id: 'led-2', notes: 'Received after the invoice stopped being payable. Refund required.' }] });
+      expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toEqual({ result: 'ok' });
+      expect(storeMock.applyLedgerCommand).not.toHaveBeenCalled();
+      const task = writes.find((write) => write.values.title === 'Refund a payment received on a non-payable invoice');
+      expect(task?.values.id).toBe('refund-task:att-1'); // deterministic id + onConflictDoNothing: a second retry adds no duplicate
+      expect(noticeMock.notifyPaymentSettled).not.toHaveBeenCalled();
+    });
+
+    it('uses ON CONFLICT DO NOTHING for the refund task', async () => {
+      txSetup();
+      const { txMock } = txSetup();
+      unpayable();
+      await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor });
+      const taskInsert = txMock.insert.mock.results.map((r) => r.value).find((chain) => chain.values.mock.calls[0]?.[0]?.id === 'refund-task:att-1');
+      expect(taskInsert.onConflictDoNothing).toHaveBeenCalled();
+    });
+
+    it('a retry of a normal (payable) entry creates no task and notifies once', async () => {
+      const { writes } = txSetup({ existingLedger: [{ id: 'led-1', notes: null }] });
+      expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toEqual({ result: 'ok' });
+      expect(writes.some((write) => write.values.title)).toBe(false);
+      expect(noticeMock.notifyPaymentSettled).toHaveBeenCalledTimes(1);
+    });
+
+    it('rolls the ledger write back when the attempt was moved by another click', async () => {
+      const { committed } = txSetup({ updateRows: [] });
+      dbMock.select.mockReset();
+      dbMock.select
+        .mockReturnValueOnce(queryChain([attemptRow()]))
+        .mockReturnValueOnce(queryChain([]))
+        .mockReturnValueOnce(queryChain([attemptRow({ status: 'returned' })]));
+      storeMock.applyLedgerCommand.mockResolvedValue({ result: 'applied', summary: {}, entryId: 'led-1' });
+      expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toMatchObject({ code: 'WRONG_STATE' });
+      expect(committed).toEqual([]);
+      expect(noticeMock.notifyPaymentSettled).not.toHaveBeenCalled();
+    });
+  });
+
   it('refuses a return once the ledger holds the payment, without transition or notice', async () => {
     const { sets, inserts } = setup({ existingLedger: [{ id: 'led-9' }] });
     expect(await markReturned({ attemptId: 'att-1', clientId: 'c1', returnCode: 'DRAFT_NSF', ...actor })).toMatchObject({ result: 'rejected', code: 'WRONG_STATE' });

@@ -266,6 +266,8 @@ const AUDIT_ACTION: Record<LedgerCommand['type'], string> = {
   void: 'invoice_voided',
 };
 
+type LedgerTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
 export async function applyLedgerCommand(input: {
   invoiceId: string;
   command: LedgerCommand;
@@ -274,6 +276,11 @@ export async function applyLedgerCommand(input: {
    * payment even though the invoice is no longer payable, so the ledger matches the bank. Never a way to take payment.
    */
   moneyAlreadyReceived?: boolean;
+  /**
+   * An outer transaction to run in. The caller must take no lock that sorts after the invoice lock before calling
+   * (lock order: invoice, engagement, attempt, charges). A rejection writes nothing, so the caller may retry in the same tx.
+   */
+  tx?: LedgerTx;
   actorUserId: string;
   ipAddress: string | null;
   now: Date;
@@ -296,7 +303,8 @@ export async function applyLedgerCommand(input: {
     }
   }
 
-  return db.transaction(async (tx) => {
+  const run = <T>(work: (tx: LedgerTx) => Promise<T>): Promise<T> => (input.tx ? work(input.tx) : db.transaction(work));
+  return run(async (tx) => {
     const [locked] = await tx
       .select()
       .from(invoices)
@@ -344,9 +352,20 @@ export async function applyLedgerCommand(input: {
       }
     }
 
-    const receivedOnAttempt = input.moneyAlreadyReceived === true
-      && input.command.type === 'record_payment'
-      && input.command.reference?.startsWith('attempt:') === true;
+    // The waiver is only for the attempt's own settle: lock that attempt row (invoice, engagement, then attempt) and
+    // require it to belong to this invoice, to be deposited (submitted) and to match the amount. Otherwise no waiver.
+    let receivedOnAttempt = false;
+    if (input.moneyAlreadyReceived === true && input.command.type === 'record_payment' && input.command.reference?.startsWith('attempt:')) {
+      const [attempt] = await tx
+        .select({ invoiceId: paymentAttempts.invoiceId, status: paymentAttempts.status, amountCents: paymentAttempts.amountCents })
+        .from(paymentAttempts)
+        .where(eq(paymentAttempts.id, input.command.reference.slice('attempt:'.length)))
+        .limit(1)
+        .for('update');
+      receivedOnAttempt = Boolean(
+        attempt && attempt.invoiceId === locked.id && attempt.status === 'submitted' && attempt.amountCents === input.command.amountCents,
+      );
+    }
     const decision = decideLedgerCommand({
       invoice: { amountCents: locked.amount, status: (locked.status ?? 'draft') as InvoiceStatus },
       entries,
