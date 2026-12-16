@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, asc, eq, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   clientAgreements,
@@ -19,6 +19,7 @@ import {
 } from '@/lib/compliance-gate';
 import { buildDocumentChecklist } from '@/lib/document-checklist';
 import { listChecklistDocuments } from '@/lib/client-documents/store';
+import { findLegacySignedAgreement, soleActiveEngagementId } from '@/lib/client-agreements/legacy-agreement';
 import { recordAdminActivity } from '@/lib/admin-activity';
 
 export async function loadComplianceGateFacts(engagementId: string): Promise<ComplianceGateFacts | null> {
@@ -31,10 +32,12 @@ export async function loadComplianceGateFacts(engagementId: string): Promise<Com
 
   if (!engagement) return null;
 
-  // The engagement's OWN agreement: the one its current (non-superseded) fee terms were locked against. Never the
-  // client's newest signed agreement, which may belong to another engagement. No linked agreement, or one that is
-  // not signed (cancelled, expired), means every agreement check fails.
-  const [agreement] = await db
+  // The engagement's OWN agreement: the newest signed one among all of this engagement's fee-terms rows (a revision
+  // that superseded the signed terms leaves the signed agreement standing). Never the client's newest signed
+  // agreement, which may belong to another engagement. A cancelled or expired agreement is never signed, so it
+  // fails every agreement check. Only when no fee terms link an agreement does the legacy fallback apply: the
+  // client's newest signed agreement with no fee terms, and only for a client's single active engagement.
+  const [linkedAgreement] = await db
     .select({
       id: clientAgreements.id,
       signedAt: clientAgreements.signedAt,
@@ -46,12 +49,16 @@ export async function loadComplianceGateFacts(engagementId: string): Promise<Com
     .innerJoin(clientAgreements, eq(clientFeeTerms.clientAgreementId, clientAgreements.id))
     .where(and(
       eq(clientFeeTerms.serviceEngagementId, engagementId),
-      ne(clientFeeTerms.status, 'superseded'),
       eq(clientAgreements.clientId, engagement.clientId),
       eq(clientAgreements.status, 'signed'),
     ))
     .orderBy(sql`${clientAgreements.signedAt} desc nulls last`)
     .limit(1);
+
+  let agreement = linkedAgreement ?? null;
+  if (!agreement && (await soleActiveEngagementId(db, engagement.clientId)) === engagementId) {
+    agreement = await findLegacySignedAgreement(db, engagement.clientId);
+  }
 
   const disclosures = agreement
     ? await db

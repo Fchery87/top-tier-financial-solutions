@@ -15,6 +15,10 @@ const now = new Date('2026-03-10T12:00:00.000Z');
 function queueLoad(overrides: {
   engagement?: unknown[];
   agreement?: unknown[];
+  /** The client's active engagements, read only when no fee terms link a signed agreement. */
+  activeEngagements?: unknown[];
+  /** The client's legacy (no fee terms) signed agreement, read only when this is the sole active engagement. */
+  legacyAgreement?: unknown[];
   disclosures?: unknown[];
   identityDocuments?: unknown[];
   firstEvent?: unknown[];
@@ -30,7 +34,16 @@ function queueLoad(overrides: {
     feeTermsSnapshot: 'Standard plan',
   }];
   dbMock.select.mockReturnValueOnce(queryChain(agreement));
-  if (agreement.length > 0) {
+  let resolved = agreement;
+  if (agreement.length === 0) {
+    const active = overrides.activeEngagements ?? [];
+    dbMock.select.mockReturnValueOnce(queryChain(active));
+    if (active.length === 1 && (active[0] as { id: string }).id === 'engagement-1') {
+      resolved = overrides.legacyAgreement ?? [];
+      dbMock.select.mockReturnValueOnce(queryChain(resolved));
+    }
+  }
+  if (resolved.length > 0) {
     dbMock.select.mockReturnValueOnce(queryChain(overrides.disclosures ?? [{ acknowledged: true }]));
   }
   dbMock.select
@@ -99,9 +112,10 @@ describe('loadComplianceGateFacts', () => {
     const { PgDialect } = await import('drizzle-orm/pg-core');
     const where = new PgDialect().sqlToQuery(agreementQuery.where.mock.calls[0][0]);
     expect(where.sql).toMatch(/"client_fee_terms"."service_engagement_id" = \$1/);
-    expect(where.sql).toMatch(/"client_fee_terms"."status" <> \$2/);
-    expect(where.sql).toMatch(/"client_agreements"."status" = \$4/);
-    expect(where.params).toEqual(['engagement-1', 'superseded', 'client-1', 'signed']);
+    // No fee-terms status filter: a revision that superseded the signed terms must not hide the signed agreement.
+    expect(where.sql).not.toMatch(/"client_fee_terms"."status"/);
+    expect(where.sql).toMatch(/"client_agreements"."status" = \$3/);
+    expect(where.params).toEqual(['engagement-1', 'client-1', 'signed']);
   });
 
   it('fails every agreement check for a cancelled restoration engagement even when the client has an older signed audit agreement', async () => {
@@ -120,6 +134,47 @@ describe('loadComplianceGateFacts', () => {
     for (const key of ['service_agreement_signed', 'croa_disclosure_acknowledged', 'cancellation_deadline_calculated', 'cancellation_window_complete', 'fee_terms_disclosed']) {
       expect(passed(key), key).toBe(false);
     }
+  });
+
+  it('still finds the signed agreement after a fee-terms revision left a draft as the current terms (revise then collect)', async () => {
+    const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
+    queueLoad();
+    const facts = await loadComplianceGateFacts('engagement-1');
+    expect(facts?.signedAgreement?.feeTermsSnapshot).toBe('Standard plan');
+    // The lookup is not limited to current terms: it reads every fee-terms row of the engagement.
+    const agreementQuery = dbMock.select.mock.results[1].value as { where: ReturnType<typeof vi.fn> };
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    expect(new PgDialect().sqlToQuery(agreementQuery.where.mock.calls[0][0]).sql).not.toMatch(/superseded|"client_fee_terms"."status"/);
+  });
+
+  it('legacy agreement (no fee terms) satisfies the checks for the client\'s only active engagement', async () => {
+    const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
+    queueLoad({
+      agreement: [],
+      activeEngagements: [{ id: 'engagement-1' }],
+      legacyAgreement: [{ id: 'legacy-1', signedAt: new Date('2026-02-01T00:00:00.000Z'), cancellationDeadline: new Date('2026-02-05T00:00:00.000Z'), cancelledAt: null, feeTermsSnapshot: 'Legacy plan' }],
+    });
+    const facts = await loadComplianceGateFacts('engagement-1');
+    expect(facts?.signedAgreement).toMatchObject({ feeTermsSnapshot: 'Legacy plan', cancelledAt: null });
+    // The fallback query only returns agreements that are signed and not linked to any fee terms.
+    const legacyQuery = dbMock.select.mock.results[3].value as { where: ReturnType<typeof vi.fn> };
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    const where = new PgDialect().sqlToQuery(legacyQuery.where.mock.calls[0][0]);
+    expect(where.sql).toMatch(/"client_agreements"."status" = /);
+    expect(where.sql).toMatch(/not exists/i);
+    expect(where.params).toEqual(['client-1', 'signed']);
+  });
+
+  it('legacy agreement never satisfies an engagement when the client has two active engagements', async () => {
+    const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
+    queueLoad({ agreement: [], activeEngagements: [{ id: 'engagement-1' }, { id: 'engagement-2' }] });
+    expect((await loadComplianceGateFacts('engagement-1'))?.signedAgreement).toBeNull();
+  });
+
+  it('legacy agreement does not apply to an engagement that is not the client\'s sole active one', async () => {
+    const { loadComplianceGateFacts } = await import('@/lib/compliance-gate-sync');
+    queueLoad({ agreement: [], activeEngagements: [{ id: 'another-engagement' }] });
+    expect((await loadComplianceGateFacts('engagement-1'))?.signedAgreement).toBeNull();
   });
 
   it('returns null for an unknown engagement', async () => {

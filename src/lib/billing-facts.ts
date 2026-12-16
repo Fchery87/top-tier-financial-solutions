@@ -31,6 +31,7 @@ export async function loadPayableFacts(engagementId: string, now: Date, invoiceI
       clientId: serviceEngagements.clientId,
       serviceType: serviceEngagements.serviceType,
       status: serviceEngagements.status,
+      closureReason: serviceEngagements.closureReason,
       salesChannel: serviceEngagements.salesChannel,
       servicePeriodEndsAt: serviceEngagements.servicePeriodEndsAt,
       resultsAchievedAt: serviceEngagements.resultsAchievedAt,

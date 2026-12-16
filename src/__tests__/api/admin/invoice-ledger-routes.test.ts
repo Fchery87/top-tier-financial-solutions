@@ -45,6 +45,7 @@ function payableFacts(salesChannel: 'online' | null): LoadedPayableFacts {
       engagementId: 'engagement-1',
       engagement: {
         status: 'active',
+        closureReason: null,
         salesChannel,
         servicePeriodEndsAt: null,
         resultsAchievedAt: null,

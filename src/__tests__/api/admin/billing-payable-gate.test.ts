@@ -44,6 +44,7 @@ function loaded(options: {
       engagementId: 'engagement-1',
       engagement: {
         status: 'active',
+        closureReason: null,
         salesChannel: 'online',
         servicePeriodEndsAt: null,
         resultsAchievedAt: null,

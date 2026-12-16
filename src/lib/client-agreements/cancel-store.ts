@@ -3,9 +3,11 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { clientAgreements, clientFeeTerms, serviceEngagements, tasks } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
+import { CLIENT_CANCELLATION_CLOSURE_REASON } from '@/lib/billing-readiness';
+import { soleActiveEngagementId } from './legacy-agreement';
 import { decideClientCancellation, type ClientCancellationRefusal } from './cancellation-window';
 
-export const CLIENT_CANCELLATION_CLOSURE_REASON = 'cancelled_by_client';
+export { CLIENT_CANCELLATION_CLOSURE_REASON };
 
 export type ClientCancellationResult =
   | { result: 'cancelled'; cancelledAt: Date; closedEngagementIds: string[] }
@@ -59,11 +61,8 @@ export async function cancelAgreementByClient(input: {
       .where(and(eq(clientFeeTerms.clientAgreementId, agreement.id), eq(clientFeeTerms.clientId, input.clientId)));
     let engagementIds = [...new Set(linked.map((row) => row.engagementId))];
     if (engagementIds.length === 0) {
-      const active = await tx
-        .select({ id: serviceEngagements.id })
-        .from(serviceEngagements)
-        .where(and(eq(serviceEngagements.clientId, input.clientId), eq(serviceEngagements.status, 'active')));
-      if (active.length === 1) engagementIds = [active[0].id];
+      const soleActive = await soleActiveEngagementId(tx, input.clientId);
+      if (soleActive) engagementIds = [soleActive];
     }
 
     const closed = engagementIds.length
