@@ -258,7 +258,7 @@ async function postHandler(request: NextRequest) {
 
     // A dispute created already submitted is external execution: only an active engagement may do it.
     if (sentAt || status === 'sent') {
-      const inactive = await engagementNotActiveResponse(serviceEngagementId);
+      const inactive = await engagementNotActiveResponse(serviceEngagementId, { clientId, requireEngagement: true });
       if (inactive) return inactive;
     }
 

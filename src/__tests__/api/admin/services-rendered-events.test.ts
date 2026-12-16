@@ -203,7 +203,7 @@ describe('POST /api/workspace/services-rendered-events', () => {
 
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ code: 'ENGAGEMENT_NOT_ACTIVE' });
-    expect(notActiveMock).toHaveBeenCalledWith('engagement-1');
+    expect(notActiveMock).toHaveBeenCalledWith('engagement-1', { clientId: 'client-1' });
     expect(dbMock.insert).not.toHaveBeenCalled();
   }, 30000);
 

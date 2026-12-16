@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 import { staffUser } from '@/__tests__/fixtures/capability';
-import { clients, disputes, itemCorrections, negativeItems } from '@/db/schema';
+import { clients, disputes, itemCorrections, negativeItems, serviceEngagements } from '@/db/schema';
 
 // Wizard prefill (Phase 4, Task 10): letters generated from a round list carry its cycle id,
 // move the cycle draft -> ready, and sending the last one moves it to sent.
@@ -75,6 +75,7 @@ function arrange(itemRow: Record<string, unknown> = item()) {
   rowsByTable.set(clients, [{ id: 'client-1', userId: null, firstName: 'Jane', lastName: 'Client' }]);
   rowsByTable.set(negativeItems, [itemRow]);
   rowsByTable.set(itemCorrections, []);
+  rowsByTable.set(serviceEngagements, [{ id: 'e1', clientId: 'client-1', status: 'active' }]);
 }
 
 const generateUrl = 'http://localhost/api/workspace/disputes/generate-letter';
@@ -291,7 +292,7 @@ describe('POST generate-letter with a dispute cycle', () => {
 describe('PUT /api/workspace/disputes/[id] moves the cycle when a letter is sent', () => {
   const ctx = { params: Promise.resolve({ id: 'dispute-1' }) };
   const current = (o: Record<string, unknown> = {}) => ({
-    id: 'dispute-1', clientId: 'client-1', negativeItemId: null, bureau: 'experian', round: 2, status: 'ready', sentAt: null,
+    id: 'dispute-1', clientId: 'client-1', serviceEngagementId: 'e1', negativeItemId: null, bureau: 'experian', round: 2, status: 'ready', sentAt: null,
     escalationHistory: null, escalationPath: 'bureau', responseReceivedAt: null, outcome: null, disputeCycleId: 'cycle-1', ...o,
   });
   const sentBody = { status: 'sent', sentAt: '2026-12-05T00:00:00.000Z', submissionMethod: 'certified_mail', submissionRecipient: 'Experian' };

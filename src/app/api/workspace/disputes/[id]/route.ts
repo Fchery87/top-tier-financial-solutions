@@ -249,7 +249,10 @@ export async function PUT(
     const markingSent = status === 'sent' || status === 'submitted' || (sentAt !== undefined && sentAt !== null);
     if (markingSent) {
       // Marking a dispute sent is external execution: only an active engagement may do it.
-      const inactive = await engagementNotActiveResponse(currentDispute.serviceEngagementId);
+      const inactive = await engagementNotActiveResponse(currentDispute.serviceEngagementId, {
+        clientId: currentDispute.clientId,
+        requireEngagement: true,
+      });
       if (inactive) return inactive;
       const awaitingConfirmation = await findAwaitingClientConfirmation(id);
       if (awaitingConfirmation) {

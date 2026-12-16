@@ -84,7 +84,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
     }
     // A closed or superseded engagement (e.g. cancelled in the CROA window) never records Services Rendered.
-    const inactive = await engagementNotActiveResponse(serviceEngagementId);
+    const inactive = await engagementNotActiveResponse(serviceEngagementId, { clientId });
     if (inactive) return inactive;
 
     const gateRecords = await syncComplianceGate(serviceEngagementId);

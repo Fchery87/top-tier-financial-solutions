@@ -110,10 +110,12 @@ describe('high-risk confirmation gates', () => {
       .mockReturnValueOnce(rows([{
         id: 'dispute-1',
         clientId: 'client-1',
+        serviceEngagementId: 'eng-1',
         negativeItemId: null,
         sentAt: null,
         escalationHistory: null,
       }]))
+      .mockReturnValueOnce(rows([{ status: 'active', clientId: 'client-1' }]))
       .mockReturnValueOnce(rows([{
         claimType: 'fraud',
         documentIds: JSON.stringify(['doc-1']),
@@ -143,10 +145,12 @@ describe('high-risk confirmation gates', () => {
       .mockReturnValueOnce(rows([{
         id: 'dispute-1',
         clientId: 'client-1',
+        serviceEngagementId: 'eng-1',
         negativeItemId: null,
         sentAt: null,
         escalationHistory: null,
       }]))
+      .mockReturnValueOnce(rows([{ status: 'active', clientId: 'client-1' }]))
       .mockReturnValueOnce(rows([]));
 
     const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
