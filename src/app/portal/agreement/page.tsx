@@ -181,8 +181,12 @@ export default function AgreementPage() {
     setInitials(Object.fromEntries(initialFields.map((field) => [field, value])));
   };
 
+  // True when the displayed agreement is itself the one inside its window; otherwise the open one (if any) is an
+  // earlier signed agreement and the card targets it, whatever state the displayed agreement is in.
+  const displayedIsOpen = agreement?.status === 'signed' && agreement.cancellation_window === 'open';
+
   const handleCancel = async () => {
-    const targetId = agreement?.status === 'signed' ? agreement.id : openCancellation?.id;
+    const targetId = displayedIsOpen ? agreement?.id : openCancellation?.id;
     if (!targetId) return;
     setCancelling(true);
     setCancelError(null);
@@ -214,7 +218,7 @@ export default function AgreementPage() {
           Under the Credit Repair Organizations Act you may cancel this agreement without any charge within 3 business days of signing.
           Cancelling stops all work on your file and closes your engagement.
         </p>
-        {agreement?.status !== 'signed' && openCancellation && (
+        {!displayedIsOpen && openCancellation && (
           <p className="text-sm text-warning">
             Your earlier signed agreement can be cancelled without charge until {openCancellation.cancellation_deadline_label}.
           </p>
@@ -395,7 +399,7 @@ export default function AgreementPage() {
       {/* Main Content */}
       <section className="py-8 bg-background relative flex-1">
         <div className="container mx-auto px-4 md:px-6">
-          {!loading && agreement && agreement.status !== 'signed' && openCancellation && (
+          {!loading && !displayedIsOpen && openCancellation && (
             <div className="mb-6">{cancelCard}</div>
           )}
           {loading ? (
@@ -456,7 +460,7 @@ export default function AgreementPage() {
                 </CardContent>
               </Card>
 
-              {agreement.cancellation_window === 'open' && cancelCard}
+              {displayedIsOpen && cancelCard}
               
               <Card className="bg-card/80 backdrop-blur-sm border-border/50">
                 <CardContent className="p-6">

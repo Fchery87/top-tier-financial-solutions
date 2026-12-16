@@ -86,6 +86,24 @@ describe('/portal/agreement cancellation', () => {
     expect(JSON.parse(String((call as unknown as [string, RequestInit])[1].body))).toEqual({ agreement_id: 'agr-0' });
   });
 
+  it('offers Cancel Agreement for the earlier open agreement when the displayed signed agreement is already closed', async () => {
+    const open = { id: 'agr-0', signed_at: '2026-12-14T15:00:00.000Z', cancellation_deadline: '2026-12-18T09:59:59.999Z', cancellation_deadline_label: 'Thursday, December 17, 2026 at 11:59 PM SST' };
+    const fetchMock = vi.fn((url: string) => (url === '/api/portal/agreement/cancel'
+      ? json({ status: 'cancelled' })
+      : json({ agreement: { ...signed, id: 'agr-1', cancellation_window: 'closed' }, open_cancellation: open })));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<AgreementPage />);
+
+    expect(await screen.findByText(/until Thursday, December 17, 2026 at 11:59 PM SST/)).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Cancel Agreement' })).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel Agreement' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Yes, cancel my agreement' }));
+
+    // The cancel targets the agreement that is still inside its window, not the displayed closed one.
+    const call = fetchMock.mock.calls.find(([url]) => url === '/api/portal/agreement/cancel');
+    expect(JSON.parse(String((call as unknown as [string, RequestInit])[1].body))).toEqual({ agreement_id: 'agr-0' });
+  });
+
   it('shows the deadline with its time and zone for a signed agreement', async () => {
     vi.stubGlobal('fetch', vi.fn(() => json({ agreement: { ...signed, cancellation_deadline_label: 'Thursday, December 17, 2026 at 11:59 PM SST' } })));
     render(<AgreementPage />);
