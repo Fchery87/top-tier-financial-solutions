@@ -46,7 +46,7 @@ describe('GET /api/portal/agreement', () => {
 
   it('shows the effective deadline with its zone for a signed agreement, later than an old stored one', async () => {
     clientMock.findPortalClientId.mockResolvedValue('client-1');
-    // Signed Thursday before Memorial Day under the old rule: stored Tuesday 16:00 UTC; the holiday-aware end is Wednesday HST.
+    // Signed Thursday before Memorial Day under the old rule: stored Tuesday 16:00 UTC; the end is Thursday (Samoa time): Guam is already Friday at signing.
     dbMock.select
       .mockReturnValueOnce(agreementQuery([{
         id: 'agr-1', status: 'signed', signed_at: new Date('2026-05-21T16:00:00.000Z'), cancellation_deadline: new Date('2026-05-26T16:00:00.000Z'),
@@ -56,8 +56,8 @@ describe('GET /api/portal/agreement', () => {
 
     const body = await (await GET(request())).json();
 
-    expect(body.agreement.cancellation_deadline).toBe('2026-05-28T09:59:59.999Z');
-    expect(body.agreement.cancellation_deadline_label).toBe('Wednesday, May 27, 2026 at 11:59 PM HST');
+    expect(body.agreement.cancellation_deadline).toBe('2026-05-29T10:59:59.999Z');
+    expect(body.agreement.cancellation_deadline_label).toBe('Thursday, May 28, 2026 at 11:59 PM SST');
   });
 
   it('reports a signed agreement still inside its window even when the newest agreement is pending', async () => {

@@ -89,7 +89,7 @@ describe('loadPortalAgreementSummary', () => {
     const summary = await loadPortalAgreementSummary('client-1', now);
     expect(summary).toMatchObject({ id: 'agr-1', status: 'signed', cancellation_window: 'open' });
     expect(summary?.open_cancellation).toMatchObject({ id: 'agr-1' });
-    expect(summary?.cancellation_deadline_label).toMatch(/ HST$/);
+    expect(summary?.cancellation_deadline_label).toMatch(/ SST$/);
   });
 
   it('still offers cancelling an earlier signed agreement inside its window when a newer one is pending', async () => {

@@ -70,14 +70,14 @@ describe('/portal/agreement cancellation', () => {
   });
 
   it('still offers Cancel Agreement for an earlier signed agreement when a newer one is pending', async () => {
-    const open = { id: 'agr-0', signed_at: '2026-12-14T15:00:00.000Z', cancellation_deadline: '2026-12-18T09:59:59.999Z', cancellation_deadline_label: 'Thursday, December 17, 2026 at 11:59 PM HST' };
+    const open = { id: 'agr-0', signed_at: '2026-12-14T15:00:00.000Z', cancellation_deadline: '2026-12-18T09:59:59.999Z', cancellation_deadline_label: 'Thursday, December 17, 2026 at 11:59 PM SST' };
     const fetchMock = vi.fn((url: string) => (url === '/api/portal/agreement/cancel'
       ? json({ status: 'cancelled' })
       : json({ agreement: { ...pending, id: 'agr-1' }, open_cancellation: open })));
     vi.stubGlobal('fetch', fetchMock);
     render(<AgreementPage />);
 
-    expect(await screen.findByText(/11:59 PM HST/)).toBeInTheDocument();
+    expect(await screen.findByText(/11:59 PM SST/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Cancel Agreement' }));
     await userEvent.click(screen.getByRole('button', { name: 'Yes, cancel my agreement' }));
 
@@ -87,9 +87,9 @@ describe('/portal/agreement cancellation', () => {
   });
 
   it('shows the deadline with its time and zone for a signed agreement', async () => {
-    vi.stubGlobal('fetch', vi.fn(() => json({ agreement: { ...signed, cancellation_deadline_label: 'Thursday, December 17, 2026 at 11:59 PM HST' } })));
+    vi.stubGlobal('fetch', vi.fn(() => json({ agreement: { ...signed, cancellation_deadline_label: 'Thursday, December 17, 2026 at 11:59 PM SST' } })));
     render(<AgreementPage />);
-    expect(await screen.findByText(/until Thursday, December 17, 2026 at 11:59 PM HST/)).toBeInTheDocument();
+    expect(await screen.findByText(/until Thursday, December 17, 2026 at 11:59 PM SST/)).toBeInTheDocument();
   });
 
   it('shows the 409 reason inline when the window has already closed on the server', async () => {

@@ -11,7 +11,7 @@ Client-facing collaboration portal (`/portal`) where clients track progress, com
 - A client may participate in onboarding, document uploads, agreement signing, high-risk confirmations, messaging, notification preferences, and bank authorizations, but may never mutate dispute strategy, lifecycle stages, compliance gates, or operational statuses (`CONTEXT.md`).
 
 ### CROA and security rules
-- Agreement signing must record IP, user agent, timestamp, locked fee terms, and a CROA cancellation deadline computed by `computeCancellationDeadline` (`src/lib/client-agreements/business-days.ts`: end of the 3rd business day after signing, skipping weekends and US federal holidays, 23:59:59.999 Pacific/Honolulu). Readers use `effectiveCancellationDeadline`, the later of the stored and recomputed deadline.
+- Agreement signing must record IP, user agent, timestamp, locked fee terms, and a CROA cancellation deadline computed by `computeCancellationDeadline` (`src/lib/client-agreements/business-days.ts`: end of the 3rd business day after signing, skipping weekends and US federal holidays, 23:59:59.999 Pacific/Pago_Pago, signing date taken in Pacific/Guam). Readers use `effectiveCancellationDeadline`, the later of the stored and recomputed deadline.
 - Escape every user-supplied value before interpolating into HTML; never build a `RegExp` from user input or rely on regex HTML sanitization.
 - Never leak other clients' records, unapproved audit reports (require Report Release Approval), or raw stack/SQL errors.
 - Key portal screens on `service_engagements` and client records, not legacy `client_cases`.

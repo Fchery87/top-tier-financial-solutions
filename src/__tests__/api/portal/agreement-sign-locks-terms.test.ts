@@ -46,14 +46,14 @@ describe('POST /api/portal/agreement/sign', () => {
     expect(lockMock).toHaveBeenCalledWith(dbMock, { agreementId: 'agr-1', now: expect.any(Date) });
     expect(requestHooksMock.onAgreementSigned).toHaveBeenCalledWith('client-1', expect.any(Date));
 
-    // CROA: end of the 3rd business day (federal holidays skipped, 23:59:59.999 Honolulu), not signedAt + 3 weekdays.
+    // CROA: end of the 3rd business day (federal holidays skipped, 23:59:59.999 Pago Pago), not signedAt + 3 weekdays.
     const stored = signUpdate.set.mock.calls[0][0] as { signedAt: Date; cancellationDeadline: Date };
     const { computeCancellationDeadline } = await import('@/lib/client-agreements/business-days');
     expect(stored.cancellationDeadline).toEqual(computeCancellationDeadline(stored.signedAt));
-    expect(stored.cancellationDeadline.toISOString()).toMatch(/T09:59:59\.999Z$/);
+    expect(stored.cancellationDeadline.toISOString()).toMatch(/T10:59:59\.999Z$/);
     const body = await response.json();
     expect(body.cancellation_deadline).toBe(stored.cancellationDeadline.toISOString());
-    expect(body.cancellation_deadline_label).toMatch(/at 11:59 PM HST$/);
+    expect(body.cancellation_deadline_label).toMatch(/at 11:59 PM SST$/);
   });
 
   it('does not report success when locking fails', async () => {

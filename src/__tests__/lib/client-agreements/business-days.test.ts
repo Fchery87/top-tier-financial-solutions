@@ -8,9 +8,9 @@ import {
 } from '@/lib/client-agreements/business-days';
 import { decideClientCancellation } from '@/lib/client-agreements/cancellation-window';
 
-// Honolulu is UTC-10 all year: 23:59:59.999 HST is 09:59:59.999 UTC the next day.
+// American Samoa is UTC-11 all year: 23:59:59.999 SST is 10:59:59.999 UTC the next day.
 const endOfDayHst = (ymd: string) => {
-  const d = new Date(`${ymd}T09:59:59.999Z`);
+  const d = new Date(`${ymd}T10:59:59.999Z`);
   d.setUTCDate(d.getUTCDate() + 1);
   return d;
 };
@@ -34,9 +34,9 @@ describe('federalHolidayDates', () => {
 });
 
 describe('computeCancellationDeadline', () => {
-  it('Monday 10:00 Eastern sign: deadline is the end of Thursday (Honolulu)', () => {
-    const signed = new Date('2026-12-14T15:00:00.000Z'); // Mon 10:00 EST
-    expect(iso(computeCancellationDeadline(signed))).toBe(iso(endOfDayHst('2026-12-17')));
+  it('Monday 10:00 Eastern sign is already Tuesday in Guam: deadline is the end of Friday (Samoa), never shorter than the Eastern reading', () => {
+    const signed = new Date('2026-12-14T15:00:00.000Z'); // Mon 10:00 EST = Tue 01:00 ChST
+    expect(iso(computeCancellationDeadline(signed))).toBe(iso(endOfDayHst('2026-12-18')));
   });
 
   it('Friday 21:00 Eastern sign counts Friday as the signing date: Mon, Tue, Wed', () => {
@@ -45,18 +45,40 @@ describe('computeCancellationDeadline', () => {
   });
 
   it('skips a federal holiday inside the window (Memorial Day 2026-05-25)', () => {
-    const signed = new Date('2026-05-21T16:00:00.000Z'); // Thu 12:00 EDT: Fri, (Mon holiday) Tue, Wed
-    expect(iso(computeCancellationDeadline(signed))).toBe(iso(endOfDayHst('2026-05-27')));
+    const signed = new Date('2026-05-21T16:00:00.000Z'); // Thu 12:00 EDT = Fri 02:00 ChST: (Mon holiday) Tue, Wed, Thu
+    expect(iso(computeCancellationDeadline(signed))).toBe(iso(endOfDayHst('2026-05-28')));
   });
 
   it('skips Thanksgiving week correctly', () => {
-    const signed = new Date('2026-11-24T16:00:00.000Z'); // Tue: Wed, (Thu holiday) Fri, Mon
-    expect(iso(computeCancellationDeadline(signed))).toBe(iso(endOfDayHst('2026-11-30')));
+    const signed = new Date('2026-11-24T16:00:00.000Z'); // Tue noon EST = Wed 02:00 ChST: (Thu holiday) Fri, Mon, Tue
+    expect(iso(computeCancellationDeadline(signed))).toBe(iso(endOfDayHst('2026-12-01')));
   });
 
-  it('a signing late Sunday Eastern counts the Eastern date (Sunday): Mon, Tue, Wed', () => {
-    const signed = new Date('2026-12-14T03:30:00.000Z'); // Sun 22:30 EST
-    expect(iso(computeCancellationDeadline(signed))).toBe(iso(endOfDayHst('2026-12-16')));
+  it('a signing late Sunday Eastern counts the Guam date (already Monday): Tue, Wed, Thu', () => {
+    const signed = new Date('2026-12-14T03:30:00.000Z'); // Sun 22:30 EST = Mon 13:30 ChST
+    expect(iso(computeCancellationDeadline(signed))).toBe(iso(endOfDayHst('2026-12-17')));
+  });
+
+  it('Puerto Rico / USVI: Monday 23:30 Atlantic is already Tuesday in Guam, so the window is never shorter than Atlantic reads it', () => {
+    const signed = new Date('2026-12-15T03:30:00.000Z'); // Mon 23:30 AST (UTC-4)
+    const deadline = computeCancellationDeadline(signed);
+    expect(iso(deadline)).toBe(iso(endOfDayHst('2026-12-18')));
+    expect(deadline.getTime()).toBeGreaterThanOrEqual(endOfDayHst('2026-12-17').getTime()); // Atlantic reading: Mon -> Thu
+  });
+
+  it('Guam / CNMI: Monday 08:00 Chamorro is Sunday evening in New York, but the Guam Monday is the signing date', () => {
+    const signed = new Date('2026-12-13T22:00:00.000Z'); // Mon 2026-12-14 08:00 ChST (UTC+10)
+    const deadline = computeCancellationDeadline(signed);
+    expect(iso(deadline)).toBe(iso(endOfDayHst('2026-12-17')));
+    expect(deadline.getTime()).toBeGreaterThanOrEqual(endOfDayHst('2026-12-17').getTime());
+  });
+
+  it('American Samoa: Friday 20:00 Samoa time still ends the 3rd business day at 23:59:59.999 Samoa time', () => {
+    const signed = new Date('2026-12-12T07:00:00.000Z'); // Fri 2026-12-11 20:00 SST (UTC-11)
+    const deadline = computeCancellationDeadline(signed);
+    expect(iso(deadline)).toBe(iso(endOfDayHst('2026-12-16'))); // Mon, Tue, Wed
+    // Midnight Wednesday night in Samoa has not passed one millisecond before the deadline.
+    expect(deadline.getTime() - 1).toBeLessThan(new Date('2026-12-17T11:00:00.000Z').getTime());
   });
 });
 
@@ -82,7 +104,7 @@ describe('effectiveCancellationDeadline (existing agreements)', () => {
   const oldStored = new Date('2026-05-26T16:00:00.000Z');
 
   it('uses the recomputed deadline when it is later than the stored one', () => {
-    expect(iso(effectiveCancellationDeadline({ signedAt, cancellationDeadline: oldStored })!)).toBe(iso(endOfDayHst('2026-05-27')));
+    expect(iso(effectiveCancellationDeadline({ signedAt, cancellationDeadline: oldStored })!)).toBe(iso(endOfDayHst('2026-05-28')));
     expect(decideClientCancellation({ status: 'signed', signedAt, cancellationDeadline: oldStored }, new Date('2026-05-27T20:00:00.000Z'))).toEqual({ allowed: true });
   });
 
@@ -93,13 +115,13 @@ describe('effectiveCancellationDeadline (existing agreements)', () => {
 
   it('falls back to what exists and is null with neither', () => {
     expect(effectiveCancellationDeadline({ cancellationDeadline: oldStored })).toEqual(oldStored);
-    expect(effectiveCancellationDeadline({ signedAt, cancellationDeadline: null })).toEqual(endOfDayHst('2026-05-27'));
+    expect(effectiveCancellationDeadline({ signedAt, cancellationDeadline: null })).toEqual(endOfDayHst('2026-05-28'));
     expect(effectiveCancellationDeadline({ cancellationDeadline: null })).toBeNull();
   });
 });
 
 describe('formatCancellationDeadline', () => {
   it('shows date, time and zone', () => {
-    expect(formatCancellationDeadline(endOfDayHst('2026-12-17'))).toBe('Thursday, December 17, 2026 at 11:59 PM HST');
+    expect(formatCancellationDeadline(endOfDayHst('2026-12-17'))).toBe('Thursday, December 17, 2026 at 11:59 PM SST');
   });
 });

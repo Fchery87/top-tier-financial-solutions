@@ -51,6 +51,16 @@ describe('PortalUploadModal', () => {
     expect(onUploadComplete).toHaveBeenCalled();
   });
 
+  it('resets both file inputs after a pick so choosing the same file again fires onChange', async () => {
+    render(<PortalUploadModal open onClose={() => {}} onUploadComplete={() => {}} />);
+    const file = screen.getByLabelText('Choose a file') as HTMLInputElement;
+    const photo = screen.getByLabelText('Take a photo') as HTMLInputElement;
+    await userEvent.upload(file, new File(['%PDF-1.4'], 'bill.pdf', { type: 'application/pdf' }));
+    await userEvent.upload(photo, new File(['x'], 'shot.jpg', { type: 'image/jpeg' }));
+    expect(file.value).toBe('');
+    expect(photo.value).toBe('');
+  });
+
   it('moves focus into the dialog, traps Tab, closes on Escape and returns focus to the trigger', async () => {
     function Harness() {
       const [open, setOpen] = React.useState(false);

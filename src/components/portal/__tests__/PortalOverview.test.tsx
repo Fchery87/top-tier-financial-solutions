@@ -14,7 +14,7 @@ const loaded: Extract<Overview, { has_client: true }> = {
     id: 'eng-1', service_type: 'credit_restoration', status: 'active', lifecycle_stage: 'onboarding_documents_required',
     opened_at: '2026-12-01T00:00:00.000Z', closed_at: null, closure_reason: null,
   },
-  agreement: { id: 'agr-1', status: 'signed', signed_at: '2026-12-10T00:00:00.000Z', cancellation_deadline: '2026-12-16T00:00:00.000Z', cancellation_deadline_label: 'Wednesday, December 16, 2026 at 11:59 PM HST', cancellation_window: 'open', cancelled_at: null, open_cancellation: { id: 'agr-1', signed_at: '2026-12-10T00:00:00.000Z', cancellation_deadline: '2026-12-17T09:59:59.999Z', cancellation_deadline_label: 'Wednesday, December 16, 2026 at 11:59 PM HST' } },
+  agreement: { id: 'agr-1', status: 'signed', signed_at: '2026-12-10T00:00:00.000Z', cancellation_deadline: '2026-12-16T00:00:00.000Z', cancellation_deadline_label: 'Wednesday, December 16, 2026 at 11:59 PM SST', cancellation_window: 'open', cancelled_at: null, open_cancellation: { id: 'agr-1', signed_at: '2026-12-10T00:00:00.000Z', cancellation_deadline: '2026-12-17T09:59:59.999Z', cancellation_deadline_label: 'Wednesday, December 16, 2026 at 11:59 PM SST' } },
   onboarding: {
     engagement_id: 'eng-1', is_ready_for_first_work: false,
     blockers: [{ key: 'proof_of_address_uploaded', label: 'Proof of address uploaded' }],
@@ -55,12 +55,12 @@ describe('PortalOverview', () => {
   it('tells the client while the Cancellation Window is open and links to the agreement', () => {
     render(<PortalOverview overview={loaded} />);
     expect(screen.getByRole('link', { name: /cancel/i })).toHaveAttribute('href', '/portal/agreement');
-    expect(screen.getByRole('link', { name: /cancel/i })).toHaveTextContent('11:59 PM HST');
+    expect(screen.getByRole('link', { name: /cancel/i })).toHaveTextContent('11:59 PM SST');
   });
 
   it('keeps the cancel notice while a newer agreement is pending', () => {
     render(<PortalOverview overview={{ ...loaded, agreement: { ...loaded.agreement!, id: 'agr-2', status: 'pending', signed_at: null, cancellation_deadline: null, cancellation_deadline_label: null, cancellation_window: 'not_applicable' } }} />);
-    expect(screen.getByRole('link', { name: /cancel/i })).toHaveTextContent('11:59 PM HST');
+    expect(screen.getByRole('link', { name: /cancel/i })).toHaveTextContent('11:59 PM SST');
     expect(screen.getByRole('link', { name: /Review and sign/ })).toBeInTheDocument();
   });
 

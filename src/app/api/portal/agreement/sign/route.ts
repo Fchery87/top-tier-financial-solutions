@@ -174,7 +174,7 @@ export async function POST(request: NextRequest) {
     const userAgent = headersList.get('user-agent') || 'unknown';
 
     const signedAt = new Date();
-    // CROA: before midnight of the 3rd business day; federal holidays skipped, end of day in Honolulu (business-days.ts)
+    // CROA: before midnight of the 3rd business day; federal holidays skipped, end of day in American Samoa (Pago Pago) (business-days.ts)
     const cancellationDeadline = computeCancellationDeadline(signedAt);
 
     // Update content with initials filled in

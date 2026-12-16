@@ -3,16 +3,19 @@
  * business day" after signing). Pure: no DB, no clock, Intl only.
  *
  * Conservative choices (owner to confirm, see ticket 09):
- * - The signing DATE is the calendar date in America/New_York (never earlier than the date in any other US zone).
+ * - The signing DATE is the calendar date in Pacific/Guam (UTC+10, the furthest-ahead US zone, which covers Guam and
+ *   the CNMI; it is never earlier than the date in any other US state or territory, Puerto Rico and USVI included).
  * - Business days skip Saturdays, Sundays and US federal holidays (observed dates when a holiday falls on a weekend).
- * - The deadline is the very end (23:59:59.999) of the 3rd business day in Pacific/Honolulu, the last US zone to
- *   reach midnight, so no US client is cut short.
+ * - The deadline is the very end (23:59:59.999) of the 3rd business day in Pacific/Pago_Pago (UTC-11, American
+ *   Samoa), the last US zone to reach midnight, so no US client is cut short. Both choices only lengthen the window.
  */
 export const CANCELLATION_BUSINESS_DAYS = 3;
-export const CANCELLATION_DEADLINE_ZONE = 'Pacific/Honolulu';
-const SIGNING_DATE_ZONE = 'America/New_York';
-/** Hawaii has no daylight saving time: local time is always UTC-10. */
-const HONOLULU_UTC_OFFSET_HOURS = -10;
+export const CANCELLATION_DEADLINE_ZONE = 'Pacific/Pago_Pago';
+const SIGNING_DATE_ZONE = 'Pacific/Guam';
+/** American Samoa has no daylight saving time: local time is always UTC-11 (Samoa Standard Time). */
+const DEADLINE_ZONE_UTC_OFFSET_HOURS = -11;
+/** Intl has no stable short name for Pacific/Pago_Pago in en-US (it prints GMT-11), so the label names it itself. */
+const DEADLINE_ZONE_LABEL = 'SST';
 
 type CalendarDate = { year: number; month: number; day: number };
 
@@ -91,10 +94,10 @@ export function addBusinessDaysToDate(start: CalendarDate, days: number): Calend
   return current;
 }
 
-/** End of the 3rd business day after signing (23:59:59.999 in Pacific/Honolulu), as an instant. */
+/** End of the 3rd business day after signing (23:59:59.999 in Pacific/Pago_Pago), as an instant. */
 export function computeCancellationDeadline(signedAt: Date): Date {
   const due = addBusinessDaysToDate(zoneDate(signedAt, SIGNING_DATE_ZONE), CANCELLATION_BUSINESS_DAYS);
-  return new Date(Date.UTC(due.year, due.month - 1, due.day, 23 - HONOLULU_UTC_OFFSET_HOURS, 59, 59, 999));
+  return new Date(Date.UTC(due.year, due.month - 1, due.day, 23 - DEADLINE_ZONE_UTC_OFFSET_HOURS, 59, 59, 999));
 }
 
 /**
@@ -109,7 +112,7 @@ export function effectiveCancellationDeadline(agreement: { signedAt?: Date | nul
   return stored ?? recomputed;
 }
 
-/** A client-facing rendering of the deadline with time and zone, e.g. "Wednesday, May 27, 2026 at 11:59 PM HST". */
+/** A client-facing rendering of the deadline with time and zone, e.g. "Wednesday, May 27, 2026 at 11:59 PM SST" (Samoa Standard Time, UTC-11). */
 export function formatCancellationDeadline(deadline: Date): string {
   const formatted = new Intl.DateTimeFormat('en-US', {
     timeZone: CANCELLATION_DEADLINE_ZONE,
@@ -119,8 +122,7 @@ export function formatCancellationDeadline(deadline: Date): string {
     day: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
-    timeZoneName: 'short',
   }).format(deadline);
   // Node versions differ on whether the date and time are joined by ", " or " at ".
-  return formatted.replace(/, (\d{1,2}:\d{2})/, ' at $1');
+  return `${formatted.replace(/, (\d{1,2}:\d{2})/, ' at $1')} ${DEADLINE_ZONE_LABEL}`;
 }

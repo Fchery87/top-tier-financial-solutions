@@ -243,7 +243,7 @@ export type PortalAgreementSummary = {
   status: string;
   signed_at: string | null;
   cancellation_deadline: string | null;
-  /** The effective deadline with time and zone, ready to show (e.g. "... at 11:59 PM HST"). */
+  /** The effective deadline with time and zone, ready to show (e.g. "... at 11:59 PM SST"). */
   cancellation_deadline_label: string | null;
   cancellation_window: CancellationWindowState;
   cancelled_at: string | null;

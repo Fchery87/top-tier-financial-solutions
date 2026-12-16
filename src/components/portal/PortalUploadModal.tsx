@@ -51,7 +51,10 @@ export default function PortalUploadModal({ open, onClose, onUploadComplete }: P
   };
 
   const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const input = event.target;
+    const file = input.files?.[0];
+    // Reset so picking the same file again (after a rejection or a clear) still fires onChange.
+    input.value = '';
     if (!file) return;
     const problem = checkFile(file, uploadFileType);
     setError(problem);
