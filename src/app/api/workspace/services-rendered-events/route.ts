@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { disputes, serviceEngagements, servicesRenderedEvents } from '@/db/schema';
-import { engagementNotActiveResponse } from '@/lib/engagement-active';
+import { engagementNotActiveResponse, lockActiveEngagementShared } from '@/lib/engagement-active';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { evaluateComplianceGateAction } from '@/lib/compliance-gate';
@@ -105,18 +105,27 @@ export async function POST(request: NextRequest) {
       }, { status: 409 });
     }
 
+    // The insert re-checks the engagement under a FOR SHARE lock in the same transaction, so a client cancellation
+    // (engagement FOR NO KEY UPDATE) either committed first and is refused here, or waits until the event commits.
     const now = new Date();
-    const [created] = await db.insert(servicesRenderedEvents).values({
-      id: randomUUID(),
-      clientId,
-      serviceEngagementId,
-      eventType,
-      sourceDisputeId,
-      occurredAt: sourceDispute.sentAt,
-      recordedById: adminUser.id,
-      notes,
-      createdAt: now,
-    }).returning();
+    const outcome = await db.transaction(async (tx) => {
+      const refused = await lockActiveEngagementShared(tx, serviceEngagementId, clientId, { requireRestoration: false });
+      if (refused) return { refused };
+      const [row] = await tx.insert(servicesRenderedEvents).values({
+        id: randomUUID(),
+        clientId,
+        serviceEngagementId,
+        eventType,
+        sourceDisputeId,
+        occurredAt: sourceDispute.sentAt,
+        recordedById: adminUser.id,
+        notes,
+        createdAt: now,
+      }).returning();
+      return { created: row };
+    });
+    if (outcome.refused) return outcome.refused;
+    const created = outcome.created;
 
     return NextResponse.json(formatEvent(created), { status: 201 });
   } catch (error) {

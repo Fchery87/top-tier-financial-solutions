@@ -68,10 +68,11 @@ export async function engagementWrongServiceResponse(engagementId: string, clien
  * UPDATE) either committed before this lock (refused here) or waits until the dispute update commits. Lock order: take
  * no invoice or agreement lock after this one.
  */
-export async function lockRestorationEngagementShared(
+export async function lockActiveEngagementShared(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
   engagementId: string,
   clientId: string,
+  options: { requireRestoration: boolean },
 ): Promise<NextResponse | null> {
   const [engagement] = await tx
     .select({ status: serviceEngagements.status, clientId: serviceEngagements.clientId, serviceType: serviceEngagements.serviceType })
@@ -85,7 +86,15 @@ export async function lockRestorationEngagementShared(
       { status: 409 },
     );
   }
-  return engagement.serviceType === 'credit_restoration' ? null : wrongServiceResponse();
+  return options.requireRestoration && engagement.serviceType !== 'credit_restoration' ? wrongServiceResponse() : null;
+}
+
+export async function lockRestorationEngagementShared(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  engagementId: string,
+  clientId: string,
+): Promise<NextResponse | null> {
+  return lockActiveEngagementShared(tx, engagementId, clientId, { requireRestoration: true });
 }
 
 /**
