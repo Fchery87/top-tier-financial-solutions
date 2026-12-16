@@ -22,3 +22,4 @@ Consolidate the four divergent dispute creation/submission paths (`POST /dispute
 ## Notes
 
 - Verify `quick-redispute` also passes linked `newFacts` enclosures to letter rendering.
+- Dispute marked sent with no serviceEngagementId skips the engagement and gate checks (engagement-active.ts ~174); fix it here as part of the single dispute path (found in ticket 09 re-review).
