@@ -57,7 +57,7 @@ describe('GET /api/portal/agreement', () => {
     const body = await (await GET(request())).json();
 
     expect(body.agreement.cancellation_deadline).toBe('2026-05-29T10:59:59.999Z');
-    expect(body.agreement.cancellation_deadline_label).toBe('Thursday, May 28, 2026 at 11:59 PM SST');
+    expect(body.agreement.cancellation_deadline_label).toBe('Thursday, May 28, 2026 at 11:59 PM SST (6:59 AM ET the next day)');
   });
 
   it('reports a signed agreement still inside its window even when the newest agreement is pending', async () => {

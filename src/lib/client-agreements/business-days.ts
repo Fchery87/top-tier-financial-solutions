@@ -112,7 +112,24 @@ export function effectiveCancellationDeadline(agreement: { signedAt?: Date | nul
   return stored ?? recomputed;
 }
 
-/** A client-facing rendering of the deadline with time and zone, e.g. "Wednesday, May 27, 2026 at 11:59 PM SST" (Samoa Standard Time, UTC-11). */
+const EASTERN_ZONE = 'America/New_York';
+
+/** The same instant in US Eastern time, e.g. "6:59 AM ET the next day" (computed, so daylight saving is handled). */
+function formatEasternReading(deadline: Date): string {
+  const time = new Intl.DateTimeFormat('en-US', { timeZone: EASTERN_ZONE, hour: 'numeric', minute: '2-digit' }).format(deadline);
+  const deadlineDay = zoneDate(deadline, CANCELLATION_DEADLINE_ZONE);
+  const easternDay = zoneDate(deadline, EASTERN_ZONE);
+  const dayOffset = Math.round(
+    (Date.UTC(easternDay.year, easternDay.month - 1, easternDay.day) - Date.UTC(deadlineDay.year, deadlineDay.month - 1, deadlineDay.day)) / 86_400_000,
+  );
+  const when = dayOffset === 0 ? '' : dayOffset === 1 ? ' the next day' : dayOffset === -1 ? ' the previous day' : '';
+  return `${time} ET${when}`;
+}
+
+/**
+ * A client-facing rendering of the deadline with time and zone, in the deadline zone and in US Eastern time, e.g.
+ * "Wednesday, May 27, 2026 at 11:59 PM SST (6:59 AM ET the next day)" (Samoa Standard Time, UTC-11).
+ */
 export function formatCancellationDeadline(deadline: Date): string {
   const formatted = new Intl.DateTimeFormat('en-US', {
     timeZone: CANCELLATION_DEADLINE_ZONE,
@@ -124,5 +141,5 @@ export function formatCancellationDeadline(deadline: Date): string {
     minute: '2-digit',
   }).format(deadline);
   // Node versions differ on whether the date and time are joined by ", " or " at ".
-  return `${formatted.replace(/, (\d{1,2}:\d{2})/, ' at $1')} ${DEADLINE_ZONE_LABEL}`;
+  return `${formatted.replace(/, (\d{1,2}:\d{2})/, ' at $1')} ${DEADLINE_ZONE_LABEL} (${formatEasternReading(deadline)})`;
 }

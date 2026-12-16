@@ -53,7 +53,7 @@ describe('POST /api/portal/agreement/sign', () => {
     expect(stored.cancellationDeadline.toISOString()).toMatch(/T10:59:59\.999Z$/);
     const body = await response.json();
     expect(body.cancellation_deadline).toBe(stored.cancellationDeadline.toISOString());
-    expect(body.cancellation_deadline_label).toMatch(/at 11:59 PM SST$/);
+    expect(body.cancellation_deadline_label).toMatch(/at 11:59 PM SST \(\d{1,2}:59 AM ET the next day\)$/);
   });
 
   it('does not report success when locking fails', async () => {
