@@ -30,7 +30,7 @@ const attemptRow = (overrides: Record<string, unknown> = {}) => ({
 // Select order: 1 = attempt (joined with its invoice and its authorization, so authorizationStatus comes in the
 // same row), 2 = ledger rows: markDeposited's balance entries, markSettled's idempotency check, markReturned's guard,
 // 3 = attempt re-read after a lost settle race.
-function setup(opts: { attempt?: unknown; existingLedger?: unknown[]; updateRows?: unknown[]; reread?: unknown; lockedInvoice?: unknown[] }) {
+function setup(opts: { attempt?: unknown; existingLedger?: unknown[]; updateRows?: unknown[]; reread?: unknown; lockedInvoice?: unknown[]; taskRows?: unknown[]; auditRows?: unknown[]; afterLedger?: unknown[][] }) {
   const sets: Array<Record<string, unknown>> = [];
   const inserts: Array<Record<string, unknown>> = [];
   dbMock.select.mockReset(); // drop any queued rows a previous setup() in the same test left unread
@@ -39,8 +39,12 @@ function setup(opts: { attempt?: unknown; existingLedger?: unknown[]; updateRows
   // markDeposited only: the invoice row locked inside its transaction sits before the balance's ledger rows.
   if (opts.lockedInvoice) dbMock.select.mockReturnValueOnce(queryChain(opts.lockedInvoice));
   dbMock.select
-    .mockReturnValueOnce(queryChain(opts.existingLedger ?? []))
-    .mockReturnValueOnce(queryChain(opts.reread === undefined ? [] : [opts.reread]));
+    .mockReturnValueOnce(queryChain(opts.existingLedger ?? []));
+  // A retry whose ledger entry exists derives the refund from the refund task, then from the settled audit row.
+  if (opts.existingLedger && opts.existingLedger.length > 0) {
+    dbMock.select.mockReturnValueOnce(queryChain(opts.taskRows ?? [])).mockReturnValueOnce(queryChain(opts.auditRows ?? []));
+  }
+  dbMock.select.mockReturnValueOnce(queryChain(opts.reread === undefined ? [] : [opts.reread]));
   dbMock.update.mockImplementation(() => {
     const chain = queryChain(opts.updateRows ?? [{ id: 'att-1' }]);
     chain.set.mockImplementation((values: Record<string, unknown>) => { sets.push(values); return chain; });
@@ -208,7 +212,7 @@ describe('attempt outcomes', () => {
 
   describe('markSettled is one transaction (N2)', () => {
     // Reads go through db; every write must go through the transaction object, never the bare db.
-    function txSetup(opts: { existingLedger?: unknown[]; taskFails?: boolean; updateRows?: unknown[] } = {}) {
+    function txSetup(opts: { existingLedger?: unknown[]; taskFails?: boolean; updateRows?: unknown[]; txSelects?: unknown[][] } = {}) {
       const writes: Array<{ kind: string; values: Record<string, unknown> }> = [];
       const committed: string[] = [];
       const txMock = {
@@ -226,8 +230,11 @@ describe('attempt outcomes', () => {
           });
           return chain;
         }),
+        // In-transaction reads, in order: refund-task / audit lookups on a retry, or the attempt status after a ledger rejection.
         select: vi.fn(),
       };
+      for (const rows of opts.txSelects ?? []) txMock.select.mockReturnValueOnce(queryChain(rows));
+      txMock.select.mockImplementation(() => queryChain([]));
       dbMock.select.mockReset();
       dbMock.select
         .mockReturnValueOnce(queryChain([attemptRow()]))
@@ -281,13 +288,33 @@ describe('attempt outcomes', () => {
       expect(noticeMock.notifyPaymentSettled).not.toHaveBeenCalled();
     });
 
-    it('a retry whose refund-required ledger entry already exists creates the missing task idempotently and sends no notice', async () => {
-      const { writes } = txSetup({ existingLedger: [{ id: 'led-2', notes: 'Received after the invoice stopped being payable. Refund required.' }] });
+    it('a retry whose ledger entry exists derives the refund from the existing refund task: creates the task idempotently and sends no notice', async () => {
+      const { writes } = txSetup({ existingLedger: [{ id: 'led-2', notes: null }], txSelects: [[{ id: 'refund-task:att-1' }]] });
       expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toEqual({ result: 'ok' });
       expect(storeMock.applyLedgerCommand).not.toHaveBeenCalled();
       const task = writes.find((write) => write.values.title === 'Refund a payment received on a non-payable invoice');
       expect(task?.values.id).toBe('refund-task:att-1'); // deterministic id + onConflictDoNothing: a second retry adds no duplicate
       expect(noticeMock.notifyPaymentSettled).not.toHaveBeenCalled();
+    });
+
+    it('a retry derives the refund from the audit row refund_required flag when no task row is found', async () => {
+      const { writes } = txSetup({
+        existingLedger: [{ id: 'led-2', notes: null }],
+        txSelects: [[], [{ details: JSON.stringify({ attempt_id: 'att-other', refund_required: true }) }, { details: JSON.stringify({ attempt_id: 'att-1', ledger_entry_id: 'led-2', refund_required: true }) }]],
+      });
+      expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toEqual({ result: 'ok' });
+      expect(writes.some((write) => write.values.id === 'refund-task:att-1')).toBe(true);
+      expect(noticeMock.notifyPaymentSettled).not.toHaveBeenCalled();
+    });
+
+    it('ignores the ledger note text: a note alone, with no refund task or audit flag, does not make a retry refund-required', async () => {
+      const { writes } = txSetup({
+        existingLedger: [{ id: 'led-2', notes: 'Received after the invoice stopped being payable. Refund required.' }],
+        txSelects: [[], [{ details: JSON.stringify({ attempt_id: 'att-1', ledger_entry_id: 'led-2' }) }]],
+      });
+      expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toEqual({ result: 'ok' });
+      expect(writes.some((write) => write.values.title)).toBe(false);
+      expect(noticeMock.notifyPaymentSettled).toHaveBeenCalledTimes(1);
     });
 
     it('uses ON CONFLICT DO NOTHING for the refund task', async () => {
@@ -300,10 +327,24 @@ describe('attempt outcomes', () => {
     });
 
     it('a retry of a normal (payable) entry creates no task and notifies once', async () => {
-      const { writes } = txSetup({ existingLedger: [{ id: 'led-1', notes: null }] });
+      const { writes } = txSetup({ existingLedger: [{ id: 'led-1', notes: null }], txSelects: [[], []] });
       expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toEqual({ result: 'ok' });
       expect(writes.some((write) => write.values.title)).toBe(false);
       expect(noticeMock.notifyPaymentSettled).toHaveBeenCalledTimes(1);
+    });
+
+    it('double-click: when the ledger rejects because the first click already settled it, re-reads the attempt in the transaction and returns ok without a second audit or notice', async () => {
+      const { writes } = txSetup({ txSelects: [[{ status: 'settled' }]] });
+      storeMock.applyLedgerCommand.mockResolvedValue({ result: 'rejected', decision: { ok: false, code: 'AMOUNT_EXCEEDS_BALANCE', reason: 'already paid' } });
+      expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toEqual({ result: 'ok' });
+      expect(writes).toHaveLength(0);
+      expect(noticeMock.notifyPaymentSettled).not.toHaveBeenCalled();
+    });
+
+    it('a ledger rejection for an attempt that is still submitted stays LEDGER_REJECTED', async () => {
+      txSetup({ txSelects: [[{ status: 'submitted' }]] });
+      storeMock.applyLedgerCommand.mockResolvedValue({ result: 'rejected', decision: { ok: false, code: 'AMOUNT_EXCEEDS_BALANCE', reason: 'too much' } });
+      expect(await markSettled({ attemptId: 'att-1', clientId: 'c1', receivedAt: NOW, ...actor })).toMatchObject({ result: 'rejected', code: 'LEDGER_REJECTED' });
     });
 
     it('rolls the ledger write back when the attempt was moved by another click', async () => {

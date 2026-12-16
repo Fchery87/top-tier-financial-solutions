@@ -106,6 +106,15 @@ describe('POST /api/workspace/billing/invoices/[id]/payments', () => {
     vi.useRealTimers();
   });
 
+  it.each(['attempt:att-1', '  Attempt:att-1', 'ATTEMPT:'])('rejects the reserved attempt reference %j with 400 RESERVED_REFERENCE before touching the ledger', async (reference) => {
+    const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+    const response = await POST(postPayment({ ...payment, reference }), context);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ code: 'RESERVED_REFERENCE' });
+    expect(dbMock.select).not.toHaveBeenCalled();
+    expect(dbMock.transaction).not.toHaveBeenCalled();
+  });
+
   it('records a full payment, marks the invoice paid and writes the audit row', async () => {
     const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
     loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
@@ -370,23 +379,33 @@ describe('POST /api/workspace/billing/invoices/[id]/payments', () => {
       expect((tx.select.mock.results[0].value as { for: ReturnType<typeof vi.fn> }).for).toHaveBeenCalledWith('update');
     });
 
+    // The `attempt:` prefix is reserved for the attempt's own settle, so these go through the ledger command directly
+    // (the manual route refuses the prefix before it gets here).
+    const ledgerCommand = (reference: string) => ({
+      invoiceId: 'invoice-1',
+      command: { type: 'record_payment' as const, method: 'check' as const, amountCents: 10000, receivedAt: new Date('2026-03-30T00:00:00.000Z'), reference, notes: null },
+      actorUserId: 'staff-1',
+      ipAddress: null,
+      now,
+    });
+
     it('lets the deposited attempt settle through its own attempt reference', async () => {
-      const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+      const { applyLedgerCommand } = await import('@/lib/billing-store');
       loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
       const { tx, ledgerInsert, auditInsert } = setupLedger(inFlight('submitted'));
       tx.insert.mockReturnValueOnce(ledgerInsert).mockReturnValueOnce(auditInsert);
-      const response = await POST(postPayment({ ...payment, method: 'check', reference: 'attempt:att-1' }), context);
-      expect(response.status).toBe(200);
+      const outcome = await applyLedgerCommand(ledgerCommand('attempt:att-1'));
+      expect(outcome.result).toBe('applied');
       expect(ledgerInsert.values).toHaveBeenCalledWith(expect.objectContaining({ reference: 'attempt:att-1', amountCents: 10000 }));
     });
 
     it('does not let a pending (undeposited) attempt reference through, nor another attempt’s reference', async () => {
-      const { POST } = await import('@/app/api/workspace/billing/invoices/[id]/payments/route');
+      const { applyLedgerCommand } = await import('@/lib/billing-store');
       loadPayableFactsMock.mockResolvedValue(payableFacts('online'));
       setupLedger(inFlight('pending'));
-      expect((await POST(postPayment({ ...payment, method: 'check', reference: 'attempt:att-1' }), context)).status).toBe(409);
+      expect(await applyLedgerCommand(ledgerCommand('attempt:att-1'))).toMatchObject({ result: 'rejected', decision: { code: 'ATTEMPT_IN_FLIGHT' } });
       setupLedger(inFlight('submitted'));
-      expect((await POST(postPayment({ ...payment, method: 'check', reference: 'attempt:att-2' }), context)).status).toBe(409);
+      expect(await applyLedgerCommand(ledgerCommand('attempt:att-2'))).toMatchObject({ result: 'rejected', decision: { code: 'ATTEMPT_IN_FLIGHT' } });
     });
 
     it('still allows a refund', async () => {

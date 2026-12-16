@@ -41,6 +41,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
     return NextResponse.json({ error: 'receivedAt must be a date' }, { status: 400 });
   }
 
+  const reference = optionalText(body.reference);
+  // `attempt:` references belong to bank payment attempts: only an attempt's own settle may write one.
+  if (reference && reference.toLowerCase().startsWith('attempt:')) {
+    return NextResponse.json({ error: 'The attempt: reference prefix is reserved for bank payment attempts', code: 'RESERVED_REFERENCE' }, { status: 400 });
+  }
+
   try {
     const outcome = await applyLedgerCommand({
       invoiceId: id,
@@ -49,7 +55,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         method: body.method as PaymentMethod,
         amountCents: body.amountCents,
         receivedAt,
-        reference: optionalText(body.reference),
+        reference,
         notes: optionalText(body.notes),
       },
       actorUserId: adminUser.id,

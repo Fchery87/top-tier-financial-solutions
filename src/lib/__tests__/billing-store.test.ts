@@ -125,6 +125,27 @@ describe('applyLedgerCommand with moneyAlreadyReceived', () => {
     expect(await applyLedgerCommand({ ...base, command: command('attempt:att-1'), moneyAlreadyReceived: true })).toMatchObject({ result: 'rejected', decision: { code: 'INVOICE_NOT_PAYABLE' } });
   });
 
+  it('skips the pre-transaction payable-facts read for a settle in an outer transaction, and still waives only under the locks', async () => {
+    queueReads([{ id: 'att-1', status: 'submitted' }], [submitted]);
+    const result = await applyLedgerCommand({ ...base, command: command('attempt:att-1'), moneyAlreadyReceived: true, tx: dbMock as never });
+    expect(result).toMatchObject({ result: 'applied' });
+    expect(factsMock.loadPayableFacts).not.toHaveBeenCalled();
+    // Only the one read before the transaction (the invoice lookup) went through the pool; everything else ran in the tx.
+  });
+
+  it('with an outer transaction, a receipt that does not match the deposited attempt is still rejected as not payable', async () => {
+    queueReads([{ id: 'att-1', status: 'submitted' }], [{ ...submitted, amountCents: 100 }]);
+    expect(await applyLedgerCommand({ ...base, command: command('attempt:att-1'), moneyAlreadyReceived: true, tx: dbMock as never }))
+      .toMatchObject({ result: 'rejected', decision: { code: 'INVOICE_NOT_PAYABLE' } });
+    expect(factsMock.loadPayableFacts).not.toHaveBeenCalled();
+  });
+
+  it('still reads the payable facts without an outer transaction', async () => {
+    queueReads([{ id: 'att-1', status: 'submitted' }], [submitted]);
+    await applyLedgerCommand({ ...base, command: command('attempt:att-1'), moneyAlreadyReceived: true });
+    expect(factsMock.loadPayableFacts).toHaveBeenCalledTimes(1);
+  });
+
   it('never bypasses payability for a payment that is not an attempt receipt', async () => {
     queueReads([]);
     expect(await applyLedgerCommand({ ...base, command: command('cash drawer'), moneyAlreadyReceived: true })).toMatchObject({ result: 'rejected', decision: { code: 'INVOICE_NOT_PAYABLE' } });

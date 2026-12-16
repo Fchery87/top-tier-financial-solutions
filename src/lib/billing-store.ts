@@ -295,7 +295,11 @@ export async function applyLedgerCommand(input: {
 
   let payable: PayableDecision = { payable: false, blockers: [{ kind: 'no_services_rendered' }] };
   let payableFacts: PayableFacts | null = null;
-  if (invoice.serviceEngagementId) {
+  // A settle running in the caller's transaction already holds a pool connection: it skips this second, pool-side read.
+  // Its waiver is decided under the locks below (the attempt row); a receipt that does not qualify for it gets no
+  // payable facts and is rejected as not payable, which is the stricter outcome.
+  const settleInOuterTx = input.moneyAlreadyReceived === true && input.tx !== undefined;
+  if (invoice.serviceEngagementId && !settleInOuterTx) {
     const loaded = await loadPayableFacts(invoice.serviceEngagementId, input.now, input.invoiceId);
     if (loaded) {
       payable = decideInvoicePayable(loaded.facts);

@@ -144,11 +144,32 @@ export async function markDeposited(input: { attemptId: string; clientId: string
   });
 }
 
-/** Written on the ledger entry of money received after the invoice stopped being payable; a retry re-derives the refund from it. */
+/** Written on the ledger entry of money received after the invoice stopped being payable. For humans only: a retry never reads it. */
 const REFUND_REQUIRED_NOTE = 'Received after the invoice stopped being payable. Refund required.';
 
 /** Thrown inside the settle transaction to roll it back when another click already moved the attempt. */
 class SettleLostRace extends Error {}
+
+/**
+ * Whether this attempt's settle was refund-required: its deterministic refund task exists, or its settled audit row
+ * carries `refund_required`. Never the ledger note text, which staff could type.
+ */
+async function refundWasRequired(executor: Executor, attempt: Attempt): Promise<boolean> {
+  const [task] = await executor.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, `refund-task:${attempt.id}`)).limit(1);
+  if (task) return true;
+  const rows = await executor
+    .select({ details: paymentAuditLog.details })
+    .from(paymentAuditLog)
+    .where(and(eq(paymentAuditLog.invoiceId, attempt.invoiceId), eq(paymentAuditLog.action, 'payment_attempt_settled')));
+  return rows.some((row) => {
+    try {
+      const details = JSON.parse(row.details ?? '{}') as { attempt_id?: unknown; refund_required?: unknown };
+      return details.attempt_id === attempt.id && details.refund_required === true;
+    } catch {
+      return false;
+    }
+  });
+}
 
 /**
  * Settles a deposited attempt. The ledger entry, the attempt transition, the audit row and (when the invoice was no
@@ -168,8 +189,8 @@ export async function markSettled(input: { attemptId: string; clientId: string; 
   try {
     settled = await db.transaction(async (tx) => {
       let ledgerEntryId: string | null = existing?.id ?? null;
-      // A retry whose ledger entry already exists re-derives the refund from the entry's own note.
-      let refundRequired = existing?.notes === REFUND_REQUIRED_NOTE;
+      // A retry whose ledger entry already exists re-derives the refund from the refund task or the audit flag.
+      let refundRequired = existing ? await refundWasRequired(tx, attempt) : false;
       if (!existing) {
         // The ledger re-checks that the invoice is payable and that the amount fits the balance.
         const ledgerInput = {
@@ -201,6 +222,10 @@ export async function markSettled(input: { attemptId: string; clientId: string; 
         }
         if (applied.result === 'not_found') return { outcome: notFound, notify: false };
         if (applied.result === 'rejected') {
+          // Double click: the first click may have settled the attempt while this one waited on the invoice lock, so the
+          // ledger now (rightly) refuses a second payment. Re-read inside the transaction and report the settled state.
+          const [current] = await tx.select({ status: paymentAttempts.status }).from(paymentAttempts).where(eq(paymentAttempts.id, attempt.id)).limit(1);
+          if (current?.status === 'settled') return { outcome: { result: 'ok' } as OutcomeResult, notify: false };
           return { outcome: { result: 'rejected', code: 'LEDGER_REJECTED', reason: applied.decision.reason } as OutcomeResult, notify: false };
         }
         ledgerEntryId = applied.entryId;
