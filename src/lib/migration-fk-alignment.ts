@@ -21,7 +21,7 @@ export type ActualForeignKey = ExpectedForeignKey;
 
 export type ForeignKeyRename = { table: string; from: string; to: string };
 
-export type ForeignKeyBlocker = { name: string; reason: 'missing' | 'ambiguous' };
+export type ForeignKeyBlocker = { name: string; reason: 'missing' | 'ambiguous' | 'mismatched' };
 
 export type ForeignKeyRenamePlan = {
   aligned: string[];
@@ -59,16 +59,18 @@ export function planForeignKeyRenames(
   const plan: ForeignKeyRenamePlan = { aligned: [], renames: [], blockers: [] };
   for (const fk of expected) {
     const onTable = actual.filter((candidate) => candidate.table === fk.table);
-    if (onTable.some((candidate) => candidate.name === fk.name)) {
-      plan.aligned.push(fk.name);
+    const sameShape = (candidate: ActualForeignKey) =>
+      candidate.referencedTable === fk.referencedTable &&
+      sameColumns(candidate.columns, fk.columns) &&
+      sameColumns(candidate.referencedColumns, fk.referencedColumns);
+    const named = onTable.find((candidate) => candidate.name === fk.name);
+    if (named) {
+      // A correctly named constraint on another relationship would make the migration drop the wrong constraint.
+      if (sameShape(named)) plan.aligned.push(fk.name);
+      else plan.blockers.push({ name: fk.name, reason: 'mismatched' });
       continue;
     }
-    const matches = onTable.filter(
-      (candidate) =>
-        candidate.referencedTable === fk.referencedTable &&
-        sameColumns(candidate.columns, fk.columns) &&
-        sameColumns(candidate.referencedColumns, fk.referencedColumns),
-    );
+    const matches = onTable.filter(sameShape);
     if (matches.length === 1) plan.renames.push({ table: fk.table, from: matches[0].name, to: fk.name });
     else plan.blockers.push({ name: fk.name, reason: matches.length === 0 ? 'missing' : 'ambiguous' });
   }

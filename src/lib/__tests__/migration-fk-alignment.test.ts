@@ -34,6 +34,17 @@ describe('planForeignKeyRenames', () => {
     });
   });
 
+  it('blocks when a constraint has the expected name but a different shape', () => {
+    const actual: ActualForeignKey[] = [
+      { table: 'invoices', name: 'invoices_client_id_clients_id_fk', columns: ['service_engagement_id'], referencedTable: 'service_engagements', referencedColumns: ['id'] },
+    ];
+    expect(planForeignKeyRenames(expected, actual)).toEqual({
+      aligned: [],
+      renames: [],
+      blockers: [{ name: 'invoices_client_id_clients_id_fk', reason: 'mismatched' }],
+    });
+  });
+
   it('does not match a constraint on another column or another referenced table', () => {
     const actual: ActualForeignKey[] = [
       { table: 'invoices', name: 'invoices_service_engagement_id_fkey', columns: ['service_engagement_id'], referencedTable: 'clients', referencedColumns: ['id'] },

@@ -77,6 +77,8 @@ async function main(): Promise<void> {
   try {
     await client.query('BEGIN');
     if (apply) {
+      // Fail fast instead of queueing behind a long transaction (which would also block writes queued behind us).
+      await client.query(`SET LOCAL lock_timeout = '5s'`);
       // Block concurrent DDL and writes on these tables while the plan is re-read and applied.
       await client.query(`LOCK TABLE ${tables.map(qualified).join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
     }
