@@ -19,9 +19,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
   if (!parsed.success) return NextResponse.json({ error: 'decision must be approve or reject' }, { status: 400 });
 
   const { id: reportId } = await context.params;
+  // The claim time: the store writes it as parse_started_at, and the pipeline releases the lock by it.
+  const now = new Date();
   let outcome: Awaited<ReturnType<typeof reviewParserReport>>;
   try {
-    outcome = await reviewParserReport({ reportId, decision: parsed.data.decision, actorUserId: user.id, now: new Date() });
+    outcome = await reviewParserReport({ reportId, decision: parsed.data.decision, actorUserId: user.id, now });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.workspace.credit.reports.id.parser.review.error', error });
     return NextResponse.json({ error: 'Failed to record the parser review' }, { status: 500 });
@@ -33,7 +35,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       // The report waited for review with only its accounts saved. Run the whole pipeline once: it ends with
       // post-import billing, so the route must not run billing again. The store already claimed the report.
       try {
-        await analyzeCreditReport(reportId, { reviewDecision: 'approved', claimed: true });
+        await analyzeCreditReport(reportId, { reviewDecision: 'approved', claimed: true, claimedAt: now });
       } catch (error) {
         logServerEvent({ level: 'error', event: 'server.app.api.workspace.credit.reports.id.parser.review.ingest.error', error });
         return NextResponse.json({ code: 'INGESTION_FAILED', error: 'The report was approved but could not be fully processed. Re-parse it to try again.' }, { status: 500 });

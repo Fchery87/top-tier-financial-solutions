@@ -34,6 +34,23 @@ describe('claimReportForProcessing', () => {
   });
 });
 
+describe('claimReportForProcessing: reserving the live file hash', () => {
+  it('moves a rejected report back to needs_review in the claim itself, so the unique index decides before any row is touched', async () => {
+    const update = queryChain([{ id: 'r1' }]);
+    await claimReportForProcessing({ update: () => update } as never, 'r1', now, { reserveFileHash: true });
+    const set = update.set.mock.calls[0][0];
+    expect(set).toMatchObject({ parseStatus: 'processing', parseStartedAt: now });
+    const query = new PgDialect().sqlToQuery(set.parserReviewStatus);
+    expect(query.sql).toBe(`case when "credit_reports"."parser_review_status" = 'rejected' then 'needs_review' else "credit_reports"."parser_review_status" end`);
+  });
+
+  it('leaves the review status alone unless asked', async () => {
+    const update = queryChain([{ id: 'r1' }]);
+    await claimReportForProcessing({ update: () => update } as never, 'r1', now);
+    expect(update.set.mock.calls[0][0]).not.toHaveProperty('parserReviewStatus');
+  });
+});
+
 describe('isParseLockFresh', () => {
   it('is fresh under 30 minutes, stale at or over the window, and absent without a start time', () => {
     expect(isParseLockFresh(new Date(now.getTime() - 60_000), now)).toBe(true);

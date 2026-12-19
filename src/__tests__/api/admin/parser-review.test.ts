@@ -45,7 +45,7 @@ describe('parser review route', () => {
     await expect(response.json()).resolves.toEqual({ parser_review_status: 'approved' });
     expect(storeMock.reviewParserReport).toHaveBeenCalledWith({ reportId: 'rep-1', decision: 'approve', actorUserId: adminUser.id, now: expect.any(Date) });
     expect(analysisMock.analyzeCreditReport).toHaveBeenCalledTimes(1);
-    expect(analysisMock.analyzeCreditReport).toHaveBeenCalledWith('rep-1', { reviewDecision: 'approved', claimed: true });
+    expect(analysisMock.analyzeCreditReport).toHaveBeenCalledWith('rep-1', { reviewDecision: 'approved', claimed: true, claimedAt: expect.any(Date) });
     // Ingestion ends with billing; a second runPostImportBilling here would run it twice.
     expect(billingMock.runPostImportBilling).not.toHaveBeenCalled();
   });

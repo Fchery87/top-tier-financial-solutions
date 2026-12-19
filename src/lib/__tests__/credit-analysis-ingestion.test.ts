@@ -57,6 +57,10 @@ const negative = { itemType: 'collection', creditorName: 'Midland', accountNumbe
 const lowConfidence = { source: 'unknown', confidence: 'low', signatures: [] };
 const goodSource = { source: 'identityiq', confidence: 'high', signatures: [] };
 
+/** The writes guarded by this run's claim: the status that ends the run and the release of the lock. */
+const isTerminalWrite = (values: Record<string, unknown> | undefined) =>
+  !!values && (values.parseStartedAt === null || 'parserReviewStatus' in values || values.parseStatus === 'failed');
+
 function setup(opts: { report?: object; claim?: boolean; lostLock?: boolean; alreadyClaimed?: boolean; parsedValue: Record<string, unknown>; normalizedValue?: Record<string, unknown> }) {
   parsed.value = opts.parsedValue;
   normalized.value = opts.normalizedValue ?? { accounts: [{ account }], negativeItems: [{ item: negative }], warnings: [] };
@@ -66,7 +70,7 @@ function setup(opts: { report?: object; claim?: boolean; lostLock?: boolean; alr
     if (firstUpdate && table === creditReports) { firstUpdate = false; return recording('update', table, opts.claim === false ? [] : [{ id: 'rep-1' }]); }
     firstUpdate = false;
     // Lock-guarded writes (the ones that release the lock) match no row once another run owns the lock.
-    return recording('update', table, (entry: Call) => (table === creditReports && opts.lostLock && (entry.values as Record<string, unknown>)?.parseStartedAt === null ? [] : [{ id: 'rep-1' }]));
+    return recording('update', table, (entry: Call) => (table === creditReports && opts.lostLock && isTerminalWrite(entry.values as Record<string, unknown>) ? [] : [{ id: 'rep-1' }]));
   });
   dbMock.insert.mockImplementation((table: unknown) => recording('insert', table, []));
   dbMock.delete.mockImplementation((table: unknown) => recording('delete', table, []));
@@ -97,7 +101,7 @@ describe('analyzeCreditReport: needs_review approval', () => {
     expect(inserted(creditScoreHistory)).toHaveLength(1);
     expect(loaderMock.loadComparableTradelines).toHaveBeenCalledTimes(1);
     expect(billingMock.runPostImportBilling).toHaveBeenCalledTimes(1);
-    expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'completed', parserReviewStatus: 'approved' });
+    expect(reportUpdates().find((values) => values.parserReviewStatus === 'approved')).toMatchObject({ parseStatus: 'completed' });
   });
 
   it('still holds the same report for review when no decision was made', async () => {
@@ -119,7 +123,9 @@ describe('analyzeCreditReport: claiming the report', () => {
   it('claims with a start time so a dead parse can be taken over', async () => {
     setup({ parsedValue: parsedBase() });
     await analyzeCreditReport('rep-1');
-    expect(reportUpdates()[0]).toEqual({ parseStatus: 'processing', parseStartedAt: expect.any(Date) });
+    expect(reportUpdates()[0]).toMatchObject({ parseStatus: 'processing', parseStartedAt: expect.any(Date) });
+    // A rejected report is moved back under the live-file-hash index by the claim itself, before any row is touched.
+    expect(reportUpdates()[0]).toHaveProperty('parserReviewStatus');
   });
 
   it('throws ReportBusyError, parses nothing and marks nothing failed when another parse holds the report', async () => {
@@ -154,13 +160,38 @@ describe('analyzeCreditReport: findings fire during ingestion', () => {
 });
 
 describe('analyzeCreditReport: parse_started_at is the lock', () => {
-  it('keeps the lock while the early completed write is visible, and releases it only at the end', async () => {
+  it('keeps the lock through the early completed write, the final status and billing, and releases it last', async () => {
     setup({ parsedValue: parsedBase() });
+    let updatesAtBilling = 0;
+    billingMock.runPostImportBilling.mockImplementationOnce(async () => { updatesAtBilling = reportUpdates().length; });
     await analyzeCreditReport('rep-1');
     const updates = reportUpdates();
     // The early completed write must not release the lock: a second pipeline would run beside this one.
     expect(updates.find((values) => values.parseStatus === 'completed' && !('parserReviewStatus' in values))).not.toHaveProperty('parseStartedAt');
-    expect(updates.at(-1)).toMatchObject({ parseStatus: 'completed', parserReviewStatus: 'approved', parseStartedAt: null });
+    const final = updates.find((values) => values.parserReviewStatus === 'approved')!;
+    expect(final).toMatchObject({ parseStatus: 'completed' });
+    // Deletion and re-parse stay shut out until billing has read the report: the final status does not release the lock.
+    expect(final).not.toHaveProperty('parseStartedAt');
+    expect(updatesAtBilling).toBe(updates.indexOf(final) + 1);
+    expect(updates.at(-1)).toEqual({ parseStartedAt: null });
+    expect(updates.indexOf(updates.at(-1)!)).toBeGreaterThan(updatesAtBilling - 1);
+    expect(whereOf(lockReleases().at(-1)).params).toContainEqual(expect.anything());
+  });
+
+  it('releases the lock even when billing logs a failure, and a failed release never marks the import failed', async () => {
+    setup({ parsedValue: parsedBase() });
+    await analyzeCreditReport('rep-1');
+    expect(lockReleases()).toHaveLength(1);
+
+    calls.log.length = 0;
+    setup({ parsedValue: parsedBase() });
+    dbMock.update.mockImplementation((table: unknown) => recording('update', table, (entry: Call) => {
+      if ((entry.values as Record<string, unknown>)?.parseStartedAt === null) throw new Error('release down');
+      return [{ id: 'rep-1' }];
+    }));
+    await expect(analyzeCreditReport('rep-1')).resolves.toBeUndefined();
+    expect(reportUpdates().some((values) => values.parseStatus === 'failed')).toBe(false);
+    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'parse_lock_release_failed', resourceId: 'rep-1' }));
   });
 
   it('releases the lock when the parse stops for review', async () => {
@@ -342,6 +373,24 @@ describe('analyzeCreditReport: lock ownership', () => {
     setup({ report: report({ parseStartedAt: null }), parsedValue: parsedBase() });
     await expect(analyzeCreditReport('rep-1', { claimed: true })).rejects.toBeInstanceOf(ReportBusyError);
     expect(parserSpy.parseHtmlCreditReport).not.toHaveBeenCalled();
+  });
+});
+
+describe('analyzeCreditReport: a claimed run whose first read fails', () => {
+  it('releases the claim the caller made, guarded by that claim time, instead of leaving the report processing', async () => {
+    setup({ parsedValue: parsedBase(), alreadyClaimed: true });
+    dbMock.select.mockReset();
+    dbMock.select.mockImplementationOnce(() => recording('insert', 'select', () => { throw new Error('db down'); }));
+    await expect(analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true, claimedAt: CLAIMED_AT })).rejects.toThrow('db down');
+    const failed = reportUpdates().at(-1);
+    expect(failed).toMatchObject({ parseStatus: 'failed', parseStartedAt: null });
+    expect(whereOf(calls.log.filter((c) => c.kind === 'update').at(-1)).params).toContainEqual(CLAIMED_AT.toISOString());
+  });
+
+  it('does not touch another run\'s claim when a new claim is refused', async () => {
+    setup({ parsedValue: parsedBase(), claim: false });
+    await expect(analyzeCreditReport('rep-1')).rejects.toBeInstanceOf(ReportBusyError);
+    expect(reportUpdates().some((values) => values.parseStatus === 'failed')).toBe(false);
   });
 });
 

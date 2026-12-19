@@ -1,4 +1,4 @@
-import { and, eq, isNull, lt, or } from 'drizzle-orm';
+import { and, eq, isNull, lt, or, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditReports } from '@/db/schema';
 
@@ -22,17 +22,30 @@ export function isParseLockFresh(parseStartedAt: Date | null | undefined, now: D
  * Atomically moves a report into 'processing'. parse_started_at is the lock, whatever parse_status says
  * (the pipeline writes 'completed' before it is finished so findings can read the report): the claim
  * succeeds only when parse_started_at is null or over 30 minutes old, so only one of two concurrent
- * claims wins. The pipeline clears parse_started_at when it finishes, stops for review, or fails.
+ * claims wins. The pipeline clears parse_started_at when it finishes (after billing), stops for review, or fails.
+ *
+ * reserveFileHash: a rejected report sits outside the one-live-copy-per-file index, so a re-parse of it would let
+ * a same-file upload in and then lose to it after the report's rows were replaced. This moves a rejected report
+ * back to needs_review in the claim itself, which puts it in the index first: a live copy makes the claim fail
+ * with a unique violation (the callers map it to 409) before any row is touched. An idle rejected report is
+ * unaffected until someone re-parses it.
  */
 export async function claimReportForProcessing(
   executor: Pick<typeof db, 'update'>,
   reportId: string,
   now: Date,
+  options: { reserveFileHash?: boolean } = {},
 ): Promise<boolean> {
   const staleBefore = new Date(now.getTime() - PROCESSING_STALE_MS);
   const claimed = await executor
     .update(creditReports)
-    .set({ parseStatus: 'processing', parseStartedAt: now })
+    .set({
+      parseStatus: 'processing',
+      parseStartedAt: now,
+      ...(options.reserveFileHash
+        ? { parserReviewStatus: sql`case when ${creditReports.parserReviewStatus} = 'rejected' then 'needs_review' else ${creditReports.parserReviewStatus} end` }
+        : {}),
+    })
     .where(and(
       eq(creditReports.id, reportId),
       or(

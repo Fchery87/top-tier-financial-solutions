@@ -132,37 +132,47 @@ export interface AnalyzeCreditReportOptions {
   reviewDecision?: 'approved';
   /** The caller already moved the report to 'processing' (parser review does so in its own transaction). */
   claimed?: boolean;
+  /** With claimed: the time the caller claimed at (parse_started_at). Lets a failed first read release that claim. */
+  claimedAt?: Date;
 }
 
 export async function analyzeCreditReport(reportId: string, options: AnalyzeCreditReportOptions = {}): Promise<void> {
-  // Get the report
-  const [report] = await db
-    .select()
-    .from(creditReports)
-    .where(eq(creditReports.id, reportId))
-    .limit(1);
-
-  if (!report) {
-    throw new Error('Credit report not found');
-  }
+  const readReport = async () => {
+    const [row] = await db
+      .select()
+      .from(creditReports)
+      .where(eq(creditReports.id, reportId))
+      .limit(1);
+    if (!row) throw new Error('Credit report not found');
+    return row;
+  };
 
   // Claim the report: only one parse at a time, and a claim older than 30 minutes is presumed dead.
-  // This runs before the try block, so a refused claim leaves the other parse's state untouched.
-  // (Claiming a failed report can also hit the live-file-hash unique index; that error propagates as a 409.)
+  // A refused new claim happens before the try block, so it leaves the other parse's state untouched.
+  // (Claiming a failed or rejected report can also hit the live-file-hash unique index; that error propagates as a 409.)
   // claimedAt is this run's claim time: parse_started_at holds it for as long as this run owns the lock, and the
   // writes that release the lock only match while it still does (a reclaimed stale lock belongs to another run).
+  let preloaded: Awaited<ReturnType<typeof readReport>> | undefined;
   let claimedAt: Date;
   if (options.claimed) {
-    if (!report.parseStartedAt) throw new ReportBusyError();
-    claimedAt = report.parseStartedAt;
+    if (options.claimedAt) {
+      // The caller already holds the claim, so even the first read is inside the cleanup below.
+      claimedAt = options.claimedAt;
+    } else {
+      preloaded = await readReport();
+      if (!preloaded.parseStartedAt) throw new ReportBusyError();
+      claimedAt = preloaded.parseStartedAt;
+    }
   } else {
+    preloaded = await readReport();
     claimedAt = new Date();
-    if (!(await claimReportForProcessing(db, reportId, claimedAt))) throw new ReportBusyError();
+    if (!(await claimReportForProcessing(db, reportId, claimedAt, { reserveFileHash: true }))) throw new ReportBusyError();
   }
   const ownsLock = and(eq(creditReports.id, reportId), eq(creditReports.parseStartedAt, claimedAt));
   const lockLost = () => logServerEvent({ level: 'warn', event: 'parse_lock_lost', resourceType: 'credit_report', resourceId: reportId });
 
   try {
+    const report = preloaded ?? await readReport();
     // Clear existing parsed data for re-analysis.
     // Compliance items must be removed before their negative items: the FK nulls on
     // delete, which would orphan them. Scope to this report only — deleting by clientId
@@ -562,7 +572,8 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       .update(creditReports)
       .set({
         parseStatus: 'completed',
-        parseStartedAt: null, // releases the parse lock
+        // The lock is kept (released below, after billing): deletion and a re-parse stay shut out until billing has
+        // read this report, so billing never meets a deleted or half-rebuilt one.
         parserReviewStatus: 'approved',
         parserConfidence: parsedData.detectedSource?.confidence === 'high' ? 90 : parsedData.detectedSource?.confidence === 'medium' ? 60 : 30,
         parsedAt: now,
@@ -585,6 +596,14 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
 
     // Never throws, so billing cannot change the import result.
     await runPostImportBilling({ reportId, now: new Date() });
+
+    // Billing is done: release the lock, only while it still holds this run's claim time.
+    try {
+      await db.update(creditReports).set({ parseStartedAt: null }).where(ownsLock);
+    } catch (releaseError) {
+      // The import already succeeded; an unreleased lock expires on its own after 30 minutes.
+      logServerEvent({ level: 'error', event: 'parse_lock_release_failed', resourceType: 'credit_report', resourceId: reportId, error: releaseError });
+    }
 
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.lib.credit.analysis.error', error: error });

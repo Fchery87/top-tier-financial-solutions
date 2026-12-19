@@ -2,6 +2,7 @@ import { cache } from 'react';
 import { headers } from 'next/headers';
 import { and, asc, count, desc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { db } from '@/db/client';
+import { analysisRecency } from '@/lib/credit-analysis-recency';
 import {
   clients, creditReports, creditAnalyses, creditAccounts, disputes, creditScoreHistory, user,
   personalInfoDisputes, inquiryDisputes, clientAgreements, tasks, serviceEngagements, deletionCharges,
@@ -123,7 +124,7 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
     .select()
     .from(creditAnalyses)
     .where(eq(creditAnalyses.clientId, id))
-    .orderBy(desc(creditAnalyses.createdAt))
+    .orderBy(desc(analysisRecency))
     .limit(1);
 
 

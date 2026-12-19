@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
+import { analysisRecency } from '@/lib/credit-analysis-recency';
 import { clients, creditAnalyses, negativeItems, creditAccounts, auditReports, creditReports, serviceEngagements } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
@@ -138,7 +139,7 @@ export async function GET(
       .select()
       .from(creditAnalyses)
       .where(eq(creditAnalyses.clientId, clientId))
-      .orderBy(desc(creditAnalyses.createdAt))
+      .orderBy(desc(analysisRecency))
       .limit(1);
 
     const negItems = await db
@@ -299,7 +300,7 @@ export async function POST(
       .select()
       .from(creditAnalyses)
       .where(eq(creditAnalyses.clientId, clientId))
-      .orderBy(desc(creditAnalyses.createdAt))
+      .orderBy(desc(analysisRecency))
       .limit(1);
 
     // Get negative items
