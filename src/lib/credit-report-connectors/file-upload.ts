@@ -1,4 +1,5 @@
 import { detectCreditReportSource } from '@/lib/parsers/detect-source';
+import { contentMatchesDeclaredType } from '@/lib/client-documents/file-safety';
 import {
   ConnectorInputError,
   type CreditReportConnector,
@@ -29,7 +30,8 @@ const SNIFF_BYTES = 4096;
 
 function fileTypeFor(file: File): FileType {
   const extension = file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : '';
-  const fileType = FILE_TYPE_BY_EXTENSION[extension];
+  // Own properties only: 'constructor' and the like must stay on the controlled 400 path.
+  const fileType = Object.hasOwn(FILE_TYPE_BY_EXTENSION, extension) ? FILE_TYPE_BY_EXTENSION[extension] : undefined;
   if (!fileType) throw new ConnectorInputError(INVALID_TYPE);
   const declared = file.type.split(';')[0].trim().toLowerCase();
   if (!NEUTRAL_MIME.has(declared) && !MIME_BY_FILE_TYPE[fileType].includes(declared)) {
@@ -41,12 +43,12 @@ function fileTypeFor(file: File): FileType {
 /** The file's own bytes must look like its type, whatever the name or declared type says. */
 function assertContentMatches(fileType: FileType, buffer: Buffer): void {
   if (fileType === 'pdf') {
-    // A PDF header may follow up to 1 KB of leading bytes.
-    if (!buffer.subarray(0, 1024).includes('%PDF-')) throw new ConnectorInputError('The file is not a valid PDF.');
+    // The shared check: a PDF header may follow up to 1 KB of leading bytes.
+    if (!contentMatchesDeclaredType(buffer, 'application/pdf')) throw new ConnectorInputError('The file is not a valid PDF.');
     return;
   }
   if (buffer.includes(0)) throw new ConnectorInputError('The file is not a valid text file.');
-  if (fileType === 'html' && !/<[a-z!]/i.test(buffer.subarray(0, SNIFF_BYTES).toString('utf8'))) {
+  if (fileType === 'html' && !/<[a-z!]/i.test(buffer.toString('utf8').trimStart().slice(0, SNIFF_BYTES))) {
     throw new ConnectorInputError('The file is not a valid HTML file.');
   }
 }
@@ -55,6 +57,10 @@ function parseReportDate(value: string | null): Date | null {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) throw new ConnectorInputError('Invalid report date.');
+  // Date normalizes 2026-02-30 to March 2: a date-only value must round-trip to the same calendar day.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value) && date.toISOString().slice(0, 10) !== value) {
+    throw new ConnectorInputError('Invalid report date.');
+  }
   return date;
 }
 

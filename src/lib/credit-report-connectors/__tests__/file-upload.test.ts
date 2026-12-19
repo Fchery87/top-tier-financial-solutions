@@ -71,3 +71,30 @@ describe('fileUploadConnector.ingestUpload', () => {
     await expect(ingest(html('text/html', 'r.html'))).resolves.toMatchObject({ fileType: 'html', sourceProvider: null });
   });
 });
+
+describe('fileUploadConnector.ingestUpload (review follow-ups)', () => {
+  it('treats an inherited property name as an unsupported extension, not a crash', async () => {
+    await expect(ingest(make('x', 'a.constructor', 'application/pdf'))).rejects.toThrow(new ConnectorInputError('Invalid file type. Please upload PDF, HTML, or TXT.'));
+    await expect(ingest(make('x', 'a.__proto__', ''))).rejects.toThrow('Invalid file type');
+    await expect(ingest(make('x', 'a.toString', ''))).rejects.toThrow('Invalid file type');
+  });
+
+  it('accepts a PDF marker that starts at the last offset the shared validator allows', async () => {
+    const lead = 'x'.repeat(1020);
+    await expect(ingest(make(lead + '%PDF-1.7 body', 'late.pdf', 'application/pdf'))).resolves.toMatchObject({ fileType: 'pdf' });
+    await expect(ingest(make('x'.repeat(1100) + '%PDF-1.7', 'later.pdf', 'application/pdf'))).rejects.toThrow('not a valid PDF');
+  });
+
+  it('accepts an HTML report with long leading whitespace but still refuses content with no markup', async () => {
+    await expect(ingest(make(' '.repeat(5000) + '<html><body>r</body></html>', 'ws.html', 'text/html'))).resolves.toMatchObject({ fileType: 'html' });
+    await expect(ingest(make(' '.repeat(5000) + 'just words', 'ws2.html', 'text/html'))).rejects.toThrow('not a valid HTML');
+  });
+
+  it('refuses a report date that is not on the calendar and keeps valid and empty ones', async () => {
+    await expect(ingest(pdf(), '2026-02-30')).rejects.toThrow('Invalid report date');
+    await expect(ingest(pdf(), '2026-13-01')).rejects.toThrow('Invalid report date');
+    await expect(ingest(pdf(), '2026-02-28')).resolves.toMatchObject({ reportDate: new Date('2026-02-28') });
+    await expect(ingest(pdf(), '2028-02-29')).resolves.toMatchObject({ reportDate: new Date('2028-02-29') });
+    await expect(ingest(pdf(), null)).resolves.toMatchObject({ reportDate: null });
+  });
+});
