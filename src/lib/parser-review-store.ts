@@ -74,9 +74,10 @@ export async function reviewParserReport(input: {
 
       const approve = input.decision === 'approve';
       if (approve && report.parseStatus !== 'completed') return refuse(409, 'PARSE_NOT_COMPLETED', 'Only a completed parse can be approved');
-      // parse_started_at is the pipeline lock ('completed' is written before the pipeline ends), so approval
-      // cannot start a second pipeline or decide on a half-ingested report.
-      if (approve && isParseLockFresh(report.parseStartedAt, input.now)) throw new ReportProcessingError();
+      // parse_started_at is the pipeline lock ('completed' is written before the pipeline ends), so neither decision
+      // can start a second pipeline or decide on a half-ingested report. A rejection made while a run holds the lock
+      // would be overwritten by that run's final write (it sets 'approved') and the rejected report would be billed.
+      if (isParseLockFresh(report.parseStartedAt, input.now)) throw new ReportProcessingError();
 
       const to = approve ? 'approved' : 'rejected';
       if (!approve) {

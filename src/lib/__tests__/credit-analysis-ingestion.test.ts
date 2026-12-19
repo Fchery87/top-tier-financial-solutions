@@ -1,8 +1,9 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-type Call = { kind: 'insert' | 'update' | 'delete'; table: unknown; values?: unknown };
-const calls = vi.hoisted(() => ({ log: [] as Array<{ kind: string; table: unknown; values?: unknown }>, order: [] as string[] }));
+type Call = { kind: 'insert' | 'update' | 'delete'; table: unknown; values?: unknown; where?: unknown };
+const calls = vi.hoisted(() => ({ log: [] as Array<{ kind: string; table: unknown; values?: unknown; where?: unknown }>, order: [] as string[] }));
+const logMock = vi.hoisted(() => ({ logServerEvent: vi.fn() }));
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn(), delete: vi.fn() }));
 const hooksMock = vi.hoisted(() => ({ onCreditReportImported: vi.fn() }));
 const billingMock = vi.hoisted(() => ({ runPostImportBilling: vi.fn(async () => undefined) }));
@@ -14,14 +15,15 @@ const storedFile = vi.hoisted(() => ({ text: '<html></html>', type: 'html' }));
 const parserSpy = vi.hoisted(() => ({ parseHtmlCreditReport: vi.fn() }));
 
 /** A drizzle builder stand-in that records what is written and resolves to `result`. */
-function recording(kind: Call['kind'], table: unknown, result: unknown) {
+function recording(kind: Call['kind'], table: unknown, result: unknown | ((entry: Call) => unknown)) {
   const entry: Call = { kind, table };
   calls.log.push(entry);
   const proxy: unknown = new Proxy({}, {
     get(_, key) {
-      if (key === 'then') return (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => Promise.resolve(result).then(resolve, reject);
+      if (key === 'then') return (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => Promise.resolve(typeof result === 'function' ? (result as (entry: Call) => unknown)(entry) : result).then(resolve, reject);
       return (...args: unknown[]) => {
         if (key === 'values' || key === 'set') entry.values = args[0];
+        if (key === 'where') entry.where = args[0];
         return proxy;
       };
     },
@@ -40,27 +42,31 @@ vi.mock('@/lib/credit-account-bureau-presence', () => ({ getAccountBureaus: vi.f
 vi.mock('@/lib/cross-bureau-loader', () => loaderMock);
 vi.mock('@/lib/item-timeline-loader', () => timelineMock);
 vi.mock('@/lib/post-import-billing', () => billingMock);
+vi.mock('@/lib/server-logger', () => logMock);
 
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { creditAnalyses, creditReports, creditScoreHistory, inquiryDisputes, negativeItems, personalInfoDisputes, publicRecords } from '@/db/schema';
 import { analyzeCreditReport } from '@/lib/credit-analysis';
 import { ReportBusyError } from '@/lib/credit-report-claim';
 import { decryptPublicRecordData } from '@/lib/db-encryption';
 
-const report = (overrides: object = {}) => ({ id: 'rep-1', clientId: 'c-1', serviceEngagementId: 'e-1', fileUrl: 'k', fileType: 'html', bureau: 'transunion', reportDate: null, ...overrides });
+const CLAIMED_AT = new Date('2026-12-01T10:00:00Z');
+const report = (overrides: object = {}) => ({ id: 'rep-1', clientId: 'c-1', serviceEngagementId: 'e-1', fileUrl: 'k', fileType: 'html', bureau: 'transunion', reportDate: null, parseStartedAt: CLAIMED_AT, ...overrides });
 const account = { creditorName: 'Bank', accountNumber: '1234', accountStatus: 'open', paymentStatus: 'current', accountType: 'revolving' };
 const negative = { itemType: 'collection', creditorName: 'Midland', accountNumber: '9', amount: 100, riskSeverity: 'high' };
 const lowConfidence = { source: 'unknown', confidence: 'low', signatures: [] };
 const goodSource = { source: 'identityiq', confidence: 'high', signatures: [] };
 
-function setup(opts: { report?: object; claim?: boolean; parsedValue: Record<string, unknown>; normalizedValue?: Record<string, unknown> }) {
+function setup(opts: { report?: object; claim?: boolean; lostLock?: boolean; alreadyClaimed?: boolean; parsedValue: Record<string, unknown>; normalizedValue?: Record<string, unknown> }) {
   parsed.value = opts.parsedValue;
   normalized.value = opts.normalizedValue ?? { accounts: [{ account }], negativeItems: [{ item: negative }], warnings: [] };
   dbMock.select.mockReturnValueOnce(selectChain([opts.report ?? report()])).mockImplementation(() => selectChain([]));
-  let firstUpdate = true;
+  let firstUpdate = !opts.alreadyClaimed;
   dbMock.update.mockImplementation((table: unknown) => {
     if (firstUpdate && table === creditReports) { firstUpdate = false; return recording('update', table, opts.claim === false ? [] : [{ id: 'rep-1' }]); }
     firstUpdate = false;
-    return recording('update', table, []);
+    // Lock-guarded writes (the ones that release the lock) match no row once another run owns the lock.
+    return recording('update', table, (entry: Call) => (table === creditReports && opts.lostLock && (entry.values as Record<string, unknown>)?.parseStartedAt === null ? [] : [{ id: 'rep-1' }]));
   });
   dbMock.insert.mockImplementation((table: unknown) => recording('insert', table, []));
   dbMock.delete.mockImplementation((table: unknown) => recording('delete', table, []));
@@ -68,6 +74,9 @@ function setup(opts: { report?: object; claim?: boolean; parsedValue: Record<str
 const parsedBase = (extra: object = {}) => ({
   accounts: [account], negativeItems: [negative], inquiries: [], scores: { transunion: 650 }, summary: {}, detectedSource: goodSource, ...extra,
 });
+const dialect = new PgDialect();
+const whereOf = (entry: { where?: unknown } | undefined) => dialect.sqlToQuery(entry!.where as never);
+const lockReleases = () => calls.log.filter((c) => c.kind === 'update' && c.table === creditReports && c.values && 'parseStartedAt' in (c.values as object) && (c.values as { parseStartedAt: unknown }).parseStartedAt === null);
 const inserted = (table: unknown) => calls.log.filter((c) => c.kind === 'insert' && c.table === table);
 const reportUpdates = () => calls.log.filter((c) => c.kind === 'update' && c.table === creditReports).map((c) => c.values as Record<string, unknown>);
 
@@ -275,5 +284,74 @@ describe('parseStoredCreditReport: text uploads', () => {
     parsed.value = parsedBase();
     await parseStoredCreditReport({ fileUrl: 'k', fileType: 'html' });
     expect(parserSpy.parseHtmlCreditReport).toHaveBeenCalledWith('<html><b>x</b></html>');
+  });
+});
+
+describe('analyzeCreditReport: lock ownership', () => {
+  it('releases the lock only while parse_started_at still holds this run\'s claim time (claimed by the caller)', async () => {
+    setup({ parsedValue: parsedBase(), alreadyClaimed: true });
+    await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true });
+    const release = lockReleases().at(-1);
+    expect(whereOf(release).sql).toContain('"parse_started_at"');
+    expect(whereOf(release).params).toContainEqual(CLAIMED_AT.toISOString());
+  });
+
+  it('uses its own claim time when it claims the report itself', async () => {
+    setup({ parsedValue: parsedBase() });
+    await analyzeCreditReport('rep-1');
+    const claim = calls.log.find((c) => c.kind === 'update' && c.table === creditReports)!;
+    const claimedAt = (claim.values as { parseStartedAt: Date }).parseStartedAt;
+    expect(whereOf(lockReleases().at(-1)).params).toContainEqual(claimedAt.toISOString());
+  });
+
+  it('guards the needs_review release and the failure write the same way', async () => {
+    setup({ parsedValue: parsedBase({ detectedSource: lowConfidence }), alreadyClaimed: true });
+    await analyzeCreditReport('rep-1', { claimed: true });
+    expect(whereOf(lockReleases().at(-1)).params).toContainEqual(CLAIMED_AT.toISOString());
+
+    calls.log.length = 0;
+    setup({ parsedValue: parsedBase(), alreadyClaimed: true });
+    loaderMock.loadComparableTradelines.mockRejectedValueOnce(new Error('loader down'));
+    await expect(analyzeCreditReport('rep-1', { claimed: true })).rejects.toThrow('loader down');
+    expect(whereOf(lockReleases().at(-1)).params).toContainEqual(CLAIMED_AT.toISOString());
+  });
+
+  it('a run that lost its lock writes no final status and runs no billing, and says so', async () => {
+    setup({ parsedValue: parsedBase(), lostLock: true, alreadyClaimed: true });
+    await expect(analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true })).resolves.toBeUndefined();
+    expect(hooksMock.onCreditReportImported).not.toHaveBeenCalled();
+    expect(billingMock.runPostImportBilling).not.toHaveBeenCalled();
+    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'parse_lock_lost', resourceId: 'rep-1' }));
+  });
+
+  it('a review-bound run that lost its lock does not run the import hook', async () => {
+    setup({ parsedValue: parsedBase({ detectedSource: lowConfidence }), lostLock: true, alreadyClaimed: true });
+    await analyzeCreditReport('rep-1', { claimed: true });
+    expect(hooksMock.onCreditReportImported).not.toHaveBeenCalled();
+    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'parse_lock_lost' }));
+  });
+
+  it('a failing run that lost its lock does not mark the other run failed, but still reports its error', async () => {
+    setup({ parsedValue: parsedBase(), lostLock: true, alreadyClaimed: true });
+    loaderMock.loadComparableTradelines.mockRejectedValueOnce(new Error('loader down'));
+    await expect(analyzeCreditReport('rep-1', { claimed: true })).rejects.toThrow('loader down');
+    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'parse_lock_lost' }));
+  });
+
+  it('refuses a claimed run whose report holds no lock at all', async () => {
+    setup({ report: report({ parseStartedAt: null }), parsedValue: parsedBase() });
+    await expect(analyzeCreditReport('rep-1', { claimed: true })).rejects.toBeInstanceOf(ReportBusyError);
+    expect(parserSpy.parseHtmlCreditReport).not.toHaveBeenCalled();
+  });
+});
+
+describe('analyzeCreditReport: re-parse clears the previous analysis', () => {
+  it('deletes the report\'s analysis row up front, so a review-held re-parse is never mistaken for an ingested report', async () => {
+    setup({ parsedValue: parsedBase({ detectedSource: lowConfidence }), alreadyClaimed: true });
+    await analyzeCreditReport('rep-1', { claimed: true });
+    const deleteIndex = calls.log.findIndex((c) => c.kind === 'delete' && c.table === creditAnalyses);
+    expect(deleteIndex).toBeGreaterThan(-1);
+    expect(calls.log.some((c) => c.kind === 'insert' && c.table === creditAnalyses)).toBe(false);
+    expect(whereOf(calls.log[deleteIndex]).sql).toContain('credit_report_id');
   });
 });

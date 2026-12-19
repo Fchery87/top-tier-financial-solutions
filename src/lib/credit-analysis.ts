@@ -149,9 +149,18 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
   // Claim the report: only one parse at a time, and a claim older than 30 minutes is presumed dead.
   // This runs before the try block, so a refused claim leaves the other parse's state untouched.
   // (Claiming a failed report can also hit the live-file-hash unique index; that error propagates as a 409.)
-  if (!options.claimed && !(await claimReportForProcessing(db, reportId, new Date()))) {
-    throw new ReportBusyError();
+  // claimedAt is this run's claim time: parse_started_at holds it for as long as this run owns the lock, and the
+  // writes that release the lock only match while it still does (a reclaimed stale lock belongs to another run).
+  let claimedAt: Date;
+  if (options.claimed) {
+    if (!report.parseStartedAt) throw new ReportBusyError();
+    claimedAt = report.parseStartedAt;
+  } else {
+    claimedAt = new Date();
+    if (!(await claimReportForProcessing(db, reportId, claimedAt))) throw new ReportBusyError();
   }
+  const ownsLock = and(eq(creditReports.id, reportId), eq(creditReports.parseStartedAt, claimedAt));
+  const lockLost = () => logServerEvent({ level: 'warn', event: 'parse_lock_lost', resourceType: 'credit_report', resourceId: reportId });
 
   try {
     // Clear existing parsed data for re-analysis.
@@ -174,6 +183,9 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
     await db.delete(personalInfoDisputes).where(eq(personalInfoDisputes.creditReportId, reportId));
     await db.delete(inquiryDisputes).where(eq(inquiryDisputes.creditReportId, reportId));
     await db.delete(publicRecords).where(eq(publicRecords.creditReportId, reportId));
+    // The analysis row exists only once ingestion fully completed: a re-parse that stops for review must not leave
+    // the previous one behind, or parser review would read the report as already ingested.
+    await db.delete(creditAnalyses).where(eq(creditAnalyses.creditReportId, reportId));
 
     const parsedData = await parseStoredCreditReport(report);
 
@@ -293,7 +305,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
     });
 
     if (parserReview.status === 'needs_review') {
-      await db
+      const held = await db
         .update(creditReports)
         .set({
           parseStatus: 'completed',
@@ -309,7 +321,12 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
             parserReviewReason: parserReview.reason,
           }),
         })
-        .where(eq(creditReports.id, reportId));
+        .where(ownsLock)
+        .returning({ id: creditReports.id });
+      if (held.length === 0) {
+        lockLost();
+        return;
+      }
 
       // The report is imported even while its parse waits for review; the hook never throws.
       await onCreditReportImported(report.clientId, report.serviceEngagementId ?? null, now);
@@ -541,7 +558,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
     });
 
     // Update report status
-    await db
+    const finished = await db
       .update(creditReports)
       .set({
         parseStatus: 'completed',
@@ -556,7 +573,13 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
           negativeItemCount: parsedData.negativeItems.length,
         }),
       })
-      .where(eq(creditReports.id, reportId));
+      .where(ownsLock)
+      .returning({ id: creditReports.id });
+    if (finished.length === 0) {
+      // Another run reclaimed this report's stale lock: it owns the final status and the billing, not this one.
+      lockLost();
+      return;
+    }
     // Closes re-import requests opened before this report; never throws.
     await onCreditReportImported(report.clientId, report.serviceEngagementId ?? null, now);
 
@@ -567,14 +590,16 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
     logServerEvent({ level: 'error', event: 'server.lib.credit.analysis.error', error: error });
     
     // Update status to failed
-    await db
+    const failed = await db
       .update(creditReports)
       .set({
         parseStatus: 'failed',
         parseStartedAt: null, // releases the parse lock
         parseError: error instanceof Error ? error.message : 'Unknown error',
       })
-      .where(eq(creditReports.id, reportId));
+      .where(ownsLock)
+      .returning({ id: creditReports.id });
+    if (failed.length === 0) lockLost(); // another run owns the report now; its state is left alone
 
     throw error;
   }
