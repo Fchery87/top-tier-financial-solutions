@@ -25,6 +25,18 @@ describe('runPostImportBilling', () => {
 
   beforeEach(() => vi.resetAllMocks());
 
+  it.each([
+    ['a baseline held for review', [{ negativeItemId: 'n1', bureau: 'experian', reason: 'baseline_report_under_review' }], 'retry'],
+    ['other skips only', [{ negativeItemId: 'n1', bureau: 'experian', reason: 'still_present' }], undefined],
+  ])('with %s billing is %s', async (_label, skipped, expected) => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }])).mockReturnValueOnce(queryChain([{ id: 'e1' }]));
+    detectionMock.runDeletionDetection.mockResolvedValue({ result: 'ran', created: 0, plan: { charges: [], skipped } });
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await expect(runPostImportBilling({ reportId: 'p1', now })).resolves.toBe(expected);
+    // A deferred check is expected, not a failure: nothing is logged as an error.
+    expect(logMock.logServerEvent).not.toHaveBeenCalledWith(expect.objectContaining({ level: 'error' }));
+  });
+
   it('resolves the active credit restoration engagement when the report has none', async () => {
     dbMock.select
       .mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: null, reviewStatus: 'approved' }]))

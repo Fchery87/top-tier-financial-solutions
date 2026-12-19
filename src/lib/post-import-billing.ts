@@ -8,7 +8,8 @@ import { logServerEvent } from '@/lib/server-logger';
 
 type ApprovedReport = { clientId: string; engagementId: string | null };
 
-async function detectDeletions(reportId: string, report: ApprovedReport, now: Date, claimedAt?: Date): Promise<void> {
+/** Resolves 'deferred' when a disputed item could not be checked yet, so billing must stay pending. */
+async function detectDeletions(reportId: string, report: ApprovedReport, now: Date, claimedAt?: Date): Promise<'deferred' | undefined> {
   let engagementId = report.engagementId;
   if (engagementId) {
     // The stamp was true at import; billing re-verifies it now, so a cancelled or closed engagement is never billed.
@@ -45,11 +46,18 @@ async function detectDeletions(reportId: string, report: ApprovedReport, now: Da
         resourceId: reportId,
         metadata: { activeEngagements: resolved.activeCount },
       });
-      return;
+      return undefined;
     }
     engagementId = resolved.engagementId;
   }
-  await runDeletionDetection({ engagementId, proofReportId: reportId, now, claimedAt });
+  const outcome = await runDeletionDetection({ engagementId, proofReportId: reportId, now, claimedAt });
+  // A baseline held for review is skipped, and an approved baseline is never re-checked against this proof
+  // report afterwards: keep billing pending so a retry after approval detects it. Not an error.
+  if (outcome?.result === 'ran' && outcome.plan.skipped.some((skip) => skip.reason === 'baseline_report_under_review')) {
+    logServerEvent({ level: 'warn', event: 'post_import_billing_deferred', resourceType: 'credit_report', resourceId: reportId });
+    return 'deferred';
+  }
+  return undefined;
 }
 
 /**
@@ -77,7 +85,7 @@ export async function runPostImportBilling(input: { reportId: string; now: Date;
   if (!report || report.reviewStatus !== 'approved') return 'retry';
 
   try {
-    await detectDeletions(input.reportId, report, input.now, input.claimedAt);
+    if (await detectDeletions(input.reportId, report, input.now, input.claimedAt) === 'deferred') retry = true;
   } catch (error) {
     retry = true;
     logServerEvent({ level: 'error', event: 'post_import_billing_failed', resourceType: 'credit_report', resourceId: input.reportId, error });

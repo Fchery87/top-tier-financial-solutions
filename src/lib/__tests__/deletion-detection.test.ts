@@ -429,6 +429,25 @@ describe('unreadable billing evidence', () => {
     expect(JSON.stringify(events)).not.toContain(corrupt);
   });
 
+  it('does not decode a newer report that cannot cover the requested bureau', async () => {
+    const reports = [{ id: 'r-new', version: '2', bureau: 'transunion', reportDate: new Date('2024-05-01') }, { id: 'r-old', version: '1', bureau: 'experian', reportDate: new Date('2024-03-01') }];
+    dbMock.select.mockReturnValueOnce(queryChain(reports)).mockReturnValueOnce(queryChain([account({})]));
+    const { loadNewestCoveringReport } = await import('@/lib/deletion-detection');
+    await expect(loadNewestCoveringReport('c1', 'experian')).resolves.toMatchObject({ id: 'r-old' });
+    // Reports list plus the one Experian report's accounts: the TransUnion report's accounts were never read.
+    expect(dbMock.select).toHaveBeenCalledTimes(2);
+    expect(events).toEqual([]);
+  });
+
+  it('still fails closed on an unreadable row in a report that can cover the bureau', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'r-combined', version: '2', bureau: 'combined', reportDate: new Date('2024-05-01') }]))
+      .mockReturnValueOnce(queryChain([account({ creditorName: corrupt })]));
+    const { loadNewestCoveringReport } = await import('@/lib/deletion-detection');
+    const { BillingEvidenceError } = await import('@/lib/billing-evidence');
+    await expect(loadNewestCoveringReport('c1', 'experian')).rejects.toBeInstanceOf(BillingEvidenceError);
+    expect(events).toContainEqual(expect.objectContaining({ event: 'deletion_detection.billing_evidence_unreadable', resourceId: 'r-combined' }));
+  });
+
   it('keeps proof rows fail-closed, whatever their bureau, and names the report', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([account({ bureau: 'transunion', creditorName: corrupt })]));
     const { loadReportMatchRows } = await import('@/lib/deletion-detection');

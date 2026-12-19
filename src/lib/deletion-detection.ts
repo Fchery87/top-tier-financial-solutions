@@ -414,6 +414,8 @@ export async function loadNewestCoveringReport(
     .orderBy(desc(creditReports.reportDate));
   for (const report of reports) {
     if (!report.reportDate) continue;
+    // Scope first: an unrelated-bureau report must not be decoded (one unreadable row would block this bureau).
+    if (!reportCoversBureau(report.bureau, bureau, [{ bureau }])) continue;
     const accounts = await db.select(ACCOUNT_COLUMNS).from(creditAccounts).where(eq(creditAccounts.creditReportId, report.id));
     const rows = proofMatchRows(report.id, accounts);
     if (covers(report.bureau, bureau, rows)) return { ...report, reportDate: report.reportDate, rows };
