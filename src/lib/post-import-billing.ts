@@ -1,6 +1,6 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { creditReports } from '@/db/schema';
+import { creditReports, serviceEngagements } from '@/db/schema';
 import { runDeletionDetection } from '@/lib/deletion-detection';
 import { runReinsertionCheck } from '@/lib/reinsertion-check';
 import { resolveActiveRestorationEngagement } from '@/lib/credit-report-engagement';
@@ -10,8 +10,23 @@ type ApprovedReport = { clientId: string; engagementId: string | null };
 
 async function detectDeletions(reportId: string, report: ApprovedReport, now: Date): Promise<void> {
   let engagementId = report.engagementId;
+  if (engagementId) {
+    // The stamp was true at import; billing re-verifies it now, so a cancelled or closed engagement is never billed.
+    const [stillActive] = await db
+      .select({ id: serviceEngagements.id })
+      .from(serviceEngagements)
+      .where(and(
+        eq(serviceEngagements.id, engagementId),
+        eq(serviceEngagements.clientId, report.clientId),
+        eq(serviceEngagements.serviceType, 'credit_restoration'),
+        eq(serviceEngagements.status, 'active'),
+      ))
+      .limit(1);
+    if (!stillActive) engagementId = null;
+  }
   if (!engagementId) {
-    // Reports imported before engagements were stamped have none, so use the client's one active Credit Restoration engagement.
+    // No stamp (reports imported before engagements were stamped) or a stamp that is no longer active:
+    // use the client's one active Credit Restoration engagement.
     const resolved = await resolveActiveRestorationEngagement(report.clientId);
     if (!resolved.engagementId) {
       logServerEvent({

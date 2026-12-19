@@ -22,7 +22,9 @@ function asBureau(value: string | null | undefined): Bureau | null {
 
 /**
  * The report's own date, parsed from the per-bureau report dates in the summary. A single-bureau
- * report uses its bureau's date; a combined one uses the latest. Month-only and year-only text is ignored.
+ * report uses its bureau's date; a combined one uses the latest bureau date for ALL bureaus (one report_date
+ * per report row, so a bureau with an older date is treated as pulled on the latest date; deletion detection
+ * and the timeline read this single date). Month-only and year-only text is ignored.
  */
 export function deriveReportDate(parsed: ParsedCreditData, reportBureau: string | null): Date | null {
   const summary = (parsed as ExtendedParsedCreditData).bureauSummary;

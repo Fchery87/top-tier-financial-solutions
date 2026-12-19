@@ -6,7 +6,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { eq } from 'drizzle-orm';
 import { fileUploadConnector } from '@/lib/credit-report-connectors/file-upload';
 import { importCreditReport } from '@/lib/credit-report-connectors/import';
-import { ConnectorInputError } from '@/lib/credit-report-connectors/types';
+import { ConnectorInputError, DuplicateReportError } from '@/lib/credit-report-connectors/types';
 import { uploadLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { logServerEvent } from '@/lib/server-logger';
@@ -69,7 +69,11 @@ async function postHandler(request: NextRequest) {
       }, { status: 201 });
     } catch (error) {
       if (error instanceof ConnectorInputError) {
-        return NextResponse.json({ error: error.message }, { status: error.status });
+        // A duplicate carries the same code as the parse route so the UI can tell it from any other 409.
+        return NextResponse.json(
+          error instanceof DuplicateReportError ? { code: 'DUPLICATE_REPORT', error: error.message } : { error: error.message },
+          { status: error.status },
+        );
       }
       throw error;
     }

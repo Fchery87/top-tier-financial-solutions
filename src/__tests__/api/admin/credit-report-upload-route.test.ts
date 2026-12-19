@@ -155,7 +155,7 @@ describe('POST /api/workspace/credit-reports/upload', () => {
     duplicateMock.mockResolvedValue({ id: 'existing' });
     const response = await post(upload({ file: pdf(), client_id: 'c1' }));
     expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({ error: 'This file has already been uploaded for this client.' });
+    expect(await response.json()).toEqual({ code: 'DUPLICATE_REPORT', error: 'This file has already been uploaded for this client.' });
     expect(uploadToR2Mock).not.toHaveBeenCalled();
     expect(insertMock).not.toHaveBeenCalled();
   });
@@ -164,6 +164,7 @@ describe('POST /api/workspace/credit-reports/upload', () => {
     valuesMock.mockRejectedValue(Object.assign(new Error('duplicate key'), { code: '23505', constraint: 'credit_reports_client_file_hash_live_key' }));
     const response = await post(upload({ file: pdf(), client_id: 'c1' }));
     expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'DUPLICATE_REPORT' });
     expect(deleteFromR2Mock).toHaveBeenCalledWith('credit-reports/c1/1-r.pdf');
   });
 

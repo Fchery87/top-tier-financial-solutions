@@ -24,11 +24,34 @@ describe('runPostImportBilling', () => {
     expect(detectionMock.runDeletionDetection).toHaveBeenCalledWith({ engagementId: 'e1', proofReportId: 'r1', now });
   });
 
+  it('never bills a stamped engagement that is no longer active: it falls back to the one active restoration engagement', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e-old', reviewStatus: 'approved' }]))
+      .mockReturnValueOnce(queryChain([])) // the stamped engagement was cancelled
+      .mockReturnValueOnce(queryChain([{ id: 'e-new' }]));
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await runPostImportBilling({ reportId: 'r1', now });
+    expect(detectionMock.runDeletionDetection).toHaveBeenCalledTimes(1);
+    expect(detectionMock.runDeletionDetection).toHaveBeenCalledWith({ engagementId: 'e-new', proofReportId: 'r1', now });
+  });
+
+  it('skips detection when the stamped engagement is cancelled and no other active one resolves', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e-old', reviewStatus: 'approved' }]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([]));
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await runPostImportBilling({ reportId: 'r1', now });
+    expect(detectionMock.runDeletionDetection).not.toHaveBeenCalled();
+    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'post_import_billing_engagement_unresolved' }));
+    expect(reinsertionMock.runReinsertionCheck).toHaveBeenCalled();
+  });
+
   it('runs the reinsertion check after detection', async () => {
     const order: string[] = [];
     detectionMock.runDeletionDetection.mockImplementation(async () => { order.push('detection'); });
     reinsertionMock.runReinsertionCheck.mockImplementation(async () => { order.push('reinsertion'); return { flagged: 0 }; });
-    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }]));
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }])).mockReturnValueOnce(queryChain([{ id: 'e1' }]));
     const { runPostImportBilling } = await import('@/lib/post-import-billing');
     await runPostImportBilling({ reportId: 'r1', now });
     expect(reinsertionMock.runReinsertionCheck).toHaveBeenCalledWith({ reportId: 'r1', now });
@@ -37,7 +60,7 @@ describe('runPostImportBilling', () => {
 
   it('logs and swallows a reinsertion check failure', async () => {
     reinsertionMock.runReinsertionCheck.mockRejectedValue(new Error('boom'));
-    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }]));
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }])).mockReturnValueOnce(queryChain([{ id: 'e1' }]));
     const { runPostImportBilling } = await import('@/lib/post-import-billing');
     await expect(runPostImportBilling({ reportId: 'r1', now })).resolves.toBeUndefined();
     expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'post_import_reinsertion_check_failed' }));
@@ -45,7 +68,7 @@ describe('runPostImportBilling', () => {
 
   it('still runs the reinsertion check when detection fails', async () => {
     detectionMock.runDeletionDetection.mockRejectedValue(new Error('detect down'));
-    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }]));
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }])).mockReturnValueOnce(queryChain([{ id: 'e1' }]));
     const { runPostImportBilling } = await import('@/lib/post-import-billing');
     await expect(runPostImportBilling({ reportId: 'r1', now })).resolves.toBeUndefined();
     expect(reinsertionMock.runReinsertionCheck).toHaveBeenCalledWith({ reportId: 'r1', now });
