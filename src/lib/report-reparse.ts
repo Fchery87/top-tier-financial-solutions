@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import type { db } from '@/db/client';
-import { creditAccounts, negativeItems, disputes, disputeCycles, deletionCharges, findingReviews, itemCorrections, fcraComplianceItems } from '@/db/schema';
+import { creditAccounts, negativeItems, disputes, disputeCycles, deletionCharges, findingReviews, itemCorrections, fcraComplianceItems, serviceEngagements } from '@/db/schema';
 import { decryptCreditAccountData, decryptNegativeItemData, encryptCreditAccountData, encryptNegativeItemData } from '@/lib/db-encryption';
 import { parseSelection } from '@/lib/next-round';
 import { canonicalBureau, normalizeCreditor } from '@/lib/tradeline-matching';
@@ -9,10 +9,26 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Account = typeof creditAccounts.$inferInsert;
 type Item = typeof negativeItems.$inferInsert;
 
+export const BILLING_EVIDENCE_MESSAGE = 'This report is cited as evidence by a deletion charge or results verification, so a new parse cannot replace it.';
+
 export class ReparseConflict extends Error {
-  constructor() {
-    super('Existing report items could not be matched safely. Review the report before retrying.');
+  constructor(
+    message = 'Existing report items could not be matched safely. Review the report before retrying.',
+    readonly code: 'REPARSE_CONFLICT' | 'REPORT_IS_BILLING_EVIDENCE' = 'REPARSE_CONFLICT',
+  ) {
+    super(message);
   }
+}
+
+/** Run after locking the report, in a separate statement so committed citations are visible. */
+export async function assertReplaceable(tx: Tx, reportId: string) {
+  const [charge] = await tx.select({ id: deletionCharges.id }).from(deletionCharges).where(or(
+    eq(deletionCharges.proofReportId, reportId), eq(deletionCharges.baselineReportId, reportId),
+    eq(deletionCharges.reinsertionReportId, reportId),
+  )).limit(1);
+  const [verification] = charge ? [] : await tx.select({ id: serviceEngagements.id }).from(serviceEngagements)
+    .where(eq(serviceEngagements.resultsVerificationReportId, reportId)).limit(1);
+  if (charge || verification) throw new ReparseConflict(BILLING_EVIDENCE_MESSAGE, 'REPORT_IS_BILLING_EVIDENCE');
 }
 
 // Within a single immutable file use all available identity evidence, never

@@ -52,6 +52,25 @@ describe('parser review route', () => {
     expect(billingMock.runPostImportBilling).not.toHaveBeenCalled();
   });
 
+  it('passes the store refusal for billing-evidence reports through, without reading storage or parsing', async () => {
+    storeMock.reviewParserReport.mockResolvedValue({ result: 'rejected', status: 409, code: 'REPORT_IS_BILLING_EVIDENCE', error: 'cited as billing evidence' });
+    const { POST } = await import('@/app/api/workspace/credit-reports/[id]/parser-review/route');
+    const response = await POST(post({ decision: 'approve' }), context);
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ code: 'REPORT_IS_BILLING_EVIDENCE', error: 'cited as billing evidence' });
+    expect(analysisMock.analyzeCreditReport).not.toHaveBeenCalled();
+  });
+
+  it('surfaces the ReparseConflict code and message when ingestion is refused at write time', async () => {
+    const { ReparseConflict } = await import('@/lib/report-reparse');
+    storeMock.reviewParserReport.mockResolvedValue({ result: 'updated', parserReviewStatus: 'approved', transitioned: true, changed: true });
+    analysisMock.analyzeCreditReport.mockRejectedValue(new ReparseConflict('cited as billing evidence', 'REPORT_IS_BILLING_EVIDENCE'));
+    const { POST } = await import('@/app/api/workspace/credit-reports/[id]/parser-review/route');
+    const response = await POST(post({ decision: 'approve' }), context);
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ code: 'REPORT_IS_BILLING_EVIDENCE', error: 'cited as billing evidence' });
+  });
+
   it('a second approval is a no-op: no ingestion and no billing', async () => {
     storeMock.reviewParserReport.mockResolvedValue({ result: 'updated', parserReviewStatus: 'approved', transitioned: false, changed: false });
     const { POST } = await import('@/app/api/workspace/credit-reports/[id]/parser-review/route');

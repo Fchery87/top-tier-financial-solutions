@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { recordLetterProof } from '@/lib/deletion-charge-store';
+import { refuseUnreliableEvidence } from '@/lib/billing-evidence';
 import { validateProofFile } from '@/lib/deletion-proof-file';
 import { contentMatchesDeclaredType } from '@/lib/client-documents/file-safety';
 import { readFormData, requiredFile } from '@/lib/request-validation';
@@ -55,7 +56,7 @@ async function postHandler(request: NextRequest, context: RouteContext) {
     actorUserId: user.id,
     ipAddress: requestIp(request.headers),
     now: new Date(),
-  });
+  }).catch(refuseUnreliableEvidence);
   if (outcome.result === 'rejected') return NextResponse.json({ code: outcome.code, error: outcome.error }, { status: outcome.status });
   return NextResponse.json({ created: outcome.created, needsReview: outcome.needsReview, skipped: outcome.skipped }, { status: 201 });
 }

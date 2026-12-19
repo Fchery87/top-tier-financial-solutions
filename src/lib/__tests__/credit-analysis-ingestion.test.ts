@@ -63,10 +63,15 @@ const isTerminalWrite = (values: Record<string, unknown> | undefined) =>
   !!values && (values.parseStartedAt === null || 'parserReviewStatus' in values || values.parseStatus === 'failed');
 
 function setup(opts: { report?: object; claim?: boolean; lostLock?: boolean; alreadyClaimed?: boolean; parsedValue: Record<string, unknown>; normalizedValue?: Record<string, unknown> }) {
-  dbMock.transaction.mockImplementation(async (run) => run({ ...dbMock, select: vi.fn().mockReturnValueOnce(selectChain([{id:'rep-1'}])).mockImplementation(dbMock.select) }));
+  dbMock.transaction.mockImplementation(async (run) => run({ ...dbMock, select: vi.fn()
+    .mockReturnValueOnce(selectChain([{id:'rep-1'}])).mockReturnValueOnce(selectChain([]))
+    .mockReturnValueOnce(selectChain([])).mockImplementation(dbMock.select) }));
+  if (!opts.alreadyClaimed) dbMock.transaction.mockImplementationOnce(async run => run({ ...dbMock, select: vi.fn()
+    .mockReturnValueOnce(selectChain([opts.report ?? report()])).mockImplementation(() => selectChain([])) }));
   parsed.value = opts.parsedValue;
   normalized.value = opts.normalizedValue ?? { accounts: [{ account }], negativeItems: [{ item: negative }], warnings: [] };
-  dbMock.select.mockReturnValueOnce(selectChain([opts.report ?? report()])).mockImplementation(() => selectChain([]));
+  dbMock.select.mockImplementation(() => selectChain([]));
+  if (opts.alreadyClaimed) dbMock.select.mockReturnValueOnce(selectChain([opts.report ?? report()]));
   let firstUpdate = !opts.alreadyClaimed;
   dbMock.update.mockImplementation((table: unknown) => {
     if (firstUpdate && table === creditReports) { firstUpdate = false; return recording('update', table, opts.claim === false ? [] : [{ id: 'rep-1' }]); }
@@ -96,7 +101,7 @@ beforeEach(() => {
 
 describe('analyzeCreditReport: needs_review approval', () => {
   it('runs the full pipeline when staff approved a report the gate would hold', async () => {
-    setup({ parsedValue: parsedBase({ detectedSource: lowConfidence }) });
+    setup({ alreadyClaimed: true, parsedValue: parsedBase({ detectedSource: lowConfidence }) });
     await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true });
     expect(inserted(negativeItems)).toHaveLength(1);
     expect(inserted(creditAnalyses)).toHaveLength(1);
@@ -115,13 +120,35 @@ describe('analyzeCreditReport: needs_review approval', () => {
   });
 
   it('does not claim again when the caller already did', async () => {
-    setup({ parsedValue: parsedBase() });
+    setup({ alreadyClaimed: true, parsedValue: parsedBase() });
     await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true });
     expect(reportUpdates()[0]).not.toMatchObject({ parseStatus: 'processing' });
   });
 });
 
 describe('analyzeCreditReport: claiming the report', () => {
+  it('refuses to replace a detected charge’s absence proof before parsing or clearing a billing retry', async () => {
+    setup({ report: report({ parseStatus: 'completed', parseError: 'Billing checks pending', parsedAt: CLAIMED_AT }), parsedValue: parsedBase() });
+    dbMock.transaction.mockReset().mockImplementationOnce(async run => run({ ...dbMock, select: vi.fn()
+      .mockReturnValueOnce(selectChain([report({ parseStatus: 'completed', parseError: 'Billing checks pending' })]))
+      .mockReturnValueOnce(selectChain([{ id: 'proof-charge' }])) }));
+    await expect(analyzeCreditReport('rep-1')).rejects.toThrow(/cited as evidence/i);
+    expect(parserSpy.parseHtmlCreditReport).not.toHaveBeenCalled();
+    expect(lockReleases()).toEqual([]);
+    expect(dbMock.delete).not.toHaveBeenCalled();
+    expect(billingMock.runPostImportBilling).not.toHaveBeenCalled();
+  });
+
+  it('checks evidence again under the write lock even during an approval hold', async () => {
+    setup({ alreadyClaimed: true, report: report({ parsedAt: CLAIMED_AT }), parsedValue: parsedBase({ detectedSource: lowConfidence }) });
+    dbMock.transaction.mockImplementationOnce(async run => run({ ...dbMock, select: vi.fn()
+      .mockReturnValueOnce(selectChain([{ id: 'rep-1' }])).mockReturnValueOnce(selectChain([]))
+      .mockReturnValueOnce(selectChain([{ id: 'engagement' }])) }));
+    await expect(analyzeCreditReport('rep-1', { claimed: true })).rejects.toThrow(/cited as evidence/i);
+    expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'completed', parseStartedAt: null });
+    expect(reportUpdates().at(-1)).not.toHaveProperty('rawData');
+  });
+
   it('claims with a start time so a dead parse can be taken over', async () => {
     setup({ parsedValue: parsedBase() });
     await analyzeCreditReport('rep-1');
@@ -398,7 +425,7 @@ describe('analyzeCreditReport: lock ownership', () => {
   });
 
   it('refuses a claimed run whose report holds no lock at all', async () => {
-    setup({ report: report({ parseStartedAt: null }), parsedValue: parsedBase() });
+    setup({ alreadyClaimed: true, report: report({ parseStartedAt: null }), parsedValue: parsedBase() });
     await expect(analyzeCreditReport('rep-1', { claimed: true })).rejects.toBeInstanceOf(ReportBusyError);
     expect(parserSpy.parseHtmlCreditReport).not.toHaveBeenCalled();
   });

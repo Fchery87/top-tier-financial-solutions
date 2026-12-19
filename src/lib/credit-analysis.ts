@@ -13,7 +13,7 @@ import {
   tasks,
 } from '@/db/schema';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { beginReparse, ReparseConflict } from '@/lib/report-reparse';
+import { assertReplaceable, beginReparse, ReparseConflict } from '@/lib/report-reparse';
 import { randomUUID } from 'crypto';
 import { getFileFromR2 } from './r2-storage';
 import { 
@@ -164,9 +164,15 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       claimedAt = preloaded.parseStartedAt;
     }
   } else {
-    preloaded = await readReport();
     claimedAt = new Date();
-    if (!(await claimReportForProcessing(db, reportId, claimedAt, { reserveFileHash: true }))) throw new ReportBusyError();
+    preloaded = await db.transaction(async tx => {
+      const [report] = await tx.select().from(creditReports).where(eq(creditReports.id, reportId)).for('update').limit(1);
+      if (!report) throw new Error('Credit report not found');
+      if (!(await claimReportForProcessing(tx, reportId, claimedAt, { reserveFileHash: true }))) throw new ReportBusyError();
+      // Roll back the claim itself on conflict, including review state and any billing retry.
+      await assertReplaceable(tx, reportId);
+      return report;
+    });
   }
   const ownsLock = and(eq(creditReports.id, reportId), eq(creditReports.parseStartedAt, claimedAt));
   const lockLost = () => logServerEvent({ level: 'warn', event: 'parse_lock_lost', resourceType: 'credit_report', resourceId: reportId });
@@ -181,6 +187,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       const [owner] = await tx.select().from(creditReports)
         .where(ownsLock).for('update').limit(1);
       if (!owner || owner.parserReviewStatus === 'rejected') throw new ReportBusyError();
+      await assertReplaceable(tx, reportId);
       return persistParsedReport(tx, { ...report, ...owner }, parsedData, options, claimedAt, now);
     });
     // Hooks and billing use other connections and must see committed results.

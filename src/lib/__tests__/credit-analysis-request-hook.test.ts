@@ -36,7 +36,8 @@ const account = { creditorName: 'Bank', accountNumber: '1234', accountStatus: 'o
 
 beforeEach(() => {
   vi.clearAllMocks();
-  dbMock.select.mockReturnValueOnce(chain([report])).mockReturnValueOnce(chain([{ id: report.id }])).mockImplementation(() => chain([]));
+  dbMock.select.mockReturnValueOnce(chain([report])).mockReturnValueOnce(chain([])).mockReturnValueOnce(chain([]))
+    .mockReturnValueOnce(chain([{ id: report.id }])).mockImplementation(() => chain([]));
   dbMock.transaction.mockImplementation(async (run) => {
     const result = await run(dbMock);
     expect(hooksMock.onCreditReportImported).not.toHaveBeenCalled();
@@ -50,6 +51,7 @@ beforeEach(() => {
 
 describe('analyzeCreditReport closes re-import requests', () => {
   it('never fulfills a request opened after the original upload on a later approval', async () => {
+    dbMock.select.mockReset().mockReturnValueOnce(chain([report])).mockReturnValueOnce(chain([{ id: report.id }])).mockImplementation(() => chain([]));
     parsed.value = { accounts: [account], negativeItems: [], inquiries: [], scores: {}, summary: {} };
     normalized.value = { accounts: [{ account }], negativeItems: [], warnings: [] };
     await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true, claimedAt: new Date() });

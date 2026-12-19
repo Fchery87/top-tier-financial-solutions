@@ -3,7 +3,7 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
 const detectionMock = vi.hoisted(() => ({
-  assertProofReportApproved: vi.fn(), assertPayPerDeleteEngagement: vi.fn(), loadDetectionCandidate: vi.fn(), loadNewestCoveringReport: vi.fn(),
+  assertProofReportApproved: vi.fn(), assertPayPerDeleteEngagement: vi.fn(), loadDetectionCandidate: vi.fn(), baselineUnderReview: vi.fn(), loadNewestCoveringReport: vi.fn(),
 }));
 const uploadMock = vi.hoisted(() => vi.fn());
 const deleteMock = vi.hoisted(() => vi.fn());
@@ -164,6 +164,7 @@ describe('reviewCharge', () => {
 describe('recordLetterProof', () => {
   const file = { buffer: Buffer.from('x'), name: 'letter.pdf', type: 'application/pdf' };
   const candidate = (o: object = {}) => ({
+    baselineVersion: '1',
     negativeItemId: 'n1', disputeId: 'd1', disputeRound: 1, bureau: 'experian', itemType: 'collection', baselineReportId: 'b1',
     baseline: { id: 'a1', bureau: 'experian', creditorName: 'Midland', originalCreditor: null, accountNumber: 'XXXX1234', accountType: 'collection', accountStatus: 'collection', dateOpened: new Date('2022-05-10'), balance: 500, isNegative: true },
     baselineReportDate: new Date('2024-01-01'), disputeSentAt: new Date('2024-01-05'), ...o,
@@ -178,12 +179,29 @@ describe('recordLetterProof', () => {
     detectionMock.assertPayPerDeleteEngagement.mockResolvedValue({ ok: true, clientId: 'c1' });
     detectionMock.loadDetectionCandidate.mockResolvedValue(candidate());
     detectionMock.loadNewestCoveringReport.mockResolvedValue(null);
+    dbMock.select.mockReturnValue(queryChain([{ id: 'b1', version: '1' }, { id: 'r9', version: '2' }]));
+  });
+
+  it('discards the uploaded letter when the baseline changed during upload', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'b1', version: '3' }]));
+    const { recordLetterProof } = await import('@/lib/deletion-charge-store');
+    await expect(recordLetterProof(base())).rejects.toThrow(/evidence changed/i);
+    expect(dbMock.insert).not.toHaveBeenCalled();
+    expect(deleteMock).toHaveBeenCalledWith('deletion-proof/c1/1-letter.pdf');
   });
 
   it('rejects an unsupported type or oversized file before any upload', async () => {
     const { recordLetterProof } = await import('@/lib/deletion-charge-store');
     await expect(recordLetterProof(base({ file: { ...file, type: 'image/gif' } }))).resolves.toMatchObject({ result: 'rejected', status: 400 });
     await expect(recordLetterProof(base({ file: { ...file, buffer: Buffer.alloc(10 * 1024 * 1024 + 1) } }))).resolves.toMatchObject({ result: 'rejected', status: 400 });
+    expect(uploadMock).not.toHaveBeenCalled();
+  });
+
+  it('answers 409 BASELINE_REPORT_UNDER_REVIEW when the dispute baseline is a held re-parse', async () => {
+    detectionMock.loadDetectionCandidate.mockResolvedValue(null);
+    detectionMock.baselineUnderReview.mockResolvedValue(true);
+    const { recordLetterProof } = await import('@/lib/deletion-charge-store');
+    await expect(recordLetterProof(base())).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'BASELINE_REPORT_UNDER_REVIEW' });
     expect(uploadMock).not.toHaveBeenCalled();
   });
 
@@ -262,7 +280,7 @@ describe('recordLetterProof', () => {
 
   it('flags needs_review when the newest approved report still shows the item', async () => {
     const c = candidate();
-    detectionMock.loadNewestCoveringReport.mockResolvedValue({ id: 'r9', reportDate: new Date('2024-02-01'), rows: [{ ...c.baseline, id: 'z' }] });
+    detectionMock.loadNewestCoveringReport.mockResolvedValue({ id: 'r9', version: '2', reportDate: new Date('2024-02-01'), rows: [{ ...c.baseline, id: 'z' }] });
     const ins = queryChain([{ id: 'x' }]);
     dbMock.insert.mockReturnValue(ins);
     const { recordLetterProof } = await import('@/lib/deletion-charge-store');
@@ -274,7 +292,7 @@ describe('recordLetterProof', () => {
 
   it('ignores a covering report that is not newer than the baseline', async () => {
     const c = candidate();
-    detectionMock.loadNewestCoveringReport.mockResolvedValue({ id: 'b1', reportDate: new Date('2024-01-01'), rows: [c.baseline] });
+    detectionMock.loadNewestCoveringReport.mockResolvedValue({ id: 'b1', version: '1', reportDate: new Date('2024-01-01'), rows: [c.baseline] });
     const ins = queryChain([{ id: 'x' }]);
     dbMock.insert.mockReturnValue(ins);
     const { recordLetterProof } = await import('@/lib/deletion-charge-store');

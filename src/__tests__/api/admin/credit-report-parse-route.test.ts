@@ -18,6 +18,7 @@ vi.mock('@/lib/rate-limit', async (importOriginal) => ({
 }));
 
 import { ReportBusyError } from '@/lib/credit-report-claim';
+import { BILLING_EVIDENCE_MESSAGE, ReparseConflict } from '@/lib/report-reparse';
 
 const call = async () => {
   const { POST } = await import('@/app/api/workspace/credit-reports/[id]/parse/route');
@@ -61,6 +62,20 @@ describe('POST /api/workspace/credit-reports/[id]/parse', () => {
     const response = await call();
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ code: 'REPORT_PROCESSING' });
+  });
+
+  it('surfaces the billing-evidence refusal code and message instead of the generic conflict text', async () => {
+    analyzeMock.mockRejectedValue(new ReparseConflict(BILLING_EVIDENCE_MESSAGE, 'REPORT_IS_BILLING_EVIDENCE'));
+    const response = await call();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ code: 'REPORT_IS_BILLING_EVIDENCE', error: BILLING_EVIDENCE_MESSAGE });
+  });
+
+  it('keeps REPARSE_CONFLICT for an unmatched-row conflict', async () => {
+    analyzeMock.mockRejectedValue(new ReparseConflict());
+    const response = await call();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'REPARSE_CONFLICT' });
   });
 
   it('skips the duplicate check for a legacy report with no hash', async () => {

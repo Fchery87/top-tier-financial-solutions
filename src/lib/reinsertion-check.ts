@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { reportVersion } from '@/lib/billing-evidence';
 import { and, asc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditReports, deletionCharges, invoiceLineItems, invoicePayments, invoices, paymentAuditLog, tasks } from '@/db/schema';
@@ -102,6 +103,7 @@ export async function runReinsertionCheck(input: { reportId: string; now: Date; 
   const [report] = await db
     .select({
       id: creditReports.id,
+      version: reportVersion,
       clientId: creditReports.clientId,
       bureau: creditReports.bureau,
       parseStatus: creditReports.parseStatus,
@@ -168,12 +170,12 @@ export async function runReinsertionCheck(input: { reportId: string; now: Date; 
   return db.transaction(async (tx) => {
     // Lock order: report row, then charge rows. A report un-approved meanwhile flags nothing.
     const [locked] = await tx
-      .select({ parseStatus: creditReports.parseStatus, parserReviewStatus: creditReports.parserReviewStatus, parseStartedAt: creditReports.parseStartedAt })
+      .select({ version: reportVersion, parseStatus: creditReports.parseStatus, parserReviewStatus: creditReports.parserReviewStatus, parseStartedAt: creditReports.parseStartedAt })
       .from(creditReports)
       .where(eq(creditReports.id, report.id))
       .for('update')
       .limit(1);
-    if (!reportApproved(locked) || (input.claimedAt && locked?.parseStartedAt?.getTime() !== input.claimedAt.getTime())) return { flagged: 0 };
+    if (!reportApproved(locked) || locked?.version !== report.version || (input.claimedAt && locked?.parseStartedAt?.getTime() !== input.claimedAt.getTime())) return { flagged: 0 };
 
     await tx
       .select({ id: deletionCharges.id })

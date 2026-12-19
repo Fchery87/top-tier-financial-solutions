@@ -62,6 +62,42 @@ describe('parser review store', () => {
     expect(JSON.parse(audit.details)).toEqual({ credit_report_id: 'r1', from: 'needs_review', to: 'approved' });
   });
 
+  it.each([
+    ['a baseline, proof or reinsertion charge', [{ id: 'charge-1' }]],
+    ['a results verification', []],
+  ] as const)('refuses approval with REPORT_IS_BILLING_EVIDENCE when %s cites the report, before claiming it', async (_label, charges) => {
+    dbMock.select.mockReturnValueOnce(queryChain([report({ parsedAt: new Date('2024-01-01') })]))
+      .mockReturnValueOnce(queryChain(charges))
+      .mockReturnValueOnce(queryChain(charges.length ? [] : [{ id: 'engagement-1' }]));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toMatchObject({
+      result: 'rejected', status: 409, code: 'REPORT_IS_BILLING_EVIDENCE', error: expect.stringMatching(/cited as evidence/i),
+    });
+    const { BILLING_EVIDENCE_MESSAGE } = await import('@/lib/report-reparse');
+    expect(BILLING_EVIDENCE_MESSAGE).not.toMatch(/void|review/i);
+    // Nothing is claimed, reviewed or audited, so the prior approved snapshot and review state are untouched.
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('approves a held re-parse that nothing cites (a detection run skipped it while it was held)', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([report({ parsedAt: new Date('2024-01-01'), rawData: '{"ingestionPending":true}' })]))
+      .mockReturnValueOnce(queryChain([])).mockReturnValueOnce(queryChain([]));
+    dbMock.update.mockReturnValue(queryChain([{ id: 'r1' }]));
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toMatchObject({ result: 'updated', transitioned: true });
+  });
+
+  it('does not run the billing-evidence check for a report that was never parsed', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([report({ parsedAt: null })]));
+    dbMock.update.mockReturnValue(queryChain([{ id: 'r1' }]));
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toMatchObject({ transitioned: true });
+    expect(dbMock.select).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses to approve a parse that did not complete', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([report({ parseStatus: 'failed' })]));
     const { reviewParserReport } = await import('@/lib/parser-review-store');

@@ -44,7 +44,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
           return NextResponse.json({ code: 'REPORT_PROCESSING', error: 'Another run took over this report. Refresh to check its status.' }, { status: 409 });
         }
         if (error instanceof ReparseConflict) {
-          return NextResponse.json({ code: 'REPARSE_CONFLICT', error: 'Existing items could not be matched safely. Review the report before retrying.' }, { status: 409 });
+          return NextResponse.json({ code: error.code, error: error.message }, { status: 409 });
         }
         logServerEvent({ level: 'error', event: 'server.app.api.workspace.credit.reports.id.parser.review.ingest.error', error });
         return NextResponse.json({ code: 'INGESTION_FAILED', error: 'The report was approved but could not be fully processed. Re-parse it to try again.' }, { status: 500 });

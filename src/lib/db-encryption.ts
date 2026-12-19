@@ -79,6 +79,16 @@ export type ClientEncryptionInput = Partial<ClientEncryptionFields>;
 /** Value decryptClientData and friends return for a field that could not be decrypted. */
 export const DECRYPTION_FAILED = '[decryption-failed]';
 
+/** Display placeholders and malformed encryption envelopes are never matching signals. */
+export function readableIdentity(value: string): string | null {
+  const result = safeDecryptValue(value);
+  if (typeof result !== 'string' || !result.trim() || result.trim() === DECRYPTION_FAILED
+    || /^(?:v\d+:|[a-f0-9]{32}:)/i.test(result.trim())) {
+    return null;
+  }
+  return result;
+}
+
 function safeDecryptValue(value: unknown): unknown {
   if (!value) return value;
 

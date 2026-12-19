@@ -50,6 +50,7 @@ const BACKFILL_SKIP_LABEL: Record<string, string> = {
   proof_not_newer: 'report is not newer than the dispute',
   superseded_by_newer_report: 'a newer report decides it',
   baseline_row_not_found: 'original account not found',
+  baseline_report_under_review: 'original report is awaiting review',
 };
 
 export function summarizeBackfill(result: { created: number; skipped: Array<{ reason: string }> }): string {

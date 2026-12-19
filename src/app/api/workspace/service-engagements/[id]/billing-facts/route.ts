@@ -77,7 +77,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
     }
     if (outcome.result === 'rejected') {
-      return NextResponse.json({ error: outcome.error }, { status: 400 });
+      return NextResponse.json({ ...(outcome.code ? { code: outcome.code } : {}), error: outcome.error }, { status: outcome.status ?? 400 });
     }
     return NextResponse.json({ updated: true });
   } catch (error) {
