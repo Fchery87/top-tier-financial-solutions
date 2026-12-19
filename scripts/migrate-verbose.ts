@@ -12,6 +12,7 @@ import { config } from 'dotenv';
 import { Pool } from '@neondatabase/serverless';
 import { drizzle } from 'drizzle-orm/neon-serverless';
 import { migrate } from 'drizzle-orm/neon-serverless/migrator';
+import { serverRolledBack } from '../src/lib/migration-outcome';
 
 config({ path: '.env.local', quiet: true });
 config({ path: '.env', quiet: true });
@@ -42,25 +43,18 @@ async function main(): Promise<void> {
   }
 }
 
-// Postgres sent a SQLSTATE for the failure, so the server rolled the transaction back. Class 08 (connection
-// exception) and 57 (operator intervention, e.g. shutdown) can end the session around the COMMIT, so treat them
-// like a dropped connection: the outcome is unknown.
-function serverRolledBack(code: string | undefined): boolean {
-  return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) && !/^(08|57)/.test(code);
-}
-
 main().catch((thrown: unknown) => {
   const inMigration = thrown instanceof MigrationError;
   const error = inMigration ? thrown.original : thrown;
-  const failure = error as { query?: string; cause?: { code?: string; message?: string } };
+  const failure = error as { query?: string; cause?: { code?: string; severity?: string; message?: string } };
   // DETAIL is deliberately not printed: for constraint violations it carries row values (client PII).
-  const cause = failure.cause ?? (error as { code?: string; message?: string });
+  const cause = failure.cause ?? (error as { code?: string; severity?: string; message?: string });
   const summary = `${cause.code ?? ''} ${cause.message ?? 'unknown error'}`.trim();
   const verify = 'check drizzle.__drizzle_migrations before retrying';
   console.error(
     !inMigration
       ? `Migrate step error outside the migration batch; ${verify}: ${summary}`
-      : serverRolledBack(cause.code)
+      : serverRolledBack(cause)
         ? `Migration failed (nothing was applied): ${summary}`
         : `Migration outcome unknown (connection lost or no server error code); ${verify}: ${summary}`,
   );
