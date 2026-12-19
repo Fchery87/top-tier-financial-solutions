@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { headers } from 'next/headers';
+import { findPortalClientId } from '@/lib/portal/client';
 import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/db/client';
-import { clients, invoices, serviceEngagements } from '@/db/schema';
+import { invoices, serviceEngagements } from '@/db/schema';
 import { getPortalSessionUser } from '@/lib/portal-session';
 import { sensitiveLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
@@ -21,8 +22,7 @@ import { uniqueViolationConstraint } from '@/lib/unique-violation';
 async function signedInClientId(): Promise<string | null> {
   const user = await getPortalSessionUser();
   if (!user) return null;
-  const [client] = await db.select({ id: clients.id }).from(clients).where(eq(clients.userId, user.id)).limit(1);
-  return client?.id ?? null;
+  return findPortalClientId(user.id);
 }
 
 function requestMeta(requestHeaders: Headers) {

@@ -5,10 +5,13 @@ import { READY_GATE_FACTS, gateRecordsFor } from '@/__tests__/fixtures/complianc
 const dbMock = vi.hoisted(() => ({
   select: vi.fn(),
   insert: vi.fn(),
+  transaction: vi.fn(),
 }));
 
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const syncMock = vi.hoisted(() => vi.fn());
+const notActiveMock = vi.hoisted(() => vi.fn());
+const lockMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/compliance-gate-sync', () => ({
   syncComplianceGate: syncMock,
@@ -18,6 +21,13 @@ vi.mock('@/db/client', () => ({
   db: dbMock,
 }));
 
+vi.mock('@/lib/engagement-active', () => ({ engagementNotActiveResponse: notActiveMock, lockActiveEngagementShared: lockMock }));
+
+/** The route's lookup of the engagement the event is recorded for. */
+const engagementRow = (clientId = 'client-1') => ({
+  from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ clientId }]) }) }),
+});
+
 vi.mock('@/lib/admin-session', () => ({
   requireCapability: requireCapabilityMock,
 }));
@@ -26,6 +36,9 @@ describe('POST /api/workspace/services-rendered-events', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     requireCapabilityMock.mockResolvedValue({ id: 'staff-1', email: 'staff@example.com', role: 'staff' });
+    notActiveMock.mockResolvedValue(null);
+    lockMock.mockResolvedValue(null);
+    dbMock.transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(dbMock));
   });
 
   it('records First Dispute Package Submitted from a submitted dispute package', async () => {
@@ -55,7 +68,8 @@ describe('POST /api/workspace/services-rendered-events', () => {
             }]),
           }),
         }),
-      });
+      })
+      .mockReturnValueOnce(engagementRow());
     syncMock.mockResolvedValue(gateRecordsFor());
     dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue(created) }) });
 
@@ -100,7 +114,8 @@ describe('POST /api/workspace/services-rendered-events', () => {
             }]),
           }),
         }),
-      });
+      })
+      .mockReturnValueOnce(engagementRow());
     syncMock.mockResolvedValue(gateRecordsFor({ ...READY_GATE_FACTS, signedAgreement: null }));
     dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([]) }) });
 
@@ -162,6 +177,100 @@ describe('POST /api/workspace/services-rendered-events', () => {
 
     expect(response.status).toBe(400);
     expect(body).toEqual({ error: 'Source dispute does not belong to the Service Engagement' });
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  }, 30000);
+  it('refuses Services Rendered for an engagement that is not active, whatever the gate says', async () => {
+    const { POST } = await import('@/app/api/workspace/services-rendered-events/route');
+    dbMock.select
+      .mockReturnValueOnce({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([{
+              id: 'dispute-1', clientId: 'client-1', status: 'sent',
+              sentAt: new Date('2026-01-01T00:00:00.000Z'), submissionMethod: 'certified_mail',
+            }]),
+          }),
+        }),
+      })
+      .mockReturnValueOnce(engagementRow());
+    const { NextResponse } = await import('next/server');
+    notActiveMock.mockResolvedValue(NextResponse.json({ error: 'The service engagement is not active', code: 'ENGAGEMENT_NOT_ACTIVE' }, { status: 409 }));
+    syncMock.mockResolvedValue(gateRecordsFor());
+
+    const response = await POST(new NextRequest('http://localhost/api/workspace/services-rendered-events', {
+      method: 'POST',
+      body: JSON.stringify({
+        client_id: 'client-1', service_engagement_id: 'engagement-1',
+        event_type: 'first_dispute_package_submitted', source_dispute_id: 'dispute-1',
+      }),
+    }));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'ENGAGEMENT_NOT_ACTIVE' });
+    expect(notActiveMock).toHaveBeenCalledWith('engagement-1', { clientId: 'client-1' });
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  }, 30000);
+
+  it('refuses an engagement that belongs to another client', async () => {
+    const { POST } = await import('@/app/api/workspace/services-rendered-events/route');
+    dbMock.select
+      .mockReturnValueOnce({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([{
+              id: 'dispute-1', clientId: 'client-1', status: 'sent',
+              sentAt: new Date('2026-01-01T00:00:00.000Z'), submissionMethod: 'certified_mail',
+            }]),
+          }),
+        }),
+      })
+      .mockReturnValueOnce(engagementRow('client-2'));
+
+    const response = await POST(new NextRequest('http://localhost/api/workspace/services-rendered-events', {
+      method: 'POST',
+      body: JSON.stringify({
+        client_id: 'client-1', service_engagement_id: 'engagement-1',
+        event_type: 'first_dispute_package_submitted', source_dispute_id: 'dispute-1',
+      }),
+    }));
+
+    expect(response.status).toBe(404);
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  }, 30000);
+
+  it('refuses the event when a cancellation closes the engagement after the early check (locked recheck)', async () => {
+    const { POST } = await import('@/app/api/workspace/services-rendered-events/route');
+    dbMock.select
+      .mockReturnValueOnce({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([{
+              id: 'dispute-1',
+              clientId: 'client-1',
+              status: 'sent',
+              sentAt: new Date('2026-01-01T00:00:00.000Z'),
+              submissionMethod: 'certified_mail',
+            }]),
+          }),
+        }),
+      })
+      .mockReturnValueOnce(engagementRow());
+    syncMock.mockResolvedValue(gateRecordsFor());
+    const { NextResponse } = await import('next/server');
+    lockMock.mockResolvedValue(NextResponse.json({ code: 'ENGAGEMENT_NOT_ACTIVE' }, { status: 409 }));
+
+    const response = await POST(new NextRequest('http://localhost/api/workspace/services-rendered-events', {
+      method: 'POST',
+      body: JSON.stringify({
+        client_id: 'client-1',
+        service_engagement_id: 'engagement-1',
+        event_type: 'first_dispute_package_submitted',
+        source_dispute_id: 'dispute-1',
+      }),
+    }));
+
+    expect(response.status).toBe(409);
+    expect(lockMock).toHaveBeenCalledWith(dbMock, 'engagement-1', 'client-1', { requireRestoration: false });
     expect(dbMock.insert).not.toHaveBeenCalled();
   }, 30000);
 });

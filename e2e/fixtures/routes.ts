@@ -421,3 +421,121 @@ export async function installLetterStudioApiFixtures(page: Page, sent = false): 
 
   return state;
 }
+
+export type PortalAgreementFixture = 'pending' | 'signed_in_window';
+
+const fixtureDisclosures = [
+  { id: 'disclosure-rights', disclosure_type: 'consumer_credit_file_rights', disclosure_text: 'You have a right to dispute inaccurate information in your credit report by contacting the credit bureau directly.', acknowledged: false },
+  { id: 'disclosure-cancel', disclosure_type: 'right_to_cancel', disclosure_text: 'You may cancel this contract without penalty or obligation within 3 business days from the date you sign it.', acknowledged: false },
+];
+
+function fixtureAgreement(kind: PortalAgreementFixture) {
+  const base = {
+    id: 'e2e-portal-agreement',
+    // A long unbroken token checks that agreement text wraps instead of widening the page.
+    content: '<h2>Credit Services Agreement</h2><p>Fixture agreement text for layout checks. Reference E2E-AGREEMENT-0000000000000000000000000000000000000000.</p><p>Fees are charged only for verified deletions, per bureau.</p>',
+    sent_at: '2026-12-01T15:00:00.000Z',
+    expires_at: '2099-12-31T00:00:00.000Z',
+    disclosures: fixtureDisclosures,
+  };
+  if (kind === 'pending') {
+    return { ...base, status: 'pending', signed_at: null, cancellation_deadline: null, cancelled_at: null, cancellation_window: 'not_applicable' };
+  }
+  return {
+    ...base,
+    status: 'signed',
+    signed_at: '2026-12-01T15:00:00.000Z',
+    cancellation_deadline: '2099-12-31T00:00:00.000Z',
+    cancelled_at: null,
+    cancellation_window: 'open',
+    disclosures: fixtureDisclosures.map((disclosure) => ({ ...disclosure, acknowledged: true })),
+  };
+}
+
+/**
+ * Browser-side data for every portal tab. Overview and Documents render on the server from the seeded client file
+ * and engagement (scripts/e2e-seed-users.mjs), so only the client components' own fetches are faked here. No real
+ * personal data: every value is a fixture.
+ */
+export async function installPortalTabFixtures(page: Page, agreement: PortalAgreementFixture = 'pending'): Promise<void> {
+  await page.route('**/api/portal/**', async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname.endsWith('/letters')) {
+      await json(route, { letters: [] });
+      return;
+    }
+    if (pathname.endsWith('/high-risk-confirmations')) {
+      await json(route, { packets: [] });
+      return;
+    }
+    if (pathname.endsWith('/messages')) {
+      await json(route, {
+        threads: [{
+          id: 'e2e-thread',
+          subject: 'Question about my first round of disputes and the documents you still need from me',
+          status: 'open',
+          last_message_at: '2026-12-02T15:00:00.000Z',
+          unread_by_client: 1,
+          created_at: '2026-12-01T15:00:00.000Z',
+        }],
+      });
+      return;
+    }
+    if (pathname.endsWith('/notification-preferences')) {
+      await json(route, {
+        preferences: {
+          email_enabled: true,
+          messaging_emails: true,
+          dispute_updates: true,
+          progress_reports: false,
+          marketing_emails: false,
+          preferred_frequency: 'immediate',
+        },
+      });
+      return;
+    }
+    if (pathname.endsWith('/feedback')) {
+      await json(route, { feedback: [] });
+      return;
+    }
+    if (pathname.endsWith('/agreement')) {
+      await json(route, { agreement: fixtureAgreement(agreement) });
+      return;
+    }
+    if (pathname.endsWith('/audit-report')) {
+      await json(route, { has_report: false, message: 'Fixture report is not yet available.' });
+      return;
+    }
+    if (pathname.endsWith('/bank-authorization')) {
+      await json(route, {
+        enabled: false,
+        version: 'fixture-1',
+        text: 'Fixture bank authorization text.',
+        holdDays: 3,
+        engagements: [{ id: 'e2e-portal-engagement', serviceType: 'credit_restoration' }],
+        authorizations: [],
+        upcoming: [],
+      });
+      return;
+    }
+    if (pathname.endsWith('/invoices')) {
+      await json(route, {
+        invoices: [{
+          invoiceNumber: 'INV-E2E-0001',
+          status: 'pending',
+          issuedAt: '2026-12-01T00:00:00.000Z',
+          totalCents: 15000,
+          balanceCents: 15000,
+          lines: [{
+            description: 'Deletion: Fixture Card Services (TransUnion)',
+            amountCents: 15000,
+            proof: { kind: 'report_absence', beforeReportDate: '2026-10-01T00:00:00.000Z', afterReportDate: '2026-11-15T00:00:00.000Z' },
+            accountNumberMasked: '****1234',
+          }],
+        }],
+      });
+      return;
+    }
+    await json(route, {});
+  });
+}

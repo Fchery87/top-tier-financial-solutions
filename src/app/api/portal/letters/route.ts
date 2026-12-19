@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clients, disputes, letterApprovals } from '@/db/schema';
+import { findPortalClientId } from '@/lib/portal/client';
+import { disputes, letterApprovals } from '@/db/schema';
 import { eq, and, inArray, desc, isNotNull } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { logServerEvent } from '@/lib/server-logger';
@@ -17,20 +18,16 @@ export async function GET() {
   }
 
   try {
-    const [client] = await db
-      .select()
-      .from(clients)
-      .where(eq(clients.userId, user.id))
-      .limit(1);
+    const clientId = await findPortalClientId(user.id);
 
-    if (!client) {
+    if (!clientId) {
       return NextResponse.json({ letters: [] });
     }
 
     const clientDisputes = await db
       .select()
       .from(disputes)
-      .where(and(eq(disputes.clientId, client.id), isNotNull(disputes.letterContent)))
+      .where(and(eq(disputes.clientId, clientId), isNotNull(disputes.letterContent)))
       .orderBy(desc(disputes.createdAt));
 
     if (clientDisputes.length === 0) {
@@ -71,7 +68,7 @@ export async function GET() {
       .filter((d) => !approvalsByDisputeId.has(d.id))
       .map((d) => ({
         id: randomUUID(),
-        clientId: client.id,
+        clientId: clientId,
         disputeId: d.id,
         round: d.round,
       }));

@@ -13,6 +13,7 @@ const dbMock = vi.hoisted(() => ({
 }));
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const loadPayableFactsMock = vi.hoisted(() => vi.fn());
+const lockEngagementMock = vi.hoisted(() => vi.fn());
 const headersMock = vi.hoisted(() => vi.fn());
 const loadLockedPricesMock = vi.hoisted(() => vi.fn());
 
@@ -23,6 +24,7 @@ vi.mock('@/lib/client-fee-terms-store', () => ({ loadLockedPrices: loadLockedPri
 vi.mock('@/lib/billing-facts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/billing-facts')>()),
   loadPayableFacts: loadPayableFactsMock,
+  lockEngagementBillingFacts: lockEngagementMock,
 }));
 
 const now = new Date('2026-03-10T12:00:00.000Z');
@@ -44,6 +46,7 @@ function loaded(options: {
       engagementId: 'engagement-1',
       engagement: {
         status: 'active',
+        closureReason: null,
         salesChannel: 'online',
         servicePeriodEndsAt: null,
         resultsAchievedAt: null,
@@ -88,6 +91,8 @@ describe('POST /api/workspace/billing invoice creation', () => {
     requireCapabilityMock.mockResolvedValue({ id: 'staff-1', email: 'staff@example.com', role: 'staff' });
     headersMock.mockResolvedValue(new Headers({ 'x-forwarded-for': '127.0.0.1' }));
     loadLockedPricesMock.mockResolvedValue({ deletion: {}, credit_audit: 9900 });
+    // The engagement row as re-read under the shared lock inside the invoice transaction.
+    lockEngagementMock.mockImplementation(async () => loaded().facts.engagement);
   });
 
   afterEach(() => {
@@ -170,6 +175,23 @@ describe('POST /api/workspace/billing invoice creation', () => {
     expect(response.status).toBe(409);
     expect(body.code).toBe('SERVICES_RENDERED_EVENT_ALREADY_INVOICED');
     expect(loadPayableFactsMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses to create the invoice when a client cancellation committed after the facts were read', async () => {
+    const { POST } = await import('@/app/api/workspace/billing/route');
+    queueLookups();
+    loadPayableFactsMock.mockResolvedValue(loaded());
+    // Under the engagement lock the row now shows the cancellation.
+    lockEngagementMock.mockResolvedValue({ ...loaded().facts.engagement, status: 'closed', closureReason: 'cancelled_by_client' });
+    const { invoiceInsert } = captureTransaction();
+
+    const response = await POST(createRequest({ amount: 9900 }));
+    const body = await response.json();
+
+    expect(response.status).toBe(409);
+    expect(body.code).toBe('INVOICE_NOT_PAYABLE');
+    expect(body.blockers).toEqual([expect.objectContaining({ kind: 'engagement_cancelled_by_client' })]);
+    expect(invoiceInsert.values).not.toHaveBeenCalled();
   });
 
   it('maps a concurrent unique violation on the event index to 409', async () => {

@@ -1,23 +1,32 @@
 import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { findPortalClientId } from '@/lib/portal/client';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clients, clientNotificationPreferences } from '@/db/schema';
+import { clientNotificationPreferences } from '@/db/schema';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
+import { readJsonBody } from '@/lib/request-validation';
+import { userLimiter } from '@/lib/rate-limit';
+import { rateLimited } from '@/lib/rate-limit-middleware';
+import { z } from 'zod';
+
+const preferencesSchema = z.object({
+  email_enabled: z.boolean().optional(),
+  messaging_emails: z.boolean().optional(),
+  dispute_updates: z.boolean().optional(),
+  progress_reports: z.boolean().optional(),
+  marketing_emails: z.boolean().optional(),
+  preferred_frequency: z.enum(['immediate', 'daily', 'weekly']).optional(),
+}).strict();
 
 async function getAuthenticatedUser() {
   return getPortalSessionUser();
 }
 
 async function getAuthenticatedClient(userId: string) {
-  const [client] = await db
-    .select()
-    .from(clients)
-    .where(eq(clients.userId, userId))
-    .limit(1);
-
-  return client ?? null;
+  const id = await findPortalClientId(userId);
+  return id ? { id } : null;
 }
 
 function toBoolean(value: unknown, fallback: boolean) {
@@ -79,14 +88,19 @@ export async function GET() {
   }
 }
 
-export async function PUT(request: NextRequest) {
+async function putHandler(request: NextRequest) {
   const user = await getAuthenticatedUser();
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  const parsed = await readJsonBody(request, preferencesSchema);
+  if (parsed.kind !== 'valid') {
+    return NextResponse.json({ error: 'Invalid notification preferences' }, { status: 400 });
+  }
+  const body = parsed.data;
+
   try {
-    const body = await request.json();
     const client = await getAuthenticatedClient(user.id);
 
     if (!client) {
@@ -99,13 +113,7 @@ export async function PUT(request: NextRequest) {
       .where(eq(clientNotificationPreferences.clientId, client.id))
       .limit(1);
 
-    const preferredFrequency = typeof body.preferred_frequency === 'string'
-      ? body.preferred_frequency
-      : (existingPreferences?.preferredFrequency || 'immediate');
-
-    if (!['immediate', 'daily', 'weekly'].includes(preferredFrequency)) {
-      return NextResponse.json({ error: 'Preferred frequency must be immediate, daily, or weekly' }, { status: 400 });
-    }
+    const preferredFrequency = body.preferred_frequency ?? (existingPreferences?.preferredFrequency || 'immediate');
 
     const nextPreferences = {
       id: existingPreferences?.id ?? randomUUID(),
@@ -145,3 +153,5 @@ export async function PUT(request: NextRequest) {
     return NextResponse.json({ error: 'Failed to update notification preferences' }, { status: 500 });
   }
 }
+
+export const PUT = rateLimited(userLimiter)(putHandler);

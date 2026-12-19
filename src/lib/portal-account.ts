@@ -14,8 +14,8 @@ export async function isPortalAccountClosed(userId: string): Promise<boolean> {
       .select({ archivedAt: clients.archivedAt })
       .from(clients)
       .where(eq(clients.userId, userId));
-    // Portal routes pick one client row per user with an unordered limit(1), so with several rows the account is
-    // closed only when every linked client is archived: restoring any one of them reopens it, deterministically.
+    // Portal routes resolve the client with findPortalClientId, which prefers a non-archived row, so with several
+    // rows the account is closed only when every linked client is archived.
     return rows.length > 0 && rows.every((row) => Boolean(row.archivedAt));
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.lib.portal_account.closed_read_failed', error });

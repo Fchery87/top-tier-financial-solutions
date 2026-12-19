@@ -1,11 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { and, asc, eq } from 'drizzle-orm';
-import { db } from '@/db/client';
-import { clients, serviceEngagements } from '@/db/schema';
-import { buildComplianceGateStatus } from '@/lib/compliance-gate';
-import { syncComplianceGate } from '@/lib/compliance-gate-sync';
-import { buildDocumentChecklist } from '@/lib/document-checklist';
-import { listChecklistDocuments } from '@/lib/client-documents/store';
+
+import { findPortalClientId } from '@/lib/portal/client';
+
+
+import { loadPortalOnboarding } from '@/lib/portal/overview';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
 
@@ -20,47 +18,13 @@ export async function GET(_request: NextRequest) {
   }
 
   try {
-    const [client] = await db
-      .select({ id: clients.id })
-      .from(clients)
-      .where(eq(clients.userId, user.id))
-      // Oldest client first, the same rule migration 0059 used to place legacy documents.
-      .orderBy(asc(clients.createdAt), asc(clients.id))
-      .limit(1);
+    const clientId = await findPortalClientId(user.id);
 
-    if (!client) {
+    if (!clientId) {
       return NextResponse.json({ engagement_id: null, blockers: [], is_ready_for_first_work: false });
     }
 
-    const [engagement] = await db
-      .select({ id: serviceEngagements.id, lifecycleStage: serviceEngagements.lifecycleStage })
-      .from(serviceEngagements)
-      .where(and(
-        eq(serviceEngagements.clientId, client.id),
-        eq(serviceEngagements.status, 'active'),
-      ))
-      .limit(1);
-
-    if (!engagement) {
-      return NextResponse.json({ engagement_id: null, blockers: [], is_ready_for_first_work: false });
-    }
-
-    const records = await syncComplianceGate(engagement.id);
-
-    const gate = buildComplianceGateStatus(records ?? []);
-    const blockers = gate.checks
-      .filter((check) => !check.passed)
-      .map((check) => ({ key: check.key, label: check.label }));
-
-    const documents = await listChecklistDocuments(client.id);
-
-    return NextResponse.json({
-      engagement_id: engagement.id,
-      lifecycle_stage: engagement.lifecycleStage,
-      is_ready_for_first_work: gate.is_ready_for_first_work,
-      blockers,
-      document_checklist: buildDocumentChecklist(documents),
-    });
+    return NextResponse.json(await loadPortalOnboarding(clientId));
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.portal.onboarding.error', error: error });
     return NextResponse.json({ error: 'Failed to fetch onboarding blockers' }, { status: 500 });

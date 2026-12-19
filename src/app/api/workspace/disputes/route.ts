@@ -1,4 +1,5 @@
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
+import { engagementWrongServiceResponse, resolveSubmissionEngagement } from '@/lib/engagement-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { disputes, clients } from '@/db/schema';
@@ -14,7 +15,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import type { Capability } from '@/lib/capabilities';
 import { decideHighRiskClaims, highRiskConfirmationRequiredBody } from '@/lib/high-risk-claim-gate';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
-import { persistGeneratedDisputeDraft } from '@/lib/dispute-draft-generator';
+import { DisputeEngagementRefusedError, persistGeneratedDisputeDraft } from '@/lib/dispute-draft-generator';
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { calculateDisputeDeadlines } from '@/lib/dispute-automation';
 import { logServerEvent } from '@/lib/server-logger';
@@ -255,6 +256,20 @@ async function postHandler(request: NextRequest) {
       ? Math.round(analysisConfidence)
       : null;
 
+    // A dispute created already submitted is external execution: only an active engagement may do it.
+    const isMarkingSubmitted = Boolean(sentAt) || status === 'sent' || status === 'submitted';
+    let resolvedEngagementId: string | null = serviceEngagementId ?? null;
+    if (isMarkingSubmitted) {
+      const resolved = await resolveSubmissionEngagement(serviceEngagementId, clientId);
+      if (resolved.response) return resolved.response;
+      resolvedEngagementId = resolved.engagementId;
+    }
+    else if (serviceEngagementId) {
+      // A draft may only name a credit restoration engagement (never, for example, a credit audit).
+      const wrongService = await engagementWrongServiceResponse(serviceEngagementId, clientId);
+      if (wrongService) return wrongService;
+    }
+
     // Persist the dispute and its first revision through the shared generation seam.
     const now = new Date();
     
@@ -277,40 +292,48 @@ async function postHandler(request: NextRequest) {
     // The item's effective creditor name, as the letter states it.
     const creditorNameValue = negativeItem?.creditorName || null;
 
-    const persistedDraft = await persistGeneratedDisputeDraft({
-      clientId,
-      serviceEngagementId,
-      negativeItemId,
-      bureau,
-      disputeReason,
-      disputeType: disputeType || 'standard',
-      round: round || 1,
-      reasonCodes: normalizedReasonCodes,
-      policyDecision,
-      escalationPath: escalationPath || targetRecipient || 'bureau',
-      methodology,
-      letterContent: generatedLetterContent,
-      generatedByAi: generation?.source === 'ai',
-      status: status || 'draft',
-      revisionSource: letterContent ? 'manual' : 'generated',
-      creditorName: creditorNameValue,
-      accountNumber: negativeItem?.creditAccountId ? null : negativeItem?.id?.slice(-4) || null,
-      items: [{
-        kind: 'tradeline',
+    let persistedDraft: Awaited<ReturnType<typeof persistGeneratedDisputeDraft>>;
+    try {
+      persistedDraft = await persistGeneratedDisputeDraft({
+        clientId,
+        serviceEngagementId: resolvedEngagementId,
+        // Created already sent: re-check the engagement under a FOR SHARE lock in the write transaction.
+        lockEngagement: isMarkingSubmitted && resolvedEngagementId ? { engagementId: resolvedEngagementId, clientId } : undefined,
+        negativeItemId,
         bureau,
-        creditorName: negativeItem?.creditorName || null,
-        originalCreditor: negativeItem?.originalCreditor || null,
+        disputeReason,
+        disputeType: disputeType || 'standard',
+        round: round || 1,
+        reasonCodes: normalizedReasonCodes,
+        policyDecision,
+        escalationPath: escalationPath || targetRecipient || 'bureau',
+        methodology,
+        letterContent: generatedLetterContent,
+        generatedByAi: generation?.source === 'ai',
+        status: status || 'draft',
+        revisionSource: letterContent ? 'manual' : 'generated',
+        creditorName: creditorNameValue,
         accountNumber: negativeItem?.creditAccountId ? null : negativeItem?.id?.slice(-4) || null,
-        itemType: negativeItem?.itemType || 'unknown',
-        amount: negativeItem?.amount || null,
-        dateReported: negativeItem?.dateReported?.toISOString() || null,
-      }],
-      actorUserId: adminUser.id,
-      priorDisputeId,
-      analysisConfidence: normalizedConfidence,
-      autoSelected: !!autoSelected,
-      evidencePacketIds,
-    });
+        items: [{
+          kind: 'tradeline',
+          bureau,
+          creditorName: negativeItem?.creditorName || null,
+          originalCreditor: negativeItem?.originalCreditor || null,
+          accountNumber: negativeItem?.creditAccountId ? null : negativeItem?.id?.slice(-4) || null,
+          itemType: negativeItem?.itemType || 'unknown',
+          amount: negativeItem?.amount || null,
+          dateReported: negativeItem?.dateReported?.toISOString() || null,
+        }],
+        actorUserId: adminUser.id,
+        priorDisputeId,
+        analysisConfidence: normalizedConfidence,
+        autoSelected: !!autoSelected,
+        evidencePacketIds,
+      });
+    } catch (error) {
+      if (error instanceof DisputeEngagementRefusedError) return error.response;
+      throw error;
+    }
     const id = persistedDraft.disputeId;
 
     await db.update(disputes).set({

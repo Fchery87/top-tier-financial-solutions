@@ -2,6 +2,8 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { db } from '@/db/client';
 import { disputeLetterRevisions, disputes, evidencePackets } from '@/db/schema';
+import type { NextResponse } from 'next/server';
+import { lockRestorationEngagementShared, soleActiveRestorationEngagementId } from '@/lib/engagement-active';
 import type { LetterLintFinding } from '@/lib/letter-lint';
 import type { Selection } from '@/lib/letter-library-selector';
 import type { LetterRevisionSource } from '@/lib/dispute-letter-workflow';
@@ -19,9 +21,22 @@ export interface DraftItemSnapshotInput {
   inquiryDate?: string | null;
 }
 
+/** Thrown by `persistGeneratedDisputeDraft` when the engagement lock refuses; the route sends `response` (409). */
+export class DisputeEngagementRefusedError extends Error {
+  constructor(readonly response: NextResponse) {
+    super('The service engagement refused this dispute');
+  }
+}
+
 export interface PersistGeneratedDisputeDraftInput {
   draftId?: string;
   clientId: string;
+  /**
+   * Set only when the dispute is created already sent or submitted: the engagement is locked FOR SHARE as the first
+   * statement of the write transaction and re-checked (active, the client's own, credit restoration), so a client
+   * cancellation cannot commit between the route's check and this write. Lock order: engagement, then dispute insert.
+   */
+  lockEngagement?: { engagementId: string; clientId: string };
   serviceEngagementId?: string | null;
   /** The next-round list (dispute cycle) the letter was generated from; omitted leaves it unchanged. */
   disputeCycleId?: string | null;
@@ -131,6 +146,19 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
   };
 }
 
+/**
+ * Drafts created without an engagement are bound to the client's sole active credit restoration engagement so that
+ * marking them sent later passes the engagement gate. Runs before the write transaction (a failed statement inside it
+ * would abort the transaction), and never fails creation: any lookup problem leaves the dispute unbound.
+ */
+async function defaultEngagementId(clientId: string): Promise<string | null> {
+  try {
+    return await soleActiveRestorationEngagementId(db, clientId);
+  } catch {
+    return null;
+  }
+}
+
 export async function persistGeneratedDisputeDraft(
   input: PersistGeneratedDisputeDraftInput,
 ): Promise<PersistedDisputeDraft> {
@@ -141,12 +169,18 @@ export async function persistGeneratedDisputeDraft(
   const now = new Date();
   const generationMetadata = buildGenerationMetadata(input.selection);
   const lintFindings = input.lintFindings ? JSON.stringify(input.lintFindings) : null;
-  const values = draftValues(input, now);
+
+  // N5: resolved before the transaction. N3: a regeneration keeps the stored engagement when the input omits one.
+  const defaultEngagement = input.serviceEngagementId ? null : await defaultEngagementId(input.clientId);
 
   return db.transaction(async (tx) => {
+    if (input.lockEngagement) {
+      const refusal = await lockRestorationEngagementShared(tx, input.lockEngagement.engagementId, input.lockEngagement.clientId);
+      if (refusal) throw new DisputeEngagementRefusedError(refusal);
+    }
     const existing = input.draftId
       ? (await tx
-          .select({ id: disputes.id, status: disputes.status })
+          .select({ id: disputes.id, status: disputes.status, serviceEngagementId: disputes.serviceEngagementId })
           .from(disputes)
           .where(eq(disputes.id, input.draftId))
           .limit(1))[0]
@@ -167,6 +201,14 @@ export async function persistGeneratedDisputeDraft(
         .orderBy(desc(disputeLetterRevisions.revision))
         .limit(1);
       revision = (lastRevision?.revision || 0) + 1;
+    }
+    const values = draftValues(
+      input.serviceEngagementId
+        ? input
+        : { ...input, serviceEngagementId: existing ? existing.serviceEngagementId ?? defaultEngagement : defaultEngagement },
+      now,
+    );
+    if (existing) {
       await tx.update(disputes).set(values).where(eq(disputes.id, disputeId));
     } else {
       await tx.insert(disputes).values({ id: disputeId, ...values });

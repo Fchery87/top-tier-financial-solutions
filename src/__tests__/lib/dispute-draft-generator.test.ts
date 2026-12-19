@@ -8,6 +8,7 @@ const txMock = vi.hoisted(() => ({
 
 const dbMock = vi.hoisted(() => ({
   transaction: vi.fn(),
+  select: vi.fn(),
 }));
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
@@ -167,5 +168,124 @@ describe('persistGeneratedDisputeDraft', () => {
       items: [{ kind: 'tradeline', bureau: 'experian' }],
     });
     expect(txMock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]).not.toHaveProperty('disputeCycleId');
+  });
+
+  const baseDraft = {
+    clientId: 'client-1', bureau: 'experian', disputeReason: 'verification_required', disputeType: 'standard', round: 1,
+    reasonCodes: ['verification_required'], policyDecision: APPROVED_DECISION, generatedByAi: false, letterContent: 'A letter',
+    items: [{ kind: 'tradeline' as const, bureau: 'experian' }],
+  };
+  const activeList = (ids: string[]) => ({ from: () => ({ where: () => Promise.resolve(ids.map((id) => ({ id }))) }) });
+
+  it("binds a draft created without an engagement to the client's sole active engagement", async () => {
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    dbMock.select.mockImplementationOnce(() => activeList(['eng-1']));
+    await persistGeneratedDisputeDraft(baseDraft);
+    expect(txMock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]).toMatchObject({ serviceEngagementId: 'eng-1' });
+  });
+
+  it('leaves the draft unbound (and still creates it) with several or no active engagements', async () => {
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    dbMock.select.mockImplementationOnce(() => activeList(['eng-1', 'eng-2']));
+    await persistGeneratedDisputeDraft(baseDraft);
+    expect(txMock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]).toMatchObject({ serviceEngagementId: null });
+    dbMock.select.mockImplementationOnce(() => activeList([]));
+    await persistGeneratedDisputeDraft(baseDraft);
+    expect(txMock.insert.mock.results[2]?.value.values.mock.calls[0]?.[0]).toMatchObject({ serviceEngagementId: null });
+  });
+
+  it('keeps an explicit engagement without looking one up', async () => {
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    await persistGeneratedDisputeDraft({ ...baseDraft, serviceEngagementId: 'eng-explicit' });
+    expect(dbMock.select).not.toHaveBeenCalled();
+    expect(txMock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]).toMatchObject({ serviceEngagementId: 'eng-explicit' });
+  });
+
+  it('looks the default engagement up BEFORE the transaction and still creates the draft when the lookup throws (N5)', async () => {
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    dbMock.select.mockImplementationOnce(() => { throw new Error('42P01 relation missing'); });
+    await persistGeneratedDisputeDraft(baseDraft);
+    expect(dbMock.select.mock.invocationCallOrder[0]).toBeLessThan(dbMock.transaction.mock.invocationCallOrder[0]);
+    expect(txMock.select).not.toHaveBeenCalled();
+    expect(txMock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]).toMatchObject({ serviceEngagementId: null });
+  });
+
+  describe('regenerating an existing draft (N3)', () => {
+    const existingRow = (serviceEngagementId: string | null) => ({
+      from: () => ({ where: () => ({ limit: () => Promise.resolve([{ id: 'draft-1', status: 'draft', serviceEngagementId }]) }) }),
+    });
+    const lastRevision = () => ({ from: () => ({ where: () => ({ orderBy: () => ({ limit: () => Promise.resolve([{ revision: 1 }]) }) }) }) });
+
+    it('keeps the stored engagement when the input omits one, even if a different one is now the sole active', async () => {
+      const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+      dbMock.select.mockImplementationOnce(() => activeList(['eng-new']));
+      txMock.select.mockImplementationOnce(() => existingRow('eng-stored')).mockImplementationOnce(() => lastRevision());
+      await persistGeneratedDisputeDraft({ ...baseDraft, draftId: 'draft-1' });
+      expect(txMock.update.mock.results[0]?.value.set.mock.calls[0]?.[0]).toMatchObject({ serviceEngagementId: 'eng-stored' });
+    });
+
+    it('binds an unbound draft to the sole active restoration engagement, and never to null over a stored one', async () => {
+      const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+      dbMock.select.mockImplementationOnce(() => activeList([]));
+      txMock.select.mockImplementationOnce(() => existingRow('eng-stored')).mockImplementationOnce(() => lastRevision());
+      await persistGeneratedDisputeDraft({ ...baseDraft, draftId: 'draft-1' });
+      expect(txMock.update.mock.results[0]?.value.set.mock.calls[0]?.[0]).toMatchObject({ serviceEngagementId: 'eng-stored' });
+      dbMock.select.mockImplementationOnce(() => activeList(['eng-9']));
+      txMock.select.mockImplementationOnce(() => existingRow(null)).mockImplementationOnce(() => lastRevision());
+      await persistGeneratedDisputeDraft({ ...baseDraft, draftId: 'draft-1' });
+      expect(txMock.update.mock.results[1]?.value.set.mock.calls[0]?.[0]).toMatchObject({ serviceEngagementId: 'eng-9' });
+    });
+
+    it('lets an explicit engagement in the input replace the stored one', async () => {
+      const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+      txMock.select.mockImplementationOnce(() => existingRow('eng-stored')).mockImplementationOnce(() => lastRevision());
+      await persistGeneratedDisputeDraft({ ...baseDraft, draftId: 'draft-1', serviceEngagementId: 'eng-explicit' });
+      expect(txMock.update.mock.results[0]?.value.set.mock.calls[0]?.[0]).toMatchObject({ serviceEngagementId: 'eng-explicit' });
+    });
+  });
+  describe('lockEngagement (a dispute created already sent)', () => {
+    const baseSent = {
+      clientId: 'client-1',
+      bureau: 'experian',
+      disputeReason: 'verification_required',
+      disputeType: 'standard',
+      round: 1,
+      reasonCodes: ['verification_required'],
+      policyDecision: APPROVED_DECISION,
+      generatedByAi: true,
+      letterContent: 'A compliant letter',
+      items: [{ kind: 'tradeline' as const, bureau: 'experian', creditorName: 'Example Bank' }],
+      serviceEngagementId: 'eng-1',
+      status: 'sent',
+    };
+    const lockRow = (row: unknown) => ({ from: () => ({ where: () => ({ limit: () => ({ for: () => Promise.resolve(row ? [row] : []) }) }) }) });
+
+    it('locks the engagement FOR SHARE as the first statement, before the dispute insert', async () => {
+      const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+      const order: string[] = [];
+      txMock.select.mockImplementationOnce(() => { order.push('lock'); return lockRow({ status: 'active', clientId: 'client-1', serviceType: 'credit_restoration' }); });
+      txMock.insert.mockImplementation(() => { order.push('insert'); return { values: vi.fn().mockResolvedValue(undefined) }; });
+      const result = await persistGeneratedDisputeDraft({ ...baseSent, lockEngagement: { engagementId: 'eng-1', clientId: 'client-1' } });
+      expect(result.revision).toBe(1);
+      expect(order[0]).toBe('lock');
+      expect(order.slice(1)).toEqual(['insert', 'insert']);
+    });
+
+    it('refuses with a typed 409 error and inserts nothing when a cancellation committed between the check and the write', async () => {
+      const { persistGeneratedDisputeDraft, DisputeEngagementRefusedError } = await import('@/lib/dispute-draft-generator');
+      txMock.select.mockImplementationOnce(() => lockRow({ status: 'closed', clientId: 'client-1', serviceType: 'credit_restoration' }));
+      const error = await persistGeneratedDisputeDraft({ ...baseSent, lockEngagement: { engagementId: 'eng-1', clientId: 'client-1' } }).catch((e) => e);
+      expect(error).toBeInstanceOf(DisputeEngagementRefusedError);
+      expect(error.response.status).toBe(409);
+      expect(await error.response.json()).toMatchObject({ code: 'ENGAGEMENT_NOT_ACTIVE' });
+      expect(txMock.insert).not.toHaveBeenCalled();
+    });
+
+    it('takes no engagement lock when lockEngagement is not given', async () => {
+      const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+      txMock.insert.mockImplementation(() => ({ values: vi.fn().mockResolvedValue(undefined) }));
+      await persistGeneratedDisputeDraft({ ...baseSent, status: 'draft' });
+      expect(txMock.select).not.toHaveBeenCalled();
+    });
   });
 });

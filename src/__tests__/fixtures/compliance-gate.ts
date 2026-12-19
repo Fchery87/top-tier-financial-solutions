@@ -12,6 +12,7 @@ export const GATE_NOW = new Date('2026-03-10T12:00:00.000Z');
 export const READY_GATE_FACTS: ComplianceGateFacts = {
   clientUserId: 'user-1',
   signedAgreement: {
+    signedAt: new Date('2026-03-02T15:00:00.000Z'),
     cancellationDeadline: new Date('2026-03-05T00:00:00.000Z'),
     cancelledAt: null,
     feeTermsSnapshot: 'Standard plan: $99.00 per month',

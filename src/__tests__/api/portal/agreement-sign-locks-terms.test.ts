@@ -8,6 +8,8 @@ const getSessionMock = vi.hoisted(() => vi.fn());
 
 const requestHooksMock = vi.hoisted(() => ({ onAgreementSigned: vi.fn(), onAgreementExpired: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
+const portalClientMock = vi.hoisted(() => ({ findPortalClientId: vi.fn(async () => 'client-1') }));
+vi.mock('@/lib/portal/client', () => portalClientMock);
 vi.mock('@/lib/client-requests/hooks', () => requestHooksMock);
 vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: getSessionMock } } }));
 vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers({ 'user-agent': 'vitest' })) }));
@@ -17,6 +19,7 @@ vi.mock('@/lib/client-display-identity', () => ({ decryptClientName: () => ({ fu
 describe('POST /api/portal/agreement/sign', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    portalClientMock.findPortalClientId.mockResolvedValue('client-1');
     getSessionMock.mockResolvedValue({ user: { id: 'u1' } });
     dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
   });
@@ -42,6 +45,15 @@ describe('POST /api/portal/agreement/sign', () => {
     expect(signUpdate.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'signed' }));
     expect(lockMock).toHaveBeenCalledWith(dbMock, { agreementId: 'agr-1', now: expect.any(Date) });
     expect(requestHooksMock.onAgreementSigned).toHaveBeenCalledWith('client-1', expect.any(Date));
+
+    // CROA: end of the 3rd business day (federal holidays skipped, 23:59:59.999 Pago Pago), not signedAt + 3 weekdays.
+    const stored = signUpdate.set.mock.calls[0][0] as { signedAt: Date; cancellationDeadline: Date };
+    const { computeCancellationDeadline } = await import('@/lib/client-agreements/business-days');
+    expect(stored.cancellationDeadline).toEqual(computeCancellationDeadline(stored.signedAt));
+    expect(stored.cancellationDeadline.toISOString()).toMatch(/T10:59:59\.999Z$/);
+    const body = await response.json();
+    expect(body.cancellation_deadline).toBe(stored.cancellationDeadline.toISOString());
+    expect(body.cancellation_deadline_label).toMatch(/at 11:59 PM SST \(\d{1,2}:59 AM ET the next day\)$/);
   });
 
   it('does not report success when locking fails', async () => {

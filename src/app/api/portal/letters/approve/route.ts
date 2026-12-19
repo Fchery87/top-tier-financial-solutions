@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clients, letterApprovals } from '@/db/schema';
+import { findPortalClientId } from '@/lib/portal/client';
+import { letterApprovals } from '@/db/schema';
 import { headers } from 'next/headers';
 import { eq } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
@@ -24,13 +25,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Missing approval_id' }, { status: 400 });
     }
 
-    const [client] = await db
-      .select()
-      .from(clients)
-      .where(eq(clients.userId, user.id))
-      .limit(1);
+    const clientId = await findPortalClientId(user.id);
 
-    if (!client) {
+    if (!clientId) {
       return NextResponse.json({ error: 'Client profile not found' }, { status: 404 });
     }
 
@@ -40,7 +37,7 @@ export async function POST(request: NextRequest) {
       .where(eq(letterApprovals.id, approval_id))
       .limit(1);
 
-    if (!approval || approval.clientId !== client.id) {
+    if (!approval || approval.clientId !== clientId) {
       return NextResponse.json({ error: 'Letter approval not found' }, { status: 404 });
     }
 

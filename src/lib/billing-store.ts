@@ -13,8 +13,8 @@ import {
   servicesRenderedEvents,
 } from '@/db/schema';
 import { CLIENT_ARCHIVED_CODE, CLIENT_ARCHIVED_MESSAGE, isClientArchived } from '@/lib/client-workspace/client-active';
-import { decideInvoicePayable, type Blocker, type PayableDecision, type SalesChannel } from '@/lib/billing-readiness';
-import { loadPayableFacts, qualifyingEventFor } from '@/lib/billing-facts';
+import { decideInvoicePayable, type Blocker, type PayableDecision, type PayableFacts, type SalesChannel } from '@/lib/billing-readiness';
+import { loadPayableFacts, lockEngagementBillingFacts, qualifyingEventFor, type LoadedPayableFacts } from '@/lib/billing-facts';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
 import {
   decideLedgerCommand,
@@ -171,7 +171,15 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
     const id = randomUUID();
     const invoiceNumber = generateInvoiceNumber(input.now);
     try {
-      await db.transaction(async (tx) => {
+      const stale = await db.transaction(async (tx) => {
+        // Lock order: engagement (shared) before the new invoice rows. A client cancellation that committed after the
+        // facts were read above is seen here, and one still in flight waits until this invoice commits.
+        const engagement = await lockEngagementBillingFacts(tx, input.serviceEngagementId);
+        const current = engagement ? decideInvoicePayable({ ...loaded.facts, engagement }) : null;
+        if (!current || !current.payable) {
+          return current ? current.blockers : [{ kind: 'no_services_rendered' as const }];
+        }
+
         await tx.insert(invoices).values({
           id,
           clientId: input.clientId,
@@ -218,7 +226,17 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
           servicesRenderedEventId: event.id,
           createdAt: input.now,
         });
+        return null;
       });
+      if (stale) {
+        return {
+          result: 'rejected',
+          status: 409,
+          code: 'INVOICE_NOT_PAYABLE',
+          error: 'This engagement cannot be invoiced yet',
+          blockers: stale,
+        };
+      }
       return { result: 'created', id, invoiceNumber, amountCents };
     } catch (error) {
       const constraint = uniqueViolationConstraint(error);
@@ -248,14 +266,32 @@ const AUDIT_ACTION: Record<LedgerCommand['type'], string> = {
   void: 'invoice_voided',
 };
 
+type LedgerTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
 export async function applyLedgerCommand(input: {
   invoiceId: string;
   command: LedgerCommand;
+  /**
+   * Only for a bank attempt's own settle (`attempt:<id>` reference) whose money was genuinely received: records the
+   * payment even though the invoice is no longer payable, so the ledger matches the bank. Never a way to take payment.
+   */
+  moneyAlreadyReceived?: boolean;
+  /**
+   * An outer transaction to run in. The caller must take no lock that sorts after the invoice lock before calling
+   * (lock order: invoice, engagement, attempt, charges). A rejection writes nothing, so the caller may retry in the same tx.
+   */
+  tx?: LedgerTx;
+  /**
+   * With `tx`: the payable facts the caller loaded BEFORE it checked out its transaction (null when the engagement is
+   * missing). Every query here then runs on `tx`, so a settle holding a pool connection never waits for a second one.
+   * The locked engagement row below still re-decides payability, so stale facts cannot make a payment payable.
+   */
+  payableFacts?: LoadedPayableFacts | null;
   actorUserId: string;
   ipAddress: string | null;
   now: Date;
 }): Promise<ApplyLedgerResult> {
-  const [invoice] = await db
+  const [invoice] = await (input.tx ?? db)
     .select({ id: invoices.id, serviceEngagementId: invoices.serviceEngagementId })
     .from(invoices)
     .where(eq(invoices.id, input.invoiceId))
@@ -264,12 +300,23 @@ export async function applyLedgerCommand(input: {
   if (!invoice) return { result: 'not_found' };
 
   let payable: PayableDecision = { payable: false, blockers: [{ kind: 'no_services_rendered' }] };
-  if (invoice.serviceEngagementId) {
-    const loaded = await loadPayableFacts(invoice.serviceEngagementId, input.now, input.invoiceId);
-    if (loaded) payable = decideInvoicePayable(loaded.facts);
+  let payableFacts: PayableFacts | null = null;
+  // A settle running in the caller's transaction already holds a pool connection: it skips this second, pool-side read.
+  // Its waiver is decided under the locks below (the attempt row); a receipt that does not qualify for it gets no
+  // payable facts and is rejected as not payable, which is the stricter outcome.
+  const settleInOuterTx = input.moneyAlreadyReceived === true && input.tx !== undefined;
+  if (invoice.serviceEngagementId && !settleInOuterTx) {
+    const loaded = input.payableFacts !== undefined
+      ? input.payableFacts
+      : await loadPayableFacts(invoice.serviceEngagementId, input.now, input.invoiceId);
+    if (loaded) {
+      payable = decideInvoicePayable(loaded.facts);
+      payableFacts = loaded.facts;
+    }
   }
 
-  return db.transaction(async (tx) => {
+  const run = <T>(work: (tx: LedgerTx) => Promise<T>): Promise<T> => (input.tx ? work(input.tx) : db.transaction(work));
+  return run(async (tx) => {
     const [locked] = await tx
       .select()
       .from(invoices)
@@ -278,6 +325,15 @@ export async function applyLedgerCommand(input: {
       .for('update');
 
     if (!locked) return { result: 'not_found' as const };
+
+    // Lock order: invoice, then engagement (shared), so a client cancellation that committed after the facts were
+    // read above makes a manual payment unpayable, and one in flight waits for this command to commit.
+    if (locked.serviceEngagementId && payableFacts) {
+      const engagement = await lockEngagementBillingFacts(tx, locked.serviceEngagementId);
+      payable = engagement
+        ? decideInvoicePayable({ ...payableFacts, engagement })
+        : { payable: false, blockers: [{ kind: 'no_services_rendered' }] };
+    }
 
     const entries = await tx
       .select({ kind: invoicePayments.kind, amountCents: invoicePayments.amountCents, receivedAt: invoicePayments.receivedAt })
@@ -308,10 +364,24 @@ export async function applyLedgerCommand(input: {
       }
     }
 
+    // The waiver is only for the attempt's own settle: lock that attempt row (invoice, engagement, then attempt) and
+    // require it to belong to this invoice, to be deposited (submitted) and to match the amount. Otherwise no waiver.
+    let receivedOnAttempt = false;
+    if (input.moneyAlreadyReceived === true && input.command.type === 'record_payment' && input.command.reference?.startsWith('attempt:')) {
+      const [attempt] = await tx
+        .select({ invoiceId: paymentAttempts.invoiceId, status: paymentAttempts.status, amountCents: paymentAttempts.amountCents })
+        .from(paymentAttempts)
+        .where(eq(paymentAttempts.id, input.command.reference.slice('attempt:'.length)))
+        .limit(1)
+        .for('update');
+      receivedOnAttempt = Boolean(
+        attempt && attempt.invoiceId === locked.id && attempt.status === 'submitted' && attempt.amountCents === input.command.amountCents,
+      );
+    }
     const decision = decideLedgerCommand({
       invoice: { amountCents: locked.amount, status: (locked.status ?? 'draft') as InvoiceStatus },
       entries,
-      payable,
+      payable: receivedOnAttempt ? { payable: true as const } : payable,
       now: input.now,
     }, input.command);
 

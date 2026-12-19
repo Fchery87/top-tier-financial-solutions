@@ -15,6 +15,8 @@ const authMock = vi.hoisted(() => ({
 vi.mock('@/db/client', () => ({
   db: dbMock,
 }));
+const portalClientMock = vi.hoisted(() => ({ findPortalClientId: vi.fn() }));
+vi.mock('@/lib/portal/client', () => portalClientMock);
 
 vi.mock('@/lib/auth', () => ({
   auth: authMock,
@@ -27,6 +29,7 @@ vi.mock('next/headers', () => ({
 describe('POST /api/portal/high-risk-confirmations', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    portalClientMock.findPortalClientId.mockResolvedValue('client-1');
     authMock.api.getSession.mockResolvedValue({ user: { id: 'user-1', email: 'client@example.com' } });
   });
 
@@ -36,7 +39,6 @@ describe('POST /api/portal/high-risk-confirmations', () => {
     const updateSet = vi.fn().mockReturnValue({ where: updateWhere });
 
     dbMock.select
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1' }]) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{
         id: 'packet-1',
         clientId: 'client-1',
@@ -80,7 +82,6 @@ describe('POST /api/portal/high-risk-confirmations', () => {
     const updateSet = vi.fn().mockReturnValue({ where: updateWhere });
 
     dbMock.select
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1' }]) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{
         id: 'packet-1',
         clientId: 'client-1',
@@ -109,13 +110,13 @@ describe('POST /api/portal/high-risk-confirmations', () => {
 describe('GET /api/portal/high-risk-confirmations', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    portalClientMock.findPortalClientId.mockResolvedValue('client-1');
     authMock.api.getSession.mockResolvedValue({ user: { id: 'user-1', email: 'client@example.com' } });
   });
 
   it('names the disputed item and its bureau for each claim awaiting the client', async () => {
     const { GET } = await import('@/app/api/portal/high-risk-confirmations/route');
     dbMock.select
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1' }]) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([
         { id: 'packet-1', claimType: 'unauthorized_inquiry', disputeId: null, itemKind: 'inquiry', itemId: 'inq-1', createdAt: new Date('2026-10-01T00:00:00Z'), confirmations: '[]' },
         { id: 'packet-2', claimType: 'not_mine', disputeId: null, itemKind: 'tradeline', itemId: 'neg-1', createdAt: null, confirmations: JSON.stringify([{ key: 'client_factual_claim_confirmed', confirmed: true }]) },
@@ -135,13 +136,12 @@ describe('GET /api/portal/high-risk-confirmations', () => {
       item: { kind: 'inquiry', name: 'Inquiry Bank', bureaus: ['equifax'] },
       created_at: '2026-10-01T00:00:00.000Z',
     }]);
-    expect(dbMock.select).toHaveBeenCalledTimes(3);
+    expect(dbMock.select).toHaveBeenCalledTimes(2);
   }, 30000);
 
   it('never names an item that belongs to another client', async () => {
     const { GET } = await import('@/app/api/portal/high-risk-confirmations/route');
     dbMock.select
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1' }]) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([
         { id: 'packet-1', claimType: 'unauthorized_inquiry', disputeId: null, itemKind: 'inquiry', itemId: 'inq-9', createdAt: null, confirmations: '[]' },
       ]) }) })

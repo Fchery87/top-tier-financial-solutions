@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), transaction: vi.fn(), insert: vi.fn() }));
-const factsMock = vi.hoisted(() => ({ loadPayableFacts: vi.fn() }));
+const factsMock = vi.hoisted(() => ({ loadPayableFacts: vi.fn(), lockEngagementBillingFacts: vi.fn() }));
 const readinessMock = vi.hoisted(() => ({ decideInvoicePayable: vi.fn() }));
 const emailMock = vi.hoisted(() => ({ triggerAutomation: vi.fn() }));
 const logMock = vi.hoisted(() => vi.fn());
@@ -160,6 +160,7 @@ describe('issueRoundInvoice', () => {
     configMock.getPaymentsConfig.mockResolvedValue({ enabled: true, holdDays: 10, payeeName: 'x' });
     dbMock.select.mockReturnValue(queryChain([draft]));
     factsMock.loadPayableFacts.mockResolvedValue({ facts: { engagementId: 'e1' } });
+    factsMock.lockEngagementBillingFacts.mockResolvedValue({ status: 'active', closureReason: null });
     readinessMock.decideInvoicePayable.mockReturnValue({ payable: true });
   });
 
@@ -227,6 +228,41 @@ describe('issueRoundInvoice', () => {
     expect(readinessMock.decideInvoicePayable).toHaveBeenLastCalledWith(expect.objectContaining({
       invoiceLines: [{ lineId: 'line-1', kind: 'deletion', chargeStatus: 'verified', chargeInvoiceLineItemId: 'line-1', chargeEngagementId: 'e1' }],
     }));
+  });
+
+  it('re-decides with the engagement row read under its shared lock, so a cancellation committed since the first read blocks the issue', async () => {
+    const { sets } = recordingTx([[locked], [line], [boundCharge]]);
+    factsMock.lockEngagementBillingFacts.mockResolvedValue({ status: 'closed', closureReason: 'cancelled_by_client' });
+    readinessMock.decideInvoicePayable.mockImplementation((facts: { engagement?: { closureReason?: string | null } }) => (
+      facts.engagement?.closureReason === 'cancelled_by_client'
+        ? { payable: false, blockers: [{ kind: 'engagement_cancelled_by_client' }] }
+        : { payable: true }));
+
+    await expect(issueRoundInvoice(issueInput)).resolves.toMatchObject({ result: 'rejected', code: 'INVOICE_NOT_PAYABLE', blockers: [{ kind: 'engagement_cancelled_by_client' }] });
+    expect(factsMock.lockEngagementBillingFacts).toHaveBeenCalledWith(expect.anything(), 'e1');
+    expect(sets).toEqual([]);
+  });
+
+  it('locks in the order invoice, engagement (shared), then lines and charges', async () => {
+    const { tx } = recordingTx([[locked], [line], [boundCharge]]);
+    await issueRoundInvoice(issueInput);
+    const chain = (index: number) => tx.select.mock.results[index].value as Record<string, ReturnType<typeof vi.fn>>;
+    const invoiceLock = chain(0).for.mock.invocationCallOrder[0];
+    const engagementLock = factsMock.lockEngagementBillingFacts.mock.invocationCallOrder[0];
+    const linesRead = chain(1).where.mock.invocationCallOrder[0];
+    const chargeLock = chain(2).for.mock.invocationCallOrder[0];
+    expect(chain(0).for).toHaveBeenCalledWith('update');
+    expect(chain(2).for).toHaveBeenCalledWith('update');
+    expect(invoiceLock).toBeLessThan(engagementLock);
+    expect(engagementLock).toBeLessThan(linesRead);
+    expect(engagementLock).toBeLessThan(chargeLock);
+  });
+
+  it('refuses a cancelled engagement before locking any charge', async () => {
+    const { tx } = recordingTx([[locked], [line], [boundCharge]]);
+    factsMock.lockEngagementBillingFacts.mockResolvedValue(null);
+    await expect(issueRoundInvoice(issueInput)).resolves.toMatchObject({ status: 404, code: 'NOT_FOUND' });
+    expect(tx.select).toHaveBeenCalledTimes(1);
   });
 
   it('issues: sets pending and issuedAt, moves charges to invoiced, audits, then emails', async () => {

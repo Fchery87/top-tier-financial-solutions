@@ -7,7 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/Button';
 import { 
   Loader2, FileSignature, CheckCircle, AlertTriangle, 
-  ArrowLeft, Clock, Shield
+  ArrowLeft, Clock, Shield, XCircle
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { GradientOrbs, AnimatedGrid, NoiseOverlay } from '@/components/ui/AnimatedBackground';
@@ -29,7 +29,16 @@ interface Agreement {
   expires_at: string | null;
   signed_at: string | null;
   cancellation_deadline: string | null;
+  cancellation_deadline_label?: string | null;
+  cancelled_at?: string | null;
+  cancellation_window?: 'open' | 'closed' | 'not_applicable';
   disclosures: DisclosureItem[];
+}
+
+interface OpenCancellation {
+  id: string;
+  cancellation_deadline: string;
+  cancellation_deadline_label: string;
 }
 
 interface InitialFields {
@@ -56,6 +65,16 @@ export default function AgreementPage() {
   const [isDrawing, setIsDrawing] = React.useState(false);
   const [hasDrawnSignature, setHasDrawnSignature] = React.useState(false);
 
+  // "Apply my initials": the client types their initials once and applies them; each section still shows them.
+  const [myInitials, setMyInitials] = React.useState('');
+
+  // Cancellation (CROA Cancellation Window).
+  const [confirmingCancel, setConfirmingCancel] = React.useState(false);
+  const [cancelling, setCancelling] = React.useState(false);
+  const [cancelError, setCancelError] = React.useState<string | null>(null);
+  // A signed agreement still inside its window, even when a newer agreement is pending.
+  const [openCancellation, setOpenCancellation] = React.useState<OpenCancellation | null>(null);
+
 
   const fetchAgreement = async () => {
     setLoading(true);
@@ -66,6 +85,7 @@ export default function AgreementPage() {
         const data = await response.json();
         if (data.agreement) {
           setAgreement(data.agreement);
+          setOpenCancellation(data.open_cancellation ?? null);
           // Pre-populate acknowledged disclosures
           const acknowledged = new Set<string>();
           data.agreement.disclosures?.forEach((d: DisclosureItem) => {
@@ -154,6 +174,76 @@ export default function AgreementPage() {
   const handleInitialChange = (field: string, value: string) => {
     setInitials(prev => ({ ...prev, [field]: value.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 6) }));
   };
+
+  const applyMyInitials = () => {
+    const value = myInitials.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 6);
+    if (value.length < 2) return;
+    setInitials(Object.fromEntries(initialFields.map((field) => [field, value])));
+  };
+
+  // True when the displayed agreement is itself the one inside its window; otherwise the open one (if any) is an
+  // earlier signed agreement and the card targets it, whatever state the displayed agreement is in.
+  const displayedIsOpen = agreement?.status === 'signed' && agreement.cancellation_window === 'open';
+
+  const handleCancel = async () => {
+    const targetId = displayedIsOpen ? agreement?.id : openCancellation?.id;
+    if (!targetId) return;
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      const response = await fetch('/api/portal/agreement/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agreement_id: targetId }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        setCancelError(typeof body.error === 'string' ? body.error : 'We could not cancel your agreement. Please try again or message our team.');
+        return;
+      }
+      setConfirmingCancel(false);
+      await fetchAgreement();
+    } catch {
+      setCancelError('We could not cancel your agreement. Please check your connection and try again.');
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const cancelCard = (
+    <Card className="bg-card/80 border-border/50">
+      <CardContent className="p-6 space-y-3">
+        <h2 className="font-semibold text-foreground">Your right to cancel</h2>
+        <p className="text-sm text-muted-foreground">
+          Under the Credit Repair Organizations Act you may cancel this agreement without any charge within 3 business days of signing.
+          Cancelling stops all work on your file and closes your engagement.
+        </p>
+        {!displayedIsOpen && openCancellation && (
+          <p className="text-sm text-warning">
+            Your earlier signed agreement can be cancelled without charge until {openCancellation.cancellation_deadline_label}.
+          </p>
+        )}
+        {cancelError && (
+          <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">{cancelError}</p>
+        )}
+        {confirmingCancel ? (
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Button variant="destructive" onClick={handleCancel} disabled={cancelling}>
+              {cancelling && <Loader2 className="w-4 h-4 mr-2 animate-spin" aria-hidden="true" />}
+              Yes, cancel my agreement
+            </Button>
+            <Button variant="outline" onClick={() => setConfirmingCancel(false)} disabled={cancelling}>
+              Keep my agreement
+            </Button>
+          </div>
+        ) : (
+          <Button variant="outline" onClick={() => { setConfirmingCancel(true); setCancelError(null); }}>
+            Cancel Agreement
+          </Button>
+        )}
+      </CardContent>
+    </Card>
+  );
 
   const toggleDisclosure = (id: string) => {
     setAcknowledgedDisclosures(prev => {
@@ -309,6 +399,9 @@ export default function AgreementPage() {
       {/* Main Content */}
       <section className="py-8 bg-background relative flex-1">
         <div className="container mx-auto px-4 md:px-6">
+          {!loading && !displayedIsOpen && openCancellation && (
+            <div className="mb-6">{cancelCard}</div>
+          )}
           {loading ? (
             <div className="flex items-center justify-center py-20">
               <Loader2 className="w-8 h-8 animate-spin text-secondary" />
@@ -329,6 +422,19 @@ export default function AgreementPage() {
                 </Button>
               </div>
             </Card>
+          ) : agreement.status === 'cancelled' ? (
+            <Card className="bg-card/80 border-border/50">
+              <CardContent className="p-6 flex items-start gap-4">
+                <XCircle className="w-8 h-8 text-muted-foreground flex-shrink-0" aria-hidden="true" />
+                <div>
+                  <h2 className="font-semibold text-foreground">Agreement cancelled</h2>
+                  <p className="text-sm text-muted-foreground">
+                    You cancelled this agreement{agreement.cancelled_at ? ` on ${new Date(agreement.cancelled_at).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}` : ''}.
+                    Your engagement is closed and no fees will be charged. Message our team if you have questions.
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
           ) : agreement?.status === 'signed' ? (
             <div className="space-y-6">
               <Card className="bg-success/10 border-success/30">
@@ -344,15 +450,17 @@ export default function AgreementPage() {
                         day: 'numeric',
                       })}
                     </p>
-                    {agreement.cancellation_deadline && new Date(agreement.cancellation_deadline) > new Date() && (
+                    {agreement.cancellation_window === 'open' && agreement.cancellation_deadline && (
                       <p className="text-sm text-warning mt-1">
-                        <Clock className="w-3 h-3 inline mr-1" />
-                        Cancellation deadline: {new Date(agreement.cancellation_deadline).toLocaleDateString()}
+                        <Clock className="w-3 h-3 inline mr-1" aria-hidden="true" />
+                        You may cancel without charge until {agreement.cancellation_deadline_label ?? new Date(agreement.cancellation_deadline).toLocaleString('en-US', { dateStyle: 'long', timeStyle: 'short' })}.
                       </p>
                     )}
                   </div>
                 </CardContent>
               </Card>
+
+              {displayedIsOpen && cancelCard}
               
               <Card className="bg-card/80 backdrop-blur-sm border-border/50">
                 <CardContent className="p-6">
@@ -412,7 +520,27 @@ export default function AgreementPage() {
                         Enter your initials (2-3 letters) for each acknowledgment
                       </CardDescription>
                     </CardHeader>
-                    <CardContent className="space-y-3 max-h-[300px] overflow-y-auto">
+                    <CardContent className="space-y-3">
+                      <div className="rounded-lg border border-border/60 bg-muted/20 p-3 space-y-2">
+                        <label htmlFor="my-initials" className="text-sm font-medium">Your initials</label>
+                        <div className="flex gap-2">
+                          <input
+                            id="my-initials"
+                            type="text"
+                            value={myInitials}
+                            onChange={(e) => setMyInitials(e.target.value.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 6))}
+                            className="w-20 px-2 py-1 text-center text-sm font-bold uppercase border rounded bg-background"
+                            placeholder="AB"
+                            maxLength={6}
+                            autoComplete="off"
+                          />
+                          <Button type="button" variant="outline" size="sm" onClick={applyMyInitials} disabled={myInitials.length < 2}>
+                            Apply my initials
+                          </Button>
+                        </div>
+                        <p className="text-xs text-muted-foreground">Fills each section below. Read every section in the agreement before you sign.</p>
+                      </div>
+                      <div className="space-y-3 max-h-[300px] overflow-y-auto">
                       {initialFields.map((field, idx) => (
                         <div key={field} className="flex items-center gap-3">
                           <span className="text-xs text-muted-foreground w-6">{String.fromCharCode(65 + idx)}.</span>
@@ -420,15 +548,17 @@ export default function AgreementPage() {
                             type="text"
                             value={initials[field] || ''}
                             onChange={(e) => handleInitialChange(field, e.target.value)}
+                            aria-label={`Initials for section ${String.fromCharCode(65 + idx)}`}
                             className="w-16 px-2 py-1 text-center text-sm font-bold uppercase border rounded bg-background"
                             placeholder="___"
                             maxLength={6}
                           />
                           <span className={`text-xs ${initials[field]?.length >= 2 ? 'text-success' : 'text-muted-foreground'}`}>
-                            {initials[field]?.length >= 2 ? <CheckCircle className="w-4 h-4" /> : 'Required'}
+                            {initials[field]?.length >= 2 ? <CheckCircle className="w-4 h-4" aria-label="Initialed" /> : 'Required'}
                           </span>
                         </div>
                       ))}
+                      </div>
                     </CardContent>
                   </Card>
 
@@ -437,10 +567,10 @@ export default function AgreementPage() {
                     <CardHeader className="pb-3">
                       <CardTitle className="font-display text-lg">Required Disclosures</CardTitle>
                       <CardDescription>
-                        Acknowledge each disclosure to proceed
+                        Read each disclosure and tick it yourself to acknowledge it
                       </CardDescription>
                     </CardHeader>
-                    <CardContent className="space-y-3 max-h-[250px] overflow-y-auto">
+                    <CardContent className="space-y-3">
                       {agreement?.disclosures?.map((disclosure) => (
                         <label 
                           key={disclosure.id}
@@ -456,7 +586,7 @@ export default function AgreementPage() {
                             onChange={() => toggleDisclosure(disclosure.id)}
                             className="mt-1"
                           />
-                          <span className="text-xs">{disclosure.disclosure_text}</span>
+                          <span className="text-sm leading-relaxed">{disclosure.disclosure_text}</span>
                         </label>
                       ))}
                     </CardContent>

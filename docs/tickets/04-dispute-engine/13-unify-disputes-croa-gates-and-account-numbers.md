@@ -22,3 +22,4 @@ Consolidate the four divergent dispute creation/submission paths (`POST /dispute
 ## Notes
 
 - Verify `quick-redispute` also passes linked `newFacts` enclosures to letter rendering.
+- Ticket 09 (CodeRabbit 8) already refuses marking a dispute sent/submitted, or creating one already sent, with no `serviceEngagementId` (409 `ENGAGEMENT_REQUIRED`) and requires the engagement to be the client's own and active (`engagementNotActiveResponse` with `clientId`). Here: fold that into `submitDispute()` with the full gate and Cancellation Window checks, and validate engagement ownership when any dispute (including drafts) is created, since draft creation still stores whatever `serviceEngagementId` is sent.

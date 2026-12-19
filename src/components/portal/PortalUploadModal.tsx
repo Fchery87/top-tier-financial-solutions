@@ -1,11 +1,16 @@
 'use client';
 
 import * as React from 'react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
+import { Dialog } from '@/components/ui/Dialog';
 import { Button } from '@/components/ui/Button';
-import { FileText, Upload, Loader2 } from 'lucide-react';
-import { motion } from 'framer-motion';
-import { toast } from 'sonner';
+import { FileText, Upload, Loader2, Camera } from 'lucide-react';
+import {
+  allowedPortalUploadMimeTypes,
+  PORTAL_UPLOAD_MAX_BYTES,
+  PORTAL_UPLOAD_OPTIONS,
+  portalUploadTypeError,
+  type PortalUploadType,
+} from '@/lib/client-documents/portal-upload-types';
 
 interface PortalUploadModalProps {
   open: boolean;
@@ -13,182 +18,178 @@ interface PortalUploadModalProps {
   onUploadComplete: () => void;
 }
 
+const DEFAULT_TYPE: PortalUploadType = 'id_document';
+
 export default function PortalUploadModal({ open, onClose, onUploadComplete }: PortalUploadModalProps) {
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
-  const [uploadFileType, setUploadFileType] = React.useState('credit_report');
+  const [uploadFileType, setUploadFileType] = React.useState<PortalUploadType>(DEFAULT_TYPE);
   const [uploadNotes, setUploadNotes] = React.useState('');
   const [uploading, setUploading] = React.useState(false);
-  const fileInputRef = React.useRef<HTMLInputElement>(null);
+  const [error, setError] = React.useState<string | null>(null);
+  const photoInputId = React.useId();
+  const fileInputId = React.useId();
+  const typeId = React.useId();
+  const notesId = React.useId();
 
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const allowedTypes = [
-        'application/pdf',
-        'text/plain',
-        'image/jpeg',
-        'image/png',
-        'image/gif',
-        'application/msword',
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      ];
-      if (!allowedTypes.includes(file.type)) {
-        toast.error('Please upload a PDF, TXT, image, or Word document.');
-        return;
-      }
-      if (file.size > 10 * 1024 * 1024) {
-        toast.error('File too large. Maximum size is 10MB.');
-        return;
-      }
-      setSelectedFile(file);
+  const reset = React.useCallback(() => {
+    setSelectedFile(null);
+    setUploadNotes('');
+    setUploadFileType(DEFAULT_TYPE);
+    setError(null);
+  }, []);
+
+  const close = React.useCallback(() => {
+    onClose();
+    reset();
+  }, [onClose, reset]);
+
+  // The same per-type rule the server applies; the server still checks the bytes.
+  const checkFile = (file: File, fileType: string): string | null => {
+    if (!allowedPortalUploadMimeTypes(fileType).has(file.type)) return portalUploadTypeError(fileType);
+    if (file.size > PORTAL_UPLOAD_MAX_BYTES) return 'File too large. Maximum size is 10MB.';
+    return null;
+  };
+
+  const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.target;
+    const file = input.files?.[0];
+    // Reset so picking the same file again (after a rejection or a clear) still fires onChange.
+    input.value = '';
+    if (!file) return;
+    const problem = checkFile(file, uploadFileType);
+    setError(problem);
+    setSelectedFile(problem ? null : file);
+  };
+
+  const handleTypeChange = (value: PortalUploadType) => {
+    setUploadFileType(value);
+    if (selectedFile) {
+      const problem = checkFile(selectedFile, value);
+      setError(problem);
+      if (problem) setSelectedFile(null);
     }
   };
 
   const handleUpload = async () => {
     if (!selectedFile) return;
     setUploading(true);
+    setError(null);
     try {
       const formData = new FormData();
       formData.append('file', selectedFile);
       formData.append('file_type', uploadFileType);
       formData.append('notes', uploadNotes);
 
-      const response = await fetch('/api/portal/documents/upload', {
-        method: 'POST',
-        body: formData,
-      });
-
+      const response = await fetch('/api/portal/documents/upload', { method: 'POST', body: formData });
       if (response.ok) {
-        setSelectedFile(null);
-        setUploadFileType('credit_report');
-        setUploadNotes('');
+        reset();
         onClose();
         onUploadComplete();
-      } else {
-        const error = await response.json();
-        toast.error(error.error || 'Upload failed');
+        return;
       }
-    } catch (error) {
-      console.error('Error uploading:', error);
-      toast.error('Upload failed');
+      const body = await response.json().catch(() => ({}));
+      setError(typeof body.error === 'string' ? body.error : 'Upload failed. Please try again.');
+    } catch {
+      setError('Upload failed. Please check your connection and try again.');
     } finally {
       setUploading(false);
     }
   };
 
-  const reset = () => {
-    setSelectedFile(null);
-    setUploadNotes('');
-    setUploadFileType('credit_report');
-  };
-
-  if (!open) return null;
+  // "Choose a file" accepts exactly what the selected document type allows; the photo input is images only.
+  const fileAccept = [...allowedPortalUploadMimeTypes(uploadFileType)].join(',');
+  const pickerClass = 'flex cursor-pointer flex-col items-center gap-1 rounded-lg border-2 border-dashed border-border p-4 text-center text-sm font-medium transition-colors hover:border-secondary/50 focus-within:border-secondary focus-within:ring-2 focus-within:ring-ring';
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
-      onClick={() => { onClose(); reset(); }}
+    <Dialog
+      open={open}
+      onClose={close}
+      title="Upload a document"
+      description="Our team reviews every upload. ID and Social Security card images are kept private and are seen only by our team."
+      footer={(
+        <>
+          <Button variant="outline" onClick={close}>Cancel</Button>
+          <Button
+            className="bg-secondary text-secondary-foreground hover:bg-secondary/90"
+            onClick={handleUpload}
+            disabled={!selectedFile || uploading}
+          >
+            {uploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" /> : <Upload className="mr-2 h-4 w-4" aria-hidden="true" />}
+            Upload
+          </Button>
+        </>
+      )}
     >
-      <motion.div
-        initial={{ scale: 0.95, opacity: 0 }}
-        animate={{ scale: 1, opacity: 1 }}
-        exit={{ scale: 0.95, opacity: 0 }}
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md"
-      >
-        <Card className="bg-card border-border shadow-2xl">
-          <CardHeader>
-            <CardTitle className="font-sans">Upload Document</CardTitle>
-            <CardDescription>
-              Upload credit reports, ID documents, or correspondence for your case.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div>
-              <label className="text-sm font-medium">Document Type</label>
-              <select
-                value={uploadFileType}
-                onChange={(e) => setUploadFileType(e.target.value)}
-                className="w-full h-10 px-3 mt-1 rounded-md border border-input bg-background text-sm"
-              >
-                <option value="credit_report">Credit Report</option>
-                <option value="id_document">ID Document</option>
-                <option value="dispute_letter">Dispute Letter</option>
-                <option value="correspondence">Bureau Correspondence</option>
-                <option value="other">Other</option>
-              </select>
-            </div>
+      <div>
+        <label htmlFor={typeId} className="text-sm font-medium">Document type</label>
+        <select
+          id={typeId}
+          value={uploadFileType}
+          onChange={(event) => handleTypeChange(event.target.value as PortalUploadType)}
+          className="mt-1 h-11 w-full rounded-md border border-input bg-background px-3 text-sm"
+        >
+          {PORTAL_UPLOAD_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>{option.label}</option>
+          ))}
+        </select>
+      </div>
 
-            <div>
-              <label className="text-sm font-medium">File</label>
-              <div
-                className="mt-1 border-2 border-dashed border-border rounded-lg p-6 text-center cursor-pointer hover:border-secondary/50 transition-colors"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                {selectedFile ? (
-                  <div>
-                    <FileText className="w-8 h-8 mx-auto mb-2 text-secondary" />
-                    <p className="text-sm font-medium">{selectedFile.name}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {(selectedFile.size / 1024 / 1024).toFixed(2)} MB
-                    </p>
-                  </div>
-                ) : (
-                  <div>
-                    <Upload className="w-8 h-8 mx-auto mb-2 text-muted-foreground" />
-                    <p className="text-sm text-muted-foreground">Click to select a file</p>
-                    <p className="text-xs text-muted-foreground mt-1">
-                      PDF, TXT, images, or Word docs (max 10MB)
-                    </p>
-                  </div>
-                )}
-              </div>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.txt,.jpg,.jpeg,.png,.gif,.doc,.docx"
-                onChange={handleFileSelect}
-                className="hidden"
-              />
-            </div>
+      <div>
+        <span className="text-sm font-medium">File</span>
+        <div className="mt-1 grid grid-cols-2 gap-2">
+          <label htmlFor={photoInputId} className={pickerClass}>
+            <Camera className="h-6 w-6 text-muted-foreground" aria-hidden="true" />
+            Take a photo
+            <input
+              id={photoInputId}
+              type="file"
+              // Camera access goes through the file input; getUserMedia is blocked by Permissions-Policy: camera=().
+              accept="image/*"
+              capture="environment"
+              onChange={handleFileSelect}
+              className="sr-only"
+            />
+          </label>
+          <label htmlFor={fileInputId} className={pickerClass}>
+            <Upload className="h-6 w-6 text-muted-foreground" aria-hidden="true" />
+            Choose a file
+            <input
+              id={fileInputId}
+              type="file"
+              // No capture here, so a phone offers its gallery and files (PDFs) as well as the camera.
+              accept={fileAccept}
+              onChange={handleFileSelect}
+              className="sr-only"
+            />
+          </label>
+        </div>
+        <p className="mt-2 text-xs text-muted-foreground">Photo or PDF, up to 10MB</p>
+        {selectedFile && (
+          <p className="mt-2 flex items-center gap-2 text-sm" aria-live="polite">
+            <FileText className="h-5 w-5 shrink-0 text-secondary" aria-hidden="true" />
+            <span className="break-all font-medium">{selectedFile.name}</span>
+            <span className="shrink-0 text-xs text-muted-foreground">{(selectedFile.size / 1024 / 1024).toFixed(2)} MB</span>
+          </p>
+        )}
+      </div>
 
-            <div>
-              <label className="text-sm font-medium">Notes (Optional)</label>
-              <textarea
-                value={uploadNotes}
-                onChange={(e) => setUploadNotes(e.target.value)}
-                placeholder="Add any notes about this document..."
-                className="w-full min-h-[60px] mt-1 px-3 py-2 text-sm rounded-md border border-input bg-background"
-              />
-            </div>
+      <div>
+        <label htmlFor={notesId} className="text-sm font-medium">Notes (optional)</label>
+        <textarea
+          id={notesId}
+          value={uploadNotes}
+          onChange={(event) => setUploadNotes(event.target.value)}
+          maxLength={5000}
+          placeholder="Add any notes about this document..."
+          className="mt-1 min-h-[60px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+        />
+      </div>
 
-            <div className="flex gap-2 pt-4">
-              <Button
-                variant="outline"
-                className="flex-1"
-                onClick={() => { onClose(); reset(); }}
-              >
-                Cancel
-              </Button>
-              <Button
-                className="flex-1 bg-secondary text-secondary-foreground hover:bg-secondary/90"
-                onClick={handleUpload}
-                disabled={!selectedFile || uploading}
-              >
-                {uploading ? (
-                  <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                ) : (
-                  <Upload className="w-4 h-4 mr-2" />
-                )}
-                Upload
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      </motion.div>
-    </motion.div>
+      {error && (
+        <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          {error}
+        </p>
+      )}
+    </Dialog>
   );
 }

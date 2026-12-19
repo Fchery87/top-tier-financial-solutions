@@ -1,11 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clients, tasks } from '@/db/schema';
-import { and, asc, eq, ilike, or } from 'drizzle-orm';
+import { findPortalClientId } from '@/lib/portal/client';
+import { tasks } from '@/db/schema';
+import { and, eq, ilike, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { uploadClientDocument } from '@/lib/client-documents/store';
 import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
 import { contentMatchesDeclaredType } from '@/lib/client-documents/file-safety';
+import {
+  allowedPortalUploadMimeTypes,
+  isPortalUploadType,
+  PORTAL_UPLOAD_MAX_BYTES,
+  portalUploadTypeError,
+} from '@/lib/client-documents/portal-upload-types';
 import { onCreditReportImported } from '@/lib/client-requests/hooks';
 import { uploadLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
@@ -13,27 +20,17 @@ import { logServerEvent } from '@/lib/server-logger';
 import { readFormData, requiredFile } from '@/lib/request-validation';
 import { getPortalSessionUser } from '@/lib/portal-session';
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024;
-const ALLOWED_DOCUMENT_TYPES = new Set([
-  'identity_document',
-  'id_document',
-  'proof_of_address',
-  'credit_report',
-  'dispute_letter',
-  'correspondence',
-  'other',
-]);
-// No HTML: a client file must never be a page that could render in a staff browser.
-const ALLOWED_MIME_TYPES = new Set([
-  'application/pdf',
-  'text/plain',
-  'image/jpeg',
-  'image/png',
-  'image/gif',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-]);
+// How the internal review task names each stored document type.
+const REVIEW_TASK_NOUN: Partial<Record<string, string>> = {
+  credit_report: 'credit report',
+  government_id: 'ID document',
+  ssn_card: 'Social Security card',
+  proof_of_address: 'proof of address',
+  correspondence: 'correspondence',
+};
 
+// One shared list of portal document types and, per type, the allowed MIME types (identity documents: images and
+// PDFs only). No HTML anywhere: a client file must never be a page that could render in a staff browser.
 async function getAuthenticatedUser() {
   return getPortalSessionUser();
 }
@@ -59,7 +56,7 @@ async function postHandler(request: NextRequest) {
       return NextResponse.json({ error: 'Document type must be text' }, { status: 400 });
     }
     const fileType = fileTypeEntry?.trim() || 'other';
-    if (!ALLOWED_DOCUMENT_TYPES.has(fileType)) {
+    if (!isPortalUploadType(fileType)) {
       return NextResponse.json({ error: 'Invalid document type' }, { status: 400 });
     }
     const notesEntry = parsedForm.data.get('notes');
@@ -72,14 +69,12 @@ async function postHandler(request: NextRequest) {
     }
 
     // Validate file type (allow common document types)
-    if (!ALLOWED_MIME_TYPES.has(file.type)) {
-      return NextResponse.json({ 
-        error: 'Invalid file type. Allowed: PDF, TXT, images, Word documents.' 
-      }, { status: 400 });
+    if (!allowedPortalUploadMimeTypes(fileType).has(file.type)) {
+      return NextResponse.json({ error: portalUploadTypeError(fileType) }, { status: 400 });
     }
 
     // Validate file size (10MB max)
-    if (file.size > MAX_FILE_SIZE) {
+    if (file.size > PORTAL_UPLOAD_MAX_BYTES) {
       return NextResponse.json({ error: 'File too large. Maximum size is 10MB.' }, { status: 400 });
     }
 
@@ -90,15 +85,9 @@ async function postHandler(request: NextRequest) {
     }
 
     // Find the user's client record; documents belong to the client, not to a legacy case.
-    const [clientRecord] = await db
-      .select({ id: clients.id })
-      .from(clients)
-      .where(eq(clients.userId, user.id))
-      // Oldest client first, the same rule migration 0059 used to place legacy documents.
-      .orderBy(asc(clients.createdAt), asc(clients.id))
-      .limit(1);
+    const clientId = await findPortalClientId(user.id);
 
-    if (!clientRecord) {
+    if (!clientId) {
       return NextResponse.json({ 
         error: 'No active service engagement found. Please contact support.' 
       }, { status: 400 });
@@ -107,7 +96,7 @@ async function postHandler(request: NextRequest) {
     const now = new Date();
     const documentType = mapLegacyFileType(fileType);
     const created = await uploadClientDocument({
-      clientId: clientRecord.id,
+      clientId: clientId,
       documentType,
       file: { buffer, name: file.name, type: file.type, size: file.size },
       uploadedByKind: 'client',
@@ -119,26 +108,17 @@ async function postHandler(request: NextRequest) {
     // The client did what a re-import reminder asks: stop reminding. Staff still review and import the file.
     // The hook catches and logs its own failure, so it can never fail the upload.
     if (documentType === 'credit_report') {
-      await onCreditReportImported(clientRecord.id, null, now, 'client');
+      await onCreditReportImported(clientId, null, now, 'client');
     }
 
     // Automatically create an internal review task and complete any matching client-facing upload tasks
     try {
-      const clientId = clientRecord.id;
-
       // Create an internal task for the team to review this document
       // id_document and identity_document both map to government_id.
       const isIdentityDocument = documentType === 'government_id';
-      const humanType =
-        fileType === 'credit_report'
-          ? 'credit report'
-          : isIdentityDocument
-            ? 'ID document'
-            : fileType === 'dispute_letter'
-              ? 'dispute letter'
-              : fileType === 'correspondence'
-                ? 'correspondence'
-                : 'document';
+      // A Social Security card is as sensitive as an ID: high priority, staff-only review.
+      const isHighPriority = isIdentityDocument || documentType === 'ssn_card';
+      const humanType = fileType === 'dispute_letter' ? 'dispute letter' : REVIEW_TASK_NOUN[documentType] ?? 'document';
 
       const reviewTaskId = randomUUID();
 
@@ -148,9 +128,10 @@ async function postHandler(request: NextRequest) {
         assigneeId: null,
         createdById: null,
         title: `Review client ${humanType}`,
-        description: `Automatically created when the client uploaded ${file.name}.`,
+        // Never the client-supplied file name: it would reach a staff task. The type and id are ours.
+        description: `Automatically created when the client uploaded a document (type ${documentType}, document ${created.id}).`,
         status: 'todo',
-        priority: isIdentityDocument ? 'high' : 'medium',
+        priority: isHighPriority ? 'high' : 'medium',
         dueDate: null,
         completedAt: null,
         visibleToClient: false,

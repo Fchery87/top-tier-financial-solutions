@@ -3,6 +3,7 @@ import { and, asc, eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   clientAgreements,
+  clientFeeTerms,
   clients,
   complianceGateChecks,
   disclosureAcknowledgments,
@@ -18,11 +19,12 @@ import {
 } from '@/lib/compliance-gate';
 import { buildDocumentChecklist } from '@/lib/document-checklist';
 import { listChecklistDocuments } from '@/lib/client-documents/store';
+import { resolveLegacyAgreementFallback } from '@/lib/client-agreements/legacy-agreement';
 import { recordAdminActivity } from '@/lib/admin-activity';
 
 export async function loadComplianceGateFacts(engagementId: string): Promise<ComplianceGateFacts | null> {
   const [engagement] = await db
-    .select({ clientId: serviceEngagements.clientId, clientUserId: clients.userId })
+    .select({ clientId: serviceEngagements.clientId, clientUserId: clients.userId, createdAt: serviceEngagements.createdAt })
     .from(serviceEngagements)
     .innerJoin(clients, eq(serviceEngagements.clientId, clients.id))
     .where(eq(serviceEngagements.id, engagementId))
@@ -30,17 +32,40 @@ export async function loadComplianceGateFacts(engagementId: string): Promise<Com
 
   if (!engagement) return null;
 
-  const [agreement] = await db
+  // The engagement's OWN agreement: the newest signed one among all of this engagement's fee-terms rows (a revision
+  // that superseded the signed terms leaves the signed agreement standing). Never the client's newest signed
+  // agreement, which may belong to another engagement. A cancelled or expired agreement is never signed, so it
+  // fails every agreement check. The legacy fallback (resolveLegacyAgreementFallback) applies only to a sole active
+  // engagement with no fee terms row at all, for a legacy agreement signed on or after the engagement was created.
+  const [linkedAgreement] = await db
     .select({
       id: clientAgreements.id,
+      signedAt: clientAgreements.signedAt,
       cancellationDeadline: clientAgreements.cancellationDeadline,
       cancelledAt: clientAgreements.cancelledAt,
       feeTermsSnapshot: clientAgreements.feeTermsSnapshot,
     })
-    .from(clientAgreements)
-    .where(and(eq(clientAgreements.clientId, engagement.clientId), eq(clientAgreements.status, 'signed')))
+    .from(clientFeeTerms)
+    .innerJoin(clientAgreements, eq(clientFeeTerms.clientAgreementId, clientAgreements.id))
+    .where(and(
+      eq(clientFeeTerms.serviceEngagementId, engagementId),
+      eq(clientAgreements.clientId, engagement.clientId),
+      eq(clientAgreements.status, 'signed'),
+    ))
     .orderBy(sql`${clientAgreements.signedAt} desc nulls last`)
     .limit(1);
+
+  let agreement: typeof linkedAgreement | null = linkedAgreement ?? null;
+  let legacyFallbackBlocked: ComplianceGateFacts['legacyFallbackBlocked'];
+  if (!agreement) {
+    const fallback = await resolveLegacyAgreementFallback(db, {
+      clientId: engagement.clientId,
+      engagementId,
+      engagementCreatedAt: engagement.createdAt,
+    });
+    agreement = fallback.agreement;
+    legacyFallbackBlocked = fallback.blocked;
+  }
 
   const disclosures = agreement
     ? await db
@@ -68,12 +93,14 @@ export async function loadComplianceGateFacts(engagementId: string): Promise<Com
     clientUserId: engagement.clientUserId,
     signedAgreement: agreement
       ? {
+        signedAt: agreement.signedAt,
         cancellationDeadline: agreement.cancellationDeadline,
         cancelledAt: agreement.cancelledAt,
         feeTermsSnapshot: agreement.feeTermsSnapshot,
         disclosures: disclosures.map((row) => ({ acknowledged: row.acknowledged === true })),
       }
       : null,
+    ...(legacyFallbackBlocked ? { legacyFallbackBlocked } : {}),
     documentChecklist: buildDocumentChecklist(documents),
     firstServicesRenderedAt: firstEvent?.occurredAt ?? null,
     paymentReceivedAts: payments.map((row) => row.receivedAt),

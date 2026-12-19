@@ -21,6 +21,7 @@ function facts(overrides: Partial<Omit<PayableFacts, 'engagement'>> & { engageme
     ...rest,
     engagement: {
       status: 'active',
+      closureReason: null,
       salesChannel: 'online',
       servicePeriodEndsAt: null,
       resultsAchievedAt: null,
@@ -82,6 +83,20 @@ describe('decideInvoicePayable', () => {
       hasServicesRenderedEvent: false,
       engagement: { status: 'closed' },
     }))).toEqual({ payable: false, blockers: [{ kind: 'engagement_closed_without_service' }] });
+  });
+
+  it('stays payable for an engagement that closed normally after services were rendered', () => {
+    for (const status of ['closed', 'superseded'] as const) {
+      expect(decideInvoicePayable(facts({ hasServicesRenderedEvent: true, engagement: { status, closureReason: 'completed' } })))
+        .toEqual({ payable: true });
+      expect(decideInvoicePayable(facts({ hasServicesRenderedEvent: true, engagement: { status, closureReason: null } })))
+        .toEqual({ payable: true });
+    }
+  });
+
+  it('is not payable once the client cancelled, even with a services-rendered event and a passing gate', () => {
+    expect(decideInvoicePayable(facts({ hasServicesRenderedEvent: true, engagement: { status: 'closed', closureReason: 'cancelled_by_client' } })))
+      .toEqual({ payable: false, blockers: [{ kind: 'engagement_cancelled_by_client' }] });
   });
 
   it('blocks while the sales channel is unknown', () => {

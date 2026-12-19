@@ -14,6 +14,7 @@ import { attachTermsToAgreement, describeTermsForAgreement, FeeTermsLockedError 
 import { parsePagination } from '@/lib/pagination';
 import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
 import { z } from 'zod';
+import { effectiveCancellationDeadline } from '@/lib/client-agreements/business-days';
 
 class FeeTermsMissing extends Error {}
 
@@ -96,6 +97,9 @@ export async function GET(request: NextRequest) {
 
       const items = (await query).map(({ client_first_name, client_last_name, ...item }) => ({
         ...item,
+        cancellation_deadline: item.status === 'signed'
+          ? effectiveCancellationDeadline({ signedAt: item.signed_at, cancellationDeadline: item.cancellation_deadline })
+          : item.cancellation_deadline,
         client_name: decryptClientName(client_first_name, client_last_name).fullName,
       }));
 

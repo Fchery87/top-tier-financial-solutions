@@ -3,8 +3,8 @@ import { and, asc, desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { bankAuthorizations, invoices, paymentAttempts, paymentAuditLog } from '@/db/schema';
 import { CLIENT_ARCHIVED_CODE, CLIENT_ARCHIVED_MESSAGE, isClientArchived } from '@/lib/client-workspace/client-active';
-import { loadPayableFacts } from '@/lib/billing-facts';
-import { decideInvoicePayable, type PayableDecision, type SalesChannel } from '@/lib/billing-readiness';
+import { loadPayableFacts, lockEngagementBillingFacts } from '@/lib/billing-facts';
+import { decideInvoicePayable, type PayableDecision, type PayableFacts, type SalesChannel } from '@/lib/billing-readiness';
 import { summarizeInvoice, type InvoiceStatus } from '@/lib/invoice-ledger';
 import { achProcessor } from '@/lib/payments/ach-processor';
 import { getPaymentsConfig, type PaymentsConfig } from '@/lib/payments/config';
@@ -60,17 +60,19 @@ export function noticeEarliestFrom(details: string | null | undefined): Date | n
 
 const NOT_FOUND: CollectRefusal = { result: 'refused', code: 'NOT_FOUND', reason: 'Invoice not found' };
 
-async function loadFacts(invoice: InvoiceRow, now: Date): Promise<{ payable: PayableDecision; salesChannel: SalesChannel | null }> {
+async function loadFacts(invoice: InvoiceRow, now: Date): Promise<{ payable: PayableDecision; salesChannel: SalesChannel | null; payableFacts: PayableFacts | null }> {
   let payable: PayableDecision = { payable: false, blockers: [{ kind: 'no_services_rendered' }] };
   let salesChannel: SalesChannel | null = null;
+  let payableFacts: PayableFacts | null = null;
   if (invoice.serviceEngagementId) {
     const loaded = await loadPayableFacts(invoice.serviceEngagementId, now, invoice.id);
     if (loaded) {
       payable = decideInvoicePayable(loaded.facts);
       salesChannel = loaded.facts.engagement.salesChannel;
+      payableFacts = loaded.facts;
     }
   }
-  return { payable, salesChannel };
+  return { payable, salesChannel, payableFacts };
 }
 
 /** Reads everything decideCollection needs, from `executor` (the live db, or a transaction holding the invoice lock). */
@@ -187,9 +189,19 @@ export async function collectInvoice(input: {
       if (!locked) return NOT_FOUND;
 
       const changed = invoiceChangedSinceRead(found, locked);
+      let { payable, salesChannel } = facts;
+      if (!changed && locked.serviceEngagementId && facts.payableFacts) {
+        // Lock order: invoice, then engagement (shared). A client cancellation that committed after the facts were read
+        // before this transaction is seen here, and one still in flight waits until this collection commits.
+        const engagement = await lockEngagementBillingFacts(tx, locked.serviceEngagementId);
+        payable = engagement
+          ? decideInvoicePayable({ ...facts.payableFacts, engagement })
+          : { payable: false, blockers: [{ kind: 'no_services_rendered' }] };
+        salesChannel = engagement?.salesChannel ?? null;
+      }
       const { decision, authorizationId } = changed
         ? { decision: null, authorizationId: null }
-        : await evaluate(tx, { invoice: locked, method: input.method, now: input.now, config, ...facts });
+        : await evaluate(tx, { invoice: locked, method: input.method, now: input.now, config, payable, salesChannel });
       const amountChanged = !!decision && decision.ok && decision.amountCents !== input.expectedAmountCents;
 
       if (!decision || !decision.ok || !authorizationId || amountChanged) {

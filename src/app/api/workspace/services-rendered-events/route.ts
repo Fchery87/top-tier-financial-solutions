@@ -2,7 +2,8 @@ import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { disputes, servicesRenderedEvents } from '@/db/schema';
+import { disputes, serviceEngagements, servicesRenderedEvents } from '@/db/schema';
+import { engagementNotActiveResponse, lockActiveEngagementShared } from '@/lib/engagement-active';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { evaluateComplianceGateAction } from '@/lib/compliance-gate';
@@ -74,6 +75,18 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'First dispute package submitted requires a submitted dispute package' }, { status: 400 });
     }
 
+    const [engagement] = await db
+      .select({ clientId: serviceEngagements.clientId })
+      .from(serviceEngagements)
+      .where(eq(serviceEngagements.id, serviceEngagementId))
+      .limit(1);
+    if (!engagement || engagement.clientId !== clientId) {
+      return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
+    }
+    // A closed or superseded engagement (e.g. cancelled in the CROA window) never records Services Rendered.
+    const inactive = await engagementNotActiveResponse(serviceEngagementId, { clientId });
+    if (inactive) return inactive;
+
     const gateRecords = await syncComplianceGate(serviceEngagementId);
     if (!gateRecords) {
       return NextResponse.json({ error: 'Service engagement not found' }, { status: 404 });
@@ -92,18 +105,28 @@ export async function POST(request: NextRequest) {
       }, { status: 409 });
     }
 
+    // The insert re-checks the engagement under a FOR SHARE lock in the same transaction, so a client cancellation
+    // (engagement FOR NO KEY UPDATE) either committed first and is refused here, or waits until the event commits.
     const now = new Date();
-    const [created] = await db.insert(servicesRenderedEvents).values({
-      id: randomUUID(),
-      clientId,
-      serviceEngagementId,
-      eventType,
-      sourceDisputeId,
-      occurredAt: sourceDispute.sentAt,
-      recordedById: adminUser.id,
-      notes,
-      createdAt: now,
-    }).returning();
+    const occurredAt = sourceDispute.sentAt;
+    const outcome = await db.transaction(async (tx) => {
+      const refused = await lockActiveEngagementShared(tx, serviceEngagementId, clientId, { requireRestoration: false });
+      if (refused) return { refused };
+      const [row] = await tx.insert(servicesRenderedEvents).values({
+        id: randomUUID(),
+        clientId,
+        serviceEngagementId,
+        eventType,
+        sourceDisputeId,
+        occurredAt,
+        recordedById: adminUser.id,
+        notes,
+        createdAt: now,
+      }).returning();
+      return { created: row };
+    });
+    if (outcome.refused) return outcome.refused;
+    const created = outcome.created;
 
     return NextResponse.json(formatEvent(created), { status: 201 });
   } catch (error) {

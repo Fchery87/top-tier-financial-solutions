@@ -1,6 +1,9 @@
 import type { ComplianceGateCheckKey } from '@/lib/compliance-gate';
 import type { DeletionChargeStatus, InvoiceLineKind } from '@/db/schema';
 
+/** closure_reason written when the client cancels inside the CROA window (see cancel-store). */
+export const CLIENT_CANCELLATION_CLOSURE_REASON = 'cancelled_by_client';
+
 export type SalesChannel = 'telemarketing' | 'online' | 'in_person';
 
 export const SALES_CHANNELS: readonly SalesChannel[] = ['telemarketing', 'online', 'in_person'];
@@ -19,7 +22,8 @@ export type Blocker =
   | { kind: 'telemarketing_results_unverified'; reasons: TelemarketingLockReason[]; earliestReportDate: Date | null }
   | { kind: 'pay_per_delete_results_unverified' }
   | { kind: 'pay_per_delete_line_unverified' }
-  | { kind: 'engagement_closed_without_service' };
+  | { kind: 'engagement_closed_without_service' }
+  | { kind: 'engagement_cancelled_by_client' };
 
 export type PayableDecision = { payable: true } | { payable: false; blockers: Blocker[] };
 
@@ -49,6 +53,8 @@ export type PayableFacts = {
   serviceType: 'credit_audit' | 'credit_restoration';
   engagement: {
     status: 'active' | 'closed' | 'superseded';
+    /** Why the engagement closed; only 'cancelled_by_client' (CROA cancellation) blocks billing of rendered services. */
+    closureReason: string | null;
     salesChannel: SalesChannel | null;
     servicePeriodEndsAt: Date | null;
     resultsAchievedAt: Date | null;
@@ -114,6 +120,10 @@ export function decideInvoicePayable(facts: PayableFacts): PayableDecision {
     blockers.push(facts.engagement.status === 'active'
       ? { kind: 'no_services_rendered' }
       : { kind: 'engagement_closed_without_service' });
+  } else if (facts.engagement.closureReason === CLIENT_CANCELLATION_CLOSURE_REASON) {
+    // The client cancelled inside the CROA window: no invoice may be created, issued or collected. An engagement
+    // that closed normally after services were rendered stays billable (invoices for rendered services, ADR 0002).
+    blockers.push({ kind: 'engagement_cancelled_by_client' });
   }
 
   if (facts.engagement.salesChannel === null) {
@@ -167,6 +177,8 @@ export function describeBlocker(blocker: Blocker): string {
       return 'No services-rendered event is recorded for this engagement.';
     case 'engagement_closed_without_service':
       return 'The engagement closed before any service was rendered, so no fee can be charged.';
+    case 'engagement_cancelled_by_client':
+      return 'The client cancelled this engagement within the CROA Cancellation Window, so no invoice can be created, issued or collected for it.';
     case 'sales_channel_unknown':
       return 'Record how this sale was made (telemarketing, online or in person) before invoicing.';
     case 'telemarketing_results_unverified': {

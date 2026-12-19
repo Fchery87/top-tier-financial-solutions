@@ -8,6 +8,8 @@ const getSessionMock = vi.hoisted(() => vi.fn());
 const requestHooksMock = vi.hoisted(() => ({ onAgreementSigned: vi.fn(), onAgreementExpired: vi.fn() }));
 const headersMock = vi.hoisted(() => vi.fn());
 vi.mock('@/db/client', () => ({ db: dbMock }));
+const portalClientMock = vi.hoisted(() => ({ findPortalClientId: vi.fn(async () => 'client-1') }));
+vi.mock('@/lib/portal/client', () => portalClientMock);
 vi.mock('@/lib/client-requests/hooks', () => requestHooksMock);
 vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: getSessionMock } } }));
 vi.mock('next/headers', () => ({ headers: headersMock }));
@@ -40,6 +42,7 @@ function arrange(content: string) {
 describe('POST /api/portal/agreement/sign input hardening', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    portalClientMock.findPortalClientId.mockResolvedValue('client-1');
     getSessionMock.mockResolvedValue({ user: { id: 'u1' } });
     headersMock.mockImplementation(async () => new Headers({ 'user-agent': '"><script>ua()</script>', 'x-forwarded-for': '<b>1.2.3.4</b>' }));
     dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
