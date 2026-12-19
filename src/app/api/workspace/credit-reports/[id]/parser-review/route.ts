@@ -4,6 +4,8 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { analyzeCreditReport } from '@/lib/credit-analysis';
 import { reviewParserReport } from '@/lib/parser-review-store';
+import { ReparseConflict } from '@/lib/report-reparse';
+import { releaseReportClaim } from '@/lib/credit-report-claim';
 import { runPostImportBilling } from '@/lib/post-import-billing';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -37,12 +39,19 @@ export async function POST(request: NextRequest, context: RouteContext) {
       try {
         await analyzeCreditReport(reportId, { reviewDecision: 'approved', claimed: true, claimedAt: now });
       } catch (error) {
+        if (error instanceof ReparseConflict) {
+          return NextResponse.json({ code: 'REPARSE_CONFLICT', error: 'Existing items could not be matched safely. Review the report before retrying.' }, { status: 409 });
+        }
         logServerEvent({ level: 'error', event: 'server.app.api.workspace.credit.reports.id.parser.review.ingest.error', error });
         return NextResponse.json({ code: 'INGESTION_FAILED', error: 'The report was approved but could not be fully processed. Re-parse it to try again.' }, { status: 500 });
       }
     } else if (outcome.changed) {
       // A previously rejected report was approved again; its data is already ingested.
-      await runPostImportBilling({ reportId, now: new Date() });
+      try {
+        await runPostImportBilling({ reportId, now: new Date(), claimedAt: now });
+      } finally {
+        await releaseReportClaim(reportId, now);
+      }
     }
   }
   return NextResponse.json({ parser_review_status: outcome.parserReviewStatus });

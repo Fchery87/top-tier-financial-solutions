@@ -1,7 +1,6 @@
 import { db } from '@/db/client';
 import { 
   creditReports, 
-  creditAccounts, 
   negativeItems, 
   creditAnalyses,
   creditScoreHistory,
@@ -13,7 +12,8 @@ import {
   publicRecords,
   tasks,
 } from '@/db/schema';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
+import { beginReparse, ReparseConflict } from '@/lib/report-reparse';
 import { randomUUID } from 'crypto';
 import { getFileFromR2 } from './r2-storage';
 import { 
@@ -44,10 +44,10 @@ import { requiresNormalizationReview } from './credit-report-normalization/revie
 import { logServerEvent } from '@/lib/server-logger';
 import { toNegativeItemType } from '@/lib/enum-precheck';
 import { onCreditReportImported } from '@/lib/client-requests/hooks';
-import { encryptConsumerProfileData, encryptPersonalInfoDisputeData } from '@/lib/db-encryption';
+import { decryptNegativeItemData, encryptConsumerProfileData, encryptPersonalInfoDisputeData } from '@/lib/db-encryption';
 import { buildPiiDiscrepancies } from '@/lib/credit-analysis-pii';
 import { buildPublicRecordRows, deriveReportDate, resolveInquiryDisputes, resolvePersonalInfoDisputes } from '@/lib/credit-analysis-persistence';
-import { claimReportForProcessing, ReportBusyError } from '@/lib/credit-report-claim';
+import { claimReportForProcessing, releaseReportClaim, ReportBusyError } from '@/lib/credit-report-claim';
 import { escapeHtml } from '@/lib/safe-html';
 
 function determineParserReviewStatus(params: {
@@ -173,40 +173,54 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
 
   try {
     const report = preloaded ?? await readReport();
-    // Clear existing parsed data for re-analysis.
-    // Compliance items must be removed before their negative items: the FK nulls on
-    // delete, which would orphan them. Scope to this report only — deleting by clientId
-    // would wipe compliance items derived from the client's other reports.
-    await db.delete(fcraComplianceItems).where(
-      inArray(
-        fcraComplianceItems.negativeItemId,
-        db.select({ id: negativeItems.id }).from(negativeItems).where(eq(negativeItems.creditReportId, reportId))
-      )
-    );
-    // Sweep rows orphaned before this scoping existed (negativeItemId already nulled)
-    await db.delete(fcraComplianceItems).where(
-      and(eq(fcraComplianceItems.clientId, report.clientId), isNull(fcraComplianceItems.negativeItemId))
-    );
-    await db.delete(negativeItems).where(eq(negativeItems.creditReportId, reportId));
-    await db.delete(creditAccounts).where(eq(creditAccounts.creditReportId, reportId));
-    await db.delete(consumerProfiles).where(eq(consumerProfiles.creditReportId, reportId));
-    await db.delete(personalInfoDisputes).where(eq(personalInfoDisputes.creditReportId, reportId));
-    await db.delete(inquiryDisputes).where(eq(inquiryDisputes.creditReportId, reportId));
-    await db.delete(publicRecords).where(eq(publicRecords.creditReportId, reportId));
-    // The analysis row exists only once ingestion fully completed: a re-parse that stops for review must not leave
-    // the previous one behind, or parser review would read the report as already ingested.
-    await db.delete(creditAnalyses).where(eq(creditAnalyses.creditReportId, reportId));
-
+    // R2 and parsing can stall. Only start replacing rows once the data is ready,
+    // and lock the matching claim until all dependent writes have committed.
     const parsedData = await parseStoredCreditReport(report);
-
-    // Billing and comparison windows read report_date, so fill it from the report itself when staff left it blank.
-    if (!report.reportDate) {
-      const derivedReportDate = deriveReportDate(parsedData, report.bureau);
-      if (derivedReportDate) {
-        await db.update(creditReports).set({ reportDate: derivedReportDate }).where(eq(creditReports.id, reportId));
-        report.reportDate = derivedReportDate;
+    const now = new Date();
+    const status = await db.transaction(async (tx) => {
+      const [owner] = await tx.select().from(creditReports)
+        .where(ownsLock).for('update').limit(1);
+      if (!owner || owner.parserReviewStatus === 'rejected') throw new ReportBusyError();
+      return persistParsedReport(tx, { ...report, ...owner }, parsedData, options, claimedAt, now);
+    });
+    // Hooks and billing use other connections and must see committed results.
+    await onCreditReportImported(report.clientId, report.serviceEngagementId ?? null, now);
+    if (status === 'approved') {
+      try {
+        await runPostImportBilling({ reportId, now: new Date(), claimedAt });
+      } finally {
+        await releaseReportClaim(reportId, claimedAt);
       }
     }
+  } catch (error) {
+    if (error instanceof ReportBusyError) {
+      lockLost();
+      return;
+    }
+    logServerEvent({ level: 'error', event: 'server.lib.credit.analysis.error', error });
+    const refused = error instanceof ReparseConflict && (preloaded?.parseStatus === 'completed' || options.claimed);
+    const failed = await db.update(creditReports).set({
+      parseStatus: refused ? 'completed' : 'failed', parseStartedAt: null,
+      ...(refused && options.claimed ? { parserReviewStatus: 'needs_review' } : {}),
+      parseError: error instanceof ReparseConflict ? error.message : 'Credit report processing failed',
+    }).where(ownsLock).returning({ id: creditReports.id });
+    if (failed.length === 0) lockLost();
+    throw error;
+  }
+}
+
+type IngestionTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function persistParsedReport(
+  db: IngestionTx,
+  report: typeof creditReports.$inferSelect,
+  parsedData: ParsedCreditData,
+  options: AnalyzeCreditReportOptions,
+  claimedAt: Date,
+  now: Date,
+): Promise<'approved' | 'needs_review'> {
+    const reportId = report.id;
+    const ownsLock = and(eq(creditReports.id, reportId), eq(creditReports.parseStartedAt, claimedAt));
 
     const normalization = normalizeCreditReport({
       parsed: parsedData,
@@ -220,38 +234,52 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       logServerEvent({ level: 'warn', event: 'server.lib.credit.analysis.normalization.warn' });
     }
 
-    const now = new Date();
-
-    // Store consumer profile if available
-    if (parsedData.consumerProfile) {
-      await saveConsumerProfile(report.clientId, reportId, report.bureau, parsedData.consumerProfile);
+    const prepared = normalization.accounts.map(({ account }) => ({ account, derived: buildCreditAccountDerivedFields(account) }));
+    const parserReview = determineParserReviewStatus({
+      sourceConfidence: parsedData.detectedSource?.confidence,
+      accountCompleteness: prepared.map(row => row.derived.completenessScore),
+      accountCount: parsedData.accounts.length,
+      normalizationWarningCount: normalization.warnings.length,
+    });
+    const priorHold = report.parserReviewStatus === 'needs_review' && !!(report.parsedAt || report.parseError);
+    const hold = options.reviewDecision !== 'approved' && (priorHold || parserReview.status === 'needs_review');
+    const holdForReview = async () => {
+      const held = await db.update(creditReports).set({
+        parseStatus: 'completed', parseStartedAt: null, parserReviewStatus: 'needs_review', parseError: null,
+        parserConfidence: parsedData.detectedSource?.confidence === 'high' ? 90 : parsedData.detectedSource?.confidence === 'medium' ? 60 : 30,
+        parsedAt: now,
+        rawData: JSON.stringify({
+          scores: parsedData.scores, summary: parsedData.summary, accountCount: parsedData.accounts.length,
+          negativeItemCount: parsedData.negativeItems.length, ingestionPending: true,
+          parserReviewReason: parserReview.reason ?? 'Staff review required',
+        }),
+      }).where(ownsLock).returning({ id: creditReports.id });
+      if (!held.length) throw new ReportBusyError();
+      return 'needs_review' as const;
+    };
+    // Only the first import stores a preview. On re-parse keep the previous
+    // generation together until staff approves a full transactional refresh.
+    if (hold && (report.parsedAt || priorHold)) return holdForReview();
+    const reparse = await beginReparse(db, reportId, report.clientId);
+    if (hold && reparse.hasPreviousRows) return holdForReview();
+    if (!report.reportDate) {
+      const derivedReportDate = deriveReportDate(parsedData, report.bureau);
+      if (derivedReportDate) {
+        await db.update(creditReports).set({ reportDate: derivedReportDate }).where(eq(creditReports.id, reportId));
+        report.reportDate = derivedReportDate;
+      }
     }
+    await db.delete(consumerProfiles).where(eq(consumerProfiles.creditReportId, reportId));
+    if (parsedData.consumerProfile) await saveConsumerProfile(db, report.clientId, reportId, report.bureau, parsedData.consumerProfile);
 
     // Store parsed accounts with completeness scoring
-    const storedAccountIds: string[] = [];
-    const accountIdMap = new Map<string, string>(); // Map creditor+account# to accountId
-    const completenessScores: number[] = [];
-    
-    for (const { account } of normalization.accounts) {
+    const storedAccounts: Array<{ id: string; account: ParsedCreditData['accounts'][number]; bureau: string | null; number?: string }> = [];
+    for (const { account, derived } of prepared) {
       const accountStatus = account.accountStatus as StandardizedAccount['accountStatus'] | undefined;
       const paymentStatus = account.paymentStatus as StandardizedAccount['paymentStatus'] | undefined;
       const accountCategory = account.accountType as StandardizedAccount['accountCategory'] | undefined;
 
-      const { completenessScore, missingFields, remarks } = buildCreditAccountDerivedFields({
-        creditorName: account.creditorName,
-        accountNumber: account.accountNumber,
-        accountType: account.accountType,
-        accountStatus: account.accountStatus,
-        balance: account.balance,
-        creditLimit: account.creditLimit,
-        highCredit: account.highCredit,
-        dateOpened: account.dateOpened,
-        dateReported: account.dateReported,
-        paymentStatus: account.paymentStatus,
-        remarks: account.remarks,
-      });
-
-      completenessScores.push(completenessScore);
+      const { completenessScore, missingFields, remarks } = derived;
 
       // Re-calculate negative status and risk using metro2 functions
       const isNegativeCalc = isAccountNegative({
@@ -269,12 +297,8 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       for (const bureau of getAccountBureaus(account, report.bureau)) {
         const evidence = bureau ? account.bureauEvidence?.[bureau] : undefined;
         const accountNumber = evidence?.accountNumber ?? account.accountNumber;
-        const accountId = randomUUID();
-        storedAccountIds.push(accountId);
-        accountIdMap.set(`${account.creditorName}|${accountNumber || ''}`.toLowerCase(), accountId);
-
-        await db.insert(creditAccounts).values({
-          id: accountId,
+        const accountId = await reparse.saveAccount({
+          id: randomUUID(),
           creditReportId: reportId,
           clientId: report.clientId,
           creditorName: account.creditorName,
@@ -304,46 +328,16 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
           remarks,
           createdAt: new Date(),
         });
+        storedAccounts.push({ id: accountId, account, bureau, number: accountNumber });
       }
     }
 
-    const parserReview = options.reviewDecision === 'approved' ? { status: 'approved' as const } : determineParserReviewStatus({
-      sourceConfidence: parsedData.detectedSource?.confidence,
-      accountCompleteness: completenessScores,
-      accountCount: parsedData.accounts.length,
-      normalizationWarningCount: normalization.warnings.length,
-    });
-
-    if (parserReview.status === 'needs_review') {
-      const held = await db
-        .update(creditReports)
-        .set({
-          parseStatus: 'completed',
-          parseStartedAt: null, // releases the parse lock
-          parserReviewStatus: 'needs_review',
-          parserConfidence: parsedData.detectedSource?.confidence === 'high' ? 90 : parsedData.detectedSource?.confidence === 'medium' ? 60 : 30,
-          parsedAt: now,
-          rawData: JSON.stringify({
-            scores: parsedData.scores,
-            summary: parsedData.summary,
-            accountCount: parsedData.accounts.length,
-            negativeItemCount: parsedData.negativeItems.length,
-            parserReviewReason: parserReview.reason,
-          }),
-        })
-        .where(ownsLock)
-        .returning({ id: creditReports.id });
-      if (held.length === 0) {
-        lockLost();
-        return;
-      }
-
-      // The report is imported even while its parse waits for review; the hook never throws.
-      await onCreditReportImported(report.clientId, report.serviceEngagementId ?? null, now);
-      return;
-    }
+    if (hold) return holdForReview();
 
     // Store negative items and calculate FCRA compliance
+    await db.delete(personalInfoDisputes).where(eq(personalInfoDisputes.creditReportId, reportId));
+    await db.delete(inquiryDisputes).where(eq(inquiryDisputes.creditReportId, reportId));
+    await db.delete(publicRecords).where(eq(publicRecords.creditReportId, reportId));
     // CRITICAL FIX: Link negative items to their corresponding credit accounts
     // ENHANCEMENT: Extract per-bureau presence data from ExtendedParsedCreditData
     const extendedData = isExtendedParsedData(parsedData) ? parsedData : undefined;
@@ -393,35 +387,20 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
     const negativeItemDedup = new Set<string>();
 
     for (const { item } of normalization.negativeItems) {
-      const negativeItemId = randomUUID();
-      
-      // Try to find matching credit account by creditor name
-      // Some negative items (like collections) might not have exact account number matches
-      let matchedAccountId: string | null = null;
-      
-      // First try exact match with account number if available
-      if (item.accountNumber) {
-        const lookupKey = `${item.creditorName}|${item.accountNumber}`.toLowerCase();
-        matchedAccountId = accountIdMap.get(lookupKey) || null;
-      }
-      
-      // If no match and no account number, try fuzzy match by creditor name only
-      if (!matchedAccountId) {
-        const creditorLower = item.creditorName.toLowerCase();
-        for (const [key, accountId] of accountIdMap.entries()) {
-          if (key.startsWith(creditorLower + '|')) {
-            matchedAccountId = accountId;
-            break;
-          }
-        }
-      }
+      const bureau = item.bureau?.toLowerCase();
+      const candidates = storedAccounts.filter(row =>
+        row.account.creditorName.trim().toLowerCase() === item.creditorName.trim().toLowerCase()
+        && (!item.accountNumber || row.number === item.accountNumber)
+        && (!bureau || bureau === 'combined' || row.bureau === bureau));
+      // Several views of one parser account are equivalent for a merged item.
+      // Different accounts at the same creditor are never interchangeable.
+      const match = new Set(candidates.map(row => row.account)).size === 1 ? candidates[0] : undefined;
+      const matchedAccountId = match?.id ?? null;
       
       // Find matching derogatory account for per-bureau data
       const derogatoryMatchResult = findDerogatoryMatch(item.creditorName, item.accountNumber, item.amount, derogatoryAccounts);
       const derogatoryMatch = derogatoryMatchResult.match;
-      const matchedAccount = matchedAccountId
-        ? parsedData.accounts.find(account => accountIdMap.get(`${account.creditorName}|${account.accountNumber || ''}`.toLowerCase()) === matchedAccountId)
-        : undefined;
+      const matchedAccount = match?.account;
       const {
         onTransunion,
         onExperian,
@@ -454,8 +433,8 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       }
       bureauKeys.forEach(key => negativeItemDedup.add(buildDedupKey(key)));
       
-      await db.insert(negativeItems).values({
-        id: negativeItemId,
+      const negativeItemId = await reparse.saveItem({
+        id: randomUUID(),
         creditReportId: reportId,
         clientId: report.clientId,
         creditAccountId: matchedAccountId, // CRITICAL: Link to credit account for Metro 2 data
@@ -486,6 +465,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       
       // Calculate and store FCRA compliance for this item
       await saveFcraComplianceItem(
+        db,
         report.clientId,
         negativeItemId,
         item,
@@ -493,6 +473,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       );
     }
     
+    await reparse.finish();
     // The loaders behind cross-bureau and timeline findings read completed reports only, so the report
     // must be visible as completed before detection runs. A failure from here on still marks it failed (catch below).
     await db
@@ -501,7 +482,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       .where(eq(creditReports.id, reportId));
 
     // Run cross-bureau discrepancy detection for this report pull only
-    await detectBureauDiscrepancies(report.clientId, reportId);
+    await detectBureauDiscrepancies(db, report.clientId, reportId);
 
     // Create or update analysis
     const analysisId = randomUUID();
@@ -509,9 +490,9 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       id: analysisId,
       clientId: report.clientId,
       creditReportId: reportId,
-      scoreTransunion: parsedData.scores.transunion,
-      scoreExperian: parsedData.scores.experian,
-      scoreEquifax: parsedData.scores.equifax,
+      scoreTransunion: parsedData.scores.transunion ?? null,
+      scoreExperian: parsedData.scores.experian ?? null,
+      scoreEquifax: parsedData.scores.equifax ?? null,
       totalAccounts: parsedData.summary.totalAccounts,
       openAccounts: parsedData.summary.openAccounts,
       closedAccounts: parsedData.summary.closedAccounts,
@@ -554,18 +535,24 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       ? Math.round(validScores.reduce((a, b) => a + b, 0) / validScores.length)
       : null;
 
-    await db.insert(creditScoreHistory).values({
-      id: randomUUID(),
-      clientId: report.clientId,
-      creditReportId: reportId,
-      scoreTransunion: parsedData.scores.transunion,
-      scoreExperian: parsedData.scores.experian,
-      scoreEquifax: parsedData.scores.equifax,
+    // The report lock serializes imports. Preserve the observation's ID, time and notes.
+    const [existingScore] = await db.select({ id: creditScoreHistory.id }).from(creditScoreHistory)
+      .where(and(eq(creditScoreHistory.creditReportId, reportId), eq(creditScoreHistory.clientId, report.clientId), eq(creditScoreHistory.source, 'credit_report')))
+      .orderBy(desc(creditScoreHistory.recordedAt), desc(creditScoreHistory.id)).limit(1).for('update');
+    const scores = {
+      scoreTransunion: analysisValues.scoreTransunion,
+      scoreExperian: analysisValues.scoreExperian,
+      scoreEquifax: analysisValues.scoreEquifax,
       averageScore,
-      source: 'credit_report',
-      recordedAt: now,
-      createdAt: now,
-    });
+    };
+    if (existingScore) {
+      await db.update(creditScoreHistory).set(scores).where(eq(creditScoreHistory.id, existingScore.id));
+    } else {
+      await db.insert(creditScoreHistory).values({
+        id: randomUUID(), clientId: report.clientId, creditReportId: reportId, ...scores,
+        source: 'credit_report', recordedAt: now, createdAt: now,
+      });
+    }
 
     // Update report status
     const finished = await db
@@ -575,6 +562,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
         // The lock is kept (released below, after billing): deletion and a re-parse stay shut out until billing has
         // read this report, so billing never meets a deleted or half-rebuilt one.
         parserReviewStatus: 'approved',
+        parseError: null,
         parserConfidence: parsedData.detectedSource?.confidence === 'high' ? 90 : parsedData.detectedSource?.confidence === 'medium' ? 60 : 30,
         parsedAt: now,
         rawData: JSON.stringify({
@@ -586,42 +574,8 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       })
       .where(ownsLock)
       .returning({ id: creditReports.id });
-    if (finished.length === 0) {
-      // Another run reclaimed this report's stale lock: it owns the final status and the billing, not this one.
-      lockLost();
-      return;
-    }
-    // Closes re-import requests opened before this report; never throws.
-    await onCreditReportImported(report.clientId, report.serviceEngagementId ?? null, now);
-
-    // Never throws, so billing cannot change the import result.
-    await runPostImportBilling({ reportId, now: new Date() });
-
-    // Billing is done: release the lock, only while it still holds this run's claim time.
-    try {
-      await db.update(creditReports).set({ parseStartedAt: null }).where(ownsLock);
-    } catch (releaseError) {
-      // The import already succeeded; an unreleased lock expires on its own after 30 minutes.
-      logServerEvent({ level: 'error', event: 'parse_lock_release_failed', resourceType: 'credit_report', resourceId: reportId, error: releaseError });
-    }
-
-  } catch (error) {
-    logServerEvent({ level: 'error', event: 'server.lib.credit.analysis.error', error: error });
-    
-    // Update status to failed
-    const failed = await db
-      .update(creditReports)
-      .set({
-        parseStatus: 'failed',
-        parseStartedAt: null, // releases the parse lock
-        parseError: error instanceof Error ? error.message : 'Unknown error',
-      })
-      .where(ownsLock)
-      .returning({ id: creditReports.id });
-    if (failed.length === 0) lockLost(); // another run owns the report now; its state is left alone
-
-    throw error;
-  }
+    if (finished.length === 0) throw new ReportBusyError();
+    return 'approved';
 }
 
 function getRecommendedAction(item: { itemType: string; riskSeverity: string }): string {
@@ -701,6 +655,7 @@ function generateRecommendations(data: ParsedCreditData): string[] {
 // ============================================
 
 async function saveConsumerProfile(
+  db: IngestionTx,
   clientId: string,
   creditReportId: string,
   bureau: string | null,
@@ -761,6 +716,7 @@ async function saveConsumerProfile(
 // ============================================
 
 async function saveFcraComplianceItem(
+  db: IngestionTx,
   clientId: string,
   negativeItemId: string,
   item: {
@@ -814,8 +770,8 @@ async function saveFcraComplianceItem(
 // CROSS-BUREAU DISCREPANCY DETECTION
 // ============================================
 
-async function detectBureauDiscrepancies(clientId: string, creditReportId: string): Promise<void> {
-  const comparableAccounts = await loadComparableTradelines(clientId, creditReportId);
+async function detectBureauDiscrepancies(db: IngestionTx, clientId: string, creditReportId: string): Promise<void> {
+  const comparableAccounts = await loadComparableTradelines(clientId, creditReportId, db);
 
   const allProfiles = await db
     .select()
@@ -825,7 +781,7 @@ async function detectBureauDiscrepancies(clientId: string, creditReportId: strin
   // Clear existing discrepancies for this report before writing the latest pull snapshot.
   await db.delete(bureauDiscrepancies).where(eq(bureauDiscrepancies.creditReportId, creditReportId));
 
-  const timelineFindings = await loadTimelineFindings(clientId, creditReportId);
+  const timelineFindings = await loadTimelineFindings(clientId, creditReportId, db);
   const accountDiscrepancies = [
     ...buildCrossBureauDiscrepancies(clientId, creditReportId, comparableAccounts),
     ...buildTimelineDiscrepancies(clientId, creditReportId, timelineFindings),
@@ -833,25 +789,26 @@ async function detectBureauDiscrepancies(clientId: string, creditReportId: strin
   if (accountDiscrepancies.length > 0) {
     await db.insert(bureauDiscrepancies).values(accountDiscrepancies);
   }
-  await createReinsertionWorkItems(clientId, timelineFindings);
-  await createHeldFindingWorkItems(clientId, creditReportId);
+  await createReinsertionWorkItems(db, clientId, timelineFindings);
+  await createHeldFindingWorkItems(db, clientId, creditReportId);
 
-  await detectPiiDiscrepancies(clientId, creditReportId, allProfiles);
+  await detectPiiDiscrepancies(db, clientId, creditReportId, allProfiles);
 }
 
 /** An item whose only Findings are interpretive waits for staff review before any letter cites it. */
-async function createHeldFindingWorkItems(clientId: string, creditReportId: string): Promise<void> {
+async function createHeldFindingWorkItems(db: IngestionTx, clientId: string, creditReportId: string): Promise<void> {
   const items = await db
     .select({ id: negativeItems.id, creditorName: negativeItems.creditorName })
     .from(negativeItems)
     .where(eq(negativeItems.creditReportId, creditReportId));
-  const findings = await collectItemFindings(clientId, items.map(item => item.id));
+  const findings = await collectItemFindings(clientId, items.map(item => item.id), db);
   for (const item of items) {
     const mine = findings.filter(finding => finding.itemId === item.id);
     if (mine.length === 0 || mine.some(finding => finding.tier === 'objective')) continue;
     const pending = mine.filter(finding => finding.review === null);
     if (pending.length === 0) continue;
-    const title = `Review held findings: ${item.creditorName}`;
+    const name = decryptNegativeItemData(item).creditorName;
+    const title = `Review held findings: ${name}`;
     const [existing] = await db
       .select({ id: tasks.id })
       .from(tasks)
@@ -862,7 +819,7 @@ async function createHeldFindingWorkItems(clientId: string, creditReportId: stri
       id: randomUUID(),
       clientId,
       title,
-      description: `${item.creditorName} has ${pending.length} interpretive ${pending.length === 1 ? 'finding' : 'findings'} and no objective one. Approve or drop each in the client's Disputes tab under Held Findings before generating a letter for it.`,
+      description: `${name} has ${pending.length} interpretive ${pending.length === 1 ? 'finding' : 'findings'} and no objective one. Approve or drop each in the client's Disputes tab under Held Findings before generating a letter for it.`,
       priority: 'medium',
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -871,7 +828,7 @@ async function createHeldFindingWorkItems(clientId: string, creditReportId: stri
 }
 
 /** A Reinsertion needs staff to ask the client whether the bureau's written notice arrived. */
-async function createReinsertionWorkItems(clientId: string, findings: TimelineFinding[]): Promise<void> {
+async function createReinsertionWorkItems(db: IngestionTx, clientId: string, findings: TimelineFinding[]): Promise<void> {
   for (const finding of findings.filter(item => item.kind === 'reinserted')) {
     const title = `Reinsertion on ${bureauName(finding.bureau)}: ${finding.creditorName}`;
     const [existing] = await db
@@ -894,6 +851,7 @@ async function createReinsertionWorkItems(clientId: string, findings: TimelineFi
 
 /** Compares decrypted consumer profile names and addresses across bureaus; writes masked rows only. */
 async function detectPiiDiscrepancies(
+  db: IngestionTx,
   clientId: string,
   creditReportId: string,
   profiles: Parameters<typeof buildPiiDiscrepancies>[2],

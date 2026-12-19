@@ -34,6 +34,7 @@ export async function saveCorrection(input: {
         .select()
         .from(table)
         .where(and(eq(table.id, input.targetId), eq(table.clientId, input.clientId), eq(table.creditReportId, input.creditReportId)))
+        .for('update')
         .limit(1);
       if (!row) return refuse(404, 'NOT_FOUND', 'Item not found on this report');
 

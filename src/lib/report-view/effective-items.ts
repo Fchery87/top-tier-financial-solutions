@@ -23,12 +23,12 @@ type Target = { kind: Kind; id: string };
 const targetKey = (kind: Kind, id: string) => `${kind}:${id}`;
 
 /** Live (not superseded) corrections for the targets, in one query, keyed by `${kind}:${id}`. */
-export async function loadLiveCorrections(targets: Target[]): Promise<Map<string, CorrectionRecord[]>> {
+export async function loadLiveCorrections(targets: Target[], reader: Pick<typeof db, 'select'> = db): Promise<Map<string, CorrectionRecord[]>> {
   const byTarget = new Map<string, CorrectionRecord[]>();
   const ids = [...new Set(targets.map((target) => target.id))];
   if (ids.length === 0) return byTarget;
   const wanted = new Set(targets.map((target) => targetKey(target.kind, target.id)));
-  const rows = await db
+  const rows = await reader
     .select()
     .from(itemCorrections)
     .where(and(inArray(itemCorrections.targetId, ids), isNull(itemCorrections.supersededAt)));
@@ -58,9 +58,9 @@ export function applyLiveCorrections<T extends { id: string }>(kind: Kind, rows:
 }
 
 /** Loads and applies live corrections to rows the caller already read and decrypted. */
-export async function withLiveCorrections<T extends { id: string }>(kind: Kind, rows: T[]): Promise<Array<Effective<T>>> {
+export async function withLiveCorrections<T extends { id: string }>(kind: Kind, rows: T[], reader: Pick<typeof db, 'select'> = db): Promise<Array<Effective<T>>> {
   if (rows.length === 0) return [];
-  const corrections = await loadLiveCorrections(rows.map((row) => ({ kind, id: row.id })));
+  const corrections = await loadLiveCorrections(rows.map((row) => ({ kind, id: row.id })), reader);
   return applyLiveCorrections(kind, rows, corrections);
 }
 
@@ -69,13 +69,13 @@ const decryptAccount = (row: CreditAccountRow) => decryptCreditAccountData(row a
 
 export type NegativeItemFilter = { ids: string[] } | { clientId: string; creditReportId?: string };
 
-async function selectNegativeItems(filter: NegativeItemFilter, options: { includeNotDisputing?: boolean }): Promise<NegativeItemRow[]> {
+async function selectNegativeItems(filter: NegativeItemFilter, options: { includeNotDisputing?: boolean }, reader: Pick<typeof db, 'select'> = db): Promise<NegativeItemRow[]> {
   if ('ids' in filter && filter.ids.length === 0) return [];
   const conditions: SQL[] = 'ids' in filter
     ? [inArray(negativeItems.id, filter.ids)]
     : [eq(negativeItems.clientId, filter.clientId), ...(filter.creditReportId ? [eq(negativeItems.creditReportId, filter.creditReportId)] : [])];
   if (!options.includeNotDisputing) conditions.push(eq(negativeItems.disposition, 'disputable'));
-  return db
+  return reader
     .select()
     .from(negativeItems)
     .where(and(...conditions))
@@ -89,9 +89,10 @@ async function selectNegativeItems(filter: NegativeItemFilter, options: { includ
 export async function loadEffectiveNegativeItems(
   filter: NegativeItemFilter,
   options: { includeNotDisputing?: boolean } = {},
+  reader: Pick<typeof db, 'select'> = db,
 ): Promise<EffectiveNegativeItem[]> {
-  const rows = (await selectNegativeItems(filter, options)).map(decryptItem);
-  return withLiveCorrections('negative_item', rows);
+  const rows = (await selectNegativeItems(filter, options, reader)).map(decryptItem);
+  return withLiveCorrections('negative_item', rows, reader);
 }
 
 /**
@@ -110,22 +111,22 @@ export async function loadClientNegativeItems(clientId: string, ids: string[]): 
 export const NEGATIVE_ITEM_NOT_FOUND_BODY = { error: 'Negative item not found', code: 'NOT_FOUND' } as const;
 
 /** Credit account rows by id, decrypted, with live corrections applied. */
-export async function loadEffectiveCreditAccounts(ids: string[]): Promise<EffectiveCreditAccount[]> {
+export async function loadEffectiveCreditAccounts(ids: string[], reader: Pick<typeof db, 'select'> = db): Promise<EffectiveCreditAccount[]> {
   const unique = [...new Set(ids)];
   if (unique.length === 0) return [];
-  const rows = (await db.select().from(creditAccounts).where(inArray(creditAccounts.id, unique))).map(decryptAccount);
-  return withLiveCorrections('credit_account', rows);
+  const rows = (await reader.select().from(creditAccounts).where(inArray(creditAccounts.id, unique))).map(decryptAccount);
+  return withLiveCorrections('credit_account', rows, reader);
 }
 
 /** A client's credit account rows sharing any of these tradeline keys, decrypted, with live corrections applied. */
-export async function loadEffectiveCreditAccountsByTradelineKey(clientId: string, keys: string[]): Promise<EffectiveCreditAccount[]> {
+export async function loadEffectiveCreditAccountsByTradelineKey(clientId: string, keys: string[], reader: Pick<typeof db, 'select'> = db): Promise<EffectiveCreditAccount[]> {
   const unique = [...new Set(keys)];
   if (unique.length === 0) return [];
-  const rows = (await db
+  const rows = (await reader
     .select()
     .from(creditAccounts)
     .where(and(eq(creditAccounts.clientId, clientId), inArray(creditAccounts.tradelineKey, unique)))).map(decryptAccount);
-  return withLiveCorrections('credit_account', rows);
+  return withLiveCorrections('credit_account', rows, reader);
 }
 
 /**

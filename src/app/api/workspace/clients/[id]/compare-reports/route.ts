@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clients, creditReports, negativeItems, creditAccounts, creditScoreHistory } from '@/db/schema';
+import { clients, creditReports, creditScoreHistory } from '@/db/schema';
+import { reportData } from '@/lib/report-view/report-comparison-loader';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { and, eq, desc } from 'drizzle-orm';
@@ -74,39 +75,7 @@ export async function GET(
       return NextResponse.json({ error: 'Credit report not found' }, { status: 404 });
     }
 
-    // Get negative items from both reports
-    const olderNegativeItems = await db
-      .select()
-      .from(negativeItems)
-      .where(eq(negativeItems.creditReportId, olderReportId));
-
-    const newerNegativeItems = await db
-      .select()
-      .from(negativeItems)
-      .where(eq(negativeItems.creditReportId, newerReportId));
-
-    // Get accounts from both reports
-    const olderAccounts = await db
-      .select()
-      .from(creditAccounts)
-      .where(eq(creditAccounts.creditReportId, olderReportId));
-
-    const newerAccounts = await db
-      .select()
-      .from(creditAccounts)
-      .where(eq(creditAccounts.creditReportId, newerReportId));
-
-    // Get score history for comparison period
-    const scoreHistory = await db
-      .select()
-      .from(creditScoreHistory)
-      .where(eq(creditScoreHistory.clientId, clientId))
-      .orderBy(desc(creditScoreHistory.recordedAt));
-
-    const reviewGate = reviewReportPulls(
-      { report: olderReport, negativeItems: olderNegativeItems },
-      { report: newerReport, negativeItems: newerNegativeItems },
-    );
+    const reviewGate = reviewReportPulls({ report: olderReport }, { report: newerReport });
 
     if (!reviewGate.approved) {
       return NextResponse.json(
@@ -118,19 +87,11 @@ export async function GET(
       );
     }
 
-    // Compare and find differences
-    const comparison = compareReportData(
-      {
-        report: olderReport,
-        negativeItems: olderNegativeItems,
-        accounts: olderAccounts,
-      },
-      {
-        report: newerReport,
-        negativeItems: newerNegativeItems,
-        accounts: newerAccounts,
-      }
-    );
+    const [older, newer] = await Promise.all([reportData(olderReport), reportData(newerReport)]);
+    const comparison = compareReportData(older, newer);
+    const scoreHistory = await db.select().from(creditScoreHistory)
+      .where(and(eq(creditScoreHistory.clientId, clientId), eq(creditScoreHistory.source, 'credit_report')))
+      .orderBy(desc(creditScoreHistory.recordedAt), desc(creditScoreHistory.id));
 
     // Audit both report reads before any report data leaves the server; a failed write fails the read.
     for (const creditReportId of [olderReport.id, newerReport.id]) {

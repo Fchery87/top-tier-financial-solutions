@@ -6,6 +6,7 @@ import { creditReports } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import { analyzeCreditReport } from '@/lib/credit-analysis';
 import { ReportBusyError } from '@/lib/credit-report-claim';
+import { ReparseConflict } from '@/lib/report-reparse';
 import { findLiveDuplicate } from '@/lib/credit-report-duplicates';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
 import { logServerEvent } from '@/lib/server-logger';
@@ -41,6 +42,9 @@ async function postHandler(
     await analyzeCreditReport(id);
     return NextResponse.json({ success: true, message: 'Credit report analyzed successfully' });
   } catch (error) {
+    if (error instanceof ReparseConflict) {
+      return NextResponse.json({ code: 'REPARSE_CONFLICT', error: 'Existing items could not be matched safely. Review the report before retrying.' }, { status: 409 });
+    }
     if (error instanceof ReportBusyError) {
       return NextResponse.json({ code: 'REPORT_PROCESSING', error: 'This report is already being processed. Try again in a few minutes.' }, { status: 409 });
     }

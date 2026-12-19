@@ -98,7 +98,7 @@ function parseDetails(raw: string | null): Record<string, unknown> | null {
  * of the engagement that billed them) and flags those the report shows back. Idempotent: a flagged charge is not re-flagged, and a flag staff dismissed for
  * this same report is not raised again.
  */
-export async function runReinsertionCheck(input: { reportId: string; now: Date }): Promise<{ flagged: number }> {
+export async function runReinsertionCheck(input: { reportId: string; now: Date; claimedAt?: Date }): Promise<{ flagged: number }> {
   const [report] = await db
     .select({
       id: creditReports.id,
@@ -168,12 +168,12 @@ export async function runReinsertionCheck(input: { reportId: string; now: Date }
   return db.transaction(async (tx) => {
     // Lock order: report row, then charge rows. A report un-approved meanwhile flags nothing.
     const [locked] = await tx
-      .select({ parseStatus: creditReports.parseStatus, parserReviewStatus: creditReports.parserReviewStatus })
+      .select({ parseStatus: creditReports.parseStatus, parserReviewStatus: creditReports.parserReviewStatus, parseStartedAt: creditReports.parseStartedAt })
       .from(creditReports)
       .where(eq(creditReports.id, report.id))
       .for('update')
       .limit(1);
-    if (!reportApproved(locked)) return { flagged: 0 };
+    if (!reportApproved(locked) || (input.claimedAt && locked?.parseStartedAt?.getTime() !== input.claimedAt.getTime())) return { flagged: 0 };
 
     await tx
       .select({ id: deletionCharges.id })

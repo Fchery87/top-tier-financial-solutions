@@ -37,6 +37,18 @@ function alreadyFlagged(matchSignals: string | null): boolean {
 class ConfirmedChargesError extends Error {}
 class ReportProcessingError extends Error {}
 
+// A held re-parse retains the previous analysis. Rejecting that hold must not
+// turn the next approval into billing-only approval of the previous data.
+function pendingIngestion(raw: string | null): boolean {
+  if (!raw) return false;
+  try {
+    const summary = JSON.parse(raw);
+    return summary?.ingestionPending === true || !!summary?.parserReviewReason;
+  } catch {
+    return true;
+  }
+}
+
 async function hasAnalysis(executor: Pick<typeof db, 'select'>, reportId: string): Promise<boolean> {
   const rows = await executor
     .select({ id: creditAnalyses.id })
@@ -65,7 +77,7 @@ export async function reviewParserReport(input: {
     return await db.transaction(async (tx) => {
       // The report row lock serializes this decision with deletion detection's write.
       const [report] = await tx
-        .select({ id: creditReports.id, clientId: creditReports.clientId, parseStatus: creditReports.parseStatus, parseStartedAt: creditReports.parseStartedAt, parserReviewStatus: creditReports.parserReviewStatus })
+        .select({ id: creditReports.id, clientId: creditReports.clientId, parseStatus: creditReports.parseStatus, parseStartedAt: creditReports.parseStartedAt, parserReviewStatus: creditReports.parserReviewStatus, rawData: creditReports.rawData })
         .from(creditReports)
         .where(eq(creditReports.id, input.reportId))
         .for('update')
@@ -126,13 +138,14 @@ export async function reviewParserReport(input: {
       }
 
       if (report.parserReviewStatus === to) return { result: 'updated', parserReviewStatus: to, transitioned: false, changed: false } as const;
-      await tx.update(creditReports).set({ parserReviewStatus: to }).where(eq(creditReports.id, input.reportId));
-      // Ingest from what was actually ingested, not from the previous status: needs_review -> rejected -> approved
-      // must still ingest. The pipeline writes the report's analysis row (credit_analyses.credit_report_id), and a
-      // report held for review never reaches that step, so "no analysis row" means it was never ingested. A report
-      // that is still marked needs_review is ingested regardless (a re-parse may have left an older analysis row
-      // beside the accounts-only save). The claim also shuts out a concurrent re-parse.
-      const ingest = approve && (report.parserReviewStatus === 'needs_review' || !(await hasAnalysis(tx, input.reportId)));
+      const ingest = approve && (report.parserReviewStatus === 'needs_review' || pendingIngestion(report.rawData) || !(await hasAnalysis(tx, input.reportId)));
+      // The row is locked above. A billing-only re-approval needs the same exclusive claim,
+      // but its already-ingested proof must remain completed for billing to read it.
+      await tx.update(creditReports).set({
+        parserReviewStatus: to,
+        ...(!approve && report.parseStartedAt ? { parseStartedAt: null, ...(report.parseStatus === 'processing' ? { parseStatus: 'failed' } : {}) } : {}),
+        ...(approve && !ingest ? { parseStartedAt: input.now } : {}),
+      }).where(eq(creditReports.id, input.reportId));
       if (ingest && !(await claimReportForProcessing(tx, input.reportId, input.now))) throw new ReportProcessingError();
       await tx.insert(paymentAuditLog).values({
         id: randomUUID(),

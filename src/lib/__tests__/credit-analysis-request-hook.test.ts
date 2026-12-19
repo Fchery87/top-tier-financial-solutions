@@ -13,7 +13,7 @@ function chain(result: unknown = []) {
 }
 
 const report = { id: 'rep-1', clientId: 'c-1', serviceEngagementId: 'e-1', fileUrl: 'k', fileType: 'html', bureau: 'transunion' };
-const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn(), delete: vi.fn() }));
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn(), delete: vi.fn(), transaction: vi.fn() }));
 const hooksMock = vi.hoisted(() => ({ onCreditReportImported: vi.fn() }));
 const parsed = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 const normalized = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
@@ -36,7 +36,12 @@ const account = { creditorName: 'Bank', accountNumber: '1234', accountStatus: 'o
 
 beforeEach(() => {
   vi.clearAllMocks();
-  dbMock.select.mockReturnValueOnce(chain([report])).mockImplementation(() => chain([]));
+  dbMock.select.mockReturnValueOnce(chain([report])).mockReturnValueOnce(chain([{ id: report.id }])).mockImplementation(() => chain([]));
+  dbMock.transaction.mockImplementation(async (run) => {
+    const result = await run(dbMock);
+    expect(hooksMock.onCreditReportImported).not.toHaveBeenCalled();
+    return result;
+  });
   // The first update is the processing claim: it must return the claimed row.
   dbMock.update.mockImplementation(() => chain([{ id: 'rep-1' }]));
   dbMock.insert.mockImplementation(() => chain([]));

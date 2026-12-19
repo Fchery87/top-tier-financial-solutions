@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 type Call = { kind: 'insert' | 'update' | 'delete'; table: unknown; values?: unknown; where?: unknown };
 const calls = vi.hoisted(() => ({ log: [] as Array<{ kind: string; table: unknown; values?: unknown; where?: unknown }>, order: [] as string[] }));
 const logMock = vi.hoisted(() => ({ logServerEvent: vi.fn() }));
-const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn(), delete: vi.fn() }));
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn(), delete: vi.fn(), transaction: vi.fn() }));
 const hooksMock = vi.hoisted(() => ({ onCreditReportImported: vi.fn() }));
 const billingMock = vi.hoisted(() => ({ runPostImportBilling: vi.fn(async () => undefined) }));
 const loaderMock = vi.hoisted(() => ({ loadComparableTradelines: vi.fn(async () => []) }));
@@ -48,7 +48,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { creditAnalyses, creditReports, creditScoreHistory, inquiryDisputes, negativeItems, personalInfoDisputes, publicRecords } from '@/db/schema';
 import { analyzeCreditReport } from '@/lib/credit-analysis';
 import { ReportBusyError } from '@/lib/credit-report-claim';
-import { decryptPublicRecordData } from '@/lib/db-encryption';
+import { decryptPublicRecordData, decryptNegativeItemData } from '@/lib/db-encryption';
 
 const CLAIMED_AT = new Date('2026-12-01T10:00:00Z');
 const report = (overrides: object = {}) => ({ id: 'rep-1', clientId: 'c-1', serviceEngagementId: 'e-1', fileUrl: 'k', fileType: 'html', bureau: 'transunion', reportDate: null, parseStartedAt: CLAIMED_AT, ...overrides });
@@ -62,6 +62,7 @@ const isTerminalWrite = (values: Record<string, unknown> | undefined) =>
   !!values && (values.parseStartedAt === null || 'parserReviewStatus' in values || values.parseStatus === 'failed');
 
 function setup(opts: { report?: object; claim?: boolean; lostLock?: boolean; alreadyClaimed?: boolean; parsedValue: Record<string, unknown>; normalizedValue?: Record<string, unknown> }) {
+  dbMock.transaction.mockImplementation(async (run) => run({ ...dbMock, select: vi.fn().mockReturnValueOnce(selectChain([{id:'rep-1'}])).mockImplementation(dbMock.select) }));
   parsed.value = opts.parsedValue;
   normalized.value = opts.normalizedValue ?? { accounts: [{ account }], negativeItems: [{ item: negative }], warnings: [] };
   dbMock.select.mockReturnValueOnce(selectChain([opts.report ?? report()])).mockImplementation(() => selectChain([]));
@@ -154,7 +155,7 @@ describe('analyzeCreditReport: findings fire during ingestion', () => {
     setup({ parsedValue: parsedBase() });
     loaderMock.loadComparableTradelines.mockRejectedValueOnce(new Error('loader down'));
     await expect(analyzeCreditReport('rep-1')).rejects.toThrow('loader down');
-    expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'failed', parseError: 'loader down' });
+    expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'failed', parseError: 'Credit report processing failed' });
     expect(billingMock.runPostImportBilling).not.toHaveBeenCalled();
   });
 });
@@ -319,6 +320,18 @@ describe('parseStoredCreditReport: text uploads', () => {
 });
 
 describe('analyzeCreditReport: lock ownership', () => {
+  it('does not replace child rows when a different worker claimed the report during parsing', async () => {
+    setup({ parsedValue: parsedBase(), alreadyClaimed: true });
+    const guard = selectChain([]);
+    dbMock.transaction.mockImplementationOnce(async (run) => run({ ...dbMock, select: () => guard }));
+    await analyzeCreditReport('rep-1', { claimed: true, claimedAt: CLAIMED_AT });
+    expect(dbMock.delete).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+    expect(billingMock.runPostImportBilling).not.toHaveBeenCalled();
+    expect(hooksMock.onCreditReportImported).not.toHaveBeenCalled();
+    expect(whereOf(calls.log.find(c => c.table === 'select' && c.where && whereOf(c).sql.includes('parse_started_at'))).params).toContain(CLAIMED_AT.toISOString());
+  });
+
   it('releases the lock only while parse_started_at still holds this run\'s claim time (claimed by the caller)', async () => {
     setup({ parsedValue: parsedBase(), alreadyClaimed: true });
     await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true });
@@ -394,13 +407,52 @@ describe('analyzeCreditReport: a claimed run whose first read fails', () => {
   });
 });
 
-describe('analyzeCreditReport: re-parse clears the previous analysis', () => {
-  it('deletes the report\'s analysis row up front, so a review-held re-parse is never mistaken for an ingested report', async () => {
+describe('analyzeCreditReport: preserve previous ingestion', () => {
+  it('keeps a previously reviewed snapshot intact until staff explicitly approve, even on a high-confidence retry', async () => {
+    setup({ parsedValue: parsedBase(), report: report({ parserReviewStatus: 'needs_review', parsedAt: CLAIMED_AT }) });
+    await analyzeCreditReport('rep-1');
+    expect(reportUpdates().at(-1)).toMatchObject({ parserReviewStatus: 'needs_review', parseStartedAt: null });
+    expect(dbMock.delete).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+    expect(billingMock.runPostImportBilling).not.toHaveBeenCalled();
+  });
+
+  it('refuses removal of draft-linked items and restores the completed report', async () => {
+    setup({ parsedValue: parsedBase(), report: report({ parseStatus: 'completed', parserReviewStatus: 'approved' }) });
+    const selection = JSON.stringify([{ negativeItemId: 'draft-item', bureaus: ['experian'], reasonCode: 'test',
+      reasonText: 'test', evidenceDocumentIds: [], addedById: 'staff', addedAt: CLAIMED_AT.toISOString() }]);
+    dbMock.select.mockReturnValueOnce(selectChain([]))
+      .mockReturnValueOnce(selectChain([{ ...negative, creditorName: 'Another Bank', id: 'draft-item', source: 'parsed' }]))
+      .mockReturnValueOnce(selectChain([])).mockReturnValueOnce(selectChain([{ selection }]));
+    await expect(analyzeCreditReport('rep-1')).rejects.toThrow('could not be matched safely');
+    expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'completed', parseStartedAt: null });
+    expect(billingMock.runPostImportBilling).not.toHaveBeenCalled();
+  });
+
+  it('keeps the existing analysis on hold and records that a full ingestion is still needed', async () => {
     setup({ parsedValue: parsedBase({ detectedSource: lowConfidence }), alreadyClaimed: true });
     await analyzeCreditReport('rep-1', { claimed: true });
-    const deleteIndex = calls.log.findIndex((c) => c.kind === 'delete' && c.table === creditAnalyses);
-    expect(deleteIndex).toBeGreaterThan(-1);
+    expect(calls.log.some((c) => c.kind === 'delete' && c.table === creditAnalyses)).toBe(false);
     expect(calls.log.some((c) => c.kind === 'insert' && c.table === creditAnalyses)).toBe(false);
-    expect(whereOf(calls.log[deleteIndex]).sql).toContain('credit_report_id');
+    expect(JSON.parse(String(reportUpdates().at(-1)?.rawData))).toMatchObject({ ingestionPending: true });
+  });
+
+  it('reuses the matched item and original score observation without touching manual rows', async () => {
+    setup({ parsedValue: parsedBase() });
+    dbMock.select.mockReturnValueOnce(selectChain([{ ...account, id: 'existing', bureau: 'transunion' }]))
+      .mockReturnValueOnce(selectChain([{ ...negative, id: 'original', source: 'parsed', bureau: 'transunion', onTransunion: true }]))
+      .mockImplementation((fields) => selectChain(fields?.id === creditScoreHistory.id ? [{ id: 'score' }] : []));
+    await analyzeCreditReport('rep-1', { reviewDecision: 'approved' });
+    expect(inserted(negativeItems)).toHaveLength(0);
+    expect(inserted(creditScoreHistory)).toHaveLength(0);
+    expect(calls.log.filter(c => c.kind === 'delete' && [negativeItems, creditAnalyses].some(t => t === c.table))).toEqual([]);
+    const updated = (table: unknown) => calls.log.find(c => c.kind === 'update' && c.table === table);
+    expect(whereOf(updated(negativeItems)).params).toContain('original');
+    expect(whereOf(updated(negativeItems)).params).toContain('parsed');
+    const values = updated(negativeItems)?.values as Record<string, unknown>;
+    expect(values.creditorName).not.toBe(negative.creditorName);
+    expect(decryptNegativeItemData(values).creditorName).toBe(negative.creditorName);
+    expect(whereOf(updated(creditScoreHistory)).params).toContain('score');
+    expect(updated(creditScoreHistory)?.values).not.toHaveProperty('recordedAt');
   });
 });

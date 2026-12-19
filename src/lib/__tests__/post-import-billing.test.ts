@@ -13,6 +13,16 @@ vi.mock('@/lib/reinsertion-check', () => reinsertionMock);
 const now = new Date('2024-03-01');
 
 describe('runPostImportBilling', () => {
+  it('passes the original import claim to both billing writers, independently of billing time', async () => {
+    const claimedAt = new Date(now.getTime() - 3000);
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'e1' }]));
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await runPostImportBilling({ reportId: 'r1', now, claimedAt });
+    expect(detectionMock.runDeletionDetection).toHaveBeenCalledWith({ engagementId: 'e1', proofReportId: 'r1', now, claimedAt });
+    expect(reinsertionMock.runReinsertionCheck).toHaveBeenCalledWith({ reportId: 'r1', now, claimedAt });
+  });
+
   beforeEach(() => vi.resetAllMocks());
 
   it('resolves the active credit restoration engagement when the report has none', async () => {

@@ -1,197 +1,200 @@
 import type { creditAccounts, creditReports, negativeItems } from '@/db/schema';
-import { compareApprovedCreditReportPulls } from '@/lib/credit-report-pull-comparison';
+import { SPECIFIC_BUREAUS, type SpecificBureau } from '@/lib/credit-report-normalization/types';
+import { canonicalBureau, groupAcrossBureaus, normalizeCreditor, reportCoversBureau, tradelineMatchKey } from '@/lib/tradeline-matching';
 
-/**
- * Comparing two of a client's report pulls. Pure: the compare-reports route and the reports
- * page load the rows and call these. No database imports, so client code can import the types.
- */
-
-type NegativeItemRow = typeof negativeItems.$inferSelect;
-type CreditAccountRow = typeof creditAccounts.$inferSelect;
-
+type Account = typeof creditAccounts.$inferSelect;
+type Item = typeof negativeItems.$inferSelect;
 export interface ReportData {
   report: typeof creditReports.$inferSelect;
-  negativeItems: NegativeItemRow[];
-  accounts: CreditAccountRow[];
+  accounts: Account[];
+  negativeItems: Item[];
 }
 
-type GateItem = Pick<NegativeItemRow, 'id' | 'creditorName' | 'itemType' | 'bureau' | 'amount' | 'experianStatus' | 'equifaxStatus' | 'transunionStatus'>;
+export interface PullComparisonNegativeItem {
+  id: string;
+  creditorName: string;
+  itemType: string;
+  bureau: string | null;
+  amount?: number | null;
+  status?: string | null;
+  identity?: string;
+}
 
-const gateItem = (item: GateItem) => ({
-  id: item.id,
-  creditorName: item.creditorName,
-  itemType: item.itemType,
-  bureau: item.bureau,
-  amount: item.amount,
-  status: item.experianStatus || item.equifaxStatus || item.transunionStatus,
-});
+export interface PullComparisonInput {
+  olderNegativeItems: PullComparisonNegativeItem[];
+  newerNegativeItems: PullComparisonNegativeItem[];
+}
 
-/** Both pulls must be parser-approved before they are compared. A missing report counts as not approved. */
-export function reviewReportPulls(
-  older: { report?: { parserReviewStatus: string | null } | null; negativeItems: GateItem[] },
-  newer: { report?: { parserReviewStatus: string | null } | null; negativeItems: GateItem[] },
-) {
-  return compareApprovedCreditReportPulls({
-    olderPull: { parserReviewStatus: older.report?.parserReviewStatus },
-    newerPull: { parserReviewStatus: newer.report?.parserReviewStatus },
-    olderNegativeItems: older.negativeItems.map(gateItem),
-    newerNegativeItems: newer.negativeItems.map(gateItem),
-  });
+function itemKey(item: PullComparisonNegativeItem) {
+  return JSON.stringify([item.identity ?? normalizeCreditor(item.creditorName), item.itemType, item.bureau]);
+}
+
+// Duplicate candidates on either side are ambiguous, never evidence of a change.
+function uniqueIndex<T>(rows: T[], key: (row: T) => string) {
+  const index = new Map<string, T | null>();
+  for (const row of rows) {
+    const id = key(row);
+    index.set(id, index.has(id) ? null : row);
+  }
+  return index;
+}
+
+function changedFields(older: PullComparisonNegativeItem, newer: PullComparisonNegativeItem) {
+  const fields: string[] = [];
+
+  if ((older.amount ?? null) !== (newer.amount ?? null)) fields.push('amount');
+  if ((older.status ?? null) !== (newer.status ?? null)) fields.push('status');
+
+  return fields;
+}
+
+export function compareCreditReportPulls(input: PullComparisonInput) {
+  const newerByKey = uniqueIndex(input.newerNegativeItems, itemKey);
+  const olderByKey = uniqueIndex(input.olderNegativeItems, itemKey);
+
+  const deleted = [];
+  const updated = [];
+  const unchanged = [];
+  const added = [];
+
+  for (const [key, older] of olderByKey) {
+    const newer = newerByKey.get(key);
+    if (!older || newer === null) continue;
+    if (!newer) {
+      deleted.push({ olderId: older.id, creditorName: older.creditorName, itemType: older.itemType, bureau: older.bureau });
+      continue;
+    }
+
+    const fields = changedFields(older, newer);
+    if (fields.length > 0) {
+      updated.push({ olderId: older.id, newerId: newer.id, creditorName: older.creditorName, itemType: older.itemType, bureau: older.bureau, changedFields: fields });
+    } else {
+      unchanged.push({ olderId: older.id, newerId: newer.id, creditorName: older.creditorName, itemType: older.itemType, bureau: older.bureau });
+    }
+  }
+
+  for (const [key, newer] of newerByKey) {
+    if (newer && !olderByKey.has(key)) {
+      added.push({ newerId: newer.id, creditorName: newer.creditorName, itemType: newer.itemType, bureau: newer.bureau });
+    }
+  }
+
+  return { deleted, updated, unchanged, added };
+}
+
+type ReviewInput = { report?: { parserReviewStatus?: string | null; parseStatus?: string | null } | null; negativeItems?: Item[] };
+
+export function reviewReportPulls(older: ReviewInput, newer: ReviewInput) {
+  const approved = [older, newer].every(({ report }) => report?.parserReviewStatus === 'approved' && report.parseStatus === 'completed');
+  return { approved, code: approved ? null : 'CREDIT_REPORT_PULL_REVIEW_REQUIRED' };
+}
+
+// tradelineKey is scoped to one file. It groups debt within that pull, but
+// cannot identify a tradeline across different files.
+function identity(row: Account) {
+  return tradelineMatchKey({ ...row, tradelineKey: null }) ??
+    JSON.stringify([normalizeCreditor(row.creditorName), row.accountType, row.accountNumber?.trim() || null]);
+}
+
+function covers(data: ReportData, bureau: SpecificBureau) {
+  // Legacy pulls without a report scope must still have actual evidence for that bureau.
+  if (!data.report.bureau) return data.accounts.some(a => canonicalBureau(a.bureau) === bureau)
+    || data.negativeItems.some(item => canonicalBureau(item.bureau) === bureau);
+  return reportCoversBureau(data.report.bureau, bureau, data.accounts);
+}
+
+function facts(data: ReportData, other: ReportData) {
+  const accounts = new Map(data.accounts.map(row => [row.id, row]));
+  const result: PullComparisonNegativeItem[] = [];
+  for (const row of data.negativeItems) {
+    const linked = row.creditAccountId ? accounts.get(row.creditAccountId) : undefined;
+    const presence = { transunion: row.onTransunion, experian: row.onExperian, equifax: row.onEquifax };
+    const statuses = { transunion: row.transunionStatus, experian: row.experianStatus, equifax: row.equifaxStatus };
+    const flags = Object.values(presence).some(Boolean);
+    for (const bureau of SPECIFIC_BUREAUS) {
+      if (flags ? !presence[bureau] : canonicalBureau(row.bureau) !== bureau) continue;
+      if (!covers(data, bureau) || !covers(other, bureau)) continue;
+      const sibling = linked?.tradelineKey && linked.bureau !== bureau
+        ? data.accounts.find(a => a.tradelineKey === linked.tradelineKey && a.bureau === bureau) : null;
+      result.push({ id: row.id, creditorName: row.creditorName, itemType: row.itemType, amount: row.amount,
+        bureau, status: statuses[bureau], identity: linked ? identity(sibling ?? linked) : undefined });
+    }
+  }
+  return result;
+}
+
+function debt(rows: Account[]) {
+  // Use the largest reported balance for a shared tradeline; never add the
+  // three balances together. Keep the actual bureau totals alongside it.
+  const counted = new Set<string>();
+  let total = 0;
+  for (const group of groupAcrossBureaus(rows)) {
+    const members = [...group.values()];
+    members.forEach(row => counted.add(row.id));
+    total += Math.max(...members.map(row => row.balance ?? 0));
+  }
+  for (const row of rows) if (!counted.has(row.id)) total += row.balance ?? 0;
+  return total;
+}
+
+function accountChanges(from: ReportData, to: ReportData) {
+  const key = (row: Account) => JSON.stringify([canonicalBureau(row.bureau), identity(row)]);
+  const prior = uniqueIndex(from.accounts, key);
+  const changes: Account[] = [];
+  for (const [id, row] of uniqueIndex(to.accounts, key)) {
+    if (!row || prior.has(id)) continue;
+    const bureau = SPECIFIC_BUREAUS.find(b => b === canonicalBureau(row.bureau));
+    if (!bureau || covers(from, bureau)) changes.push(row);
+  }
+  return changes;
+}
+
+function displayItem(row: Item, bureau: string | null) {
+  return { id: row.id, creditor_name: row.creditorName, item_type: row.itemType, amount: row.amount,
+    bureau, risk_severity: row.riskSeverity || 'medium' };
+}
+
+function changes(older: ReportData, newer: ReportData) {
+  const items = compareCreditReportPulls({ olderNegativeItems: facts(older, newer), newerNegativeItems: facts(newer, older) });
+  return { ...items, newAccounts: accountChanges(older, newer), removedAccounts: accountChanges(newer, older) };
 }
 
 export function compareReportData(older: ReportData, newer: ReportData) {
-  // Find removed negative items (WINS!)
-  const removedItems: Array<{
-    id: string;
-    creditor_name: string;
-    item_type: string;
-    amount: number | null;
-    bureau: string | null;
-    risk_severity: string;
-  }> = [];
-
-  // Find new negative items (problems)
-  const newItems: Array<{
-    id: string;
-    creditor_name: string;
-    item_type: string;
-    amount: number | null;
-    bureau: string | null;
-    risk_severity: string;
-  }> = [];
-
-  // Compare by creditor name + type + bureau (fuzzy match)
-  const olderItemKeys = new Map(
-    older.negativeItems.map(item => [
-      normalizeItemKey(item.creditorName, item.itemType, item.bureau),
-      item
-    ])
-  );
-
-  const newerItemKeys = new Map(
-    newer.negativeItems.map(item => [
-      normalizeItemKey(item.creditorName, item.itemType, item.bureau),
-      item
-    ])
-  );
-
-  // Find removed (in older but not in newer = WIN!)
-  for (const [key, item] of olderItemKeys) {
-    if (!newerItemKeys.has(key)) {
-      removedItems.push({
-        id: item.id,
-        creditor_name: item.creditorName,
-        item_type: item.itemType,
-        amount: item.amount,
-        bureau: item.bureau,
-        risk_severity: item.riskSeverity || 'medium',
-      });
-    }
-  }
-
-  // Find new items (in newer but not in older)
-  for (const [key, item] of newerItemKeys) {
-    if (!olderItemKeys.has(key)) {
-      newItems.push({
-        id: item.id,
-        creditor_name: item.creditorName,
-        item_type: item.itemType,
-        amount: item.amount,
-        bureau: item.bureau,
-        risk_severity: item.riskSeverity || 'medium',
-      });
-    }
-  }
-
-  // Account changes
-  const accountsRemoved: string[] = [];
-  const accountsAdded: string[] = [];
-
-  const olderAccountKeys = new Set(
-    older.accounts.map(a => normalizeAccountKey(a.creditorName, a.accountType))
-  );
-
-  const newerAccountKeys = new Set(
-    newer.accounts.map(a => normalizeAccountKey(a.creditorName, a.accountType))
-  );
-
-  for (const key of olderAccountKeys) {
-    if (!newerAccountKeys.has(key)) {
-      accountsRemoved.push(key);
-    }
-  }
-
-  for (const key of newerAccountKeys) {
-    if (!olderAccountKeys.has(key)) {
-      accountsAdded.push(key);
-    }
-  }
-
-  // Calculate debt changes
-  const olderTotalDebt = older.accounts.reduce((sum, a) => sum + (a.balance || 0), 0);
-  const newerTotalDebt = newer.accounts.reduce((sum, a) => sum + (a.balance || 0), 0);
-
+  const diff = changes(older, newer);
+  const oldItems = new Map(older.negativeItems.map(row => [row.id, row]));
+  const newItems = new Map(newer.negativeItems.map(row => [row.id, row]));
+  const removed = diff.deleted.map(item => displayItem(oldItems.get(item.olderId)!, item.bureau));
+  const added = diff.added.map(item => displayItem(newItems.get(item.newerId)!, item.bureau));
+  const label = (row: Account) => [normalizeCreditor(row.creditorName), row.accountType || 'unknown', canonicalBureau(row.bureau)].filter(Boolean).join('|');
+  const balance = (data: ReportData, bureau: SpecificBureau) => data.accounts.reduce((sum, row) =>
+    sum + (canonicalBureau(row.bureau) === bureau ? row.balance ?? 0 : 0), 0);
   return {
-    items_removed: removedItems,
-    items_removed_count: removedItems.length,
-    items_added: newItems,
-    items_added_count: newItems.length,
-    accounts_removed: accountsRemoved,
-    accounts_added: accountsAdded,
-    debt_change: newerTotalDebt - olderTotalDebt,
-    older_total_negative_items: older.negativeItems.length,
-    newer_total_negative_items: newer.negativeItems.length,
-    older_total_accounts: older.accounts.length,
-    newer_total_accounts: newer.accounts.length,
-    summary: {
-      is_improvement: removedItems.length > newItems.length,
-      net_items_removed: removedItems.length - newItems.length,
-      has_wins: removedItems.length > 0,
-    },
+    items_removed: removed, items_removed_count: removed.length,
+    items_added: added, items_added_count: added.length,
+    accounts_removed: diff.removedAccounts.map(label), accounts_added: diff.newAccounts.map(label),
+    debt_change: debt(newer.accounts) - debt(older.accounts),
+    debt_change_by_bureau: Object.fromEntries(SPECIFIC_BUREAUS.map(bureau => [bureau,
+      covers(older, bureau) && covers(newer, bureau) ? balance(newer, bureau) - balance(older, bureau) : null])),
+    older_total_negative_items: older.negativeItems.length, newer_total_negative_items: newer.negativeItems.length,
+    older_total_accounts: older.accounts.length, newer_total_accounts: newer.accounts.length,
+    summary: { is_improvement: removed.length > added.length, net_items_removed: removed.length - added.length, has_wins: removed.length > 0 },
   };
 }
 
-function normalizeItemKey(creditorName: string, itemType: string, bureau: string | null): string {
-  return `${creditorName.toLowerCase().trim()}|${itemType}|${bureau || 'unknown'}`;
-}
-
-function normalizeAccountKey(creditorName: string, accountType: string | null): string {
-  return `${creditorName.toLowerCase().trim()}|${accountType || 'unknown'}`;
-}
-
-/**
- * "Compare with previous" on the bureau grid. Badges match the newer report's negative item ids
- * and credit account row ids, which are the grid rows' member ids.
- */
 export type GridComparison =
-  | {
-    status: 'compared';
-    previousReportId: string;
-    newCount: number;
-    removedCount: number;
-    changedCount: number;
-    newItemIds: string[];
-    changedItemIds: string[];
-    newAccountRowIds: string[];
-  }
+  | { status: 'compared'; previousReportId: string; newCount: number; removedCount: number; changedCount: number;
+      newItemIds: string[]; changedItemIds: string[]; newAccountRowIds: string[] }
   | { status: 'review_required'; previousReportId: string }
   | { status: 'no_previous' };
 
 export function gridComparisonFor(older: ReportData, newer: ReportData): GridComparison {
-  const gate = reviewReportPulls(older, newer);
-  if (!gate.approved || !gate.comparison) return { status: 'review_required', previousReportId: older.report.id };
-  const comparison = compareReportData(older, newer);
-  const olderAccountKeys = new Set(older.accounts.map((account) => normalizeAccountKey(account.creditorName, account.accountType)));
+  if (!reviewReportPulls(older, newer).approved) return { status: 'review_required', previousReportId: older.report.id };
+  const diff = changes(older, newer);
   return {
-    status: 'compared',
-    previousReportId: older.report.id,
-    newCount: comparison.items_added_count,
-    removedCount: comparison.items_removed_count,
-    changedCount: gate.comparison.updated.length,
-    newItemIds: comparison.items_added.map((item) => item.id),
-    changedItemIds: gate.comparison.updated.map((item) => item.newerId),
-    newAccountRowIds: newer.accounts
-      .filter((account) => !olderAccountKeys.has(normalizeAccountKey(account.creditorName, account.accountType)))
-      .map((account) => account.id),
+    status: 'compared', previousReportId: older.report.id,
+    newCount: diff.added.length, removedCount: diff.deleted.length, changedCount: diff.updated.length,
+    newItemIds: [...new Set(diff.added.map(row => row.newerId))],
+    changedItemIds: [...new Set(diff.updated.map(row => row.newerId))],
+    newAccountRowIds: diff.newAccounts.map(row => row.id),
   };
 }

@@ -8,7 +8,7 @@ import { logServerEvent } from '@/lib/server-logger';
 
 type ApprovedReport = { clientId: string; engagementId: string | null };
 
-async function detectDeletions(reportId: string, report: ApprovedReport, now: Date): Promise<void> {
+async function detectDeletions(reportId: string, report: ApprovedReport, now: Date, claimedAt?: Date): Promise<void> {
   let engagementId = report.engagementId;
   if (engagementId) {
     // The stamp was true at import; billing re-verifies it now, so a cancelled or closed engagement is never billed.
@@ -49,7 +49,7 @@ async function detectDeletions(reportId: string, report: ApprovedReport, now: Da
     }
     engagementId = resolved.engagementId;
   }
-  await runDeletionDetection({ engagementId, proofReportId: reportId, now });
+  await runDeletionDetection({ engagementId, proofReportId: reportId, now, claimedAt });
 }
 
 /**
@@ -57,7 +57,7 @@ async function detectDeletions(reportId: string, report: ApprovedReport, now: Da
  * Detection and the reinsertion check fail independently: billed deletions are checked for every
  * client charge, even when no active engagement resolves (a finished engagement still has a window).
  */
-export async function runPostImportBilling(input: { reportId: string; now: Date }): Promise<void> {
+export async function runPostImportBilling(input: { reportId: string; now: Date; claimedAt?: Date }): Promise<void> {
   let report: (ApprovedReport & { reviewStatus: string | null }) | undefined;
   try {
     [report] = await db
@@ -76,14 +76,14 @@ export async function runPostImportBilling(input: { reportId: string; now: Date 
   if (!report || report.reviewStatus !== 'approved') return;
 
   try {
-    await detectDeletions(input.reportId, report, input.now);
+    await detectDeletions(input.reportId, report, input.now, input.claimedAt);
   } catch (error) {
     logServerEvent({ level: 'error', event: 'post_import_billing_failed', resourceType: 'credit_report', resourceId: input.reportId, error });
   }
 
   try {
     // Billed deletions back on this report are flagged for staff; nothing is reversed automatically.
-    await runReinsertionCheck({ reportId: input.reportId, now: input.now });
+    await runReinsertionCheck(input);
   } catch (error) {
     logServerEvent({ level: 'error', event: 'post_import_reinsertion_check_failed', resourceType: 'credit_report', resourceId: input.reportId, error });
   }

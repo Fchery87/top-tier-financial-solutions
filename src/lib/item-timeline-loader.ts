@@ -6,15 +6,15 @@ import { findTimelineFindings, type TimelineDispute, type TimelineFinding } from
 import { withLiveCorrections } from '@/lib/report-view/effective-items';
 
 /** Item Timeline findings across every pull in the anchor report's Service Engagement (plus the client's legacy unstamped pulls). */
-export async function loadTimelineFindings(clientId: string, anchorReportId: string): Promise<TimelineFinding[]> {
-  const [anchor] = await db
+export async function loadTimelineFindings(clientId: string, anchorReportId: string, reader: Pick<typeof db, 'select'> = db): Promise<TimelineFinding[]> {
+  const [anchor] = await reader
     .select({ serviceEngagementId: creditReports.serviceEngagementId })
     .from(creditReports)
     .where(and(eq(creditReports.id, anchorReportId), eq(creditReports.clientId, clientId)))
     .limit(1);
   if (!anchor) return [];
 
-  const reports = await db
+  const reports = await reader
     .select({ id: creditReports.id, bureau: creditReports.bureau, reportDate: creditReports.reportDate, createdAt: creditReports.createdAt })
     .from(creditReports)
     .where(and(
@@ -30,13 +30,13 @@ export async function loadTimelineFindings(clientId: string, anchorReportId: str
   if (reports.length < 2) return [];
 
   // Effective values: staff corrections apply to letter findings.
-  const rows = await withLiveCorrections('credit_account', (await db
+  const rows = await withLiveCorrections('credit_account', (await reader
     .select()
     .from(creditAccounts)
     .where(and(eq(creditAccounts.clientId, clientId), inArray(creditAccounts.creditReportId, reports.map(report => report.id)))))
-    .map(row => ({ ...row, creditorName: String(decryptCreditAccountData({ creditorName: row.creditorName }).creditorName) })));
+    .map(row => ({ ...row, creditorName: String(decryptCreditAccountData({ creditorName: row.creditorName }).creditorName) })), reader);
 
-  const disputeRows = await db
+  const disputeRows = await reader
     .select({
       id: disputes.id,
       negativeItemId: disputes.negativeItemId,

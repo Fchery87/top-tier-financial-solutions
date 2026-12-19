@@ -1,6 +1,19 @@
 import { and, eq, isNull, lt, or, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditReports } from '@/db/schema';
+import { logServerEvent } from '@/lib/server-logger';
+
+/** A late worker must never release the claim of its successor. */
+export async function releaseReportClaim(reportId: string, claimedAt: Date): Promise<void> {
+  try {
+    await db.update(creditReports).set({ parseStartedAt: null }).where(and(
+      eq(creditReports.id, reportId), eq(creditReports.parseStartedAt, claimedAt),
+    ));
+  } catch (error) {
+    // The import succeeded; leave the claim to expire instead of marking the report failed.
+    logServerEvent({ level: 'error', event: 'parse_lock_release_failed', resourceType: 'credit_report', resourceId: reportId, error });
+  }
+}
 
 /** A parse that has been "processing" longer than this is presumed dead and may be claimed again. */
 export const PROCESSING_STALE_MS = 30 * 60 * 1000;
@@ -43,7 +56,12 @@ export async function claimReportForProcessing(
       parseStatus: 'processing',
       parseStartedAt: now,
       ...(options.reserveFileHash
-        ? { parserReviewStatus: sql`case when ${creditReports.parserReviewStatus} = 'rejected' then 'needs_review' else ${creditReports.parserReviewStatus} end` }
+        ? {
+          parserReviewStatus: sql`case when ${creditReports.parserReviewStatus} = 'rejected' then 'needs_review' else ${creditReports.parserReviewStatus} end`,
+          // A rejected upload may never have completed its first parse. Distinguish
+          // it from an untouched upload even across a crash before the next write.
+          parseError: sql`case when ${creditReports.parserReviewStatus} = 'rejected' then 'Staff review required' else ${creditReports.parseError} end`,
+        }
         : {}),
     })
     .where(and(

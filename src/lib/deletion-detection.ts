@@ -6,7 +6,7 @@ import type { NegativeItemType } from '@/db/schema';
 import { maskAccountNumber } from '@/lib/account-mask';
 import { CLIENT_CANCELLATION_CLOSURE_REASON } from '@/lib/billing-readiness';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
-import { decryptNegativeItemData } from '@/lib/db-encryption';
+import { decryptCreditAccountData, decryptNegativeItemData } from '@/lib/db-encryption';
 import { classifyDeletion, tradelineIdentity, type MatchRow } from '@/lib/deletion-matching';
 import { deletionPriceFor, type FeePrices } from '@/lib/fee-terms';
 import { MATCHING_FIELDS } from '@/lib/report-view/correction-fields';
@@ -192,7 +192,7 @@ function toMatchRow(row: Pick<AccountRow, 'id' | 'bureau' | 'creditorName' | 'or
   return {
     id: row.id,
     bureau: row.bureau,
-    creditorName: row.creditorName,
+    creditorName: String(decryptCreditAccountData(row).creditorName),
     originalCreditor: row.originalCreditor,
     accountNumber: row.accountNumber,
     accountType: row.accountType,
@@ -458,6 +458,7 @@ export async function assertProofReportApproved(
  * reject cannot slip between planning and writing; if approval was withdrawn nothing is inserted.
  */
 export async function persistDetectionPlan(input: {
+  claimedAt?: Date;
   clientId: string;
   engagementId: string;
   proofReportId: string;
@@ -467,12 +468,12 @@ export async function persistDetectionPlan(input: {
   if (input.plan.charges.length === 0) return { created: 0, plan: input.plan };
   return db.transaction(async (tx) => {
     const [locked] = await tx
-      .select({ parseStatus: creditReports.parseStatus, parserReviewStatus: creditReports.parserReviewStatus })
+      .select({ parseStatus: creditReports.parseStatus, parserReviewStatus: creditReports.parserReviewStatus, parseStartedAt: creditReports.parseStartedAt })
       .from(creditReports)
       .where(eq(creditReports.id, input.proofReportId))
       .for('update')
       .limit(1);
-    if (!proofReportAllowsConfirmation(locked)) {
+    if (!proofReportAllowsConfirmation(locked) || (input.claimedAt && locked?.parseStartedAt?.getTime() !== input.claimedAt.getTime())) {
       return {
         created: 0,
         plan: {
@@ -600,7 +601,7 @@ export async function assertPayPerDeleteEngagement(
   return { ok: true, clientId: engagement.clientId };
 }
 
-export async function runDeletionDetection(input: { engagementId: string; proofReportId: string; now: Date }): Promise<RunDeletionDetectionResult> {
+export async function runDeletionDetection(input: { engagementId: string; proofReportId: string; now: Date; claimedAt?: Date }): Promise<RunDeletionDetectionResult> {
   const eligible = await assertPayPerDeleteEngagement(input.engagementId);
   if (!eligible.ok) return { result: 'skipped', reason: eligible.reason };
   const engagement = { clientId: eligible.clientId };
@@ -651,7 +652,7 @@ export async function runDeletionDetection(input: { engagementId: string; proofR
   });
   plan.skipped.push(...loaderSkipped);
 
-  const persisted = await persistDetectionPlan({ clientId: engagement.clientId, engagementId: input.engagementId, proofReportId: input.proofReportId, plan, now: input.now });
+  const persisted = await persistDetectionPlan({ ...input, clientId: engagement.clientId, plan });
   return { result: 'ran', created: persisted.created, plan: persisted.plan };
 }
 

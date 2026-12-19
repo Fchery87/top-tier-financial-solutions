@@ -6,6 +6,8 @@ const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const billingMock = vi.hoisted(() => ({ runPostImportBilling: vi.fn() }));
 const storeMock = vi.hoisted(() => ({ reviewParserReport: vi.fn() }));
 const analysisMock = vi.hoisted(() => ({ analyzeCreditReport: vi.fn() }));
+const releaseMock = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/credit-report-claim', () => ({ releaseReportClaim: releaseMock }));
 
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/post-import-billing', () => billingMock);
@@ -65,7 +67,10 @@ describe('parser review route', () => {
     await POST(post({ decision: 'approve' }), context);
     expect(analysisMock.analyzeCreditReport).not.toHaveBeenCalled();
     expect(billingMock.runPostImportBilling).toHaveBeenCalledTimes(1);
-    expect(billingMock.runPostImportBilling).toHaveBeenCalledWith({ reportId: 'rep-1', now: expect.any(Date) });
+    const claim = storeMock.reviewParserReport.mock.calls[0][0].now;
+    expect(billingMock.runPostImportBilling).toHaveBeenCalledWith({ reportId: 'rep-1', now: expect.any(Date), claimedAt: claim });
+    expect(releaseMock).toHaveBeenCalledWith('rep-1', claim);
+    expect(releaseMock).toHaveBeenCalledAfter(billingMock.runPostImportBilling);
   });
 
   it('returns a generic 500 when ingestion fails after approval, without raw error text', async () => {

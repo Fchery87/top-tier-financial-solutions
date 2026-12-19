@@ -132,6 +132,15 @@ const approvedReport = { id: 'r-2', clientId: 'client-1', bureau: 'combined', pa
 const invoicedCharge = { id: 'dc-1', bureau: 'experian', baselineReportId: 'r-1', negativeItemId: 'ni-1', invoiceId: 'inv-1', issuedAt: ISSUED };
 
 describe('runReinsertionCheck', () => {
+  it('discards findings when a successor has already finished and released the report', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([approvedReport]))
+      .mockReturnValueOnce(queryChain([invoicedCharge])).mockReturnValueOnce(queryChain([]));
+    const { sets, inserts } = recordingTx([[{ ...approvedReport, parseStartedAt: null }], [{ id: 'dc-1' }]]);
+    expect(await runReinsertionCheck({ reportId: 'r-2', now: NOW, claimedAt: NOW })).toEqual({ flagged: 0 });
+    expect(sets).toEqual([]);
+    expect(inserts).toEqual([]);
+  });
+
   beforeEach(() => {
     vi.resetAllMocks();
     loadersMock.loadReportMatchRows.mockResolvedValue([presentRow]);

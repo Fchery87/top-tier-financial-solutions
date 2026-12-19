@@ -16,6 +16,16 @@ const plan = () => ({
 });
 
 describe('persistDetectionPlan', () => {
+  it('drops billing plans calculated by a replaced worker even if the new report is approved', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ parseStatus: 'completed', parserReviewStatus: 'approved', parseStartedAt: new Date(now.getTime() + 1) }]))
+      .mockReturnValueOnce(queryChain([{ closureReason: null }]));
+    dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
+    const { persistDetectionPlan } = await import('@/lib/deletion-detection');
+    const result = await persistDetectionPlan({ clientId: 'c1', engagementId: 'e1', proofReportId: 'r2', plan: plan(), now, claimedAt: now });
+    expect(result.created).toBe(0);
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     vi.resetAllMocks();
     dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));

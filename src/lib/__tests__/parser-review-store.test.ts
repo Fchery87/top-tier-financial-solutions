@@ -8,6 +8,26 @@ const now = new Date('2024-03-01');
 const report = (o: object = {}) => ({ id: 'r1', clientId: 'c1', parseStatus: 'completed', parserReviewStatus: 'needs_review', ...o });
 
 describe('parser review store', () => {
+  it('reprocesses a held re-parse after rejection even when an older analysis exists', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'rejected', rawData: '{"ingestionPending":true}' })]))
+      .mockReturnValueOnce(queryChain([{ id: 'old-analysis' }]));
+    dbMock.update.mockReturnValue(queryChain([{ id: 'r1' }]));
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toMatchObject({ transitioned: true });
+  });
+
+  it('revokes an expired worker claim when rejecting, so the worker cannot overwrite staff review', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([report({ parseStatus: 'processing', parseStartedAt: new Date(0) })]))
+      .mockReturnValueOnce(queryChain([]));
+    const update = queryChain([]);
+    dbMock.update.mockReturnValue(update);
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await reviewParserReport({ reportId: 'r1', decision: 'reject', actorUserId: 'u1', now });
+    expect(update.set).toHaveBeenCalledWith(expect.objectContaining({ parserReviewStatus: 'rejected', parseStartedAt: null }));
+  });
+
   beforeEach(() => {
     vi.resetAllMocks();
     dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
@@ -138,7 +158,7 @@ describe('parser review store', () => {
     expect(dbMock.insert).not.toHaveBeenCalled();
   });
 
-  it('does not claim the report when a rejected one is approved again (its data is already ingested)', async () => {
+  it('claims an already ingested report for billing without changing its completed status', async () => {
     // An analysis row cites the report, so the full pipeline already ran for it.
     dbMock.select.mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'rejected' })])).mockReturnValueOnce(queryChain([{ id: 'a1' }]));
     const update = queryChain([{ id: 'r1' }]);
@@ -147,6 +167,7 @@ describe('parser review store', () => {
     const { reviewParserReport } = await import('@/lib/parser-review-store');
     await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toEqual({ result: 'updated', parserReviewStatus: 'approved', transitioned: false, changed: true });
     expect(update.set).toHaveBeenCalledTimes(1);
+    expect(update.set).toHaveBeenCalledWith({ parserReviewStatus: 'approved', parseStartedAt: now });
   });
 
   it('needs_review -> rejected -> approved still ingests: no analysis row means the pipeline never ran', async () => {
@@ -217,8 +238,7 @@ describe('parser review store', () => {
     await expect(reviewParserReport({ reportId: 'r1', decision: 'reject', actorUserId: 'u1', now })).resolves.toMatchObject({ result: 'updated', parserReviewStatus: 'rejected' });
   });
 
-  it('approved+ingested -> re-parse held for review -> rejected -> approved ingests again (the re-parse removed the old analysis row)', async () => {
-    // After the re-parse the report is needs_review with no analysis row (analyzeCreditReport deletes it up front).
+  it('legacy held reports with no analysis still ingest after rejection and later approval', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'needs_review' })])).mockReturnValueOnce(queryChain([]));
     const update = queryChain([{ id: 'r1' }]);
     dbMock.update.mockReturnValue(update);
