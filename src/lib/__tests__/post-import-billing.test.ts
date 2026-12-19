@@ -33,6 +33,22 @@ describe('runPostImportBilling', () => {
     await runPostImportBilling({ reportId: 'r1', now });
     expect(detectionMock.runDeletionDetection).toHaveBeenCalledTimes(1);
     expect(detectionMock.runDeletionDetection).toHaveBeenCalledWith({ engagementId: 'e-new', proofReportId: 'r1', now });
+    expect(logMock.logServerEvent).toHaveBeenCalledWith({
+      level: 'warn',
+      event: 'stamp_inactive_fallback',
+      resourceType: 'credit_report',
+      resourceId: 'r1',
+      metadata: { stampedEngagementId: 'e-old' },
+    });
+  });
+
+  it('does not log a stamp fallback when the stamped engagement is still active', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'e1' }]));
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await runPostImportBilling({ reportId: 'r1', now });
+    expect(logMock.logServerEvent).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'stamp_inactive_fallback' }));
   });
 
   it('skips detection when the stamped engagement is cancelled and no other active one resolves', async () => {

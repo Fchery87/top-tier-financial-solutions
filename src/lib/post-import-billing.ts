@@ -22,7 +22,16 @@ async function detectDeletions(reportId: string, report: ApprovedReport, now: Da
         eq(serviceEngagements.status, 'active'),
       ))
       .limit(1);
-    if (!stillActive) engagementId = null;
+    if (!stillActive) {
+      logServerEvent({
+        level: 'warn',
+        event: 'stamp_inactive_fallback',
+        resourceType: 'credit_report',
+        resourceId: reportId,
+        metadata: { stampedEngagementId: engagementId },
+      });
+      engagementId = null;
+    }
   }
   if (!engagementId) {
     // No stamp (reports imported before engagements were stamped) or a stamp that is no longer active:
