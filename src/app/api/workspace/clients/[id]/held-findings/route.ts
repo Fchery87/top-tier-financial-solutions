@@ -6,6 +6,7 @@ import { clients, findingReviews, negativeItems } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { collectItemFindings } from '@/lib/letter-findings';
+import { loadEffectiveNegativeItems } from '@/lib/report-view/effective-items';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -21,10 +22,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const [client] = await db.select({ id: clients.id }).from(clients).where(eq(clients.id, clientId)).limit(1);
     if (!client) return NextResponse.json({ error: 'Client not found' }, { status: 404 });
 
-    const items = await db
-      .select({ id: negativeItems.id, creditorName: negativeItems.creditorName })
-      .from(negativeItems)
-      .where(eq(negativeItems.clientId, clientId));
+    const items = await loadEffectiveNegativeItems({ clientId }, { includeNotDisputing: true });
     const findings = (await collectItemFindings(clientId, items.map(item => item.id)))
       .filter(finding => finding.tier === 'interpretive');
 

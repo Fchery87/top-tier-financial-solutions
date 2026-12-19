@@ -8,6 +8,7 @@ export const ENCRYPTION_ROTATION_TABLES = [
   'consumer_profiles',
   'personal_info_disputes',
   'public_records',
+  'deletion_charges',
 ] as const;
 
 export type EncryptionRotationTable = (typeof ENCRYPTION_ROTATION_TABLES)[number];

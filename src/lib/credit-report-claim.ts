@@ -3,16 +3,30 @@ import { db } from '@/db/client';
 import { creditReports } from '@/db/schema';
 import { logServerEvent } from '@/lib/server-logger';
 
+// Persist the unfinished stage with the claim, so even a process crash is recoverable.
+export const APPROVAL_PENDING = 'Approval ingestion pending';
+export const BILLING_PENDING = 'Billing checks pending';
+
+export function retryWork(report: Pick<typeof creditReports.$inferSelect, 'parserReviewStatus' | 'parseStatus' | 'parseError' | 'parseStartedAt'>, now: Date) {
+  if (report.parserReviewStatus !== 'approved' || isParseLockFresh(report.parseStartedAt, now)) return null;
+  if (report.parseStatus === 'processing' && report.parseError === APPROVAL_PENDING) return 'approval' as const;
+  if (report.parseStatus === 'completed' && report.parseError === BILLING_PENDING) return 'billing' as const;
+  return null;
+}
+
 /** A late worker must never release the claim of its successor. */
-export async function releaseReportClaim(reportId: string, claimedAt: Date): Promise<void> {
+export async function releaseReportClaim(reportId: string, claimedAt: Date, pending?: 'retry'): Promise<void> {
+  let lost = false;
   try {
-    await db.update(creditReports).set({ parseStartedAt: null }).where(and(
+    const released = await db.update(creditReports).set({ parseStartedAt: null, parseError: pending ? BILLING_PENDING : null }).where(and(
       eq(creditReports.id, reportId), eq(creditReports.parseStartedAt, claimedAt),
-    ));
+    )).returning({ id: creditReports.id });
+    lost = released.length === 0;
   } catch (error) {
     // The import succeeded; leave the claim to expire instead of marking the report failed.
     logServerEvent({ level: 'error', event: 'parse_lock_release_failed', resourceType: 'credit_report', resourceId: reportId, error });
   }
+  if (lost) throw new ReportBusyError();
 }
 
 /** A parse that has been "processing" longer than this is presumed dead and may be claimed again. */

@@ -7,7 +7,7 @@ const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers()) }));
 vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: vi.fn(async () => ({ user: { id: 'u1' } })) } } }));
-vi.mock('@/lib/audit-report-release', () => ({ releasedScoreCutoff: vi.fn(async () => new Date('2026-06-01T00:00:00Z')) }));
+vi.mock('@/lib/audit-report-release', async (original) => ({ ...await original<typeof import('@/lib/audit-report-release')>(), releasedScoreCutoff: vi.fn(async () => new Date('2026-06-01T00:00:00Z')) }));
 
 import { GET } from '@/app/api/portal/score-history/route';
 
@@ -26,7 +26,9 @@ describe('portal score history', () => {
     expect(response.status).toBe(200);
     const where = historyChain.where.mock.calls[0][0];
     const query = new PgDialect().sqlToQuery(where);
-    expect(query.sql).toContain('"source"');
-    expect(query.params).toContain('manual_entry');
+    const { creditScoreHistory, auditReports } = await import('@/db/schema');
+    expect(historyChain.from).not.toHaveBeenCalledWith(creditScoreHistory);
+    expect(historyChain.from).toHaveBeenCalledWith(auditReports);
+    expect(query.params).toContain('released');
   });
 });

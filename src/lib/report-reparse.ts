@@ -57,7 +57,7 @@ export async function beginReparse(tx: Tx, reportId: string, clientId: string) {
   const accountScope = and(eq(creditAccounts.creditReportId, reportId), eq(creditAccounts.clientId, clientId));
   const itemScope = and(eq(negativeItems.creditReportId, reportId), eq(negativeItems.clientId, clientId), eq(negativeItems.source, 'parsed'));
   const previousAccounts = await tx.select().from(creditAccounts).where(accountScope).for('update');
-  const previousItems = await tx.select().from(negativeItems).where(itemScope).for('update');
+  const previousItems = await tx.select().from(negativeItems).where(itemScope).orderBy(negativeItems.id).for('update');
   const accounts = existingRows<Account>(previousAccounts.map(row => ({ ...row,
     creditorName: String(decryptCreditAccountData(row).creditorName),
   })), accountKey);

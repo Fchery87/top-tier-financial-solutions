@@ -110,6 +110,13 @@ export async function loadClientNegativeItems(clientId: string, ids: string[]): 
 /** Refusal for a negative item id that is not one of the client's items. */
 export const NEGATIVE_ITEM_NOT_FOUND_BODY = { error: 'Negative item not found', code: 'NOT_FOUND' } as const;
 
+/** Include unlinked accounts and items marked not disputing in the client's audit. */
+export async function loadAuditItems(clientId: string) {
+  const negItems = await loadEffectiveNegativeItems({ clientId }, { includeNotDisputing: true });
+  const rows = await db.select().from(creditAccounts).where(eq(creditAccounts.clientId, clientId));
+  return { negItems, accounts: await withLiveCorrections('credit_account', rows.map(decryptAccount)) };
+}
+
 /** Credit account rows by id, decrypted, with live corrections applied. */
 export async function loadEffectiveCreditAccounts(ids: string[], reader: Pick<typeof db, 'select'> = db): Promise<EffectiveCreditAccount[]> {
   const unique = [...new Set(ids)];

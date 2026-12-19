@@ -31,6 +31,19 @@ describe('corrections store', () => {
   });
 
   describe('saveCorrection', () => {
+    const parent = queryChain([{ id: 'r1' }]);
+    beforeEach(() => { dbMock.select.mockReturnValueOnce(parent); });
+    it.each(['negative_item', 'credit_account'] as const)('locks the client report before a %s correction', async targetKind => {
+      const { creditReports } = await import('@/db/schema');
+      const { saveCorrection } = await import('@/lib/report-view/corrections-store');
+      const target = queryChain([]);
+      dbMock.select.mockReturnValueOnce(target);
+      await saveCorrection({ ...base, targetKind });
+      expect(parent.from).toHaveBeenCalledWith(creditReports);
+      expect(parent.for).toHaveBeenCalledWith('update');
+      expect(renderedWhere(parent).params).toEqual(['r1', 'c1']);
+      expect(parent.for).toHaveBeenCalledBefore(target.for);
+    });
     it('saves a first correction with the parsed value as original and audits it', async () => {
       dbMock.select.mockReturnValueOnce(queryChain([account])).mockReturnValueOnce(queryChain([]));
       const insert = queryChain(undefined);

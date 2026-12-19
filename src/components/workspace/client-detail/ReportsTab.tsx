@@ -85,6 +85,11 @@ export function ReportsTab({
         return;
       }
       setPendingRejectReportId(null);
+      if (result.data.billing_pending) {
+        toast.error('Report approved. Billing checks are incomplete. Retry billing checks from this report.');
+        router.refresh();
+        return;
+      }
       toast.success(decision === 'approve'
         ? 'Report approved. Deletions were checked.'
         : 'Report rejected. Charges that cite it were moved to review.');
@@ -172,7 +177,12 @@ export function ReportsTab({
                         )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 pl-8">
+                    <div className="flex flex-wrap items-center gap-2 pl-8">
+                      {report.retry_work && (
+                        <Button size="sm" onClick={() => void handleReview(report.id, 'approve')} disabled={reviewing === report.id || analyzing === report.id}>
+                          {report.retry_work === 'approval' ? 'Resume approval' : 'Retry billing checks'}
+                        </Button>
+                      )}
                       {(report.parse_status === 'pending' || report.parse_status === 'failed') && (
                         <Button variant="outline" size="sm" onClick={() => handleAnalyzeReport(report.id)} disabled={analyzing === report.id || deleting === report.id}>
                           {analyzing === report.id ? <Loader2 className="w-3 h-3 animate-spin mr-1" /> : <Play className="w-3 h-3 mr-1" />}

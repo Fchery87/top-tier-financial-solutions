@@ -8,6 +8,18 @@ const now = new Date('2024-03-01');
 const report = (o: object = {}) => ({ id: 'r1', clientId: 'c1', parseStatus: 'completed', parserReviewStatus: 'needs_review', ...o });
 
 describe('parser review store', () => {
+  it.each([
+    ['processing', 'Approval ingestion pending', true],
+    ['completed', 'Billing checks pending', false],
+  ] as const)('resumes interrupted %s work under a new exclusive claim', async (parseStatus, parseError, transitioned) => {
+    dbMock.select.mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'approved', parseStatus, parseError, parseStartedAt: new Date(0) })]));
+    const update = queryChain([{ id: 'r1' }]);
+    dbMock.update.mockReturnValue(update);
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toMatchObject({ result: 'updated', transitioned, changed: false, resumed: true });
+    expect(update.set).toHaveBeenCalledWith(expect.objectContaining({ parseStartedAt: now }));
+  });
   it('reprocesses a held re-parse after rejection even when an older analysis exists', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'rejected', rawData: '{"ingestionPending":true}' })]))
       .mockReturnValueOnce(queryChain([{ id: 'old-analysis' }]));
@@ -41,7 +53,7 @@ describe('parser review store', () => {
     dbMock.insert.mockReturnValue(insert);
     const { reviewParserReport } = await import('@/lib/parser-review-store');
     await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toEqual({ result: 'updated', parserReviewStatus: 'approved', transitioned: true, changed: true });
-    expect(update.set).toHaveBeenCalledWith({ parserReviewStatus: 'approved' });
+    expect(update.set).toHaveBeenCalledWith({ parserReviewStatus: 'approved', parseError: 'Approval ingestion pending' });
     // The same transaction claims the report for ingestion, so a concurrent re-parse is shut out.
     expect(update.set).toHaveBeenCalledWith({ parseStatus: 'processing', parseStartedAt: now });
     expect(insert.values).toHaveBeenCalledTimes(1);
@@ -167,7 +179,7 @@ describe('parser review store', () => {
     const { reviewParserReport } = await import('@/lib/parser-review-store');
     await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toEqual({ result: 'updated', parserReviewStatus: 'approved', transitioned: false, changed: true });
     expect(update.set).toHaveBeenCalledTimes(1);
-    expect(update.set).toHaveBeenCalledWith({ parserReviewStatus: 'approved', parseStartedAt: now });
+    expect(update.set).toHaveBeenCalledWith({ parserReviewStatus: 'approved', parseStartedAt: now, parseError: 'Billing checks pending' });
   });
 
   it('needs_review -> rejected -> approved still ingests: no analysis row means the pipeline never ran', async () => {

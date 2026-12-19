@@ -41,6 +41,7 @@ vi.mock('@/lib/credit-account-ingest', () => ({ buildCreditAccountDerivedFields:
 vi.mock('@/lib/credit-account-bureau-presence', () => ({ getAccountBureaus: vi.fn(() => ['transunion']) }));
 vi.mock('@/lib/cross-bureau-loader', () => loaderMock);
 vi.mock('@/lib/item-timeline-loader', () => timelineMock);
+vi.mock('@/lib/letter-findings', () => ({ collectItemFindings: vi.fn(async () => []) }));
 vi.mock('@/lib/post-import-billing', () => billingMock);
 vi.mock('@/lib/server-logger', () => logMock);
 
@@ -139,6 +140,20 @@ describe('analyzeCreditReport: claiming the report', () => {
 });
 
 describe('analyzeCreditReport: findings fire during ingestion', () => {
+  it('uses the item reference rather than a creditor in held-finding task text', async () => {
+    const { collectItemFindings } = await import('@/lib/letter-findings');
+    const { tasks } = await import('@/db/schema');
+    setup({ parsedValue: parsedBase() });
+    timelineMock.loadTimelineFindings.mockImplementationOnce(async () => {
+      dbMock.select.mockReturnValueOnce(selectChain([{ id: 'item-123', creditorName: 'Private Bank' }]));
+      return [];
+    });
+    vi.mocked(collectItemFindings).mockResolvedValueOnce([{ itemId: 'item-123', tier: 'interpretive', review: null }] as never);
+    await analyzeCreditReport('rep-1');
+    const task = JSON.stringify(inserted(tasks)[0]?.values);
+    expect(task).not.toContain('Private Bank');
+    expect(task).toContain('item-123');
+  });
   it('writes parse_status completed before cross-bureau and timeline loaders run', async () => {
     setup({ parsedValue: parsedBase() });
     let statusAtLoad: Record<string, unknown> | undefined;
@@ -174,7 +189,7 @@ describe('analyzeCreditReport: parse_started_at is the lock', () => {
     // Deletion and re-parse stay shut out until billing has read the report: the final status does not release the lock.
     expect(final).not.toHaveProperty('parseStartedAt');
     expect(updatesAtBilling).toBe(updates.indexOf(final) + 1);
-    expect(updates.at(-1)).toEqual({ parseStartedAt: null });
+    expect(updates.at(-1)).toEqual({ parseStartedAt: null, parseError: null });
     expect(updates.indexOf(updates.at(-1)!)).toBeGreaterThan(updatesAtBilling - 1);
     expect(whereOf(lockReleases().at(-1)).params).toContainEqual(expect.anything());
   });
@@ -324,7 +339,7 @@ describe('analyzeCreditReport: lock ownership', () => {
     setup({ parsedValue: parsedBase(), alreadyClaimed: true });
     const guard = selectChain([]);
     dbMock.transaction.mockImplementationOnce(async (run) => run({ ...dbMock, select: () => guard }));
-    await analyzeCreditReport('rep-1', { claimed: true, claimedAt: CLAIMED_AT });
+    await expect(analyzeCreditReport('rep-1', { claimed: true, claimedAt: CLAIMED_AT })).rejects.toBeInstanceOf(ReportBusyError);
     expect(dbMock.delete).not.toHaveBeenCalled();
     expect(dbMock.insert).not.toHaveBeenCalled();
     expect(billingMock.runPostImportBilling).not.toHaveBeenCalled();
@@ -362,7 +377,7 @@ describe('analyzeCreditReport: lock ownership', () => {
 
   it('a run that lost its lock writes no final status and runs no billing, and says so', async () => {
     setup({ parsedValue: parsedBase(), lostLock: true, alreadyClaimed: true });
-    await expect(analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true })).resolves.toBeUndefined();
+    await expect(analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true })).rejects.toBeInstanceOf(ReportBusyError);
     expect(hooksMock.onCreditReportImported).not.toHaveBeenCalled();
     expect(billingMock.runPostImportBilling).not.toHaveBeenCalled();
     expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'parse_lock_lost', resourceId: 'rep-1' }));
@@ -370,7 +385,7 @@ describe('analyzeCreditReport: lock ownership', () => {
 
   it('a review-bound run that lost its lock does not run the import hook', async () => {
     setup({ parsedValue: parsedBase({ detectedSource: lowConfidence }), lostLock: true, alreadyClaimed: true });
-    await analyzeCreditReport('rep-1', { claimed: true });
+    await expect(analyzeCreditReport('rep-1', { claimed: true })).rejects.toBeInstanceOf(ReportBusyError);
     expect(hooksMock.onCreditReportImported).not.toHaveBeenCalled();
     expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'parse_lock_lost' }));
   });

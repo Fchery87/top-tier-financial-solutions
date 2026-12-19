@@ -57,7 +57,8 @@ async function detectDeletions(reportId: string, report: ApprovedReport, now: Da
  * Detection and the reinsertion check fail independently: billed deletions are checked for every
  * client charge, even when no active engagement resolves (a finished engagement still has a window).
  */
-export async function runPostImportBilling(input: { reportId: string; now: Date; claimedAt?: Date }): Promise<void> {
+export async function runPostImportBilling(input: { reportId: string; now: Date; claimedAt?: Date }): Promise<'retry' | undefined> {
+  let retry = false;
   let report: (ApprovedReport & { reviewStatus: string | null }) | undefined;
   try {
     [report] = await db
@@ -71,13 +72,14 @@ export async function runPostImportBilling(input: { reportId: string; now: Date;
       .limit(1);
   } catch (error) {
     logServerEvent({ level: 'error', event: 'post_import_billing_failed', resourceType: 'credit_report', resourceId: input.reportId, error });
-    return;
+    return 'retry';
   }
-  if (!report || report.reviewStatus !== 'approved') return;
+  if (!report || report.reviewStatus !== 'approved') return 'retry';
 
   try {
     await detectDeletions(input.reportId, report, input.now, input.claimedAt);
   } catch (error) {
+    retry = true;
     logServerEvent({ level: 'error', event: 'post_import_billing_failed', resourceType: 'credit_report', resourceId: input.reportId, error });
   }
 
@@ -85,6 +87,8 @@ export async function runPostImportBilling(input: { reportId: string; now: Date;
     // Billed deletions back on this report are flagged for staff; nothing is reversed automatically.
     await runReinsertionCheck(input);
   } catch (error) {
+    retry = true;
     logServerEvent({ level: 'error', event: 'post_import_reinsertion_check_failed', resourceType: 'credit_report', resourceId: input.reportId, error });
   }
+  return retry ? 'retry' : undefined;
 }

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { analysisRecency } from '@/lib/credit-analysis-recency';
-import { clients, creditAnalyses, negativeItems, creditAccounts, auditReports, creditReports, serviceEngagements } from '@/db/schema';
+import { clients, creditAnalyses, auditReports, creditReports, serviceEngagements } from '@/db/schema';
+import { loadAuditItems } from '@/lib/report-view/effective-items';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { and, eq, desc } from 'drizzle-orm';
@@ -142,15 +143,7 @@ export async function GET(
       .orderBy(desc(analysisRecency))
       .limit(1);
 
-    const negItems = await db
-      .select()
-      .from(negativeItems)
-      .where(eq(negativeItems.clientId, clientId));
-
-    const accounts = await db
-      .select()
-      .from(creditAccounts)
-      .where(eq(creditAccounts.clientId, clientId));
+    const { negItems, accounts } = await loadAuditItems(clientId);
 
     const reportData: AuditReportData = {
       client: {
@@ -303,17 +296,7 @@ export async function POST(
       .orderBy(desc(analysisRecency))
       .limit(1);
 
-    // Get negative items
-    const negItems = await db
-      .select()
-      .from(negativeItems)
-      .where(eq(negativeItems.clientId, clientId));
-
-    // Get credit accounts
-    const accounts = await db
-      .select()
-      .from(creditAccounts)
-      .where(eq(creditAccounts.clientId, clientId));
+    const { negItems, accounts } = await loadAuditItems(clientId);
 
     // Build report data
     const reportData: AuditReportData = {

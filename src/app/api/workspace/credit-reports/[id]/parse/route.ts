@@ -1,13 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
-import { db } from '@/db/client';
-import { creditReports } from '@/db/schema';
-import { eq } from 'drizzle-orm';
 import { analyzeCreditReport } from '@/lib/credit-analysis';
 import { ReportBusyError } from '@/lib/credit-report-claim';
 import { ReparseConflict } from '@/lib/report-reparse';
-import { findLiveDuplicate } from '@/lib/credit-report-duplicates';
+import { hasLiveReparseDuplicate } from '@/lib/report-reparse-store';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
 import { logServerEvent } from '@/lib/server-logger';
 import { sensitiveLimiter } from '@/lib/rate-limit';
@@ -32,12 +29,7 @@ async function postHandler(
   try {
     // A failed or rejected report does not count toward the one-live-copy rule; parsing it again would
     // make it count, so refuse before doing any work when a live copy already exists.
-    const [report] = await db
-      .select({ clientId: creditReports.clientId, fileHash: creditReports.fileHash })
-      .from(creditReports)
-      .where(eq(creditReports.id, id))
-      .limit(1);
-    if (report?.fileHash && await findLiveDuplicate(report.clientId, report.fileHash, id)) return duplicateResponse();
+    if (await hasLiveReparseDuplicate(id)) return duplicateResponse();
 
     await analyzeCreditReport(id);
     return NextResponse.json({ success: true, message: 'Credit report analyzed successfully' });

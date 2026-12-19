@@ -1,3 +1,4 @@
+import { encryptChargeCreditor, readableCharge } from '@/lib/db-encryption';
 import { randomUUID } from 'crypto';
 import { and, asc, eq, isNull, lte, or } from 'drizzle-orm';
 import { db } from '@/db/client';
@@ -286,7 +287,7 @@ export async function listCharges(clientId: string): Promise<ChargeView[]> {
     .where(eq(deletionCharges.clientId, clientId))
     .orderBy(asc(deletionCharges.disputeRound), asc(deletionCharges.createdAt));
   return rows.map((row) => ({
-    ...row,
+    ...readableCharge(row),
     accountNumberMasked: maskAccountNumber(row.accountNumberMasked),
     matchSignals: publicMatchSignals(parseSignals(row.matchSignals)),
   }));
@@ -396,7 +397,7 @@ export async function recordLetterProof(input: {
           disputeId: plan.candidate.disputeId,
           disputeRound: plan.candidate.disputeRound,
           itemType: plan.candidate.itemType,
-          creditorName: plan.candidate.baseline.creditorName,
+          creditorName: encryptChargeCreditor(plan.candidate.baseline.creditorName),
           accountNumberMasked: maskAccountNumber(plan.candidate.baseline.accountNumber),
           amountCents: plan.amountCents,
           status: plan.status,

@@ -6,6 +6,7 @@ import type { SQL } from 'drizzle-orm';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({
+  transaction: vi.fn(),
   select: vi.fn(),
   insert: vi.fn(),
 }));
@@ -39,6 +40,7 @@ const validBody = { client_id: 'client-1', service_engagement_id: 'engagement-1'
 describe('POST /api/workspace/dispute-cycles', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    dbMock.transaction.mockImplementation(run => run(dbMock));
     requireCapabilityMock.mockResolvedValue({ id: 'staff-1', email: 'staff@example.com', role: 'staff' });
   });
 
@@ -55,16 +57,20 @@ describe('POST /api/workspace/dispute-cycles', () => {
       updatedAt: new Date('2026-01-01T00:00:00.000Z'),
     }];
 
+    const items = queryChain([{ id: 'item-1' }]);
     dbMock.select
       .mockReturnValueOnce(queryChain([{ id: 'engagement-1', clientId: 'client-1' }]))
       .mockReturnValueOnce(queryChain([]))
-      .mockReturnValueOnce(queryChain([{ id: 'item-1' }]));
+      .mockReturnValueOnce(items);
     dbMock.insert.mockReturnValue(queryChain(created));
 
     const response = await POST(post(validBody));
     const body = await response.json();
 
     expect(response.status).toBe(201);
+    expect(dbMock.transaction).toHaveBeenCalledOnce();
+    expect(items.for).toHaveBeenCalledWith('update');
+    expect(items.for).toHaveBeenCalledBefore(dbMock.insert);
     expect(requireCapabilityMock).toHaveBeenCalledWith('disputes:write');
     expect(body).toMatchObject({
       id: 'cycle-1',

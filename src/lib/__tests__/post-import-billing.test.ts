@@ -88,7 +88,7 @@ describe('runPostImportBilling', () => {
     reinsertionMock.runReinsertionCheck.mockRejectedValue(new Error('boom'));
     dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }])).mockReturnValueOnce(queryChain([{ id: 'e1' }]));
     const { runPostImportBilling } = await import('@/lib/post-import-billing');
-    await expect(runPostImportBilling({ reportId: 'r1', now })).resolves.toBeUndefined();
+    await expect(runPostImportBilling({ reportId: 'r1', now })).resolves.toBe('retry');
     expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'post_import_reinsertion_check_failed' }));
   });
 
@@ -96,7 +96,7 @@ describe('runPostImportBilling', () => {
     detectionMock.runDeletionDetection.mockRejectedValue(new Error('detect down'));
     dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }])).mockReturnValueOnce(queryChain([{ id: 'e1' }]));
     const { runPostImportBilling } = await import('@/lib/post-import-billing');
-    await expect(runPostImportBilling({ reportId: 'r1', now })).resolves.toBeUndefined();
+    await expect(runPostImportBilling({ reportId: 'r1', now })).resolves.toBe('retry');
     expect(reinsertionMock.runReinsertionCheck).toHaveBeenCalledWith({ reportId: 'r1', now });
     expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'post_import_billing_failed' }));
   });
@@ -142,6 +142,6 @@ describe('runPostImportBilling', () => {
   it('never throws', async () => {
     dbMock.select.mockImplementation(() => { throw new Error('db down'); });
     const { runPostImportBilling } = await import('@/lib/post-import-billing');
-    await expect(runPostImportBilling({ reportId: 'r1', now })).resolves.toBeUndefined();
+    await expect(runPostImportBilling({ reportId: 'r1', now })).resolves.toBe('retry');
   });
 });

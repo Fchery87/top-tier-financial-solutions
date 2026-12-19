@@ -3,13 +3,13 @@ import { and, asc, eq, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditAnalyses, creditReports, deletionCharges, paymentAuditLog } from '@/db/schema';
 import { canTransition } from '@/lib/deletion-charge-status';
-import { claimReportForProcessing, isParseLockFresh } from '@/lib/credit-report-claim';
+import { APPROVAL_PENDING, BILLING_PENDING, claimReportForProcessing, isParseLockFresh, retryWork } from '@/lib/credit-report-claim';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
 
 export type ParserReviewResult =
   // transitioned: this call moved needs_review to approved and claimed the report for ingestion.
   // changed: this call changed the review status at all (false for a repeated decision).
-  | { result: 'updated'; parserReviewStatus: 'approved' | 'rejected'; transitioned: boolean; changed: boolean }
+  | { result: 'updated'; parserReviewStatus: 'approved' | 'rejected'; transitioned: boolean; changed: boolean; resumed?: boolean }
   | { result: 'rejected'; status: 404 | 409; code: 'REPORT_NOT_FOUND' | 'PARSE_NOT_COMPLETED' | 'CHARGES_CONFIRMED' | 'REPORT_PROCESSING' | 'DUPLICATE_REPORT'; error: string };
 
 const refuse = (status: 404 | 409, code: Extract<ParserReviewResult, { result: 'rejected' }>['code'], error: string): ParserReviewResult => ({ result: 'rejected', status, code, error });
@@ -77,7 +77,7 @@ export async function reviewParserReport(input: {
     return await db.transaction(async (tx) => {
       // The report row lock serializes this decision with deletion detection's write.
       const [report] = await tx
-        .select({ id: creditReports.id, clientId: creditReports.clientId, parseStatus: creditReports.parseStatus, parseStartedAt: creditReports.parseStartedAt, parserReviewStatus: creditReports.parserReviewStatus, rawData: creditReports.rawData })
+        .select({ id: creditReports.id, clientId: creditReports.clientId, parseStatus: creditReports.parseStatus, parseStartedAt: creditReports.parseStartedAt, parserReviewStatus: creditReports.parserReviewStatus, rawData: creditReports.rawData, parseError: creditReports.parseError })
         .from(creditReports)
         .where(eq(creditReports.id, input.reportId))
         .for('update')
@@ -89,6 +89,14 @@ export async function reviewParserReport(input: {
       // can start a second pipeline or decide on a half-ingested report. A rejection made while a run holds the lock
       // would be overwritten by that run's final write (it sets 'approved') and the rejected report would be billed.
       if (isParseLockFresh(report.parseStartedAt, input.now)) throw new ReportProcessingError();
+      const resume = approve && retryWork(report, input.now);
+      if (resume) {
+        await tx.update(creditReports).set({ parseStartedAt: input.now }).where(eq(creditReports.id, report.id));
+        await tx.insert(paymentAuditLog).values({ id: randomUUID(), clientId: report.clientId,
+          action: 'parser_review_resumed', details: JSON.stringify({ credit_report_id: report.id, stage: resume }),
+          performedById: input.actorUserId, createdAt: input.now });
+        return { result: 'updated', parserReviewStatus: 'approved', transitioned: resume === 'approval', changed: false, resumed: true } as const;
+      }
       // Checked after the lock: a live run's report reads 'processing', and that must answer REPORT_PROCESSING.
       if (approve && report.parseStatus !== 'completed') return refuse(409, 'PARSE_NOT_COMPLETED', 'Only a completed parse can be approved');
 
@@ -143,6 +151,7 @@ export async function reviewParserReport(input: {
       // but its already-ingested proof must remain completed for billing to read it.
       await tx.update(creditReports).set({
         parserReviewStatus: to,
+        ...(approve ? { parseError: ingest ? APPROVAL_PENDING : BILLING_PENDING } : {}),
         ...(!approve && report.parseStartedAt ? { parseStartedAt: null, ...(report.parseStatus === 'processing' ? { parseStatus: 'failed' } : {}) } : {}),
         ...(approve && !ingest ? { parseStartedAt: input.now } : {}),
       }).where(eq(creditReports.id, input.reportId));

@@ -2,6 +2,7 @@ import { cache } from 'react';
 import { headers } from 'next/headers';
 import { and, asc, count, desc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { db } from '@/db/client';
+import { retryWork } from '@/lib/credit-report-claim';
 import { analysisRecency } from '@/lib/credit-analysis-recency';
 import {
   clients, creditReports, creditAnalyses, creditAccounts, disputes, creditScoreHistory, user,
@@ -256,6 +257,7 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
       report_date: toISOStringSafe(r.reportDate),
       parse_status: r.parseStatus,
       parser_review_status: r.parserReviewStatus,
+      retry_work: retryWork(r, new Date()),
       uploaded_at: toISOStringSafe(r.uploadedAt),
     })),
     latest_analysis: latestAnalysis ? {

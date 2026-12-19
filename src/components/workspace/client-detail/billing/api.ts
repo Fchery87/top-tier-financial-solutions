@@ -132,7 +132,7 @@ export const activateFeeSchedule = (id: string) =>
   call<{ ok: true }>(`/api/workspace/billing/fee-schedules/${id}`, json('POST', { action: 'activate' }));
 
 export const reviewParse = (reportId: string, decision: 'approve' | 'reject') =>
-  call<{ parser_review_status: string }>(`/api/workspace/credit-reports/${reportId}/parser-review`, json('POST', { decision }));
+  call<{ parser_review_status: string; billing_pending?: boolean }>(`/api/workspace/credit-reports/${reportId}/parser-review`, json('POST', { decision }));
 
 export interface SavedAuditReport {
   id: string;

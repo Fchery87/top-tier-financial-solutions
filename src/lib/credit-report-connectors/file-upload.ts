@@ -56,9 +56,9 @@ function assertContentMatches(fileType: FileType, buffer: Buffer): void {
 function parseReportDate(value: string | null): Date | null {
   if (!value) return null;
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) throw new ConnectorInputError('Invalid report date.');
-  // Date normalizes 2026-02-30 to March 2: a date-only value must round-trip to the same calendar day.
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value) && date.toISOString().slice(0, 10) !== value) {
+  // Validate the calendar component before any timestamp offset is applied.
+  const day = /^(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.exec(value)?.[1];
+  if (!day || Number.isNaN(date.getTime()) || new Date(day).toISOString().slice(0, 10) !== day) {
     throw new ConnectorInputError('Invalid report date.');
   }
   return date;

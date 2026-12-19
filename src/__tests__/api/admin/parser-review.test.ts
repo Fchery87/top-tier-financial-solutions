@@ -7,7 +7,7 @@ const billingMock = vi.hoisted(() => ({ runPostImportBilling: vi.fn() }));
 const storeMock = vi.hoisted(() => ({ reviewParserReport: vi.fn() }));
 const analysisMock = vi.hoisted(() => ({ analyzeCreditReport: vi.fn() }));
 const releaseMock = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/credit-report-claim', () => ({ releaseReportClaim: releaseMock }));
+vi.mock('@/lib/credit-report-claim', async original => ({ ...await original<typeof import('@/lib/credit-report-claim')>(), releaseReportClaim: releaseMock }));
 
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/post-import-billing', () => billingMock);
@@ -61,6 +61,16 @@ describe('parser review route', () => {
     expect(billingMock.runPostImportBilling).not.toHaveBeenCalled();
   });
 
+  it('reports an incomplete billing retry without re-ingesting the report', async () => {
+    storeMock.reviewParserReport.mockResolvedValue({ result: 'updated', parserReviewStatus: 'approved', transitioned: false, changed: false, resumed: true });
+    billingMock.runPostImportBilling.mockResolvedValue('retry');
+    const { POST } = await import('@/app/api/workspace/credit-reports/[id]/parser-review/route');
+    const response = await POST(post({ decision: 'approve' }), context);
+    expect(await response.json()).toMatchObject({ parser_review_status: 'approved', billing_pending: true });
+    expect(analysisMock.analyzeCreditReport).not.toHaveBeenCalled();
+    expect(releaseMock).toHaveBeenCalledWith('rep-1', expect.any(Date), 'retry');
+  });
+
   it('approving a previously rejected report again re-runs billing only (its data is already ingested)', async () => {
     storeMock.reviewParserReport.mockResolvedValue({ result: 'updated', parserReviewStatus: 'approved', transitioned: false, changed: true });
     const { POST } = await import('@/app/api/workspace/credit-reports/[id]/parser-review/route');
@@ -69,7 +79,7 @@ describe('parser review route', () => {
     expect(billingMock.runPostImportBilling).toHaveBeenCalledTimes(1);
     const claim = storeMock.reviewParserReport.mock.calls[0][0].now;
     expect(billingMock.runPostImportBilling).toHaveBeenCalledWith({ reportId: 'rep-1', now: expect.any(Date), claimedAt: claim });
-    expect(releaseMock).toHaveBeenCalledWith('rep-1', claim);
+    expect(releaseMock).toHaveBeenCalledWith('rep-1', claim, undefined);
     expect(releaseMock).toHaveBeenCalledAfter(billingMock.runPostImportBilling);
   });
 

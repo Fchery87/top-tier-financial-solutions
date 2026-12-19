@@ -322,7 +322,6 @@ export async function resolveReinsertion(input: {
           reinsertionFlaggedAt: deletionCharges.reinsertionFlaggedAt,
           reinsertionReportId: deletionCharges.reinsertionReportId,
           reversedAt: deletionCharges.reversedAt,
-          creditorName: deletionCharges.creditorName,
           bureau: deletionCharges.bureau,
           amountCents: deletionCharges.amountCents,
         })
@@ -449,7 +448,7 @@ export async function resolveReinsertion(input: {
         clientId: charge.clientId,
         assigneeId: null,
         createdById: input.actorUserId,
-        title: `Re-dispute reinserted item: ${charge.creditorName} (${bureauName(charge.bureau)})`,
+        title: `Re-dispute reinserted item (${bureauName(charge.bureau)})`,
         description: `This item was billed as deleted and reappeared on ${bureauName(charge.bureau)}. Dispute it again.`,
         status: 'todo',
         priority: 'high',

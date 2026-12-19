@@ -221,6 +221,7 @@ describe('recordLetterProof', () => {
     const rows = ins.values.mock.calls.map((c) => c[0]).filter((v) => v.proofKind === 'bureau_letter');
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ disputeId: 'd1', disputeRound: 1 });
+    expect(rows[0].creditorName).not.toBe('Midland');
   });
 
   it('reports an item skipped on conflict and deletes the upload when nothing was created', async () => {
@@ -282,6 +283,12 @@ describe('recordLetterProof', () => {
 });
 
 describe('listCharges', () => {
+  it('returns a readable creditor for encrypted charges alongside legacy plaintext', async () => {
+    const { encrypt } = await import('@/lib/encryption');
+    const { listCharges } = await import('@/lib/deletion-charge-store');
+    dbMock.select.mockReturnValueOnce(queryChain([{ creditorName: encrypt('Bank') }, { creditorName: 'Legacy' }]));
+    expect((await listCharges('c1')).map(row => row.creditorName)).toEqual(['Bank', 'Legacy']);
+  });
   const RAW = '5555111122221234';
 
   it('never returns a raw account number', async () => {

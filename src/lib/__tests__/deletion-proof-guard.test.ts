@@ -44,6 +44,10 @@ describe('persistDetectionPlan', () => {
     expect(engagementChain.for).toHaveBeenCalledWith('share');
     expect(outcome.created).toBe(1);
     expect(insert.values.mock.calls.map((call) => call[0].action ?? 'charge')).toEqual(['charge', 'deletion_charge_detected']);
+    const { decrypt } = await import('@/lib/encryption');
+    const stored = insert.values.mock.calls[0][0].creditorName;
+    expect(stored).not.toBe('MIDLAND');
+    expect(decrypt(stored)).toBe('MIDLAND');
   });
 
   it('stores a masked account number even when the parsed value was a raw number', async () => {
@@ -164,6 +168,7 @@ describe('persistBackfillCharges', () => {
     expect(dbMock.select).toHaveBeenCalledTimes(1);
     expect(outcome).toEqual({ created: 2, skipped: [] });
     const writes = insert.values.mock.calls.map((call) => call[0]);
+    expect(writes[0].creditorName).not.toBe('MIDLAND');
     expect(writes[0]).toMatchObject({ status: 'needs_review', proofKind: 'report_absence', proofReportId: 'r2' });
     expect(writes[1]).toMatchObject({ action: 'deletion_charge_detected', performedById: 'u1', ipAddress: '9.9.9.9' });
     expect(writes[2]).toMatchObject({ status: 'needs_review', proofKind: 'bureau_letter', proofReportId: null, matchConfidence: null });

@@ -21,6 +21,18 @@ const newer = (review: string | null = 'approved'): ReportData => ({
 });
 
 describe('compareReportData', () => {
+  it('compares standalone items when both pulls have bureau evidence without accounts', () => {
+    const standalone = (name: string): ReportData => ({ report: { ...report(name, 'approved'), bureau: 'transunion' }, accounts: [], negativeItems: [item(name, name)] });
+    const result = compareReportData(standalone('Midland'), standalone('LVNV'));
+    expect(result.items_removed).toMatchObject([{ id: 'Midland' }]);
+    expect(result.items_added).toMatchObject([{ id: 'LVNV' }]);
+  });
+
+  it('does not infer presence after staff clears the last bureau flag', () => {
+    const next = newer();
+    next.negativeItems[1] = item('n3', 'Capital One', { onTransunion: false, correctedFields: ['on_transunion'] });
+    expect(compareReportData(older(), next).items_removed.map(i => i.id)).toContain('o3');
+  });
   const pull = (id: string, balance: number, experian: boolean): ReportData => ({
     report: { ...report(id, 'approved'), bureau: 'combined', parseStatus: 'completed' },
     accounts: ['transunion', 'experian', 'equifax'].map(bureau => ({

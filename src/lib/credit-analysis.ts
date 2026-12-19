@@ -44,10 +44,10 @@ import { requiresNormalizationReview } from './credit-report-normalization/revie
 import { logServerEvent } from '@/lib/server-logger';
 import { toNegativeItemType } from '@/lib/enum-precheck';
 import { onCreditReportImported } from '@/lib/client-requests/hooks';
-import { decryptNegativeItemData, encryptConsumerProfileData, encryptPersonalInfoDisputeData } from '@/lib/db-encryption';
+import { encryptConsumerProfileData, encryptPersonalInfoDisputeData } from '@/lib/db-encryption';
 import { buildPiiDiscrepancies } from '@/lib/credit-analysis-pii';
 import { buildPublicRecordRows, deriveReportDate, resolveInquiryDisputes, resolvePersonalInfoDisputes } from '@/lib/credit-analysis-persistence';
-import { claimReportForProcessing, releaseReportClaim, ReportBusyError } from '@/lib/credit-report-claim';
+import { BILLING_PENDING, claimReportForProcessing, releaseReportClaim, ReportBusyError } from '@/lib/credit-report-claim';
 import { escapeHtml } from '@/lib/safe-html';
 
 function determineParserReviewStatus(params: {
@@ -136,7 +136,7 @@ export interface AnalyzeCreditReportOptions {
   claimedAt?: Date;
 }
 
-export async function analyzeCreditReport(reportId: string, options: AnalyzeCreditReportOptions = {}): Promise<void> {
+export async function analyzeCreditReport(reportId: string, options: AnalyzeCreditReportOptions = {}): Promise<'retry' | undefined> {
   const readReport = async () => {
     const [row] = await db
       .select()
@@ -184,18 +184,18 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       return persistParsedReport(tx, { ...report, ...owner }, parsedData, options, claimedAt, now);
     });
     // Hooks and billing use other connections and must see committed results.
-    await onCreditReportImported(report.clientId, report.serviceEngagementId ?? null, now);
+    if (!report.parsedAt && !options.reviewDecision) {
+      await onCreditReportImported(report.clientId, report.serviceEngagementId ?? null, report.uploadedAt ?? now);
+    }
     if (status === 'approved') {
-      try {
-        await runPostImportBilling({ reportId, now: new Date(), claimedAt });
-      } finally {
-        await releaseReportClaim(reportId, claimedAt);
-      }
+      const pending = await runPostImportBilling({ reportId, now: new Date(), claimedAt });
+      await releaseReportClaim(reportId, claimedAt, pending);
+      return pending;
     }
   } catch (error) {
     if (error instanceof ReportBusyError) {
       lockLost();
-      return;
+      throw error;
     }
     logServerEvent({ level: 'error', event: 'server.lib.credit.analysis.error', error });
     const refused = error instanceof ReparseConflict && (preloaded?.parseStatus === 'completed' || options.claimed);
@@ -562,7 +562,7 @@ async function persistParsedReport(
         // The lock is kept (released below, after billing): deletion and a re-parse stay shut out until billing has
         // read this report, so billing never meets a deleted or half-rebuilt one.
         parserReviewStatus: 'approved',
-        parseError: null,
+        parseError: BILLING_PENDING,
         parserConfidence: parsedData.detectedSource?.confidence === 'high' ? 90 : parsedData.detectedSource?.confidence === 'medium' ? 60 : 30,
         parsedAt: now,
         rawData: JSON.stringify({
@@ -798,7 +798,7 @@ async function detectBureauDiscrepancies(db: IngestionTx, clientId: string, cred
 /** An item whose only Findings are interpretive waits for staff review before any letter cites it. */
 async function createHeldFindingWorkItems(db: IngestionTx, clientId: string, creditReportId: string): Promise<void> {
   const items = await db
-    .select({ id: negativeItems.id, creditorName: negativeItems.creditorName })
+    .select({ id: negativeItems.id })
     .from(negativeItems)
     .where(eq(negativeItems.creditReportId, creditReportId));
   const findings = await collectItemFindings(clientId, items.map(item => item.id), db);
@@ -807,8 +807,7 @@ async function createHeldFindingWorkItems(db: IngestionTx, clientId: string, cre
     if (mine.length === 0 || mine.some(finding => finding.tier === 'objective')) continue;
     const pending = mine.filter(finding => finding.review === null);
     if (pending.length === 0) continue;
-    const name = decryptNegativeItemData(item).creditorName;
-    const title = `Review held findings: ${name}`;
+    const title = `Review held findings: item ${item.id}`;
     const [existing] = await db
       .select({ id: tasks.id })
       .from(tasks)
@@ -819,7 +818,7 @@ async function createHeldFindingWorkItems(db: IngestionTx, clientId: string, cre
       id: randomUUID(),
       clientId,
       title,
-      description: `${name} has ${pending.length} interpretive ${pending.length === 1 ? 'finding' : 'findings'} and no objective one. Approve or drop each in the client's Disputes tab under Held Findings before generating a letter for it.`,
+      description: `Review ${pending.length} interpretive ${pending.length === 1 ? 'finding' : 'findings'} in the client's Disputes tab under Held Findings before generating a letter.`,
       priority: 'medium',
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -830,7 +829,7 @@ async function createHeldFindingWorkItems(db: IngestionTx, clientId: string, cre
 /** A Reinsertion needs staff to ask the client whether the bureau's written notice arrived. */
 async function createReinsertionWorkItems(db: IngestionTx, clientId: string, findings: TimelineFinding[]): Promise<void> {
   for (const finding of findings.filter(item => item.kind === 'reinserted')) {
-    const title = `Reinsertion on ${bureauName(finding.bureau)}: ${finding.creditorName}`;
+    const title = `Reinsertion on ${bureauName(finding.bureau)}: account ${finding.accountIds.at(-1)}`;
     const [existing] = await db
       .select({ id: tasks.id })
       .from(tasks)
@@ -841,7 +840,7 @@ async function createReinsertionWorkItems(db: IngestionTx, clientId: string, fin
       id: randomUUID(),
       clientId,
       title,
-      description: `${finding.creditorName} was deleted from ${bureauName(finding.bureau)} and has reappeared. Ask the client whether they received a written reinsertion notice within five business days (FCRA Section 611(a)(5)(B)). The next letter asks the bureau for the furnisher's certification and a copy of the notice.`,
+      description: `An account was deleted from ${bureauName(finding.bureau)} and has reappeared. Ask the client whether they received a written reinsertion notice within five business days (FCRA Section 611(a)(5)(B)). The next letter asks the bureau for the furnisher's certification and a copy of the notice.`,
       priority: 'high',
       createdAt: new Date(),
       updatedAt: new Date(),

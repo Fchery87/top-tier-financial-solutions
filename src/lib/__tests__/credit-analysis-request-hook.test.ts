@@ -12,7 +12,7 @@ function chain(result: unknown = []) {
   return proxy;
 }
 
-const report = { id: 'rep-1', clientId: 'c-1', serviceEngagementId: 'e-1', fileUrl: 'k', fileType: 'html', bureau: 'transunion' };
+const report = { id: 'rep-1', clientId: 'c-1', serviceEngagementId: 'e-1', fileUrl: 'k', fileType: 'html', bureau: 'transunion', uploadedAt: new Date('2025-01-01') };
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn(), delete: vi.fn(), transaction: vi.fn() }));
 const hooksMock = vi.hoisted(() => ({ onCreditReportImported: vi.fn() }));
 const parsed = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
@@ -49,6 +49,12 @@ beforeEach(() => {
 });
 
 describe('analyzeCreditReport closes re-import requests', () => {
+  it('never fulfills a request opened after the original upload on a later approval', async () => {
+    parsed.value = { accounts: [account], negativeItems: [], inquiries: [], scores: {}, summary: {} };
+    normalized.value = { accounts: [{ account }], negativeItems: [], warnings: [] };
+    await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true, claimedAt: new Date() });
+    expect(hooksMock.onCreditReportImported).not.toHaveBeenCalled();
+  });
   it('fires once the report is saved as completed but waiting for parser review', async () => {
     parsed.value = { accounts: [], negativeItems: [], scores: {}, summary: {}, detectedSource: { source: 'unknown', confidence: 'low', signatures: [] } };
     normalized.value = { accounts: [], negativeItems: [], warnings: [] };

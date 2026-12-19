@@ -31,6 +31,7 @@ export const ENCRYPTED_FIELDS = {
     'creditorName',
   ] as const,
 
+  deletionCharges: ['creditorName'] as const,
   negativeItems: [
     'creditorName',
   ] as const,
@@ -169,9 +170,20 @@ export function decryptCreditAccountData(data: Record<string, unknown>) {
   return decrypted;
 }
 
-/**
- * Encrypt negative item data
- */
+export function encryptChargeCreditor(name: string): string {
+  const ciphertext = encrypt(name);
+  if (!ciphertext) throw new Error('Missing deletion charge creditor');
+  return ciphertext;
+}
+
+/** Legacy charges contain plaintext. Refuse unreadable ciphertext rather than invoicing it. */
+export function readableCharge<T extends { creditorName: string }>(charge: T): T {
+  if (!charge.creditorName || !isCiphertextValue(charge.creditorName)) return charge;
+  const creditorName = decrypt(charge.creditorName);
+  if (!creditorName) throw new Error('Unreadable deletion charge creditor');
+  return { ...charge, creditorName };
+}
+
 export function encryptNegativeItemData(data: Record<string, unknown>) {
   const encrypted = { ...data };
 

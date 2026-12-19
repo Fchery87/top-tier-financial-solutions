@@ -39,6 +39,14 @@ function setup(
 }
 
 describe('ReportsTab parser review', () => {
+  it('offers recovery for interrupted work, with truthful feedback when billing remains pending', async () => {
+    setup([{ ...report('r', 'approved'), retry_work: 'billing' }, { ...report('s', 'approved'), parse_status: 'processing', retry_work: 'approval' }],
+      url => url.includes('/parser-review') ? Response.json({ parser_review_status: 'approved', billing_pending: true }) : undefined);
+    expect(screen.getByRole('button', { name: 'Resume approval' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry billing checks' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/billing checks/i)));
+    expect(refresh).toHaveBeenCalled();
+  });
   beforeEach(() => vi.clearAllMocks());
 
   it('shows approve/reject only for needs_review reports', () => {

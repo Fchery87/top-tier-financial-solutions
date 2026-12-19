@@ -6,7 +6,7 @@ import type { NegativeItemType } from '@/db/schema';
 import { maskAccountNumber } from '@/lib/account-mask';
 import { CLIENT_CANCELLATION_CLOSURE_REASON } from '@/lib/billing-readiness';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
-import { decryptCreditAccountData, decryptNegativeItemData } from '@/lib/db-encryption';
+import { decryptCreditAccountData, decryptNegativeItemData, encryptChargeCreditor } from '@/lib/db-encryption';
 import { classifyDeletion, tradelineIdentity, type MatchRow } from '@/lib/deletion-matching';
 import { deletionPriceFor, type FeePrices } from '@/lib/fee-terms';
 import { MATCHING_FIELDS } from '@/lib/report-view/correction-fields';
@@ -522,7 +522,7 @@ export async function persistDetectionPlan(input: {
           disputeId: charge.disputeId,
           disputeRound: charge.disputeRound,
           itemType: charge.itemType,
-          creditorName: charge.baseline.creditorName,
+          creditorName: encryptChargeCreditor(charge.baseline.creditorName),
           accountNumberMasked: maskAccountNumber(charge.baseline.accountNumber),
           amountCents: charge.amountCents,
           status: charge.status,
@@ -766,7 +766,7 @@ export async function persistBackfillCharges(input: {
           disputeId: charge.disputeId,
           disputeRound: charge.disputeRound,
           itemType: charge.itemType,
-          creditorName: charge.baseline.creditorName,
+          creditorName: encryptChargeCreditor(charge.baseline.creditorName),
           accountNumberMasked: maskAccountNumber(charge.baseline.accountNumber),
           amountCents: charge.amountCents,
           status: 'needs_review',

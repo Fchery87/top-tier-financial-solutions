@@ -92,6 +92,8 @@ describe('fileUploadConnector.ingestUpload (review follow-ups)', () => {
 
   it('refuses a report date that is not on the calendar and keeps valid and empty ones', async () => {
     await expect(ingest(pdf(), '2026-02-30')).rejects.toThrow('Invalid report date');
+    await expect(ingest(pdf(), '2026-02-30T00:00:00Z')).rejects.toThrow('Invalid report date');
+    await expect(ingest(pdf(), '02/30/2026')).rejects.toThrow('Invalid report date');
     await expect(ingest(pdf(), '2026-13-01')).rejects.toThrow('Invalid report date');
     await expect(ingest(pdf(), '2026-02-28')).resolves.toMatchObject({ reportDate: new Date('2026-02-28') });
     await expect(ingest(pdf(), '2028-02-29')).resolves.toMatchObject({ reportDate: new Date('2028-02-29') });

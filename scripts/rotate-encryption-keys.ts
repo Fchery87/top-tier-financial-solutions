@@ -9,6 +9,7 @@ import {
   disputes,
   encryptionRotationRuns,
   negativeItems,
+  deletionCharges,
   personalInfoDisputes,
   publicRecords,
   systemSettings,
@@ -115,6 +116,13 @@ class DrizzleEncryptionRotationRepository implements EncryptionRotationRepositor
           .orderBy(asc(creditAccounts.id))
           .limit(input.limit);
         return rows.map((row) => ({ id: row.id, values: { creditorName: row.creditorName } }));
+      }
+      case 'deletion_charges': {
+        const rows = await db.select({ id: deletionCharges.id, creditorName: deletionCharges.creditorName })
+          .from(deletionCharges)
+          .where(input.afterId ? gt(deletionCharges.id, input.afterId) : undefined)
+          .orderBy(asc(deletionCharges.id)).limit(input.limit);
+        return rows.map(row => ({ id: row.id, values: { creditorName: row.creditorName } }));
       }
       case 'negative_items': {
         const rows = await db
@@ -321,6 +329,9 @@ async function updateRotationRow(
     case 'credit_accounts':
       await transaction.update(creditAccounts).set(creditAccountRotationValues(input.values)).where(eq(creditAccounts.id, input.rowId));
       return;
+    case 'deletion_charges':
+      await transaction.update(deletionCharges).set({ creditorName: input.values.creditorName }).where(eq(deletionCharges.id, input.rowId));
+      return;
     case 'negative_items':
       await transaction.update(negativeItems).set(negativeItemRotationValues(input.values)).where(eq(negativeItems.id, input.rowId));
       return;
@@ -434,6 +445,7 @@ function isRotationTable(value: string): value is EncryptionRotationTable {
   return value === 'clients'
     || value === 'credit_accounts'
     || value === 'negative_items'
+    || value === 'deletion_charges'
     || value === 'disputes'
     || value === 'bank_authorizations'
     || value === 'system_settings'

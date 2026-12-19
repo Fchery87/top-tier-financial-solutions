@@ -19,6 +19,7 @@ describe('encryption rotation', () => {
       'consumer_profiles',
       'personal_info_disputes',
       'public_records',
+      'deletion_charges',
     ]));
   });
 

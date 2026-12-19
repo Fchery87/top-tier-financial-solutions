@@ -318,7 +318,7 @@ describe('resolveReinsertion', () => {
     expect(JSON.parse(audit?.values.details as string)).toMatchObject({ from: 'verified', to: 'rejected', reason: 'reinserted' });
     const task = inserts.find((row) => row.values.title);
     expect(task?.values).toMatchObject({
-      title: 'Re-dispute reinserted item: Midland Credit (Experian)', clientId: 'client-1', createdById: 'staff-1', visibleToClient: false,
+      title: 'Re-dispute reinserted item (Experian)', clientId: 'client-1', createdById: 'staff-1', visibleToClient: false,
     });
   });
 

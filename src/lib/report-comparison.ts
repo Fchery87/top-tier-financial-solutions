@@ -1,9 +1,9 @@
-import type { creditAccounts, creditReports, negativeItems } from '@/db/schema';
+import type { creditAccounts, creditReports, negativeItems, CorrectionField } from '@/db/schema';
 import { SPECIFIC_BUREAUS, type SpecificBureau } from '@/lib/credit-report-normalization/types';
 import { canonicalBureau, groupAcrossBureaus, normalizeCreditor, reportCoversBureau, tradelineMatchKey } from '@/lib/tradeline-matching';
 
 type Account = typeof creditAccounts.$inferSelect;
-type Item = typeof negativeItems.$inferSelect;
+type Item = typeof negativeItems.$inferSelect & { correctedFields?: CorrectionField[] };
 export interface ReportData {
   report: typeof creditReports.$inferSelect;
   accounts: Account[];
@@ -96,11 +96,16 @@ function identity(row: Account) {
     JSON.stringify([normalizeCreditor(row.creditorName), row.accountType, row.accountNumber?.trim() || null]);
 }
 
+function present(row: Item, bureau: SpecificBureau) {
+  const flags = { transunion: row.onTransunion, experian: row.onExperian, equifax: row.onEquifax };
+  if (Object.values(flags).some(Boolean) || row.correctedFields?.some(field => field.startsWith('on_'))) return !!flags[bureau];
+  return canonicalBureau(row.bureau) === bureau;
+}
+
 function covers(data: ReportData, bureau: SpecificBureau) {
-  // Legacy pulls without a report scope must still have actual evidence for that bureau.
-  if (!data.report.bureau) return data.accounts.some(a => canonicalBureau(a.bureau) === bureau)
-    || data.negativeItems.some(item => canonicalBureau(item.bureau) === bureau);
-  return reportCoversBureau(data.report.bureau, bureau, data.accounts);
+  const scope = canonicalBureau(data.report.bureau ?? 'combined');
+  if (scope !== 'combined' && scope !== bureau) return false;
+  return reportCoversBureau(scope, bureau, data.accounts) || data.negativeItems.some(item => present(item, bureau));
 }
 
 function facts(data: ReportData, other: ReportData) {
@@ -108,11 +113,9 @@ function facts(data: ReportData, other: ReportData) {
   const result: PullComparisonNegativeItem[] = [];
   for (const row of data.negativeItems) {
     const linked = row.creditAccountId ? accounts.get(row.creditAccountId) : undefined;
-    const presence = { transunion: row.onTransunion, experian: row.onExperian, equifax: row.onEquifax };
     const statuses = { transunion: row.transunionStatus, experian: row.experianStatus, equifax: row.equifaxStatus };
-    const flags = Object.values(presence).some(Boolean);
     for (const bureau of SPECIFIC_BUREAUS) {
-      if (flags ? !presence[bureau] : canonicalBureau(row.bureau) !== bureau) continue;
+      if (!present(row, bureau)) continue;
       if (!covers(data, bureau) || !covers(other, bureau)) continue;
       const sibling = linked?.tradelineKey && linked.bureau !== bureau
         ? data.accounts.find(a => a.tradelineKey === linked.tradelineKey && a.bureau === bureau) : null;

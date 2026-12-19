@@ -74,17 +74,21 @@ describe('portal score history release cutoff', () => {
     expect(dbMock.select).toHaveBeenCalledTimes(1);
   });
 
-  it('bounds history by the release cutoff', async () => {
+  it('shows only released snapshots even after an earlier score observation is revised', async () => {
+    const { auditReports } = await import('@/db/schema');
+    const { releasedAuditReportCondition } = await vi.importActual<typeof import('@/lib/audit-report-release')>('@/lib/audit-report-release');
+    conditionMock.mockImplementation(releasedAuditReportCondition);
     const cutoff = new Date('2027-01-01');
     cutoffMock.mockResolvedValue(cutoff);
-    const history = queryChain([]);
+    const history = queryChain([{ ...r1, id: 'release-1' }]);
     dbMock.select.mockReturnValueOnce(queryChain([{ id: 'client-1' }])).mockReturnValueOnce(history);
     const { GET } = await import('@/app/api/portal/score-history/route');
-    await GET();
-    expect(cutoffMock).toHaveBeenCalledWith('client-1');
+    const body = await (await GET()).json();
+    expect(history.from).toHaveBeenCalledWith(auditReports);
+    expect(body.summary).toMatchObject({ current_average: 610, current_scores: { transunion: 600 } });
     const { PgDialect } = await import('drizzle-orm/pg-core');
     const q = new PgDialect().sqlToQuery(history.where.mock.calls[0][0]);
-    expect(q.sql).toContain('"recorded_at" <=');
-    expect(q.params).toEqual(expect.arrayContaining(['client-1', cutoff.toISOString()]));
+    expect(q.sql).toContain('"released_at" <=');
+    expect(q.params).toEqual(expect.arrayContaining(['client-1', 'released', cutoff.toISOString()]));
   });
 });
