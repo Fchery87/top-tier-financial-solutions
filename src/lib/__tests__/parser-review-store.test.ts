@@ -38,6 +38,21 @@ describe('parser review store', () => {
     expect(dbMock.insert).not.toHaveBeenCalled();
   });
 
+  it('answers REPORT_PROCESSING, not PARSE_NOT_COMPLETED, for a report a live run holds while its status is still processing', async () => {
+    const started = new Date(now.getTime() - 60_000);
+    dbMock.select.mockReturnValueOnce(queryChain([report({ parseStatus: 'processing', parseStartedAt: started })]));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'REPORT_PROCESSING' });
+    expect(dbMock.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps PARSE_NOT_COMPLETED for an incomplete parse with no live claim', async () => {
+    const stale = new Date(now.getTime() - 2 * 60 * 60 * 1000);
+    dbMock.select.mockReturnValueOnce(queryChain([report({ parseStatus: 'processing', parseStartedAt: stale })]));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'PARSE_NOT_COMPLETED' });
+  });
+
   it('returns 404 for an unknown report', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([]));
     const { reviewParserReport } = await import('@/lib/parser-review-store');
