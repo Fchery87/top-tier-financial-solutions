@@ -3,7 +3,7 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
 import { consumerProfiles, creditReports, creditAccounts, deletionCharges, disputes, fcraComplianceItems, negativeItems, serviceEngagements } from '@/db/schema';
-import { eq, inArray, or } from 'drizzle-orm';
+import { asc, eq, inArray, or } from 'drizzle-orm';
 import { deleteFromR2 } from '@/lib/r2-storage';
 import { logServerEvent } from '@/lib/server-logger';
 import { recordAdminActivity } from '@/lib/admin-activity';
@@ -54,6 +54,15 @@ export async function DELETE(
           .where(eq(serviceEngagements.resultsVerificationReportId, id))
           .limit(1);
       if (charge || engagement) return { kind: 'referenced' } as const;
+
+      // Lock this report's negative items before looking for disputes: a dispute insert that references one waits for
+      // this transaction and then fails its foreign key, instead of being silently nulled by the delete below.
+      await tx
+        .select({ id: negativeItems.id })
+        .from(negativeItems)
+        .where(eq(negativeItems.creditReportId, id))
+        .orderBy(asc(negativeItems.id))
+        .for('update');
 
       // A dispute cites a negative item of this report: deleting the items would break its letters and history.
       const [dispute] = await tx
