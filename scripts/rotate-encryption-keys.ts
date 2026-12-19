@@ -10,6 +10,7 @@ import {
   encryptionRotationRuns,
   negativeItems,
   personalInfoDisputes,
+  publicRecords,
   systemSettings,
 } from '../db/schema';
 import { decrypt, encrypt, getActiveEncryptionKeyId, isCiphertextValue } from '../src/lib/encryption';
@@ -190,6 +191,23 @@ class DrizzleEncryptionRotationRepository implements EncryptionRotationRepositor
           .limit(input.limit);
         return rows.map((row) => ({ id: row.id, values: { value: row.value } }));
       }
+      case 'public_records': {
+        const rows = await db
+          .select({
+            id: publicRecords.id,
+            courtName: publicRecords.courtName,
+            referenceNumber: publicRecords.referenceNumber,
+            plaintiff: publicRecords.plaintiff,
+          })
+          .from(publicRecords)
+          .where(input.afterId ? gt(publicRecords.id, input.afterId) : undefined)
+          .orderBy(asc(publicRecords.id))
+          .limit(input.limit);
+        return rows.map((row) => ({
+          id: row.id,
+          values: { courtName: row.courtName, referenceNumber: row.referenceNumber, plaintiff: row.plaintiff },
+        }));
+      }
     }
   }
 
@@ -332,6 +350,9 @@ async function updateRotationRow(
         await transaction.update(personalInfoDisputes).set({ value: input.values.value }).where(eq(personalInfoDisputes.id, input.rowId));
       }
       return;
+    case 'public_records':
+      await transaction.update(publicRecords).set(publicRecordRotationValues(input.values)).where(eq(publicRecords.id, input.rowId));
+      return;
   }
 }
 
@@ -372,6 +393,14 @@ function consumerProfileRotationValues(values: Record<string, string>): Partial<
   };
 }
 
+function publicRecordRotationValues(values: Record<string, string>): Partial<typeof publicRecords.$inferInsert> {
+  return {
+    ...(values.courtName === undefined ? {} : { courtName: values.courtName }),
+    ...(values.referenceNumber === undefined ? {} : { referenceNumber: values.referenceNumber }),
+    ...(values.plaintiff === undefined ? {} : { plaintiff: values.plaintiff }),
+  };
+}
+
 function systemSettingRotationValues(values: Record<string, string>): Partial<typeof systemSettings.$inferInsert> {
   return values.settingValue === undefined ? {} : { settingValue: values.settingValue };
 }
@@ -409,7 +438,8 @@ function isRotationTable(value: string): value is EncryptionRotationTable {
     || value === 'bank_authorizations'
     || value === 'system_settings'
     || value === 'consumer_profiles'
-    || value === 'personal_info_disputes';
+    || value === 'personal_info_disputes'
+    || value === 'public_records';
 }
 
 function isFailureClass(value: string): value is EncryptionRotationFailureClass {

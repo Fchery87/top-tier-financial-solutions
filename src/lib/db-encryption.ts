@@ -51,6 +51,12 @@ export const ENCRYPTED_FIELDS = {
   personalInfoDisputes: [
     'value',
   ] as const,
+
+  publicRecords: [
+    'courtName',
+    'referenceNumber',
+    'plaintiff',
+  ] as const,
 };
 
 type ClientEncryptedField = (typeof ENCRYPTED_FIELDS.clients)[number];
@@ -278,6 +284,33 @@ export function decryptPersonalInfoDisputeData<T extends Record<string, unknown>
   const decrypted: Record<string, unknown> = { ...data };
 
   for (const field of ENCRYPTED_FIELDS.personalInfoDisputes) {
+    if (field in decrypted && decrypted[field]) {
+      decrypted[field] = safeDecryptValue(decrypted[field]);
+    }
+  }
+
+  return decrypted as T;
+}
+
+/** Encrypt a public record's court, reference number and plaintiff before insert. */
+export function encryptPublicRecordData<T extends Record<string, unknown>>(data: T): T {
+  const encrypted: Record<string, unknown> = { ...data };
+
+  for (const field of ENCRYPTED_FIELDS.publicRecords) {
+    const value = encrypted[field];
+    if (typeof value === 'string' && value) {
+      encrypted[field] = encrypt(value);
+    }
+  }
+
+  return encrypted as T;
+}
+
+/** Decrypt a public record row read from the database (legacy plaintext passes through). */
+export function decryptPublicRecordData<T extends Record<string, unknown>>(data: T): T {
+  const decrypted: Record<string, unknown> = { ...data };
+
+  for (const field of ENCRYPTED_FIELDS.publicRecords) {
     if (field in decrypted && decrypted[field]) {
       decrypted[field] = safeDecryptValue(decrypted[field]);
     }
