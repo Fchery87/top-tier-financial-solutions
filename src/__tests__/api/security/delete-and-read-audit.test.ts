@@ -43,7 +43,11 @@ type DeleteCase = [string, string, () => Promise<Response>, Record<string, unkno
 const deletes: DeleteCase[] = [
   // A client DELETE archives (soft): the row and its CROA and billing records stay.
   ['clients/[id]', 'client_record', async () => (await import('@/app/api/workspace/clients/[id]/route')).DELETE(del('/api/workspace/clients/row-1'), ctx('row-1')), { action: 'client_record.archived' }],
-  ['credit-reports/[id]', 'credit_report', async () => (await import('@/app/api/workspace/credit-reports/[id]/route')).DELETE(del('/api/workspace/credit-reports/row-1'), ctx('row-1')), { action: 'credit_report.deleted' }],
+  ['credit-reports/[id]', 'credit_report', async () => {
+    // The locked report row, then no charge and no engagement citing it.
+    txMock.select.mockImplementationOnce(() => queryChain(state.selectRows)).mockImplementationOnce(() => queryChain([])).mockImplementationOnce(() => queryChain([]));
+    return (await import('@/app/api/workspace/credit-reports/[id]/route')).DELETE(del('/api/workspace/credit-reports/row-1'), ctx('row-1'));
+  }, { action: 'credit_report.deleted' }],
   ['disputes/[id]', 'dispute', async () => (await import('@/app/api/workspace/disputes/[id]/route')).DELETE(del('/api/workspace/disputes/row-1'), ctx('row-1')), { action: 'dispute.deleted' }],
   ['agreements/[id] (template)', 'agreement_template', async () => (await import('@/app/api/workspace/agreements/[id]/route')).DELETE(del('/api/workspace/agreements/row-1'), ctx('row-1')), { action: 'agreement_template.deleted' }],
   ['agreements/[id] (client agreement)', 'client_agreement', async () => {
@@ -73,6 +77,62 @@ describe('workspace DELETE handlers write admin_activity_log in the same transac
     recordAdminActivityMock.mockRejectedValueOnce(new Error('audit down'));
     const response = await call();
     expect(response.status).toBe(500);
+  });
+});
+
+describe('DELETE /api/workspace/credit-reports/[id] protects billing proof', () => {
+  const call = async () => (await import('@/app/api/workspace/credit-reports/[id]/route')).DELETE(del('/api/workspace/credit-reports/row-1'), ctx('row-1'));
+  const dialect = new PgDialect();
+  const sqlOf = (chain: unknown) => JSON.stringify((chain as { where: { mock: { calls: unknown[][] } } }).where.mock.calls[0]?.[0] ? dialect.sqlToQuery((chain as { where: { mock: { calls: unknown[][] } } }).where.mock.calls[0][0] as never) : null);
+
+  it('returns 409 and deletes nothing when a deletion charge cites the report', async () => {
+    const reportChain = queryChain(state.selectRows);
+    txMock.select.mockImplementationOnce(() => reportChain).mockImplementationOnce(() => queryChain([{ id: 'dc-1' }]));
+    const response = await call();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'REPORT_REFERENCED' });
+    expect(reportChain.for).toHaveBeenCalledWith('update');
+    expect(txMock.delete).not.toHaveBeenCalled();
+    expect(recordAdminActivityMock).not.toHaveBeenCalled();
+    expect(deleteFromR2Mock).not.toHaveBeenCalled();
+  });
+
+  it('checks the proof, baseline and reinsertion columns of every charge status', async () => {
+    const chargeChain = queryChain([{ id: 'dc-1' }]);
+    txMock.select.mockImplementationOnce(() => queryChain(state.selectRows)).mockImplementationOnce(() => chargeChain);
+    await call();
+    const text = sqlOf(chargeChain);
+    expect(text).toContain('proof_report_id');
+    expect(text).toContain('baseline_report_id');
+    expect(text).toContain('reinsertion_report_id');
+    expect(text).not.toContain('status');
+  });
+
+  it('returns 409 when an engagement cites the report as its results verification', async () => {
+    const engagementChain = queryChain([{ id: 'eng-1' }]);
+    txMock.select.mockImplementationOnce(() => queryChain(state.selectRows)).mockImplementationOnce(() => queryChain([])).mockImplementationOnce(() => engagementChain);
+    const response = await call();
+    expect(response.status).toBe(409);
+    expect(sqlOf(engagementChain)).toContain('results_verification_report_id');
+    expect(txMock.delete).not.toHaveBeenCalled();
+    expect(deleteFromR2Mock).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 for an unknown report', async () => {
+    txMock.select.mockImplementationOnce(() => queryChain([]));
+    expect((await call()).status).toBe(404);
+    expect(txMock.delete).not.toHaveBeenCalled();
+  });
+
+  it('removes the compliance items, negative items, accounts and profiles before the report, then the stored file', async () => {
+    const tables: unknown[] = [];
+    txMock.select.mockImplementationOnce(() => queryChain(state.selectRows)).mockImplementationOnce(() => queryChain([])).mockImplementationOnce(() => queryChain([]));
+    txMock.delete.mockImplementation((table: unknown) => { tables.push(table); return queryChain([]); });
+    const schema = await import('@/db/schema');
+    const response = await call();
+    expect(response.status).toBe(200);
+    expect(tables).toEqual([schema.fcraComplianceItems, schema.negativeItems, schema.creditAccounts, schema.consumerProfiles, schema.creditReports]);
+    expect(deleteFromR2Mock).toHaveBeenCalledWith('credit-reports/k');
   });
 });
 
