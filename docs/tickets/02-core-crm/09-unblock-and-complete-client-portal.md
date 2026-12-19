@@ -3,7 +3,7 @@
 Spec: [02-core-crm-and-bloat-removal.md](../../specs/02-core-crm-and-bloat-removal.md#4-as-a-client-using-portal-i-want-a-working-engagement-dashboard-full-document-uploadreview-visibility-smooth-agreement-signing-and-statutory-cancellation-and-staff-messaging)
 Blocked by: 07, 08
 Size: medium
-Status: done
+Status: built; real-Postgres verify-live walkthrough outstanding
 Branch: feat/ticket-09-client-portal
 
 ## Goal
@@ -17,7 +17,7 @@ Remove the legacy `client_cases` dead-end on `/portal` so invited clients immedi
 - [x] `POST /api/portal/documents/upload` adds `'ssn_card'` to `ALLOWED_DOCUMENT_TYPES`; `PortalUploadModal.tsx` offers `id_document`, `proof_of_address`, `ssn_card`, `credit_report`, `dispute_letter`, `correspondence`, and `other`, with `accept="image/*,application/pdf"` and `capture="environment"` for mobile photo capture; `PortalDocuments.tsx` displays `review_status` and `rejection_reason` for every document.
 - [x] `/portal/agreement` adds inline disclosure review with a one-click "Apply my initials" convenience button, and after signing during the 3-business-day Cancellation Window displays a "Cancel Agreement" button calling `POST /api/portal/agreement/cancel` that marks the agreement `cancelled` and closes the engagement with `closureReason = 'cancelled_by_client'`.
 - [x] Unhappy paths handled: calling `POST /api/portal/agreement/cancel` after the 3-business-day window expires, or on an unsigned/already-cancelled agreement, returns HTTP 409; uploading disallowed file types returns 400 with clear inline feedback.
-- [x] Tests and real-browser `verify-live` pass at both 375px mobile and 1280px desktop widths (no horizontal scroll), and the full check suite passes. Evidence: on `c3be693`, CI "Lint, typecheck, test, build" and "Migrations replay" passed (run 49727810411), and the E2E workflow passed (run 49727799565), including `e2e/portal.spec.ts` (all seven tabs at 375px and 1280px, `scrollWidth <= clientWidth`) in Chromium. No local dev-server click-through was run (machine memory).
+- [ ] Tests and real-browser `verify-live` pass at both 375px mobile and 1280px desktop widths (no horizontal scroll), and the full check suite passes. Done: on `c3be693` CI "Lint, typecheck, test, build" and "Migrations replay" passed (run 49727810411); the E2E workflow passed (run 49727799565), including `e2e/portal.spec.ts` (all seven tabs at 375px and 1280px, `scrollWidth <= clientWidth`) in Chromium. Open: those portal E2E tests use mocked portal API responses (`installPortalTabFixtures`). The spec's real-local-Postgres browser walkthrough (invite, accept, sign, upload ID / proof of address / SSN card, message, staff review, Billing tab; spec 02 "Test seams") has not been run.
 
 ## Notes
 
