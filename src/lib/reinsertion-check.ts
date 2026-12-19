@@ -451,7 +451,8 @@ export async function resolveReinsertion(input: {
         assigneeId: null,
         createdById: input.actorUserId,
         title: `Re-dispute reinserted item (${bureauName(charge.bureau)})`,
-        description: `This item was billed as deleted and reappeared on ${bureauName(charge.bureau)}. Dispute it again.`,
+        // The tasks table has no related-entity column, so the charge id (not a creditor name) is the reference.
+        description: `This item was billed as deleted and reappeared on ${bureauName(charge.bureau)}. Dispute it again. Deletion charge: ${input.chargeId}.`,
         status: 'todo',
         priority: 'high',
         dueDate: null,

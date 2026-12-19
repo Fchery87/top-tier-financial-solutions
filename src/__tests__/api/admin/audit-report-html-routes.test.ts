@@ -64,6 +64,26 @@ describe('report HTML routes', () => {
     else expect(values).toHaveBeenCalledWith(expect.objectContaining({ reportHtml: 'Bank One/Bank Two' }));
   });
 
+  it.each(['GET', 'POST'] as const)('%s derives the summary counts from corrected item types, not the stale analysis', async method => {
+    const { encryptNegativeItemData } = await import('@/lib/db-encryption');
+    const { clients, creditAnalyses, itemCorrections, negativeItems } = await import('@/db/schema');
+    const rows = new Map<unknown, unknown[]>([
+      [clients, [{ id: 'c1' }]],
+      [creditAnalyses, [{ derogatoryCount: 1, collectionsCount: 1, latePaymentCount: 0 }]],
+      [negativeItems, [encryptNegativeItemData({ id: 'n', itemType: 'collection', creditorName: 'Bank One' })]],
+      [itemCorrections, [{ id: 'k', targetKind: 'negative_item', targetId: 'n', field: 'item_type', originalValue: 'collection', correctedValue: 'late_payment',
+        reason: 'Parser misread', createdById: 'u1', createdAt: new Date('2026-12-01'), supersededAt: null }]],
+    ]);
+    dbMock.select.mockImplementation(() => ({ from: (table: unknown) => chain(rows.get(table) ?? []) }));
+    dbMock.insert.mockReturnValue({ values: vi.fn() });
+    const routes = await import('@/app/api/workspace/clients/[id]/audit-report/route');
+    const response = await routes[method](new NextRequest('http://localhost/api/workspace/clients/c1/audit-report?type=simple', { method }), { params: Promise.resolve({ id: 'c1' }) });
+    expect(response.ok).toBe(true);
+    expect(generateMock).toHaveBeenCalledWith(expect.objectContaining({
+      summary: expect.objectContaining({ derogatoryCount: 0, collectionsCount: 0, latePaymentCount: 1 }),
+    }));
+  });
+
   it('portal view route sends the CSP headers', async () => {
     authMock.api.getSession.mockResolvedValue({ user: { id: 'u1' } });
     dbMock.select.mockReturnValueOnce(chain([{ id: 'c1' }])).mockReturnValueOnce(chain([{ reportHtml: '<p>stored</p>' }]));

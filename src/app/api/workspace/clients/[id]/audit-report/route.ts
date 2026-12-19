@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { analysisRecency } from '@/lib/credit-analysis-recency';
 import { clients, creditAnalyses, auditReports, creditReports, serviceEngagements } from '@/db/schema';
-import { loadAuditItems } from '@/lib/report-view/effective-items';
+import { effectiveAuditCounts, loadAuditItems } from '@/lib/report-view/effective-items';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { and, eq, desc } from 'drizzle-orm';
@@ -177,9 +177,7 @@ export async function GET(
         totalDebt: analysis?.totalDebt || 0,
         totalCreditLimit: analysis?.totalCreditLimit || 0,
         utilizationPercent: analysis?.utilizationPercent || null,
-        derogatoryCount: analysis?.derogatoryCount || 0,
-        collectionsCount: analysis?.collectionsCount || 0,
-        latePaymentCount: analysis?.latePaymentCount || 0,
+        ...effectiveAuditCounts(negItems),
       },
       recommendations: analysis?.recommendations ? JSON.parse(analysis.recommendations) : [],
       generatedAt: new Date(),
@@ -331,9 +329,7 @@ export async function POST(
         totalDebt: analysis?.totalDebt || 0,
         totalCreditLimit: analysis?.totalCreditLimit || 0,
         utilizationPercent: analysis?.utilizationPercent || null,
-        derogatoryCount: analysis?.derogatoryCount || 0,
-        collectionsCount: analysis?.collectionsCount || 0,
-        latePaymentCount: analysis?.latePaymentCount || 0,
+        ...effectiveAuditCounts(negItems),
       },
       recommendations: analysis?.recommendations ? JSON.parse(analysis.recommendations) : [],
       generatedAt: new Date(),

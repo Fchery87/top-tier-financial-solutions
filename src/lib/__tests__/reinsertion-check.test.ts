@@ -322,6 +322,20 @@ describe('resolveReinsertion', () => {
     });
   });
 
+  it('gives two confirmed reinsertions for the same client and bureau distinguishable, PII-free tasks', async () => {
+    const taskFor = async (chargeId: string) => {
+      const { inserts } = recordingTx([[peek({ invoiceLineItemId: null })], [{ id: 'r-2' }], [lockedCharge({ status: 'verified', invoiceLineItemId: null })]]);
+      await resolveReinsertion({ chargeId, clientId: 'client-1', action: 'confirm', ...actor });
+      return inserts.find((row) => row.values.title)?.values as { description: string };
+    };
+    const first = await taskFor('dc-1');
+    const second = await taskFor('dc-2');
+    expect(first.description).toContain('dc-1');
+    expect(second.description).toContain('dc-2');
+    expect(first.description).not.toBe(second.description);
+    expect(JSON.stringify([first, second])).not.toMatch(/MIDLAND/i);
+  });
+
   it('confirm on a paid invoice reverses the charge, leaving an open credit, and creates a staff task', async () => {
     const { sets, inserts } = recordingTx([
       [peek()], [{ id: 'r-2' }], [{ invoiceId: 'inv-1' }], [{ id: 'inv-1', status: 'paid', amount: 15000 }], [lockedCharge()],

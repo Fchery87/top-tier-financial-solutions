@@ -12,7 +12,7 @@ import {
   publicRecords,
   tasks,
 } from '@/db/schema';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { assertReplaceable, beginReparse, ReparseConflict } from '@/lib/report-reparse';
 import { randomUUID } from 'crypto';
 import { getFileFromR2 } from './r2-storage';
@@ -834,13 +834,17 @@ async function createHeldFindingWorkItems(db: IngestionTx, clientId: string, cre
 }
 
 /** A Reinsertion needs staff to ask the client whether the bureau's written notice arrived. */
-async function createReinsertionWorkItems(db: IngestionTx, clientId: string, findings: TimelineFinding[]): Promise<void> {
+export async function createReinsertionWorkItems(db: Pick<IngestionTx, 'select' | 'insert'>, clientId: string, findings: TimelineFinding[]): Promise<void> {
   for (const finding of findings.filter(item => item.kind === 'reinserted')) {
-    const title = `Reinsertion on ${bureauName(finding.bureau)}: account ${finding.accountIds.at(-1)}`;
+    // Keyed on the first account in the finding plus the bureau: later pulls append ids, so the last id moves
+    // (present, absent, present, present) while the first stays. No creditor name in stored text.
+    const title = `Reinsertion on ${bureauName(finding.bureau)}: account ${finding.accountIds[0]}`;
+    // Tasks made before this key was stable were titled with the last id; any of the finding's ids matches one.
+    const knownTitles = finding.accountIds.map(id => `Reinsertion on ${bureauName(finding.bureau)}: account ${id}`);
     const [existing] = await db
       .select({ id: tasks.id })
       .from(tasks)
-      .where(and(eq(tasks.clientId, clientId), eq(tasks.title, title)))
+      .where(and(eq(tasks.clientId, clientId), inArray(tasks.title, knownTitles)))
       .limit(1);
     if (existing) continue;
     await db.insert(tasks).values({

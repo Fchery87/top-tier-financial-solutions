@@ -110,6 +110,18 @@ export async function loadClientNegativeItems(clientId: string, ids: string[]): 
 /** Refusal for a negative item id that is not one of the client's items. */
 export const NEGATIVE_ITEM_NOT_FOUND_BODY = { error: 'Negative item not found', code: 'NOT_FOUND' } as const;
 
+/**
+ * The audit summary counts, from effective item types. Mirrors ingestion (credit-analysis.ts): derogatory is every
+ * item that is not a late payment. Analysis counts were computed from original values and would contradict a corrected item.
+ */
+export function effectiveAuditCounts(items: ReadonlyArray<{ itemType: string }>) {
+  return {
+    derogatoryCount: items.filter((item) => item.itemType !== 'late_payment').length,
+    collectionsCount: items.filter((item) => item.itemType === 'collection').length,
+    latePaymentCount: items.filter((item) => item.itemType === 'late_payment').length,
+  };
+}
+
 /** Include unlinked accounts and items marked not disputing in the client's audit. */
 export async function loadAuditItems(clientId: string) {
   const negItems = await loadEffectiveNegativeItems({ clientId }, { includeNotDisputing: true });
