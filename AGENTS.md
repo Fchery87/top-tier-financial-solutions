@@ -34,7 +34,7 @@ Top Tier Financial Solutions is an internal credit repair CRM for our company, w
 - **UI design** — Preserve Midnight & Brass from `docs/DESIGN-SYSTEM.md` and `docs/brand-spec.md`. Record approved new screen designs in the root DESIGN.md after selection.
 - **Layers** — Route handlers (`src/app/api/**/route.ts`) check capability or portal session, validate the body with Zod, call a store, and map errors to generic JSON. Stores (`src/lib/<domain>/store.ts`) hold the Drizzle queries and transactions. Pure policy and rules (`rules.ts`, `dispute-policy-decision.ts`, `fcra-clock.ts`) take plain inputs and touch no DB. UI never queries the DB; it calls routes or server loaders (`src/lib/client-workspace/loaders.ts`).
 - **Data shapes** — Every table and enum is defined once in `db/schema.ts` (single file); row types are exported from there (`type ClientRequest`) and imported elsewhere via `@/db/schema`. Request schemas live beside their route and are separate from row types. Route responses use snake_case.
-- **Schema changes** — Edit `db/schema.ts`, run `npm run db:generate` to emit the next numbered SQL file in `drizzle/` (currently up to `0065`), review the SQL, and apply only to a local or throwaway database. Shipped migrations are never edited.
+- **Schema changes** — Edit `db/schema.ts`, run `npm run db:generate` to emit the next numbered SQL file in `drizzle/` (currently up to `0070`), review the SQL, and apply only to a local or throwaway database. Shipped migrations are never edited.
 - **Units and formats** — Money is integer cents (`amountCents`, `setupFee`). Timestamps are `timestamp` without time zone (Drizzle default; write `new Date()`, serialize with `toISOString()`). IDs are `text` from `randomUUID()`.
 - **Example to copy** — Trace `src/app/api/workspace/clients/[id]/corrections/route.ts` through `src/lib/report-view/corrections-store.ts` to itemCorrections. Check authorization and masking in `src/__tests__/api/admin/item-corrections.test.ts`.
 
@@ -58,7 +58,9 @@ Run on Windows NTFS (`C:\Coding-Projects\top-tier-financial-solutions`). Do not 
 | Full validation | `npm run validate` | Lint + typecheck + test + build (not run in this session) |
 | DB generate | `npm run db:generate` | Generates SQL migration in `drizzle/` (not run in this session) |
 | DB migrate | `npm run db:migrate` | Applies migrations; owner decision for production (not run in this session) |
-| Key rotation | `npm run security:rotate-encryption` | Rotates field-encrypted columns (not run in this session) |
+| DB migrate (errors shown) | `npm run db:migrate:verbose` | Same journal and bookkeeping; prints the Postgres error `drizzle-kit migrate` can hide. Verified on a Neon branch copy |
+| Align FK names | `npm run db:align-fk-names` | Dry run; `-- --apply` renames hand-applied FKs before 0068 (see `docs/DATABASE.md`). Verified on a Neon branch copy |
+| Key rotation | `npm run security:rotate-encryption` | Dry run; `-- --execute --run-id <uuid>` rotates field-encrypted columns. Verified on a Neon branch copy |
 | Reset MFA | `npm run security:reset-mfa` | Admin MFA recovery script (not run in this session) |
 
 ## Conventions

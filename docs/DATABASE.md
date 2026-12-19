@@ -1,6 +1,6 @@
 # Database & Migrations
 
-> Updated: 2026-07-16
+> Updated: 2026-12-19
 
 The application database is **Neon PostgreSQL**, accessed through **Drizzle ORM**. The schema lives in `db/schema.ts`; generated SQL migrations live in `drizzle/` with journal metadata in `drizzle/meta/_journal.json`.
 
@@ -17,6 +17,8 @@ npm run db:migrate
 ```
 
 `db:migrate` is idempotent — it applies only journal entries newer than the last row in `drizzle.__drizzle_migrations` and records each one it runs.
+
+All pending migrations run in one transaction, so a failure leaves the database unchanged. `drizzle-kit migrate` can fail without printing the error (exit code 1 after the spinner). When that happens, run `npm run db:migrate:verbose`: it applies the same journal with drizzle-orm's migrator and prints the Postgres error code, message and failing statement.
 
 ## ⚠️ Never run `db:push` / `drizzle-kit push --force`
 
@@ -41,12 +43,34 @@ The repair applied `0020`–`0036` statement-by-statement (skipping only already
 
 Marks journal entries as applied **without running their SQL** (`--through=<tag>`, supports `--dry-run`). Use it only when the database already contains a migration's objects (e.g. hand-applied SQL) and the bookkeeping needs to catch up. It does not execute DDL.
 
+## Neon branches and environments
+
+The project is the Neon project **TopTier**. `production` is the default branch, and Vercel production uses it. Local development uses a separate branch (currently `dev`), set in `.env.local`. Never point a local `.env` at `production`. To run a one-off command against production, pass its connection string explicitly for that command, and only with the owner's yes (see AGENTS.md boundaries).
+
+Rehearse every production migration on a fresh branch created from `production` first (`neon branches create --name rehearsal-<n> --parent production`), then delete it.
+
+## Rolling out 0066–0070 (production was at 0065 on 2026-12-19)
+
+Migration `0068` drops and re-adds five foreign keys by their Drizzle names. On databases with hand-applied history, three of them carry Postgres default names (`client_agreements_client_id_fkey`, `disclosure_acknowledgments_agreement_id_fkey`, `invoices_client_id_fkey`), so `0068` fails with `42704 constraint ... does not exist` and the whole batch rolls back. Shipped migrations are never edited. Rename the constraints first; renaming changes no behavior. This applies only to a database at 0065–0067; once 0068 is applied the names are already aligned and the script is a no-op.
+
+Owner-run order, each step against the target `DATABASE_URL`:
+
+1. Take a Neon snapshot of `production` (history retention is short).
+2. `npx tsx scripts/enum-precheck.ts`: every count must be understood (see ticket 06's rollout checklist; `dispute_letter_templates` was archived on 2026-12-19).
+3. `npm run db:align-fk-names` (dry run), review the plan, then `npm run db:align-fk-names -- --apply`. It matches constraints by table, columns and referenced table, refuses on anything missing or ambiguous, and is idempotent.
+4. `npm run db:migrate:verbose`. Expect "Migrations applied: 5".
+5. `npm run security:rotate-encryption` (dry run), then `npm run security:rotate-encryption -- --execute --run-id <uuid>`. This encrypts the `consumer_profiles` values that `0066` converted to text. A second dry run must report `rotated=0`.
+6. Smoke-check the app: client list, a client's reports and the audit report.
+
+Rehearsed end to end on a production copy on 2026-12-19: 3 renames, 5 migrations, and the rotation rewrote 174 of the 178 values it scanned (the other 4 needed no change); every rerun was a no-op.
+
 ## Writing migrations — rules of thumb
 
 - Always create migrations with `db:generate`; avoid hand-written migration files. If one is unavoidable, put **one SQL command per `--> statement-breakpoint` block** (Neon's HTTP driver cannot batch commands).
 - Never hand-apply SQL to the database without also recording it (that's how the 2026 drift started).
 - Prefer small, additive schema changes over broad rewrites.
-- After merging, run `npm run db:migrate` against each environment's `DATABASE_URL`.
+- After merging, run `npm run db:migrate` against each environment's `DATABASE_URL`. Do this before (or together with) the deploy that needs it: production auto-deploys `main`, so code that reads a new column fails until its migration runs.
+- `tsx` scripts that import app modules marked `server-only` need `--conditions=react-server` (see `security:rotate-encryption`).
 
 ## Related storage: Cloudflare R2
 

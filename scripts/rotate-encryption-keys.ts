@@ -518,8 +518,16 @@ function parseBatchSize(value: string): number {
   return parsed;
 }
 
+class CommandOptionError extends Error {}
+
 async function main(): Promise<void> {
-  const options = parseCommandOptions(process.argv.slice(2));
+  let options: CommandOptions;
+  try {
+    options = parseCommandOptions(process.argv.slice(2));
+  } catch (error) {
+    // Option messages name only the flag and the rule (for example "--run-id must be a UUID"), never data.
+    throw new CommandOptionError(error instanceof Error ? error.message : 'Invalid command options');
+  }
   const activeKeyId = getActiveEncryptionKeyId();
   const result = await runEncryptionRotation({
     repository: new DrizzleEncryptionRotationRepository(),
@@ -543,7 +551,9 @@ async function main(): Promise<void> {
   if (result.status === 'failed') process.exitCode = 1;
 }
 
-main().catch(() => {
-  console.error('Encryption rotation failed');
+main().catch((error: unknown) => {
+  console.error(
+    error instanceof CommandOptionError ? `Encryption rotation failed: ${error.message}` : 'Encryption rotation failed',
+  );
   process.exitCode = 1;
 });
