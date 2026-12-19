@@ -297,6 +297,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
         .update(creditReports)
         .set({
           parseStatus: 'completed',
+          parseStartedAt: null, // releases the parse lock
           parserReviewStatus: 'needs_review',
           parserConfidence: parsedData.detectedSource?.confidence === 'high' ? 90 : parsedData.detectedSource?.confidence === 'medium' ? 60 : 30,
           parsedAt: now,
@@ -544,6 +545,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       .update(creditReports)
       .set({
         parseStatus: 'completed',
+        parseStartedAt: null, // releases the parse lock
         parserReviewStatus: 'approved',
         parserConfidence: parsedData.detectedSource?.confidence === 'high' ? 90 : parsedData.detectedSource?.confidence === 'medium' ? 60 : 30,
         parsedAt: now,
@@ -569,6 +571,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       .update(creditReports)
       .set({
         parseStatus: 'failed',
+        parseStartedAt: null, // releases the parse lock
         parseError: error instanceof Error ? error.message : 'Unknown error',
       })
       .where(eq(creditReports.id, reportId));

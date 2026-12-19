@@ -124,13 +124,54 @@ describe('parser review store', () => {
   });
 
   it('does not claim the report when a rejected one is approved again (its data is already ingested)', async () => {
-    dbMock.select.mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'rejected' })]));
+    // An analysis row cites the report, so the full pipeline already ran for it.
+    dbMock.select.mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'rejected' })])).mockReturnValueOnce(queryChain([{ id: 'a1' }]));
     const update = queryChain([{ id: 'r1' }]);
     dbMock.update.mockReturnValue(update);
     dbMock.insert.mockReturnValue(queryChain(undefined));
     const { reviewParserReport } = await import('@/lib/parser-review-store');
     await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toEqual({ result: 'updated', parserReviewStatus: 'approved', transitioned: false, changed: true });
     expect(update.set).toHaveBeenCalledTimes(1);
+  });
+
+  it('needs_review -> rejected -> approved still ingests: no analysis row means the pipeline never ran', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'rejected' })])).mockReturnValueOnce(queryChain([]));
+    const update = queryChain([{ id: 'r1' }]);
+    dbMock.update.mockReturnValue(update);
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toEqual({ result: 'updated', parserReviewStatus: 'approved', transitioned: true, changed: true });
+    expect(update.set).toHaveBeenCalledWith({ parseStatus: 'processing', parseStartedAt: now });
+  });
+
+  it('refuses approval with 409 REPORT_PROCESSING while a fresh parse lock is held, even when the status says completed', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([report({ parseStartedAt: new Date(now.getTime() - 60_000) })]));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'REPORT_PROCESSING' });
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('approves when the parse lock is older than 30 minutes (presumed dead)', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([report({ parseStartedAt: new Date(now.getTime() - 31 * 60 * 1000) })]));
+    dbMock.update.mockReturnValue(queryChain([{ id: 'r1' }]));
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toMatchObject({ result: 'updated', transitioned: true });
+  });
+
+  it('maps a live-file-hash unique violation on approval to 409 DUPLICATE_REPORT', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'rejected' })])).mockReturnValueOnce(queryChain([]));
+    dbMock.update.mockImplementation(() => { throw Object.assign(new Error('duplicate key'), { code: '23505', constraint: 'credit_reports_client_file_hash_live_key' }); });
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'DUPLICATE_REPORT' });
+  });
+
+  it('rethrows any other unique violation', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'rejected' })])).mockReturnValueOnce(queryChain([]));
+    dbMock.update.mockImplementation(() => { throw Object.assign(new Error('duplicate key'), { code: '23505', constraint: 'other_key' }); });
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'approve', actorUserId: 'u1', now })).rejects.toThrow('duplicate key');
   });
 
   it('refuses with 409 when another parse holds the report, so nothing is half-approved', async () => {

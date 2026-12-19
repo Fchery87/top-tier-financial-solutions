@@ -79,6 +79,24 @@ describe('parser review route', () => {
     expect(billingMock.runPostImportBilling).not.toHaveBeenCalled();
   });
 
+  it('returns a generic, logged 500 when the store throws (no raw database error)', async () => {
+    storeMock.reviewParserReport.mockRejectedValue(new Error('duplicate key value violates secret_index'));
+    const { POST } = await import('@/app/api/workspace/credit-reports/[id]/parser-review/route');
+    const response = await POST(post({ decision: 'approve' }), context);
+    expect(response.status).toBe(500);
+    expect(await response.text()).not.toContain('secret_index');
+    expect(analysisMock.analyzeCreditReport).not.toHaveBeenCalled();
+    expect(billingMock.runPostImportBilling).not.toHaveBeenCalled();
+  });
+
+  it('passes a DUPLICATE_REPORT refusal through as 409 with its code', async () => {
+    storeMock.reviewParserReport.mockResolvedValue({ result: 'rejected', status: 409, code: 'DUPLICATE_REPORT', error: 'dup' });
+    const { POST } = await import('@/app/api/workspace/credit-reports/[id]/parser-review/route');
+    const response = await POST(post({ decision: 'approve' }), context);
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({ code: 'DUPLICATE_REPORT' });
+  });
+
   it('maps a store refusal to its status and does not run billing', async () => {
     storeMock.reviewParserReport.mockResolvedValue({ result: 'rejected', status: 409, code: 'PARSE_NOT_COMPLETED', error: 'nope' });
     const { POST } = await import('@/app/api/workspace/credit-reports/[id]/parser-review/route');

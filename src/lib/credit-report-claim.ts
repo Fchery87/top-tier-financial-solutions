@@ -1,4 +1,4 @@
-import { and, eq, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, eq, isNull, lt, or } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditReports } from '@/db/schema';
 
@@ -13,10 +13,16 @@ export class ReportBusyError extends Error {
   }
 }
 
+/** True while a pipeline run holds the report: parse_started_at is set and under 30 minutes old. */
+export function isParseLockFresh(parseStartedAt: Date | null | undefined, now: Date): boolean {
+  return !!parseStartedAt && parseStartedAt.getTime() >= now.getTime() - PROCESSING_STALE_MS;
+}
+
 /**
- * Atomically moves a report into 'processing'. Returns false when another parse holds it and its
- * claim is under 30 minutes old, so only one of two concurrent claims wins. A report stuck in
- * 'processing' with no start time, or an older one, is taken over.
+ * Atomically moves a report into 'processing'. parse_started_at is the lock, whatever parse_status says
+ * (the pipeline writes 'completed' before it is finished so findings can read the report): the claim
+ * succeeds only when parse_started_at is null or over 30 minutes old, so only one of two concurrent
+ * claims wins. The pipeline clears parse_started_at when it finishes, stops for review, or fails.
  */
 export async function claimReportForProcessing(
   executor: Pick<typeof db, 'update'>,
@@ -30,7 +36,6 @@ export async function claimReportForProcessing(
     .where(and(
       eq(creditReports.id, reportId),
       or(
-        sql`${creditReports.parseStatus} is distinct from 'processing'`,
         isNull(creditReports.parseStartedAt),
         lt(creditReports.parseStartedAt, staleBefore),
       ),

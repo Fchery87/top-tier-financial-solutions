@@ -144,6 +144,30 @@ describe('analyzeCreditReport: findings fire during ingestion', () => {
   });
 });
 
+describe('analyzeCreditReport: parse_started_at is the lock', () => {
+  it('keeps the lock while the early completed write is visible, and releases it only at the end', async () => {
+    setup({ parsedValue: parsedBase() });
+    await analyzeCreditReport('rep-1');
+    const updates = reportUpdates();
+    // The early completed write must not release the lock: a second pipeline would run beside this one.
+    expect(updates.find((values) => values.parseStatus === 'completed' && !('parserReviewStatus' in values))).not.toHaveProperty('parseStartedAt');
+    expect(updates.at(-1)).toMatchObject({ parseStatus: 'completed', parserReviewStatus: 'approved', parseStartedAt: null });
+  });
+
+  it('releases the lock when the parse stops for review', async () => {
+    setup({ parsedValue: parsedBase({ detectedSource: lowConfidence }) });
+    await analyzeCreditReport('rep-1');
+    expect(reportUpdates().at(-1)).toMatchObject({ parserReviewStatus: 'needs_review', parseStartedAt: null });
+  });
+
+  it('releases the lock when the pipeline fails after the early completed write', async () => {
+    setup({ parsedValue: parsedBase() });
+    loaderMock.loadComparableTradelines.mockRejectedValueOnce(new Error('loader down'));
+    await expect(analyzeCreditReport('rep-1')).rejects.toThrow('loader down');
+    expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'failed', parseStartedAt: null });
+  });
+});
+
 describe('analyzeCreditReport: report date', () => {
   const summary = (date: string) => ({ transunion: { reportDate: date }, experian: { reportDate: '11/02/2026' }, equifax: {} });
 

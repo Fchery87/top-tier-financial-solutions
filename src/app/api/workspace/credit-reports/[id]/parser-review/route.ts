@@ -19,7 +19,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
   if (!parsed.success) return NextResponse.json({ error: 'decision must be approve or reject' }, { status: 400 });
 
   const { id: reportId } = await context.params;
-  const outcome = await reviewParserReport({ reportId, decision: parsed.data.decision, actorUserId: user.id, now: new Date() });
+  let outcome: Awaited<ReturnType<typeof reviewParserReport>>;
+  try {
+    outcome = await reviewParserReport({ reportId, decision: parsed.data.decision, actorUserId: user.id, now: new Date() });
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'server.app.api.workspace.credit.reports.id.parser.review.error', error });
+    return NextResponse.json({ error: 'Failed to record the parser review' }, { status: 500 });
+  }
   if (outcome.result === 'rejected') return NextResponse.json({ code: outcome.code, error: outcome.error }, { status: outcome.status });
 
   if (parsed.data.decision === 'approve') {
