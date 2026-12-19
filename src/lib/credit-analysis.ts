@@ -10,9 +10,10 @@ import {
   fcraComplianceItems,
   personalInfoDisputes,
   inquiryDisputes,
+  publicRecords,
   tasks,
 } from '@/db/schema';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { getFileFromR2 } from './r2-storage';
 import { 
@@ -45,6 +46,9 @@ import { toNegativeItemType } from '@/lib/enum-precheck';
 import { onCreditReportImported } from '@/lib/client-requests/hooks';
 import { encryptConsumerProfileData, encryptPersonalInfoDisputeData } from '@/lib/db-encryption';
 import { buildPiiDiscrepancies } from '@/lib/credit-analysis-pii';
+import { buildPublicRecordRows, deriveReportDate, resolveInquiryDisputes, resolvePersonalInfoDisputes } from '@/lib/credit-analysis-persistence';
+import { claimReportForProcessing, ReportBusyError } from '@/lib/credit-report-claim';
+import { escapeHtml } from '@/lib/safe-html';
 
 function determineParserReviewStatus(params: {
   sourceConfidence?: string;
@@ -119,10 +123,18 @@ export async function parseStoredCreditReport(report: Pick<typeof creditReports.
     return parseHtmlCreditReport(fileBuffer.toString('utf-8'));
   }
   // Plain text - try to parse as best we can
-  return parseHtmlCreditReport(`<pre>${fileBuffer.toString('utf-8')}</pre>`);
+  // The text is data, not markup: escape it so it cannot add tags, then let the parser read it back as text.
+  return parseHtmlCreditReport(`<pre>${escapeHtml(fileBuffer.toString('utf-8'))}</pre>`);
 }
 
-export async function analyzeCreditReport(reportId: string): Promise<void> {
+export interface AnalyzeCreditReportOptions {
+  /** Staff approved the parse: skip the automatic review gate and run the full pipeline. */
+  reviewDecision?: 'approved';
+  /** The caller already moved the report to 'processing' (parser review does so in its own transaction). */
+  claimed?: boolean;
+}
+
+export async function analyzeCreditReport(reportId: string, options: AnalyzeCreditReportOptions = {}): Promise<void> {
   // Get the report
   const [report] = await db
     .select()
@@ -134,11 +146,12 @@ export async function analyzeCreditReport(reportId: string): Promise<void> {
     throw new Error('Credit report not found');
   }
 
-  // Update status to processing
-  await db
-    .update(creditReports)
-    .set({ parseStatus: 'processing' })
-    .where(eq(creditReports.id, reportId));
+  // Claim the report: only one parse at a time, and a claim older than 30 minutes is presumed dead.
+  // This runs before the try block, so a refused claim leaves the other parse's state untouched.
+  // (Claiming a failed report can also hit the live-file-hash unique index; that error propagates as a 409.)
+  if (!options.claimed && !(await claimReportForProcessing(db, reportId, new Date()))) {
+    throw new ReportBusyError();
+  }
 
   try {
     // Clear existing parsed data for re-analysis.
@@ -160,8 +173,18 @@ export async function analyzeCreditReport(reportId: string): Promise<void> {
     await db.delete(consumerProfiles).where(eq(consumerProfiles.creditReportId, reportId));
     await db.delete(personalInfoDisputes).where(eq(personalInfoDisputes.creditReportId, reportId));
     await db.delete(inquiryDisputes).where(eq(inquiryDisputes.creditReportId, reportId));
+    await db.delete(publicRecords).where(eq(publicRecords.creditReportId, reportId));
 
     const parsedData = await parseStoredCreditReport(report);
+
+    // Billing and comparison windows read report_date, so fill it from the report itself when staff left it blank.
+    if (!report.reportDate) {
+      const derivedReportDate = deriveReportDate(parsedData, report.bureau);
+      if (derivedReportDate) {
+        await db.update(creditReports).set({ reportDate: derivedReportDate }).where(eq(creditReports.id, reportId));
+        report.reportDate = derivedReportDate;
+      }
+    }
 
     const normalization = normalizeCreditReport({
       parsed: parsedData,
@@ -262,7 +285,7 @@ export async function analyzeCreditReport(reportId: string): Promise<void> {
       }
     }
 
-    const parserReview = determineParserReviewStatus({
+    const parserReview = options.reviewDecision === 'approved' ? { status: 'approved' as const } : determineParserReviewStatus({
       sourceConfidence: parsedData.detectedSource?.confidence,
       accountCompleteness: completenessScores,
       accountCount: parsedData.accounts.length,
@@ -297,8 +320,10 @@ export async function analyzeCreditReport(reportId: string): Promise<void> {
     // ENHANCEMENT: Extract per-bureau presence data from ExtendedParsedCreditData
     const extendedData = isExtendedParsedData(parsedData) ? parsedData : undefined;
     const derogatoryAccounts = extendedData ? extendedData.derogatoryAccounts : undefined;
-    const personalInfoDisputesList = extendedData?.personalInfoDisputes || [];
-    const inquiryDisputesList = extendedData?.inquiryDisputes || [];
+    // Both providers persist these: SmartCredit returns plain parsed data, so its lists come from its inquiries and profile.
+    const personalInfoDisputesList = resolvePersonalInfoDisputes(parsedData);
+    const inquiryDisputesList = resolveInquiryDisputes(parsedData);
+    const publicRecordRows = buildPublicRecordRows(parsedData.publicRecords, { clientId: report.clientId, reportId, reportBureau: report.bureau, now });
     
     // Persist personal info disputes (names, DOB, addresses, employers)
     if (personalInfoDisputesList.length > 0) {
@@ -333,6 +358,10 @@ export async function analyzeCreditReport(reportId: string): Promise<void> {
       }
     }
     
+    if (publicRecordRows.length > 0) {
+      await db.insert(publicRecords).values(publicRecordRows);
+    }
+
     const negativeItemDedup = new Set<string>();
 
     for (const { item } of normalization.negativeItems) {
@@ -436,15 +465,22 @@ export async function analyzeCreditReport(reportId: string): Promise<void> {
       );
     }
     
+    // The loaders behind cross-bureau and timeline findings read completed reports only, so the report
+    // must be visible as completed before detection runs. A failure from here on still marks it failed (catch below).
+    await db
+      .update(creditReports)
+      .set({ parseStatus: 'completed' })
+      .where(eq(creditReports.id, reportId));
+
     // Run cross-bureau discrepancy detection for this report pull only
     await detectBureauDiscrepancies(report.clientId, reportId);
 
     // Create or update analysis
     const analysisId = randomUUID();
-    
-    await db.insert(creditAnalyses).values({
+    const analysisValues = {
       id: analysisId,
       clientId: report.clientId,
+      creditReportId: reportId,
       scoreTransunion: parsedData.scores.transunion,
       scoreExperian: parsedData.scores.experian,
       scoreEquifax: parsedData.scores.equifax,
@@ -474,6 +510,13 @@ export async function analyzeCreditReport(reportId: string): Promise<void> {
       recommendations: JSON.stringify(generateRecommendations(parsedData)),
       createdAt: now,
       updatedAt: now,
+    };
+    // One analysis per report: a re-parse updates it in place instead of adding a second row.
+    const { id: _id, createdAt: _createdAt, ...analysisUpdate } = analysisValues;
+    await db.insert(creditAnalyses).values(analysisValues).onConflictDoUpdate({
+      target: creditAnalyses.creditReportId,
+      targetWhere: sql`${creditAnalyses.creditReportId} is not null`,
+      set: analysisUpdate,
     });
 
     // Save score history for timeline tracking

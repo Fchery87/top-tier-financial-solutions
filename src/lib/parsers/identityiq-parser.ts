@@ -1378,7 +1378,7 @@ function buildPersonalInfoDisputes(
 // FCRA allows inquiries to be reported for 2 years
 const INQUIRY_FCRA_LIMIT_MS = 1000 * 60 * 60 * 24 * 365 * 2; // 2 years in milliseconds
 
-function buildInquiryDisputes(inquiries: ParsedInquiry[]): InquiryDisputeItem[] {
+export function buildInquiryDisputes(inquiries: ParsedInquiry[]): InquiryDisputeItem[] {
   const items: InquiryDisputeItem[] = [];
   const now = Date.now();
 

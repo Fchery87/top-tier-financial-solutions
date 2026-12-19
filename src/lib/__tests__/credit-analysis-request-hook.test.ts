@@ -37,7 +37,8 @@ const account = { creditorName: 'Bank', accountNumber: '1234', accountStatus: 'o
 beforeEach(() => {
   vi.clearAllMocks();
   dbMock.select.mockReturnValueOnce(chain([report])).mockImplementation(() => chain([]));
-  dbMock.update.mockImplementation(() => chain([]));
+  // The first update is the processing claim: it must return the claimed row.
+  dbMock.update.mockImplementation(() => chain([{ id: 'rep-1' }]));
   dbMock.insert.mockImplementation(() => chain([]));
   dbMock.delete.mockImplementation(() => chain([]));
 });

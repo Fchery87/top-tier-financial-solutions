@@ -132,6 +132,15 @@ describe('planDetection', () => {
     expect(plan.skipped[0].reason).toBe('already_charged');
   });
 
+  it('runs twice on the same report without a second charge', () => {
+    // First run plans one charge; the second run sees that charge's identity as live and plans none.
+    const first = planDetection(facts());
+    expect(first.charges).toHaveLength(1);
+    const second = planDetection(facts({ existingIdentities: new Set(first.charges.map((charge) => charge.tradelineIdentity)) }));
+    expect(second.charges).toHaveLength(0);
+    expect(second.skipped.map((entry) => entry.reason)).toEqual(['already_charged']);
+  });
+
   it('does not mutate the caller identity set', () => {
     const input = facts();
     planDetection(input);

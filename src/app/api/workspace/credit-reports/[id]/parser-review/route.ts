@@ -2,8 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
+import { analyzeCreditReport } from '@/lib/credit-analysis';
 import { reviewParserReport } from '@/lib/parser-review-store';
 import { runPostImportBilling } from '@/lib/post-import-billing';
+import { logServerEvent } from '@/lib/server-logger';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -19,6 +21,21 @@ export async function POST(request: NextRequest, context: RouteContext) {
   const { id: reportId } = await context.params;
   const outcome = await reviewParserReport({ reportId, decision: parsed.data.decision, actorUserId: user.id, now: new Date() });
   if (outcome.result === 'rejected') return NextResponse.json({ code: outcome.code, error: outcome.error }, { status: outcome.status });
-  if (parsed.data.decision === 'approve') await runPostImportBilling({ reportId, now: new Date() });
+
+  if (parsed.data.decision === 'approve') {
+    if (outcome.transitioned) {
+      // The report waited for review with only its accounts saved. Run the whole pipeline once: it ends with
+      // post-import billing, so the route must not run billing again. The store already claimed the report.
+      try {
+        await analyzeCreditReport(reportId, { reviewDecision: 'approved', claimed: true });
+      } catch (error) {
+        logServerEvent({ level: 'error', event: 'server.app.api.workspace.credit.reports.id.parser.review.ingest.error', error });
+        return NextResponse.json({ code: 'INGESTION_FAILED', error: 'The report was approved but could not be fully processed. Re-parse it to try again.' }, { status: 500 });
+      }
+    } else if (outcome.changed) {
+      // A previously rejected report was approved again; its data is already ingested.
+      await runPostImportBilling({ reportId, now: new Date() });
+    }
+  }
   return NextResponse.json({ parser_review_status: outcome.parserReviewStatus });
 }

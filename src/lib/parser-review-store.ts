@@ -3,10 +3,13 @@ import { and, asc, eq, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditReports, deletionCharges, paymentAuditLog } from '@/db/schema';
 import { canTransition } from '@/lib/deletion-charge-status';
+import { claimReportForProcessing } from '@/lib/credit-report-claim';
 
 export type ParserReviewResult =
-  | { result: 'updated'; parserReviewStatus: 'approved' | 'rejected' }
-  | { result: 'rejected'; status: 404 | 409; code: 'REPORT_NOT_FOUND' | 'PARSE_NOT_COMPLETED' | 'CHARGES_CONFIRMED'; error: string };
+  // transitioned: this call moved needs_review to approved and claimed the report for ingestion.
+  // changed: this call changed the review status at all (false for a repeated decision).
+  | { result: 'updated'; parserReviewStatus: 'approved' | 'rejected'; transitioned: boolean; changed: boolean }
+  | { result: 'rejected'; status: 404 | 409; code: 'REPORT_NOT_FOUND' | 'PARSE_NOT_COMPLETED' | 'CHARGES_CONFIRMED' | 'REPORT_PROCESSING'; error: string };
 
 const refuse = (status: 404 | 409, code: Extract<ParserReviewResult, { result: 'rejected' }>['code'], error: string): ParserReviewResult => ({ result: 'rejected', status, code, error });
 
@@ -31,11 +34,16 @@ function alreadyFlagged(matchSignals: string | null): boolean {
 }
 
 class ConfirmedChargesError extends Error {}
+class ReportProcessingError extends Error {}
 
 /**
  * Approves or rejects a parse. Rejecting a report that live charges cite as proof sends the
  * detected ones back to review; confirmed or invoiced ones block the rejection until staff
  * reject those charges first. Every change is audited in the same transaction.
+ *
+ * Approving a needs_review report claims it for ingestion (parse_status 'processing') in the same
+ * transaction and returns transitioned: true; the caller then runs the full pipeline exactly once.
+ * A second approval finds it already approved and returns transitioned: false.
  */
 export async function reviewParserReport(input: {
   reportId: string;
@@ -102,8 +110,12 @@ export async function reviewParserReport(input: {
         }
       }
 
-      if (report.parserReviewStatus === to) return { result: 'updated', parserReviewStatus: to } as const;
+      if (report.parserReviewStatus === to) return { result: 'updated', parserReviewStatus: to, transitioned: false, changed: false } as const;
       await tx.update(creditReports).set({ parserReviewStatus: to }).where(eq(creditReports.id, input.reportId));
+      // Only a report that was waiting for review has not been ingested; any other approval (for example of a
+      // previously rejected one) just records the decision. The claim also shuts out a concurrent re-parse.
+      const ingest = approve && report.parserReviewStatus === 'needs_review';
+      if (ingest && !(await claimReportForProcessing(tx, input.reportId, input.now))) throw new ReportProcessingError();
       await tx.insert(paymentAuditLog).values({
         id: randomUUID(),
         clientId: report.clientId,
@@ -112,9 +124,12 @@ export async function reviewParserReport(input: {
         performedById: input.actorUserId,
         createdAt: input.now,
       });
-      return { result: 'updated', parserReviewStatus: to } as const;
+      return { result: 'updated', parserReviewStatus: to, transitioned: ingest, changed: true } as const;
     });
   } catch (error) {
+    if (error instanceof ReportProcessingError) {
+      return refuse(409, 'REPORT_PROCESSING', 'This report is being processed. Try again in a moment.');
+    }
     if (error instanceof ConfirmedChargesError) {
       return refuse(409, 'CHARGES_CONFIRMED', 'Verified charges must be rejected, and invoiced charges voided or reversed, before this report can be rejected');
     }

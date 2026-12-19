@@ -32,6 +32,7 @@ export interface ParsedCreditData {
   rawText: string;
   detectedSource?: SourceDetectionResult;
   consumerProfile?: ParsedConsumerProfile;
+  publicRecords?: PublicRecord[];
 }
 
 export interface ParsedConsumerProfile {

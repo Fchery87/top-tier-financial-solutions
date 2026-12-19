@@ -1,0 +1,255 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+type Call = { kind: 'insert' | 'update' | 'delete'; table: unknown; values?: unknown };
+const calls = vi.hoisted(() => ({ log: [] as Array<{ kind: string; table: unknown; values?: unknown }>, order: [] as string[] }));
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn(), delete: vi.fn() }));
+const hooksMock = vi.hoisted(() => ({ onCreditReportImported: vi.fn() }));
+const billingMock = vi.hoisted(() => ({ runPostImportBilling: vi.fn(async () => undefined) }));
+const loaderMock = vi.hoisted(() => ({ loadComparableTradelines: vi.fn(async () => []) }));
+const timelineMock = vi.hoisted(() => ({ loadTimelineFindings: vi.fn(async () => []) }));
+const parsed = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
+const normalized = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
+const storedFile = vi.hoisted(() => ({ text: '<html></html>', type: 'html' }));
+const parserSpy = vi.hoisted(() => ({ parseHtmlCreditReport: vi.fn() }));
+
+/** A drizzle builder stand-in that records what is written and resolves to `result`. */
+function recording(kind: Call['kind'], table: unknown, result: unknown) {
+  const entry: Call = { kind, table };
+  calls.log.push(entry);
+  const proxy: unknown = new Proxy({}, {
+    get(_, key) {
+      if (key === 'then') return (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => Promise.resolve(result).then(resolve, reject);
+      return (...args: unknown[]) => {
+        if (key === 'values' || key === 'set') entry.values = args[0];
+        return proxy;
+      };
+    },
+  });
+  return proxy;
+}
+const selectChain = (result: unknown = []) => recording('insert', 'select', result);
+
+vi.mock('@/db/client', () => ({ db: dbMock }));
+vi.mock('@/lib/client-requests/hooks', () => hooksMock);
+vi.mock('@/lib/r2-storage', () => ({ getFileFromR2: vi.fn(async () => Buffer.from(storedFile.text)) }));
+vi.mock('@/lib/parsers/html-parser', () => ({ parseHtmlCreditReport: (...args: unknown[]) => { parserSpy.parseHtmlCreditReport(...args); return parsed.value; } }));
+vi.mock('@/lib/credit-report-normalization/normalize-report', () => ({ normalizeCreditReport: vi.fn(() => normalized.value) }));
+vi.mock('@/lib/credit-account-ingest', () => ({ buildCreditAccountDerivedFields: vi.fn(() => ({ completenessScore: 100, missingFields: [], remarks: null })) }));
+vi.mock('@/lib/credit-account-bureau-presence', () => ({ getAccountBureaus: vi.fn(() => ['transunion']) }));
+vi.mock('@/lib/cross-bureau-loader', () => loaderMock);
+vi.mock('@/lib/item-timeline-loader', () => timelineMock);
+vi.mock('@/lib/post-import-billing', () => billingMock);
+
+import { creditAnalyses, creditReports, creditScoreHistory, inquiryDisputes, negativeItems, personalInfoDisputes, publicRecords } from '@/db/schema';
+import { analyzeCreditReport } from '@/lib/credit-analysis';
+import { ReportBusyError } from '@/lib/credit-report-claim';
+import { decryptPublicRecordData } from '@/lib/db-encryption';
+
+const report = (overrides: object = {}) => ({ id: 'rep-1', clientId: 'c-1', serviceEngagementId: 'e-1', fileUrl: 'k', fileType: 'html', bureau: 'transunion', reportDate: null, ...overrides });
+const account = { creditorName: 'Bank', accountNumber: '1234', accountStatus: 'open', paymentStatus: 'current', accountType: 'revolving' };
+const negative = { itemType: 'collection', creditorName: 'Midland', accountNumber: '9', amount: 100, riskSeverity: 'high' };
+const lowConfidence = { source: 'unknown', confidence: 'low', signatures: [] };
+const goodSource = { source: 'identityiq', confidence: 'high', signatures: [] };
+
+function setup(opts: { report?: object; claim?: boolean; parsedValue: Record<string, unknown>; normalizedValue?: Record<string, unknown> }) {
+  parsed.value = opts.parsedValue;
+  normalized.value = opts.normalizedValue ?? { accounts: [{ account }], negativeItems: [{ item: negative }], warnings: [] };
+  dbMock.select.mockReturnValueOnce(selectChain([opts.report ?? report()])).mockImplementation(() => selectChain([]));
+  let firstUpdate = true;
+  dbMock.update.mockImplementation((table: unknown) => {
+    if (firstUpdate && table === creditReports) { firstUpdate = false; return recording('update', table, opts.claim === false ? [] : [{ id: 'rep-1' }]); }
+    firstUpdate = false;
+    return recording('update', table, []);
+  });
+  dbMock.insert.mockImplementation((table: unknown) => recording('insert', table, []));
+  dbMock.delete.mockImplementation((table: unknown) => recording('delete', table, []));
+}
+const parsedBase = (extra: object = {}) => ({
+  accounts: [account], negativeItems: [negative], inquiries: [], scores: { transunion: 650 }, summary: {}, detectedSource: goodSource, ...extra,
+});
+const inserted = (table: unknown) => calls.log.filter((c) => c.kind === 'insert' && c.table === table);
+const reportUpdates = () => calls.log.filter((c) => c.kind === 'update' && c.table === creditReports).map((c) => c.values as Record<string, unknown>);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  calls.log.length = 0;
+  calls.order.length = 0;
+  storedFile.text = '<html></html>';
+  storedFile.type = 'html';
+});
+
+describe('analyzeCreditReport: needs_review approval', () => {
+  it('runs the full pipeline when staff approved a report the gate would hold', async () => {
+    setup({ parsedValue: parsedBase({ detectedSource: lowConfidence }) });
+    await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true });
+    expect(inserted(negativeItems)).toHaveLength(1);
+    expect(inserted(creditAnalyses)).toHaveLength(1);
+    expect(inserted(creditScoreHistory)).toHaveLength(1);
+    expect(loaderMock.loadComparableTradelines).toHaveBeenCalledTimes(1);
+    expect(billingMock.runPostImportBilling).toHaveBeenCalledTimes(1);
+    expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'completed', parserReviewStatus: 'approved' });
+  });
+
+  it('still holds the same report for review when no decision was made', async () => {
+    setup({ parsedValue: parsedBase({ detectedSource: lowConfidence }) });
+    await analyzeCreditReport('rep-1');
+    expect(inserted(negativeItems)).toHaveLength(0);
+    expect(billingMock.runPostImportBilling).not.toHaveBeenCalled();
+    expect(reportUpdates().at(-1)).toMatchObject({ parserReviewStatus: 'needs_review' });
+  });
+
+  it('does not claim again when the caller already did', async () => {
+    setup({ parsedValue: parsedBase() });
+    await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true });
+    expect(reportUpdates()[0]).not.toMatchObject({ parseStatus: 'processing' });
+  });
+});
+
+describe('analyzeCreditReport: claiming the report', () => {
+  it('claims with a start time so a dead parse can be taken over', async () => {
+    setup({ parsedValue: parsedBase() });
+    await analyzeCreditReport('rep-1');
+    expect(reportUpdates()[0]).toEqual({ parseStatus: 'processing', parseStartedAt: expect.any(Date) });
+  });
+
+  it('throws ReportBusyError, parses nothing and marks nothing failed when another parse holds the report', async () => {
+    setup({ parsedValue: parsedBase(), claim: false });
+    await expect(analyzeCreditReport('rep-1')).rejects.toBeInstanceOf(ReportBusyError);
+    expect(parserSpy.parseHtmlCreditReport).not.toHaveBeenCalled();
+    expect(reportUpdates()).toHaveLength(1);
+    expect(calls.log.filter((c) => c.kind === 'delete')).toHaveLength(0);
+  });
+});
+
+describe('analyzeCreditReport: findings fire during ingestion', () => {
+  it('writes parse_status completed before cross-bureau and timeline loaders run', async () => {
+    setup({ parsedValue: parsedBase() });
+    let statusAtLoad: Record<string, unknown> | undefined;
+    loaderMock.loadComparableTradelines.mockImplementationOnce(async () => {
+      statusAtLoad = reportUpdates().at(-1);
+      return [];
+    });
+    await analyzeCreditReport('rep-1');
+    expect(statusAtLoad).toEqual({ parseStatus: 'completed' });
+    expect(timelineMock.loadTimelineFindings).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks the report failed when detection throws after it was marked completed', async () => {
+    setup({ parsedValue: parsedBase() });
+    loaderMock.loadComparableTradelines.mockRejectedValueOnce(new Error('loader down'));
+    await expect(analyzeCreditReport('rep-1')).rejects.toThrow('loader down');
+    expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'failed', parseError: 'loader down' });
+    expect(billingMock.runPostImportBilling).not.toHaveBeenCalled();
+  });
+});
+
+describe('analyzeCreditReport: report date', () => {
+  const summary = (date: string) => ({ transunion: { reportDate: date }, experian: { reportDate: '11/02/2026' }, equifax: {} });
+
+  it('fills a blank report date from the parsed bureau summary before billing', async () => {
+    setup({ parsedValue: parsedBase({ bureauSummary: summary('11/05/2026'), derogatoryAccounts: [] }) });
+    await analyzeCreditReport('rep-1');
+    expect(reportUpdates()).toContainEqual({ reportDate: new Date(Date.UTC(2026, 10, 5)) });
+    const dateIndex = calls.log.findIndex((c) => (c.values as Record<string, unknown> | undefined)?.reportDate);
+    const finalIndex = calls.log.findIndex((c) => (c.values as Record<string, unknown> | undefined)?.parserReviewStatus === 'approved');
+    expect(dateIndex).toBeGreaterThan(-1);
+    expect(dateIndex).toBeLessThan(finalIndex);
+  });
+
+  it('never overwrites a report date staff already entered', async () => {
+    setup({ report: report({ reportDate: new Date('2026-01-01') }), parsedValue: parsedBase({ bureauSummary: summary('11/05/2026'), derogatoryAccounts: [] }) });
+    await analyzeCreditReport('rep-1');
+    expect(reportUpdates().some((values) => 'reportDate' in values)).toBe(false);
+  });
+
+  it('leaves it blank when the report has no readable date', async () => {
+    setup({ parsedValue: parsedBase() });
+    await analyzeCreditReport('rep-1');
+    expect(reportUpdates().some((values) => 'reportDate' in values)).toBe(false);
+  });
+});
+
+describe('analyzeCreditReport: persistence for both providers', () => {
+  it('stores inquiries and personal info for a plain SmartCredit-style result', async () => {
+    setup({
+      parsedValue: parsedBase({
+        inquiries: [{ creditorName: 'Capital One', inquiryDate: new Date('2025-06-01'), bureau: 'Experian', inquiryType: 'hard' }],
+        consumerProfile: {
+          names: [{ firstName: 'Jane', lastName: 'Doe', bureau: 'experian' }],
+          addresses: [{ street: '12 Main St', city: 'Austin', state: 'TX', zipCode: '78701', addressType: 'current', bureau: 'experian' }],
+          employers: [{ name: 'Acme', bureau: 'experian' }],
+          dateOfBirth: new Date('1990-05-17T00:00:00Z'),
+        },
+      }),
+      normalizedValue: { accounts: [{ account }], negativeItems: [], warnings: [] },
+    });
+    await analyzeCreditReport('rep-1');
+    const inquiryRows = inserted(inquiryDisputes);
+    expect(inquiryRows).toHaveLength(1);
+    expect(inquiryRows[0].values).toMatchObject({ creditorName: 'Capital One', bureau: 'experian', clientId: 'c-1', creditReportId: 'rep-1' });
+    const personal = inserted(personalInfoDisputes).map((c) => c.values as { type: string; bureau: string; value: string });
+    expect(personal.map((row) => row.type).sort()).toEqual(['current_address', 'date_of_birth', 'employer', 'name']);
+    // Values are stored encrypted, never in the clear.
+    expect(personal.every((row) => !['Jane Doe', 'Acme', '1990-05-17'].includes(row.value))).toBe(true);
+  });
+
+  it('keeps using the parser-built lists when the provider supplies them (IdentityIQ)', async () => {
+    setup({
+      parsedValue: parsedBase({
+        derogatoryAccounts: [],
+        inquiryDisputes: [{ type: 'inquiry', creditorName: 'Chase', bureau: 'equifax', isPastFcraLimit: false }],
+        personalInfoDisputes: [{ type: 'name', bureau: 'equifax', value: 'J Doe' }],
+      }),
+      normalizedValue: { accounts: [{ account }], negativeItems: [], warnings: [] },
+    });
+    await analyzeCreditReport('rep-1');
+    expect(inserted(inquiryDisputes)).toHaveLength(1);
+    expect(inserted(personalInfoDisputes)).toHaveLength(1);
+  });
+
+  it('stores one public record row per reporting bureau, for any provider that returns them', async () => {
+    setup({
+      parsedValue: parsedBase({
+        publicRecords: [{ type: 'Civil Judgment', status: 'Satisfied', transunionFiled: '03/15/2020', experianFiled: '-', equifaxFiled: '03/16/2020' }],
+      }),
+      normalizedValue: { accounts: [{ account }], negativeItems: [], warnings: [] },
+    });
+    await analyzeCreditReport('rep-1');
+    const rows = (inserted(publicRecords)[0].values as Array<Record<string, unknown>>);
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.bureau).sort()).toEqual(['equifax', 'transunion']);
+    expect(rows[0]).toMatchObject({ clientId: 'c-1', creditReportId: 'rep-1', recordType: 'Civil Judgment', status: 'Satisfied', amount: null });
+    expect(decryptPublicRecordData(rows[0] as Record<string, unknown>).courtName).toBeNull();
+  });
+
+  it('clears the previous public records when it parses again', async () => {
+    setup({ parsedValue: parsedBase() });
+    await analyzeCreditReport('rep-1');
+    expect(calls.log.some((c) => c.kind === 'delete' && c.table === publicRecords)).toBe(true);
+  });
+
+  it('updates the analysis in place for a report that already has one', async () => {
+    setup({ parsedValue: parsedBase() });
+    await analyzeCreditReport('rep-1');
+    expect(inserted(creditAnalyses)[0].values).toMatchObject({ creditReportId: 'rep-1' });
+  });
+});
+
+describe('parseStoredCreditReport: text uploads', () => {
+  it('escapes a .txt file before wrapping it, so it cannot add markup', async () => {
+    storedFile.text = 'Name <script>alert(1)</script> & "Co" \'x\'';
+    const { parseStoredCreditReport } = await import('@/lib/credit-analysis');
+    parsed.value = parsedBase();
+    await parseStoredCreditReport({ fileUrl: 'k', fileType: 'txt' });
+    expect(parserSpy.parseHtmlCreditReport).toHaveBeenCalledWith('<pre>Name &lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;Co&quot; &#39;x&#39;</pre>');
+  });
+
+  it('leaves html and pdf uploads as they are', async () => {
+    storedFile.text = '<html><b>x</b></html>';
+    const { parseStoredCreditReport } = await import('@/lib/credit-analysis');
+    parsed.value = parsedBase();
+    await parseStoredCreditReport({ fileUrl: 'k', fileType: 'html' });
+    expect(parserSpy.parseHtmlCreditReport).toHaveBeenCalledWith('<html><b>x</b></html>');
+  });
+});
