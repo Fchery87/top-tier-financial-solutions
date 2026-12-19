@@ -4,6 +4,7 @@ import { db } from '@/db/client';
 import { clientFeeTerms, creditAccounts, creditReports, deletionCharges, disputes, invoiceLineItems, invoices, negativeItems, paymentAuditLog, serviceEngagements } from '@/db/schema';
 import type { NegativeItemType } from '@/db/schema';
 import { maskAccountNumber } from '@/lib/account-mask';
+import { CLIENT_CANCELLATION_CLOSURE_REASON } from '@/lib/billing-readiness';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
 import { decryptNegativeItemData } from '@/lib/db-encryption';
 import { classifyDeletion, tradelineIdentity, type MatchRow } from '@/lib/deletion-matching';
@@ -71,7 +72,7 @@ export type SkipReason =
   | 'bureau_not_covered' | 'report_not_approved' | 'still_present' | 'already_charged' | 'fee_terms_not_locked'
   | 'proof_report_undated' | 'baseline_undated' | 'dispute_not_sent' | 'proof_not_newer'
   | 'superseded_by_newer_report' | 'baseline_row_not_found' | 'proof_report_not_approved'
-  | 'covered_by_legacy_invoice' | 'before_terms_locked';
+  | 'covered_by_legacy_invoice' | 'before_terms_locked' | 'engagement_cancelled';
 
 export type DetectionSkip = { negativeItemId: string; bureau: SpecificBureau; reason: SkipReason };
 
@@ -479,6 +480,28 @@ export async function persistDetectionPlan(input: {
           skipped: [
             ...input.plan.skipped,
             ...input.plan.charges.map((charge) => ({ negativeItemId: charge.negativeItemId, bureau: charge.bureau, reason: 'proof_report_not_approved' as const })),
+          ],
+        },
+      };
+    }
+    // The engagement is read after the detection awaits, so a client cancellation may have committed since. Lock the
+    // row shared (as billing does: lockEngagementBillingFacts) so a cancellation, which takes it FOR NO KEY UPDATE
+    // after the agreement row, either committed before this read (and is seen) or waits until these charges are
+    // written. Lock order here is report, then engagement; the cancel path never locks a report, so no cycle forms.
+    const [engagement] = await tx
+      .select({ closureReason: serviceEngagements.closureReason })
+      .from(serviceEngagements)
+      .where(eq(serviceEngagements.id, input.engagementId))
+      .limit(1)
+      .for('share');
+    if (!engagement || engagement.closureReason === CLIENT_CANCELLATION_CLOSURE_REASON) {
+      return {
+        created: 0,
+        plan: {
+          charges: [],
+          skipped: [
+            ...input.plan.skipped,
+            ...input.plan.charges.map((charge) => ({ negativeItemId: charge.negativeItemId, bureau: charge.bureau, reason: 'engagement_cancelled' as const })),
           ],
         },
       };

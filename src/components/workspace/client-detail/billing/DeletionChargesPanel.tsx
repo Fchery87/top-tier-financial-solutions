@@ -43,6 +43,7 @@ const BACKFILL_SKIP_LABEL: Record<string, string> = {
   bureau_not_covered: 'the report does not cover that bureau',
   report_not_approved: 'report not approved',
   proof_report_not_approved: 'report no longer approved',
+  engagement_cancelled: 'the client cancelled',
   proof_report_undated: 'report has no date',
   baseline_undated: 'original report has no date',
   dispute_not_sent: 'dispute was never sent',

@@ -23,18 +23,21 @@ describe('persistDetectionPlan', () => {
 
   it('locks the proof report and inserts when it is still approved', async () => {
     const reportChain = queryChain([{ parseStatus: 'completed', parserReviewStatus: 'approved' }]);
-    dbMock.select.mockReturnValueOnce(reportChain);
+    const engagementChain = queryChain([{ closureReason: null }]);
+    dbMock.select.mockReturnValueOnce(reportChain).mockReturnValueOnce(engagementChain);
     const insert = queryChain([{ id: 'x' }]);
     dbMock.insert.mockReturnValue(insert);
     const { persistDetectionPlan } = await import('@/lib/deletion-detection');
     const outcome = await persistDetectionPlan({ clientId: 'c1', engagementId: 'e1', proofReportId: 'r2', plan: plan(), now });
     expect(reportChain.for).toHaveBeenCalledWith('update');
+    // Shared lock, as billing takes it: a client cancellation (FOR NO KEY UPDATE) waits for this write.
+    expect(engagementChain.for).toHaveBeenCalledWith('share');
     expect(outcome.created).toBe(1);
     expect(insert.values.mock.calls.map((call) => call[0].action ?? 'charge')).toEqual(['charge', 'deletion_charge_detected']);
   });
 
   it('stores a masked account number even when the parsed value was a raw number', async () => {
-    dbMock.select.mockReturnValueOnce(queryChain([{ parseStatus: 'completed', parserReviewStatus: 'approved' }]));
+    dbMock.select.mockReturnValueOnce(queryChain([{ parseStatus: 'completed', parserReviewStatus: 'approved' }])).mockReturnValueOnce(queryChain([{ closureReason: null }]));
     const insert = queryChain([{ id: 'x' }]);
     dbMock.insert.mockReturnValue(insert);
     const input = plan();
@@ -42,6 +45,37 @@ describe('persistDetectionPlan', () => {
     const { persistDetectionPlan } = await import('@/lib/deletion-detection');
     await persistDetectionPlan({ clientId: 'c1', engagementId: 'e1', proofReportId: 'r2', plan: input, now });
     expect(insert.values.mock.calls[0][0].accountNumberMasked).toBe('****7890');
+  });
+
+  it('inserts nothing and reports every charge skipped when the engagement was closed by a cancellation in the meantime', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ parseStatus: 'completed', parserReviewStatus: 'approved' }]))
+      .mockReturnValueOnce(queryChain([{ closureReason: 'cancelled_by_client' }]));
+    const { persistDetectionPlan } = await import('@/lib/deletion-detection');
+    const outcome = await persistDetectionPlan({ clientId: 'c1', engagementId: 'e1', proofReportId: 'r2', plan: plan(), now });
+    expect(dbMock.insert).not.toHaveBeenCalled();
+    expect(outcome.created).toBe(0);
+    expect(outcome.plan.charges).toEqual([]);
+    expect(outcome.plan.skipped).toEqual([{ negativeItemId: 'n1', bureau: 'experian', reason: 'engagement_cancelled' }]);
+  });
+
+  it('still writes charges for an engagement closed for another reason (staff-run detection on finished work)', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ parseStatus: 'completed', parserReviewStatus: 'approved' }]))
+      .mockReturnValueOnce(queryChain([{ closureReason: 'completed' }]));
+    dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
+    const { persistDetectionPlan } = await import('@/lib/deletion-detection');
+    const outcome = await persistDetectionPlan({ clientId: 'c1', engagementId: 'e1', proofReportId: 'r2', plan: plan(), now });
+    expect(outcome.created).toBe(1);
+  });
+
+  it('treats a missing engagement row like a closed one', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ parseStatus: 'completed', parserReviewStatus: 'approved' }]))
+      .mockReturnValueOnce(queryChain([]));
+    const { persistDetectionPlan } = await import('@/lib/deletion-detection');
+    const outcome = await persistDetectionPlan({ clientId: 'c1', engagementId: 'e1', proofReportId: 'r2', plan: plan(), now });
+    expect(outcome.created).toBe(0);
   });
 
   it('inserts nothing and reports every charge skipped when approval was withdrawn', async () => {
@@ -110,7 +144,8 @@ describe('persistBackfillCharges', () => {
 
   it('locks each proof report, creates needs_review charges and audits with actor and ip', async () => {
     const reportChain = queryChain([{ parseStatus: 'completed', parserReviewStatus: 'approved' }]);
-    dbMock.select.mockReturnValueOnce(reportChain);
+    const engagementChain = queryChain([{ closureReason: null }]);
+    dbMock.select.mockReturnValueOnce(reportChain).mockReturnValueOnce(engagementChain);
     const insert = queryChain([{ id: 'x' }]);
     dbMock.insert.mockReturnValue(insert);
     const { persistBackfillCharges } = await import('@/lib/deletion-detection');
