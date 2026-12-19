@@ -1,8 +1,9 @@
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { creditReports, serviceEngagements } from '@/db/schema';
+import { creditReports } from '@/db/schema';
 import { runDeletionDetection } from '@/lib/deletion-detection';
 import { runReinsertionCheck } from '@/lib/reinsertion-check';
+import { resolveActiveRestorationEngagement } from '@/lib/credit-report-engagement';
 import { logServerEvent } from '@/lib/server-logger';
 
 type ApprovedReport = { clientId: string; engagementId: string | null };
@@ -10,26 +11,19 @@ type ApprovedReport = { clientId: string; engagementId: string | null };
 async function detectDeletions(reportId: string, report: ApprovedReport, now: Date): Promise<void> {
   let engagementId = report.engagementId;
   if (!engagementId) {
-    // Imports do not stamp an engagement, so use the client's one active Credit Restoration engagement.
-    const active = await db
-      .select({ id: serviceEngagements.id })
-      .from(serviceEngagements)
-      .where(and(
-        eq(serviceEngagements.clientId, report.clientId),
-        eq(serviceEngagements.serviceType, 'credit_restoration'),
-        eq(serviceEngagements.status, 'active'),
-      ));
-    if (active.length !== 1) {
+    // Reports imported before engagements were stamped have none, so use the client's one active Credit Restoration engagement.
+    const resolved = await resolveActiveRestorationEngagement(report.clientId);
+    if (!resolved.engagementId) {
       logServerEvent({
         level: 'warn',
         event: 'post_import_billing_engagement_unresolved',
         resourceType: 'credit_report',
         resourceId: reportId,
-        metadata: { activeEngagements: active.length },
+        metadata: { activeEngagements: resolved.activeCount },
       });
       return;
     }
-    engagementId = active[0].id;
+    engagementId = resolved.engagementId;
   }
   await runDeletionDetection({ engagementId, proofReportId: reportId, now });
 }

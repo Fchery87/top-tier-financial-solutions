@@ -9,6 +9,9 @@ const uploadToR2Mock = vi.hoisted(() => vi.fn());
 const clientLookupMock = vi.hoisted(() => vi.fn());
 const valuesMock = vi.hoisted(() => vi.fn());
 const insertMock = vi.hoisted(() => vi.fn());
+const deleteFromR2Mock = vi.hoisted(() => vi.fn());
+const duplicateMock = vi.hoisted(() => vi.fn());
+const engagementMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/db/client', () => ({
   db: {
@@ -17,7 +20,12 @@ vi.mock('@/db/client', () => ({
   },
 }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
-vi.mock('@/lib/r2-storage', () => ({ uploadToR2: uploadToR2Mock }));
+vi.mock('@/lib/r2-storage', () => ({ uploadToR2: uploadToR2Mock, deleteFromR2: deleteFromR2Mock }));
+vi.mock('@/lib/credit-report-duplicates', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/credit-report-duplicates')>()),
+  findLiveDuplicate: duplicateMock,
+}));
+vi.mock('@/lib/credit-report-engagement', () => ({ resolveActiveRestorationEngagement: engagementMock }));
 vi.mock('@/lib/rate-limit', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/rate-limit')>()),
   uploadLimiter: { limit: uploadLimiterLimitMock },
@@ -32,8 +40,11 @@ function upload(fields: { file?: File | null; client_id?: string; bureau?: strin
   return new NextRequest('http://localhost/api/workspace/credit-reports/upload', { method: 'POST', body: form });
 }
 
-const pdf = (size = 10, type = 'application/pdf', name = 'r.pdf') =>
-  new File([new Uint8Array(size)], name, { type });
+const pdf = (size = 10, type = 'application/pdf', name = 'r.pdf') => {
+  const bytes = new Uint8Array(size);
+  bytes.set(Buffer.from('%PDF-1.7\n').subarray(0, Math.min(size, 9)));
+  return new File([bytes], name, { type });
+};
 
 async function post(request: NextRequest) {
   const { POST } = await import('@/app/api/workspace/credit-reports/upload/route');
@@ -49,6 +60,9 @@ describe('POST /api/workspace/credit-reports/upload', () => {
     valuesMock.mockResolvedValue(undefined);
     insertMock.mockReturnValue({ values: valuesMock });
     uploadToR2Mock.mockResolvedValue({ key: 'credit-reports/c1/1-r.pdf', size: 10 });
+    deleteFromR2Mock.mockResolvedValue(undefined);
+    duplicateMock.mockResolvedValue(null);
+    engagementMock.mockResolvedValue({ engagementId: null, activeCount: 0 });
   });
 
   it('returns 403 and stores nothing when the capability is denied', async () => {
@@ -124,12 +138,40 @@ describe('POST /api/workspace/credit-reports/upload', () => {
     expect(valuesMock).toHaveBeenCalledWith(expect.objectContaining({ bureau: 'combined', reportDate: null }));
   });
 
-  it('passes an invalid report date through as an Invalid Date, as before', async () => {
+  it('returns 400 for an invalid report date and stores nothing', async () => {
     const response = await post(upload({ file: pdf(), client_id: 'c1', report_date: 'not-a-date' }));
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid report date.' });
+    expect(uploadToR2Mock).not.toHaveBeenCalled();
+    expect(insertMock).not.toHaveBeenCalled();
+  });
+
+  it('accepts a Windows upload with an empty MIME type', async () => {
+    const response = await post(upload({ file: pdf(10, '', 'r.pdf'), client_id: 'c1' }));
     expect(response.status).toBe(201);
-    const values = valuesMock.mock.calls[0][0];
-    expect(values.reportDate).toBeInstanceOf(Date);
-    expect(Number.isNaN(values.reportDate.getTime())).toBe(true);
+  });
+
+  it('returns 409 for a duplicate file and stores nothing', async () => {
+    duplicateMock.mockResolvedValue({ id: 'existing' });
+    const response = await post(upload({ file: pdf(), client_id: 'c1' }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'This file has already been uploaded for this client.' });
+    expect(uploadToR2Mock).not.toHaveBeenCalled();
+    expect(insertMock).not.toHaveBeenCalled();
+  });
+
+  it('returns 409 and deletes the stored file when a concurrent upload wins the insert', async () => {
+    valuesMock.mockRejectedValue(Object.assign(new Error('duplicate key'), { code: '23505', constraint: 'credit_reports_client_file_hash_live_key' }));
+    const response = await post(upload({ file: pdf(), client_id: 'c1' }));
+    expect(response.status).toBe(409);
+    expect(deleteFromR2Mock).toHaveBeenCalledWith('credit-reports/c1/1-r.pdf');
+  });
+
+  it('stamps the single active restoration engagement and the file hash', async () => {
+    engagementMock.mockResolvedValue({ engagementId: 'eng-1', activeCount: 1 });
+    const response = await post(upload({ file: pdf(), client_id: 'c1' }));
+    expect(response.status).toBe(201);
+    expect(valuesMock).toHaveBeenCalledWith(expect.objectContaining({ serviceEngagementId: 'eng-1', fileHash: expect.stringMatching(/^[0-9a-f]{64}$/) }));
   });
 
   it('returns a generic 500 without raw error text on an unexpected failure', async () => {
