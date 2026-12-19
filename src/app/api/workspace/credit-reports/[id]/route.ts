@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
-import { consumerProfiles, creditReports, creditAccounts, deletionCharges, fcraComplianceItems, negativeItems, serviceEngagements } from '@/db/schema';
+import { consumerProfiles, creditReports, creditAccounts, deletionCharges, disputes, fcraComplianceItems, negativeItems, serviceEngagements } from '@/db/schema';
 import { eq, inArray, or } from 'drizzle-orm';
 import { deleteFromR2 } from '@/lib/r2-storage';
 import { logServerEvent } from '@/lib/server-logger';
 import { recordAdminActivity } from '@/lib/admin-activity';
+import { isParseLockFresh } from '@/lib/credit-report-claim';
 
 export async function DELETE(
   request: NextRequest,
@@ -32,6 +33,8 @@ export async function DELETE(
         .for('update')
         .limit(1);
       if (!report) return { kind: 'not_found' } as const;
+      // A pipeline is still writing this report's rows (parse_started_at is its lock); deleting now would race it.
+      if (isParseLockFresh(report.parseStartedAt, new Date())) return { kind: 'processing' } as const;
 
       // Billing proof: a charge in any status, or an engagement's results verification, still points at this report.
       const [charge] = await tx
@@ -51,6 +54,17 @@ export async function DELETE(
           .where(eq(serviceEngagements.resultsVerificationReportId, id))
           .limit(1);
       if (charge || engagement) return { kind: 'referenced' } as const;
+
+      // A dispute cites a negative item of this report: deleting the items would break its letters and history.
+      const [dispute] = await tx
+        .select({ id: disputes.id })
+        .from(disputes)
+        .where(inArray(
+          disputes.negativeItemId,
+          tx.select({ id: negativeItems.id }).from(negativeItems).where(eq(negativeItems.creditReportId, id)),
+        ))
+        .limit(1);
+      if (dispute) return { kind: 'has_disputes' } as const;
 
       // Compliance items go before their negative items: the foreign key only nulls on delete, which would orphan them.
       await tx.delete(fcraComplianceItems).where(
@@ -76,6 +90,18 @@ export async function DELETE(
 
     if (outcome.kind === 'not_found') {
       return NextResponse.json({ error: 'Credit report not found' }, { status: 404 });
+    }
+    if (outcome.kind === 'processing') {
+      return NextResponse.json(
+        { code: 'REPORT_PROCESSING', error: 'This report is being processed. Try again in a moment.' },
+        { status: 409 },
+      );
+    }
+    if (outcome.kind === 'has_disputes') {
+      return NextResponse.json(
+        { code: 'REPORT_HAS_DISPUTES', error: 'A dispute cites an item on this report, so it cannot be deleted.' },
+        { status: 409 },
+      );
     }
     if (outcome.kind === 'referenced') {
       return NextResponse.json(

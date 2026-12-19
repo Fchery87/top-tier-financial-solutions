@@ -5,7 +5,7 @@ import { decryptCreditAccountData } from '@/lib/db-encryption';
 import { findTimelineFindings, type TimelineDispute, type TimelineFinding } from '@/lib/item-timeline';
 import { withLiveCorrections } from '@/lib/report-view/effective-items';
 
-/** Item Timeline findings across every pull in the anchor report's Service Engagement. */
+/** Item Timeline findings across every pull in the anchor report's Service Engagement (plus the client's legacy unstamped pulls). */
 export async function loadTimelineFindings(clientId: string, anchorReportId: string): Promise<TimelineFinding[]> {
   const [anchor] = await db
     .select({ serviceEngagementId: creditReports.serviceEngagementId })
@@ -20,7 +20,12 @@ export async function loadTimelineFindings(clientId: string, anchorReportId: str
     .where(and(
       eq(creditReports.clientId, clientId),
       eq(creditReports.parseStatus, 'completed'),
-      anchor.serviceEngagementId ? eq(creditReports.serviceEngagementId, anchor.serviceEngagementId) : isNull(creditReports.serviceEngagementId),
+      // Import now stamps new reports with the client's active engagement, but history from before that is unstamped.
+      // A stamped anchor therefore also compares against the client's legacy (null-engagement) reports, or a new
+      // pull would be cut off from every earlier one. An unstamped anchor stays with unstamped reports only.
+      anchor.serviceEngagementId
+        ? or(eq(creditReports.serviceEngagementId, anchor.serviceEngagementId), isNull(creditReports.serviceEngagementId))
+        : isNull(creditReports.serviceEngagementId),
     ));
   if (reports.length < 2) return [];
 

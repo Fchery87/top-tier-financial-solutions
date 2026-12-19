@@ -44,8 +44,8 @@ const deletes: DeleteCase[] = [
   // A client DELETE archives (soft): the row and its CROA and billing records stay.
   ['clients/[id]', 'client_record', async () => (await import('@/app/api/workspace/clients/[id]/route')).DELETE(del('/api/workspace/clients/row-1'), ctx('row-1')), { action: 'client_record.archived' }],
   ['credit-reports/[id]', 'credit_report', async () => {
-    // The locked report row, then no charge and no engagement citing it.
-    txMock.select.mockImplementationOnce(() => queryChain(state.selectRows)).mockImplementationOnce(() => queryChain([])).mockImplementationOnce(() => queryChain([]));
+    // The locked report row, then no charge, no engagement and no dispute citing it.
+    txMock.select.mockImplementationOnce(() => queryChain(state.selectRows)).mockImplementationOnce(() => queryChain([])).mockImplementationOnce(() => queryChain([])).mockImplementationOnce(() => queryChain([]));
     return (await import('@/app/api/workspace/credit-reports/[id]/route')).DELETE(del('/api/workspace/credit-reports/row-1'), ctx('row-1'));
   }, { action: 'credit_report.deleted' }],
   ['disputes/[id]', 'dispute', async () => (await import('@/app/api/workspace/disputes/[id]/route')).DELETE(del('/api/workspace/disputes/row-1'), ctx('row-1')), { action: 'dispute.deleted' }],
@@ -118,6 +118,38 @@ describe('DELETE /api/workspace/credit-reports/[id] protects billing proof', () 
     expect(deleteFromR2Mock).not.toHaveBeenCalled();
   });
 
+  it('returns 409 REPORT_HAS_DISPUTES and deletes nothing when a dispute cites one of the report\'s negative items', async () => {
+    const disputeChain = queryChain([{ id: 'd-1' }]);
+    txMock.select
+      .mockImplementationOnce(() => queryChain(state.selectRows))
+      .mockImplementationOnce(() => queryChain([]))
+      .mockImplementationOnce(() => queryChain([]))
+      .mockImplementationOnce(() => disputeChain);
+    const response = await call();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'REPORT_HAS_DISPUTES' });
+    const text = sqlOf(disputeChain);
+    expect(text).toContain('negative_item_id');
+    expect(txMock.delete).not.toHaveBeenCalled();
+    expect(recordAdminActivityMock).not.toHaveBeenCalled();
+    expect(deleteFromR2Mock).not.toHaveBeenCalled();
+  });
+
+  it('returns 409 REPORT_PROCESSING and deletes nothing while a fresh parse lock is held', async () => {
+    state.selectRows = [{ id: 'row-1', clientId: 'c1', fileUrl: 'credit-reports/k', parseStartedAt: new Date(Date.now() - 60_000) }];
+    const response = await call();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'REPORT_PROCESSING' });
+    expect(txMock.delete).not.toHaveBeenCalled();
+    expect(deleteFromR2Mock).not.toHaveBeenCalled();
+  });
+
+  it('deletes a report whose parse lock is over 30 minutes old (presumed dead)', async () => {
+    state.selectRows = [{ id: 'row-1', clientId: 'c1', fileUrl: 'credit-reports/k', parseStartedAt: new Date(Date.now() - 31 * 60 * 1000) }];
+    txMock.select.mockImplementationOnce(() => queryChain(state.selectRows)).mockImplementationOnce(() => queryChain([])).mockImplementationOnce(() => queryChain([])).mockImplementationOnce(() => queryChain([]));
+    expect((await call()).status).toBe(200);
+  });
+
   it('returns 404 for an unknown report', async () => {
     txMock.select.mockImplementationOnce(() => queryChain([]));
     expect((await call()).status).toBe(404);
@@ -126,7 +158,7 @@ describe('DELETE /api/workspace/credit-reports/[id] protects billing proof', () 
 
   it('removes the compliance items, negative items, accounts and profiles before the report, then the stored file', async () => {
     const tables: unknown[] = [];
-    txMock.select.mockImplementationOnce(() => queryChain(state.selectRows)).mockImplementationOnce(() => queryChain([])).mockImplementationOnce(() => queryChain([]));
+    txMock.select.mockImplementationOnce(() => queryChain(state.selectRows)).mockImplementationOnce(() => queryChain([])).mockImplementationOnce(() => queryChain([])).mockImplementationOnce(() => queryChain([]));
     txMock.delete.mockImplementation((table: unknown) => { tables.push(table); return queryChain([]); });
     const schema = await import('@/db/schema');
     const response = await call();
