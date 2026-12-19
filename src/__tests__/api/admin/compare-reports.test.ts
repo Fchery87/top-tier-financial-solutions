@@ -17,7 +17,7 @@ const context = { params: Promise.resolve({ id: 'c1' }) };
 const get = () => new NextRequest('http://localhost/api/workspace/clients/c1/compare-reports');
 
 const report = (id: string, review: string | null, uploaded: string) => ({
-  id, clientId: 'c1', parserReviewStatus: review, uploadedAt: new Date(uploaded), bureau: null, reportDate: null,
+  id, clientId: 'c1', parseStatus: 'completed', parserReviewStatus: review, uploadedAt: new Date(uploaded), bureau: null, reportDate: null,
 });
 const item = (id: string, creditorName: string, extra: Record<string, unknown> = {}) => ({
   id, creditorName, itemType: 'collection', bureau: 'transunion', amount: 1000, riskSeverity: 'high',
@@ -25,7 +25,7 @@ const item = (id: string, creditorName: string, extra: Record<string, unknown> =
 });
 const account = (id: string, creditorName: string, balance = 1000) => ({ id, creditorName, accountType: 'collection', balance });
 
-function load(olderReview: string | null, newerReview: string | null) {
+function load(olderReview: string | null, newerReview: string | null, corrections: object[] = []) {
   const older = report('old', olderReview, '2026-01-01T00:00:00Z');
   const newer = report('new', newerReview, '2026-03-01T00:00:00Z');
   const results: unknown[] = [
@@ -34,9 +34,10 @@ function load(olderReview: string | null, newerReview: string | null) {
     [older],
     [newer],
     [item('o1', 'Midland'), item('o2', 'Portfolio'), item('o3', 'Capital One')],
-    [item('n2', 'Portfolio', { amount: 2000 }), item('n3', 'Capital One'), item('n4', 'LVNV')],
     [account('oa1', 'Midland'), account('oa2', 'Portfolio')],
+    [item('n2', 'Portfolio', { amount: 2000 }), item('n3', 'Capital One'), item('n4', 'LVNV')],
     [account('na2', 'Portfolio', 3000), account('na3', 'LVNV')],
+    corrections, corrections,
     [],
   ];
   dbMock.select.mockImplementation(() => queryChain(results.shift()));
@@ -86,6 +87,16 @@ describe('compare-reports route', () => {
       summary: { is_improvement: false, net_items_removed: 0, has_wins: true },
       score_changes: null,
     });
+  });
+
+  it('uses live staff corrections for both display and debt', async () => {
+    load('approved', 'approved', [
+      { targetKind: 'negative_item', targetId: 'n4', field: 'creditor_name', correctedValue: 'Corrected Bank', supersededAt: null },
+      { targetKind: 'credit_account', targetId: 'na3', field: 'balance', correctedValue: '1500', supersededAt: null },
+    ]);
+    const { GET } = await import('@/app/api/workspace/clients/[id]/compare-reports/route');
+    const response = await GET(get(), context);
+    expect((await response.json()).comparison).toMatchObject({ items_added: [{ creditor_name: 'Corrected Bank' }], debt_change: 2500 });
   });
 
   it('returns 404 when a requested report belongs to another client, before reading its items', async () => {

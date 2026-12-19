@@ -299,6 +299,8 @@ function extractSCNegativeItems(accounts: ParsedAccount[], $: cheerio.CheerioAPI
       negativeItems.push({
         itemType: determineNegativeItemType(account),
         creditorName: account.creditorName,
+        accountNumber: account.accountNumber,
+        bureau: account.bureau,
         amount: account.balance,
         dateReported: account.dateReported,
         bureauStatedRemovalDate: extractRemovalDateFromText(account.sourceText),

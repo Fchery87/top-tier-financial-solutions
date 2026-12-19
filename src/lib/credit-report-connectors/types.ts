@@ -16,8 +16,16 @@ export interface CreditReportConnector {
 }
 
 export class ConnectorInputError extends Error {
-  constructor(message: string, readonly status: 400 = 400) {
+  constructor(message: string, readonly status: 400 | 409 = 400) {
     super(message);
     this.name = 'ConnectorInputError';
+  }
+}
+
+/** The client already has a live report with the same file contents. */
+export class DuplicateReportError extends ConnectorInputError {
+  constructor() {
+    super('This file has already been uploaded for this client.', 409);
+    this.name = 'DuplicateReportError';
   }
 }

@@ -9,6 +9,8 @@ const analyzeCreditReportMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/credit-analysis', () => ({ analyzeCreditReport: analyzeCreditReportMock }));
+// The parse route looks the report up before parsing; an unknown report skips the duplicate check.
+vi.mock('@/db/client', () => ({ db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }) } }));
 
 const ROUTES_THAT_RETURN_500_JSON = [
   'portal/documents/upload/route.ts',

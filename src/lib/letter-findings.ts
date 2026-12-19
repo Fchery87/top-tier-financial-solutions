@@ -48,10 +48,10 @@ function parseGrid(raw: string | null, bureau: string): Record<string, string> |
 }
 
 /** Every Finding the server can decide for these negative items, from their stored tradelines. */
-export async function collectItemFindings(clientId: string, itemIds: string[]): Promise<ItemFinding[]> {
+export async function collectItemFindings(clientId: string, itemIds: string[], reader: Pick<typeof db, 'select'> = db): Promise<ItemFinding[]> {
   if (itemIds.length === 0) return [];
   // Findings cover the items asked for, whatever their disposition; callers decide what a letter may include.
-  const items = (await loadEffectiveNegativeItems({ ids: itemIds }, { includeNotDisputing: true }))
+  const items = (await loadEffectiveNegativeItems({ ids: itemIds }, { includeNotDisputing: true }, reader))
     .filter(item => item.clientId === clientId)
     .map(item => ({ id: item.id, creditReportId: item.creditReportId, creditAccountId: item.creditAccountId }));
   const linked = items.filter(item => item.creditAccountId);
@@ -59,7 +59,7 @@ export async function collectItemFindings(clientId: string, itemIds: string[]): 
 
   const findings: Array<Omit<ItemFinding, 'review'>> = [];
 
-  for (const [itemId, itemFindings] of await loadItemCrossBureauFindings(clientId, items)) {
+  for (const [itemId, itemFindings] of await loadItemCrossBureauFindings(clientId, items, reader)) {
     for (const finding of itemFindings) {
       for (const bureau of SPECIFIC_BUREAUS) {
         const text = finding.letterText[bureau];
@@ -69,7 +69,7 @@ export async function collectItemFindings(clientId: string, itemIds: string[]): 
   }
 
   for (const reportId of new Set(linked.map(item => item.creditReportId))) {
-    const timeline = await loadTimelineFindings(clientId, reportId);
+    const timeline = await loadTimelineFindings(clientId, reportId, reader);
     for (const item of linked.filter(candidate => candidate.creditReportId === reportId)) {
       for (const finding of timeline.filter(candidate => candidate.accountIds.includes(item.creditAccountId as string))) {
         findings.push({ itemId: item.id, bureau: finding.bureau, tier: finding.tier, reasonCode: TIMELINE_REASON_CODES[finding.kind], text: finding.text });
@@ -79,9 +79,9 @@ export async function collectItemFindings(clientId: string, itemIds: string[]): 
 
   // Each bureau's own tradeline row: the linked row, plus rows of the same tradeline on other bureaus.
   // Effective values, so a staff-corrected balance or date drives the checks.
-  const linkedRows = await loadEffectiveCreditAccounts(linked.map(item => item.creditAccountId as string));
+  const linkedRows = await loadEffectiveCreditAccounts(linked.map(item => item.creditAccountId as string), reader);
   const keys = linkedRows.map(row => row.tradelineKey).filter((key): key is string => !!key);
-  const siblings = await loadEffectiveCreditAccountsByTradelineKey(clientId, keys);
+  const siblings = await loadEffectiveCreditAccountsByTradelineKey(clientId, keys, reader);
   for (const item of linked) {
     const own = linkedRows.find(row => row.id === item.creditAccountId);
     if (!own) continue;
@@ -106,7 +106,7 @@ export async function collectItemFindings(clientId: string, itemIds: string[]): 
     }
   }
 
-  const reviews = await db
+  const reviews = await reader
     .select({ negativeItemId: findingReviews.negativeItemId, findingText: findingReviews.findingText, decision: findingReviews.decision })
     .from(findingReviews)
     .where(and(eq(findingReviews.clientId, clientId), inArray(findingReviews.negativeItemId, itemIds)));

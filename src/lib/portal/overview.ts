@@ -3,7 +3,7 @@ import { db } from '@/db/client';
 import {
   clientAgreements,
   creditReports,
-  creditScoreHistory,
+  auditReports,
   disputeCycles,
   disputes,
   messageThreads,
@@ -16,8 +16,8 @@ import { syncComplianceGate } from '@/lib/compliance-gate-sync';
 import { buildDocumentChecklist } from '@/lib/document-checklist';
 import { listChecklistDocuments, listClientDocuments } from '@/lib/client-documents/store';
 import { buildClientProgressSnapshot } from '@/lib/client-progress-snapshot';
-import { releasedScoreCutoff } from '@/lib/audit-report-release';
-import { excludeManualScores } from '@/lib/client-visible-scores';
+import { releasedAuditReportCondition, releasedScoreCutoff } from '@/lib/audit-report-release';
+import { DECRYPTION_FAILED, decryptNegativeItemData } from '@/lib/db-encryption';
 import { cancellationWindow, type CancellationWindowState } from '@/lib/client-agreements/cancellation-window';
 import { effectiveCancellationDeadline, formatCancellationDeadline } from '@/lib/client-agreements/business-days';
 import { findOpenCancellation, type OpenCancellation } from '@/lib/client-agreements/open-cancellation';
@@ -97,7 +97,7 @@ export async function loadPortalDisputes(clientId: string): Promise<{ disputes: 
   const rows = await db
     .select({ dispute: disputes, negativeItem: negativeItems })
     .from(disputes)
-    .leftJoin(negativeItems, eq(disputes.negativeItemId, negativeItems.id))
+    .leftJoin(negativeItems, and(eq(disputes.negativeItemId, negativeItems.id), eq(negativeItems.clientId, clientId)))
     .where(eq(disputes.clientId, clientId))
     .orderBy(desc(disputes.createdAt));
 
@@ -107,7 +107,7 @@ export async function loadPortalDisputes(clientId: string): Promise<{ disputes: 
       bureau: dispute.bureau,
       status: dispute.status ?? 'draft',
       round: dispute.round ?? 1,
-      creditor_name: dispute.creditorName || negativeItem?.creditorName || 'Item under dispute',
+      creditor_name: readableCreditor(dispute.creditorName || negativeItem?.creditorName),
       item_type: negativeItem?.itemType || null,
       sent_at: dispute.sentAt?.toISOString() || null,
       response_deadline: dispute.responseDeadline?.toISOString() || null,
@@ -124,17 +124,27 @@ export async function loadPortalDisputes(clientId: string): Promise<{ disputes: 
   };
 }
 
-/** Scores up to the latest released audit report only (Report Release Approval), never manual staff entries. */
+function readableCreditor(creditorName: string | null | undefined) {
+  const name = decryptNegativeItemData({ creditorName }).creditorName;
+  return typeof name === 'string' && name && name !== DECRYPTION_FAILED ? name : 'Item under dispute';
+}
+
+/** Use the released snapshot, never a mutable observation or a manual staff entry. */
 export async function loadPortalScoreHistory(clientId: string): Promise<{ history: ScoreHistoryEntry[]; summary: ScoreSummary | null }> {
   const cutoff = await releasedScoreCutoff(clientId);
   if (!cutoff) return { history: [], summary: null };
 
-  const history = await db
-    .select()
-    .from(creditScoreHistory)
-    .where(and(eq(creditScoreHistory.clientId, clientId), lte(creditScoreHistory.recordedAt, cutoff), excludeManualScores()))
-    .orderBy(desc(creditScoreHistory.recordedAt))
+  const releases = await db
+    .select({ id: auditReports.id, recordedAt: auditReports.releasedAt, scoreTransunion: auditReports.scoreTransunion,
+      scoreExperian: auditReports.scoreExperian, scoreEquifax: auditReports.scoreEquifax })
+    .from(auditReports)
+    .where(and(releasedAuditReportCondition(clientId), lte(auditReports.releasedAt, cutoff)))
+    .orderBy(desc(auditReports.releasedAt), desc(auditReports.id))
     .limit(12);
+  const history = releases.flatMap(entry => {
+    const scores = [entry.scoreTransunion, entry.scoreExperian, entry.scoreEquifax].filter((n): n is number => n !== null && n > 0);
+    return scores.length ? [{ ...entry, averageScore: Math.round(scores.reduce((sum, n) => sum + n, 0) / scores.length) }] : [];
+  });
 
   const latest = history[0];
   const oldest = history[history.length - 1];

@@ -56,4 +56,13 @@ describe('backfill route', () => {
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toMatchObject({ code: 'NOT_PAY_PER_DELETE' });
   });
+
+  it('refuses unreliable evidence without exposing the matching input', async () => {
+    const { BillingEvidenceError } = await import('@/lib/billing-evidence');
+    runMock.mockRejectedValue(new BillingEvidenceError('synthetic-private-value'));
+    const { POST } = await import('@/app/api/workspace/clients/[id]/deletion-charges/backfill/route');
+    const response = await POST(post({ engagementId: 'e1' }), context);
+    expect(response.status).toBe(409);
+    expect(await response.text()).not.toContain('synthetic-private-value');
+  });
 });

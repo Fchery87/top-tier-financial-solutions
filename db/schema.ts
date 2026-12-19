@@ -595,11 +595,19 @@ export const creditReports = pgTable('credit_reports', {
   connectorId: text('connector_id').default('file_upload').notNull(),
   sourceProvider: text('source_provider'),
   rawData: text('raw_data'), // JSON string of parsed raw data
+  // SHA-256 (hex) of the uploaded file. A client cannot hold two live reports with the same hash.
+  fileHash: text('file_hash'),
+  // Set when a parse claims the report; a claim older than 30 minutes may be taken over.
+  parseStartedAt: timestamp('parse_started_at'),
   uploadedAt: timestamp('uploaded_at').defaultNow(),
   createdAt: timestamp('created_at').defaultNow(),
 }, (table) => [
   index("credit_reports_clientId_idx").on(table.clientId),
   index("credit_reports_serviceEngagementId_idx").on(table.serviceEngagementId),
+  // Failed and rejected reports do not count, so a bad parse can be uploaded again.
+  uniqueIndex('credit_reports_client_file_hash_live_key')
+    .on(table.clientId, table.fileHash)
+    .where(sql`${table.fileHash} is not null and ${table.parseStatus} is distinct from 'failed' and ${table.parserReviewStatus} is distinct from 'rejected'`),
 ]);
 
 // Credit accounts/tradelines (parsed from reports)
@@ -741,6 +749,27 @@ export const inquiryDisputes = pgTable('inquiry_disputes', {
   index('inquiry_disputes_bureau_idx').on(table.bureau),
 ]);
 
+// Public records (bankruptcies, liens, judgments) parsed from a report: one row per bureau per record (ADR 0005).
+export const publicRecords = pgTable('public_records', {
+  id: text('id').primaryKey(),
+  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
+  creditReportId: text('credit_report_id').notNull().references(() => creditReports.id, { onDelete: 'cascade' }),
+  bureau: text('bureau'), // 'transunion' | 'experian' | 'equifax'
+  recordType: text('record_type').notNull(),
+  status: text('status'),
+  filedDate: timestamp('filed_date'),
+  amount: integer('amount'), // cents
+  courtName: text('court_name'), // field-encrypted at rest
+  referenceNumber: text('reference_number'), // field-encrypted at rest
+  plaintiff: text('plaintiff'), // field-encrypted at rest
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+}, (table) => [
+  index('public_records_clientId_idx').on(table.clientId),
+  index('public_records_creditReportId_idx').on(table.creditReportId),
+]);
+export type PublicRecordRow = typeof publicRecords.$inferSelect;
+
 // Bureau discrepancies (cross-bureau comparison findings)
 export const bureauDiscrepancies = pgTable('bureau_discrepancies', {
   id: text('id').primaryKey(),
@@ -793,6 +822,8 @@ export const fcraComplianceItems = pgTable('fcra_compliance_items', {
 export const creditAnalyses = pgTable('credit_analyses', {
   id: text('id').primaryKey(),
   clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
+  // The report this summary came from; one analysis per report (a re-parse updates it in place).
+  creditReportId: text('credit_report_id').references(() => creditReports.id, { onDelete: 'set null' }),
   scoreTransunion: integer('score_transunion'),
   scoreExperian: integer('score_experian'),
   scoreEquifax: integer('score_equifax'),
@@ -814,6 +845,7 @@ export const creditAnalyses = pgTable('credit_analyses', {
   updatedAt: timestamp('updated_at').defaultNow(),
 }, (table) => [
   index("credit_analyses_clientId_idx").on(table.clientId),
+  uniqueIndex('credit_analyses_credit_report_key').on(table.creditReportId).where(sql`${table.creditReportId} is not null`),
 ]);
 
 // Credit score history (for tracking progress over time)

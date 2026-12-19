@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { reportVersion } from '@/lib/billing-evidence';
 import { and, asc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditReports, deletionCharges, invoiceLineItems, invoicePayments, invoices, paymentAuditLog, tasks } from '@/db/schema';
@@ -98,10 +99,11 @@ function parseDetails(raw: string | null): Record<string, unknown> | null {
  * of the engagement that billed them) and flags those the report shows back. Idempotent: a flagged charge is not re-flagged, and a flag staff dismissed for
  * this same report is not raised again.
  */
-export async function runReinsertionCheck(input: { reportId: string; now: Date }): Promise<{ flagged: number }> {
+export async function runReinsertionCheck(input: { reportId: string; now: Date; claimedAt?: Date }): Promise<{ flagged: number }> {
   const [report] = await db
     .select({
       id: creditReports.id,
+      version: reportVersion,
       clientId: creditReports.clientId,
       bureau: creditReports.bureau,
       parseStatus: creditReports.parseStatus,
@@ -168,12 +170,12 @@ export async function runReinsertionCheck(input: { reportId: string; now: Date }
   return db.transaction(async (tx) => {
     // Lock order: report row, then charge rows. A report un-approved meanwhile flags nothing.
     const [locked] = await tx
-      .select({ parseStatus: creditReports.parseStatus, parserReviewStatus: creditReports.parserReviewStatus })
+      .select({ version: reportVersion, parseStatus: creditReports.parseStatus, parserReviewStatus: creditReports.parserReviewStatus, parseStartedAt: creditReports.parseStartedAt })
       .from(creditReports)
       .where(eq(creditReports.id, report.id))
       .for('update')
       .limit(1);
-    if (!reportApproved(locked)) return { flagged: 0 };
+    if (!reportApproved(locked) || locked?.version !== report.version || (input.claimedAt && locked?.parseStartedAt?.getTime() !== input.claimedAt.getTime())) return { flagged: 0 };
 
     await tx
       .select({ id: deletionCharges.id })
@@ -322,7 +324,6 @@ export async function resolveReinsertion(input: {
           reinsertionFlaggedAt: deletionCharges.reinsertionFlaggedAt,
           reinsertionReportId: deletionCharges.reinsertionReportId,
           reversedAt: deletionCharges.reversedAt,
-          creditorName: deletionCharges.creditorName,
           bureau: deletionCharges.bureau,
           amountCents: deletionCharges.amountCents,
         })
@@ -449,8 +450,9 @@ export async function resolveReinsertion(input: {
         clientId: charge.clientId,
         assigneeId: null,
         createdById: input.actorUserId,
-        title: `Re-dispute reinserted item: ${charge.creditorName} (${bureauName(charge.bureau)})`,
-        description: `This item was billed as deleted and reappeared on ${bureauName(charge.bureau)}. Dispute it again.`,
+        title: `Re-dispute reinserted item (${bureauName(charge.bureau)})`,
+        // The tasks table has no related-entity column, so the charge id (not a creditor name) is the reference.
+        description: `This item was billed as deleted and reappeared on ${bureauName(charge.bureau)}. Dispute it again. Deletion charge: ${input.chargeId}.`,
         status: 'todo',
         priority: 'high',
         dueDate: null,

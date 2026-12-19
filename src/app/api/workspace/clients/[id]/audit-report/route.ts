@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clients, creditAnalyses, negativeItems, creditAccounts, auditReports, creditReports, serviceEngagements } from '@/db/schema';
+import { analysisRecency } from '@/lib/credit-analysis-recency';
+import { clients, creditAnalyses, auditReports, creditReports, serviceEngagements } from '@/db/schema';
+import { effectiveAuditCounts, loadAuditItems } from '@/lib/report-view/effective-items';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { and, eq, desc } from 'drizzle-orm';
@@ -138,18 +140,10 @@ export async function GET(
       .select()
       .from(creditAnalyses)
       .where(eq(creditAnalyses.clientId, clientId))
-      .orderBy(desc(creditAnalyses.createdAt))
+      .orderBy(desc(analysisRecency))
       .limit(1);
 
-    const negItems = await db
-      .select()
-      .from(negativeItems)
-      .where(eq(negativeItems.clientId, clientId));
-
-    const accounts = await db
-      .select()
-      .from(creditAccounts)
-      .where(eq(creditAccounts.clientId, clientId));
+    const { negItems, accounts } = await loadAuditItems(clientId);
 
     const reportData: AuditReportData = {
       client: {
@@ -183,9 +177,7 @@ export async function GET(
         totalDebt: analysis?.totalDebt || 0,
         totalCreditLimit: analysis?.totalCreditLimit || 0,
         utilizationPercent: analysis?.utilizationPercent || null,
-        derogatoryCount: analysis?.derogatoryCount || 0,
-        collectionsCount: analysis?.collectionsCount || 0,
-        latePaymentCount: analysis?.latePaymentCount || 0,
+        ...effectiveAuditCounts(negItems),
       },
       recommendations: analysis?.recommendations ? JSON.parse(analysis.recommendations) : [],
       generatedAt: new Date(),
@@ -299,20 +291,10 @@ export async function POST(
       .select()
       .from(creditAnalyses)
       .where(eq(creditAnalyses.clientId, clientId))
-      .orderBy(desc(creditAnalyses.createdAt))
+      .orderBy(desc(analysisRecency))
       .limit(1);
 
-    // Get negative items
-    const negItems = await db
-      .select()
-      .from(negativeItems)
-      .where(eq(negativeItems.clientId, clientId));
-
-    // Get credit accounts
-    const accounts = await db
-      .select()
-      .from(creditAccounts)
-      .where(eq(creditAccounts.clientId, clientId));
+    const { negItems, accounts } = await loadAuditItems(clientId);
 
     // Build report data
     const reportData: AuditReportData = {
@@ -347,9 +329,7 @@ export async function POST(
         totalDebt: analysis?.totalDebt || 0,
         totalCreditLimit: analysis?.totalCreditLimit || 0,
         utilizationPercent: analysis?.utilizationPercent || null,
-        derogatoryCount: analysis?.derogatoryCount || 0,
-        collectionsCount: analysis?.collectionsCount || 0,
-        latePaymentCount: analysis?.latePaymentCount || 0,
+        ...effectiveAuditCounts(negItems),
       },
       recommendations: analysis?.recommendations ? JSON.parse(analysis.recommendations) : [],
       generatedAt: new Date(),

@@ -5,6 +5,7 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { engagementBelongsToClient } from '@/lib/client-fee-terms-store';
 import { runBackfillDetection } from '@/lib/deletion-detection';
+import { refuseUnreliableEvidence } from '@/lib/billing-evidence';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -23,7 +24,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
     return NextResponse.json({ code: 'ENGAGEMENT_NOT_FOUND', error: 'Engagement not found for this client' }, { status: 404 });
   }
 
-  const outcome = await runBackfillDetection({ engagementId, clientId, actorUserId: user.id, ipAddress: requestIp(request.headers), now: new Date() });
+  const outcome = await runBackfillDetection({ engagementId, clientId, actorUserId: user.id, ipAddress: requestIp(request.headers), now: new Date() }).catch(refuseUnreliableEvidence);
+  if (outcome.result === 'rejected') return NextResponse.json({ code: outcome.code, error: outcome.error }, { status: outcome.status });
   if (outcome.result === 'skipped') {
     return NextResponse.json({ code: outcome.reason.toUpperCase(), error: `Backfill skipped: ${outcome.reason}` }, { status: 409 });
   }

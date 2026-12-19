@@ -109,5 +109,9 @@ describe('deletion charge routes', () => {
     }));
     storeMock.recordLetterProof.mockResolvedValue({ result: 'rejected', status: 404, code: 'DISPUTE_NOT_FOUND', error: 'x' });
     expect((await POST(letterRequest({ items: '[{"disputeId":"d1"}]' }), clientContext)).status).toBe(404);
+    storeMock.recordLetterProof.mockResolvedValue({ result: 'rejected', status: 409, code: 'BASELINE_REPORT_UNDER_REVIEW', error: 'awaiting review' });
+    const held = await POST(letterRequest({ items: '[{"disputeId":"d1"}]' }), clientContext);
+    expect(held.status).toBe(409);
+    expect(await held.json()).toEqual({ code: 'BASELINE_REPORT_UNDER_REVIEW', error: 'awaiting review' });
   });
 });

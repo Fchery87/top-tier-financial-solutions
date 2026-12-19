@@ -7,6 +7,7 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { engagementBelongsToClient } from '@/lib/client-fee-terms-store';
 import { runDeletionDetection } from '@/lib/deletion-detection';
+import { refuseUnreliableEvidence } from '@/lib/billing-evidence';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -31,7 +32,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
     .limit(1);
   if (!report) return NextResponse.json({ code: 'REPORT_NOT_FOUND', error: 'Report not found for this client' }, { status: 404 });
 
-  const outcome = await runDeletionDetection({ engagementId, proofReportId: reportId, now: new Date() });
+  const outcome = await runDeletionDetection({ engagementId, proofReportId: reportId, now: new Date() }).catch(refuseUnreliableEvidence);
+  if (outcome.result === 'rejected') return NextResponse.json({ code: outcome.code, error: outcome.error }, { status: outcome.status });
   if (outcome.result === 'skipped') {
     return NextResponse.json({ code: outcome.reason.toUpperCase(), error: `Detection skipped: ${outcome.reason}` }, { status: 409 });
   }

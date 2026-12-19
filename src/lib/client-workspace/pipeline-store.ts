@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
+import { analysisRecency } from '@/lib/credit-analysis-recency';
 import { clients, creditAnalyses, serviceEngagements, user } from '@/db/schema';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { checkStageGate } from '@/lib/client-workspace/stage-gate';
@@ -88,7 +89,7 @@ export async function loadPipeline(now: Date): Promise<PipelineData> {
         })
         .from(creditAnalyses)
         .where(inArray(creditAnalyses.clientId, clientIds))
-        .orderBy(desc(creditAnalyses.createdAt))
+        .orderBy(desc(analysisRecency))
     : [];
   const scoreMap = new Map<string, number>();
   for (const score of latestScores) {

@@ -10,6 +10,22 @@ import { loadEffectiveNegativeItems } from '@/lib/report-view/effective-items';
 import { logServerEvent } from '@/lib/server-logger';
 import type { SpecificBureau } from '@/lib/tradeline-matching';
 
+/** Hold the same ordered item locks as re-parse through the JSON selection write. */
+export async function createSelectedDraft(input: { clientId: string; serviceEngagementId: string; cycleNumber: number; itemSelection: SelectionEntry[] }) {
+  const ids = [...new Set(input.itemSelection.map(entry => entry.negativeItemId))];
+  return db.transaction(async tx => {
+    const items = await tx.select({ id: negativeItems.id }).from(negativeItems)
+      .where(and(eq(negativeItems.clientId, input.clientId), inArray(negativeItems.id, ids)))
+      .orderBy(negativeItems.id).for('update');
+    const owned = new Set(items.map(item => item.id));
+    if (ids.some(id => !owned.has(id))) return null;
+    const now = new Date();
+    const [created] = await tx.insert(disputeCycles).values({ ...input, id: randomUUID(), status: 'draft',
+      itemSelection: JSON.stringify(input.itemSelection), createdAt: now, updatedAt: now }).returning();
+    return created;
+  });
+}
+
 /**
  * The next-round list lives in the engagement's single draft `dispute_cycles` row. Every write
  * locks the negative item row first and then the draft row (`FOR UPDATE`), always in that order,

@@ -9,7 +9,9 @@ import {
   disputes,
   encryptionRotationRuns,
   negativeItems,
+  deletionCharges,
   personalInfoDisputes,
+  publicRecords,
   systemSettings,
 } from '../db/schema';
 import { decrypt, encrypt, getActiveEncryptionKeyId, isCiphertextValue } from '../src/lib/encryption';
@@ -115,6 +117,13 @@ class DrizzleEncryptionRotationRepository implements EncryptionRotationRepositor
           .limit(input.limit);
         return rows.map((row) => ({ id: row.id, values: { creditorName: row.creditorName } }));
       }
+      case 'deletion_charges': {
+        const rows = await db.select({ id: deletionCharges.id, creditorName: deletionCharges.creditorName })
+          .from(deletionCharges)
+          .where(input.afterId ? gt(deletionCharges.id, input.afterId) : undefined)
+          .orderBy(asc(deletionCharges.id)).limit(input.limit);
+        return rows.map(row => ({ id: row.id, values: { creditorName: row.creditorName } }));
+      }
       case 'negative_items': {
         const rows = await db
           .select({ id: negativeItems.id, creditorName: negativeItems.creditorName })
@@ -189,6 +198,23 @@ class DrizzleEncryptionRotationRepository implements EncryptionRotationRepositor
           .orderBy(asc(personalInfoDisputes.id))
           .limit(input.limit);
         return rows.map((row) => ({ id: row.id, values: { value: row.value } }));
+      }
+      case 'public_records': {
+        const rows = await db
+          .select({
+            id: publicRecords.id,
+            courtName: publicRecords.courtName,
+            referenceNumber: publicRecords.referenceNumber,
+            plaintiff: publicRecords.plaintiff,
+          })
+          .from(publicRecords)
+          .where(input.afterId ? gt(publicRecords.id, input.afterId) : undefined)
+          .orderBy(asc(publicRecords.id))
+          .limit(input.limit);
+        return rows.map((row) => ({
+          id: row.id,
+          values: { courtName: row.courtName, referenceNumber: row.referenceNumber, plaintiff: row.plaintiff },
+        }));
       }
     }
   }
@@ -303,6 +329,9 @@ async function updateRotationRow(
     case 'credit_accounts':
       await transaction.update(creditAccounts).set(creditAccountRotationValues(input.values)).where(eq(creditAccounts.id, input.rowId));
       return;
+    case 'deletion_charges':
+      await transaction.update(deletionCharges).set({ creditorName: input.values.creditorName }).where(eq(deletionCharges.id, input.rowId));
+      return;
     case 'negative_items':
       await transaction.update(negativeItems).set(negativeItemRotationValues(input.values)).where(eq(negativeItems.id, input.rowId));
       return;
@@ -331,6 +360,9 @@ async function updateRotationRow(
       if (input.values.value !== undefined) {
         await transaction.update(personalInfoDisputes).set({ value: input.values.value }).where(eq(personalInfoDisputes.id, input.rowId));
       }
+      return;
+    case 'public_records':
+      await transaction.update(publicRecords).set(publicRecordRotationValues(input.values)).where(eq(publicRecords.id, input.rowId));
       return;
   }
 }
@@ -372,6 +404,14 @@ function consumerProfileRotationValues(values: Record<string, string>): Partial<
   };
 }
 
+function publicRecordRotationValues(values: Record<string, string>): Partial<typeof publicRecords.$inferInsert> {
+  return {
+    ...(values.courtName === undefined ? {} : { courtName: values.courtName }),
+    ...(values.referenceNumber === undefined ? {} : { referenceNumber: values.referenceNumber }),
+    ...(values.plaintiff === undefined ? {} : { plaintiff: values.plaintiff }),
+  };
+}
+
 function systemSettingRotationValues(values: Record<string, string>): Partial<typeof systemSettings.$inferInsert> {
   return values.settingValue === undefined ? {} : { settingValue: values.settingValue };
 }
@@ -405,11 +445,13 @@ function isRotationTable(value: string): value is EncryptionRotationTable {
   return value === 'clients'
     || value === 'credit_accounts'
     || value === 'negative_items'
+    || value === 'deletion_charges'
     || value === 'disputes'
     || value === 'bank_authorizations'
     || value === 'system_settings'
     || value === 'consumer_profiles'
-    || value === 'personal_info_disputes';
+    || value === 'personal_info_disputes'
+    || value === 'public_records';
 }
 
 function isFailureClass(value: string): value is EncryptionRotationFailureClass {

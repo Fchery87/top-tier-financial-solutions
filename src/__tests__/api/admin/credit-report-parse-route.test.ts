@@ -1,0 +1,92 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { adminUser } from '@/__tests__/fixtures/capability';
+
+const requireCapabilityMock = vi.hoisted(() => vi.fn());
+const analyzeMock = vi.hoisted(() => vi.fn());
+const lookupMock = vi.hoisted(() => vi.fn());
+const duplicateMock = vi.hoisted(() => vi.fn());
+const limiterMock = vi.hoisted(() => vi.fn());
+
+vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
+vi.mock('@/lib/credit-analysis', () => ({ analyzeCreditReport: analyzeMock }));
+vi.mock('@/db/client', () => ({ db: { select: () => ({ from: () => ({ where: () => ({ limit: lookupMock }) }) }) } }));
+vi.mock('@/lib/credit-report-duplicates', () => ({ findLiveDuplicate: duplicateMock }));
+vi.mock('@/lib/rate-limit', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/rate-limit')>()),
+  sensitiveLimiter: { limit: limiterMock },
+}));
+
+import { ReportBusyError } from '@/lib/credit-report-claim';
+import { BILLING_EVIDENCE_MESSAGE, ReparseConflict } from '@/lib/report-reparse';
+
+const call = async () => {
+  const { POST } = await import('@/app/api/workspace/credit-reports/[id]/parse/route');
+  return POST(new Request('http://localhost/x', { method: 'POST' }) as never, { params: Promise.resolve({ id: 'r1' }) });
+};
+
+describe('POST /api/workspace/credit-reports/[id]/parse', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    requireCapabilityMock.mockResolvedValue(adminUser);
+    limiterMock.mockResolvedValue({ success: true, limit: 5, remaining: 4, reset: 1_800_000_000 });
+    lookupMock.mockResolvedValue([{ clientId: 'c1', fileHash: 'abc' }]);
+    duplicateMock.mockResolvedValue(null);
+    analyzeMock.mockResolvedValue(undefined);
+  });
+
+  it('parses a report and answers 200', async () => {
+    const response = await call();
+    expect(response.status).toBe(200);
+    expect(analyzeMock).toHaveBeenCalledWith('r1');
+    expect(duplicateMock).toHaveBeenCalledWith('c1', 'abc', 'r1');
+  });
+
+  it('returns 409, not 500, when a failed or rejected report collides with a newer live duplicate', async () => {
+    duplicateMock.mockResolvedValue({ id: 'newer' });
+    const response = await call();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'DUPLICATE_REPORT' });
+    expect(analyzeMock).not.toHaveBeenCalled();
+  });
+
+  it('returns 409 when the live-hash index refuses the claim after the check (concurrent upload)', async () => {
+    analyzeMock.mockRejectedValue(Object.assign(new Error('duplicate key value'), { code: '23505', constraint: 'credit_reports_client_file_hash_live_key' }));
+    const response = await call();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'DUPLICATE_REPORT' });
+  });
+
+  it('returns 409 when another parse already holds the report', async () => {
+    analyzeMock.mockRejectedValue(new ReportBusyError());
+    const response = await call();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'REPORT_PROCESSING' });
+  });
+
+  it('surfaces the billing-evidence refusal code and message instead of the generic conflict text', async () => {
+    analyzeMock.mockRejectedValue(new ReparseConflict(BILLING_EVIDENCE_MESSAGE, 'REPORT_IS_BILLING_EVIDENCE'));
+    const response = await call();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ code: 'REPORT_IS_BILLING_EVIDENCE', error: BILLING_EVIDENCE_MESSAGE });
+  });
+
+  it('keeps REPARSE_CONFLICT for an unmatched-row conflict', async () => {
+    analyzeMock.mockRejectedValue(new ReparseConflict());
+    const response = await call();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'REPARSE_CONFLICT' });
+  });
+
+  it('skips the duplicate check for a legacy report with no hash', async () => {
+    lookupMock.mockResolvedValue([{ clientId: 'c1', fileHash: null }]);
+    expect((await call()).status).toBe(200);
+    expect(duplicateMock).not.toHaveBeenCalled();
+  });
+
+  it('returns 403 without the capability', async () => {
+    requireCapabilityMock.mockResolvedValue(null);
+    expect((await call()).status).toBe(403);
+    expect(analyzeMock).not.toHaveBeenCalled();
+  });
+});

@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { parseSmartCreditReport } from '@/lib/parsers/smartcredit-parser';
 
 describe('SmartCredit parser', () => {
+  it('preserves account identity on same-creditor negative items', () => {
+    const html = ['1111', '2222'].map(n => `<section data-bureau="transunion"><div class="account-item">
+      <div class="creditor">Capital Bank</div><div class="acct-number">***${n}</div>
+      <div class="acct-status">Charge Off</div><div class="balance-amount">$123.45</div></div></section>`).join('');
+    const data = parseSmartCreditReport(html);
+    expect(data.accounts).toHaveLength(2);
+    expect(data.negativeItems).toMatchObject(['1111', '2222'].map(n => ({ accountNumber: `***${n}`, bureau: 'transunion' })));
+  });
   it('emits bureauEvidence for bureau-scoped account sections', () => {
     const html = `
       <html>

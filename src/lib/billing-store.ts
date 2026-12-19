@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { lockBillingEvidence, reportVersion, refuseUnreliableEvidence } from '@/lib/billing-evidence';
 import { and, asc, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
@@ -523,7 +524,7 @@ export type BillingFactsPatch = {
 
 export type UpdateBillingFactsResult =
   | { result: 'not_found' }
-  | { result: 'rejected'; error: string }
+  | { result: 'rejected'; error: string; status?: number; code?: string }
   | { result: 'updated' };
 
 export async function updateEngagementBillingFacts(input: {
@@ -541,6 +542,7 @@ export async function updateEngagementBillingFacts(input: {
   if (!engagement) return { result: 'not_found' };
 
   const changes: Partial<typeof serviceEngagements.$inferInsert> = {};
+  let verification: { id: string; version: string } | undefined;
   const { patch } = input;
 
   if (patch.salesChannel !== undefined) changes.salesChannel = patch.salesChannel;
@@ -557,7 +559,7 @@ export async function updateEngagementBillingFacts(input: {
       });
     } else {
       const [report] = await db
-        .select({ id: creditReports.id, reportDate: creditReports.reportDate })
+        .select({ id: creditReports.id, reportDate: creditReports.reportDate, version: reportVersion })
         .from(creditReports)
         .where(and(eq(creditReports.id, patch.resultsVerificationReportId), eq(creditReports.clientId, engagement.clientId)))
         .limit(1);
@@ -568,6 +570,7 @@ export async function updateEngagementBillingFacts(input: {
       if (!report.reportDate) {
         return { result: 'rejected', error: 'Verification report has no report date; set it on the report first' };
       }
+      verification = report;
       Object.assign(changes, {
         resultsVerificationReportId: report.id,
         resultsVerificationReportDate: report.reportDate,
@@ -589,7 +592,8 @@ export async function updateEngagementBillingFacts(input: {
     after[key] = value instanceof Date ? value.toISOString() : value;
   }
 
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
+    if (verification) await lockBillingEvidence(tx, engagement.clientId, [verification]);
     await tx
       .update(serviceEngagements)
       .set({ ...changes, updatedAt: input.now })
@@ -602,7 +606,6 @@ export async function updateEngagementBillingFacts(input: {
       subjectId: input.engagementId,
       metadata: { before, after },
     });
-  });
-
-  return { result: 'updated' };
+    return { result: 'updated' } as const;
+  }).catch(refuseUnreliableEvidence);
 }

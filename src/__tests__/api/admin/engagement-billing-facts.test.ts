@@ -51,10 +51,10 @@ describe('PATCH /api/workspace/service-engagements/[id]/billing-facts', () => {
     const { PATCH } = await import('@/app/api/workspace/service-engagements/[id]/billing-facts/route');
     dbMock.select
       .mockReturnValueOnce(queryChain([engagement]))
-      .mockReturnValueOnce(queryChain([{ id: 'report-1', reportDate: new Date('2026-09-15T00:00:00.000Z') }]));
+      .mockReturnValueOnce(queryChain([{ id: 'report-1', version: '1', reportDate: new Date('2026-09-15T00:00:00.000Z') }]));
     const update = queryChain(undefined);
     const activity = queryChain(undefined);
-    const tx = { update: vi.fn().mockReturnValue(update), insert: vi.fn().mockReturnValue(activity) };
+    const tx = { select: () => queryChain([{ id: 'report-1', version: '1' }]), update: vi.fn().mockReturnValue(update), insert: vi.fn().mockReturnValue(activity) };
     dbMock.transaction.mockImplementation(async (callback: (executor: typeof tx) => Promise<void>) => callback(tx));
 
     const response = await PATCH(patch({
@@ -77,6 +77,28 @@ describe('PATCH /api/workspace/service-engagements/[id]/billing-facts', () => {
     expect(logged.subjectId).toBe('engagement-1');
     expect(JSON.parse(logged.metadata).before).toMatchObject({ salesChannel: null, resultsVerificationReportId: null });
     expect(JSON.parse(logged.metadata).after).toMatchObject({ salesChannel: 'telemarketing', resultsVerificationReportDate: '2026-09-15T00:00:00.000Z' });
+  });
+
+  it('rejects results verification when the selected report was replaced before saving', async () => {
+    const { PATCH } = await import('@/app/api/workspace/service-engagements/[id]/billing-facts/route');
+    dbMock.select.mockReturnValueOnce(queryChain([engagement])).mockReturnValueOnce(queryChain([{ id: 'r', version: '1', reportDate: new Date() }]));
+    const tx = { select: () => queryChain([{ id: 'r', version: '2' }]), update: vi.fn(() => queryChain([])), insert: vi.fn(() => queryChain([])) };
+    dbMock.transaction.mockImplementation(run => run(tx));
+    const response = await PATCH(patch({ resultsVerificationReportId: 'r' }), context);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'BILLING_EVIDENCE_UNAVAILABLE' });
+    expect(tx.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a real held re-parse', '{"ingestionPending":true}', 409],
+    ['a legacy needs_review report with no hold marker', '{"accountCount":3}', 200],
+  ])('results verification of %s answers %i', async (_label, rawData, status) => {
+    const { PATCH } = await import('@/app/api/workspace/service-engagements/[id]/billing-facts/route');
+    dbMock.select.mockReturnValueOnce(queryChain([engagement])).mockReturnValueOnce(queryChain([{ id: 'r', version: '1', reportDate: new Date() }]));
+    const tx = { select: () => queryChain([{ id: 'r', version: '1', parserReviewStatus: 'needs_review', rawData }]), update: vi.fn(() => queryChain([])), insert: vi.fn(() => queryChain([])) };
+    dbMock.transaction.mockImplementation(run => run(tx));
+    expect((await PATCH(patch({ resultsVerificationReportId: 'r' }), context)).status).toBe(status);
   });
 
   it('rejects an unknown sales channel', async () => {

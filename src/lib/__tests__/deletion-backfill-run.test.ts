@@ -18,9 +18,9 @@ const account = {
   accountStatus: 'collection', paymentStatus: null, dateOpened: new Date('2021-03-15'), balance: 100, tradelineKey: null,
 };
 const engagement = [{ id: 'e1', clientId: 'c1', serviceType: 'credit_restoration' }];
-const candidateRows = [{ disputeId: 'd1', round: 1, bureau: 'experian', negativeItemId: 'n1', itemType: 'collection', creditAccountId: 'a1', sentAt: new Date('2024-01-15'), baselineReportId: 'r1' }];
+const candidateRows = [{ disputeId: 'd1', round: 1, bureau: 'experian', negativeItemId: 'n1', itemType: 'collection', creditAccountId: 'a1', sentAt: new Date('2024-01-15'), baselineReportId: 'r1', baselineVersion: '1', baselineReportDate: new Date('2024-01-01') }];
 
-/** Selects in call order: engagement, disputes, existing identities (any status), legacy invoices, then the candidate loader (candidate rows, baseline accounts, baseline report date, baseline corrections). */
+/** Selects: engagement, disputes, existing identities, legacy invoices, candidate rows, accounts, corrections. */
 function arrange(disputeRows: unknown[], extra: unknown[][] = [], existing: unknown[] = [], invoiceRows: unknown[] = []) {
   dbMock.select
     .mockReturnValueOnce(queryChain(engagement))
@@ -28,6 +28,7 @@ function arrange(disputeRows: unknown[], extra: unknown[][] = [], existing: unkn
     .mockReturnValueOnce(queryChain(existing))
     .mockReturnValueOnce(queryChain(invoiceRows));
   for (const rows of extra) dbMock.select.mockReturnValueOnce(queryChain(rows));
+  dbMock.select.mockReturnValue(queryChain([{ id: 'r1', version: '1', parseStatus: 'completed' }]));
 }
 
 describe('runBackfillDetection', () => {
@@ -57,9 +58,16 @@ describe('runBackfillDetection', () => {
     expect(dbMock.insert).not.toHaveBeenCalled();
   });
 
+  it('reports a baseline held for review as baseline_report_under_review, not as an unchecked item', async () => {
+    const held = [{ ...candidateRows[0], baselineReviewStatus: 'rejected', baselineRawData: '{"ingestionPending":true}' }];
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [held, held]);
+    const { runBackfillDetection } = await import('@/lib/deletion-detection');
+    await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 0, skipped: [{ disputeId: 'd1', reason: 'baseline_report_under_review' }] });
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
   it('creates a needs_review charge without proof when no approved report follows the response', async () => {
-    // loader: candidate rows, baseline accounts, baseline report date; then newest covering reports (none).
-    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [], []]);
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [], []]);
     const insert = queryChain([{ id: 'x' }]);
     dbMock.insert.mockReturnValue(insert);
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
@@ -72,7 +80,7 @@ describe('runBackfillDetection', () => {
 
   it('records a live staff correction to the baseline as evidence without matching on it', async () => {
     const correction = { id: 'k1', targetKind: 'credit_account', targetId: 'a1', field: 'account_number', originalValue: '****1234', correctedValue: '****9876', reason: 'Misread', createdById: 'u9', createdAt: new Date('2024-02-01T00:00:00Z'), supersededAt: null };
-    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [correction], []]);
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [correction], []]);
     const insert = queryChain([{ id: 'x' }]);
     dbMock.insert.mockReturnValue(insert);
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
@@ -86,7 +94,7 @@ describe('runBackfillDetection', () => {
 
   it('treats a report dated before the response as no confirming report', async () => {
     const older = [{ id: 'r2', bureau: 'combined', reportDate: new Date('2024-02-01') }];
-    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [], older, [{ ...account, id: 'p1' }]]);
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [], older, [{ ...account, id: 'p1' }]]);
     dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
     await expect(runBackfillDetection(input)).resolves.toMatchObject({ created: 1 });
@@ -97,7 +105,7 @@ describe('runBackfillDetection', () => {
     const newer = [{ id: 'r2', bureau: 'combined', reportDate: new Date('2024-03-01') }];
     arrange(
       [{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }],
-      [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [], newer, [account], [{ id: 'r2', reportDate: new Date('2024-03-01') }]],
+      [candidateRows, [account], [], newer, [account], [{ id: 'r2', reportDate: new Date('2024-03-01') }]],
     );
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
     await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 0, skipped: [{ disputeId: 'd1', reason: 'still_present' }] });
@@ -106,13 +114,13 @@ describe('runBackfillDetection', () => {
 
   it('skips with fee_terms_not_locked instead of guessing a price', async () => {
     pricesMock.mockResolvedValue(null);
-    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [], []]);
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [], []]);
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
     await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 0, skipped: [{ disputeId: 'd1', reason: 'fee_terms_not_locked' }] });
   });
 
   it('never recreates a charge staff rejected: any existing identity, rejected included, is already_charged', async () => {
-    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [], []], [{ identity: 'experian|digits:1234|2021-03' }]);
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [], []], [{ identity: 'experian|digits:1234|2021-03' }]);
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
     await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 0, skipped: [{ disputeId: 'd1', reason: 'already_charged' }] });
     expect(dbMock.insert).not.toHaveBeenCalled();
@@ -150,7 +158,7 @@ describe('runBackfillDetection', () => {
 
     it('ignores void and non-legacy round invoices', async () => {
       const round = { ...legacyInvoice, id: 'i2', invoiceNumber: 'INV-2', disputeRound: 1 };
-      arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [[], candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [], []], [], [round]);
+      arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [[], candidateRows, [account], [], []], [], [round]);
       dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
       const { runBackfillDetection } = await import('@/lib/deletion-detection');
       const result = await runBackfillDetection(input);
@@ -161,7 +169,7 @@ describe('runBackfillDetection', () => {
     it('proceeds for a later response and records only invoice numbers on the charge', async () => {
       arrange(
         [{ id: 'd1', responseReceivedAt: new Date('2024-03-10') }],
-        [candidateRows, [account], [{ reportDate: new Date('2024-01-01') }], [], []],
+        [candidateRows, [account], [], []],
         [],
         [legacyInvoice],
       );
@@ -176,6 +184,19 @@ describe('runBackfillDetection', () => {
 });
 
 describe('loadBaselineRow', () => {
+  it.each(['missing key', 'damaged tag', 'truncated value', 'display sentinel'])('refuses masked proof and manual baselines with a %s', async kind => {
+    const { encrypt } = await import('@/lib/encryption');
+    const { loadReportMatchRows, loadBaselineRow } = await import('@/lib/deletion-detection');
+    const encrypted = encrypt('MIDLAND')!;
+    const creditorName = kind === 'missing key' ? encrypted.replace(/^v3:[^:]+:/, 'v3:unavailable:')
+      : kind === 'damaged tag' ? encrypted.replace(/(:[a-f0-9]{32}):/i, `:${'0'.repeat(32)}:`)
+      : kind === 'truncated value' ? 'v3:broken' : '[decryption-failed]';
+    dbMock.select.mockReturnValueOnce(queryChain([{ ...account, creditorName }]))
+      .mockReturnValueOnce(queryChain([{ source: 'manual', creditAccountId: null, creditorName }]));
+    await expect(loadReportMatchRows('r2')).rejects.toThrow(/billing identity/i);
+    await expect(loadBaselineRow({ baselineReportId: 'r1', negativeItemId: 'n1', bureau: 'experian' })).rejects.toThrow(/billing identity/i);
+  });
+
   beforeEach(() => {
     vi.resetAllMocks();
   });

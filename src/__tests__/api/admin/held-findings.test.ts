@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { encryptNegativeItemData } from '@/lib/db-encryption';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn() }));
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
@@ -35,7 +37,8 @@ describe('held findings', () => {
     const { GET } = await import('@/app/api/workspace/clients/[id]/held-findings/route');
     dbMock.select
       .mockReturnValueOnce(selectResult([{ id: 'client-1' }]))
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'item-1', creditorName: 'Example Bank' }]) }) });
+      .mockReturnValueOnce(queryChain([encryptNegativeItemData({ id: 'item-1', creditorName: 'Example Bank' })]))
+      .mockReturnValueOnce(queryChain([]));
 
     const response = await GET(new NextRequest('http://localhost/api/workspace/clients/client-1/held-findings'), { params: Promise.resolve({ id: 'client-1' }) });
 

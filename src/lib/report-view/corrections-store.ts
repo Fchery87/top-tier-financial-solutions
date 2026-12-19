@@ -30,10 +30,16 @@ export async function saveCorrection(input: {
   const table = input.targetKind === 'credit_account' ? creditAccounts : negativeItems;
   try {
     return await db.transaction(async (tx) => {
+      // Match report deletion and re-parse: parent before any child or correction FK.
+      const [report] = await tx.select({ id: creditReports.id }).from(creditReports)
+        .where(and(eq(creditReports.id, input.creditReportId), eq(creditReports.clientId, input.clientId)))
+        .for('update').limit(1);
+      if (!report) return refuse(404, 'NOT_FOUND', 'Report not found');
       const [row] = await tx
         .select()
         .from(table)
         .where(and(eq(table.id, input.targetId), eq(table.clientId, input.clientId), eq(table.creditReportId, input.creditReportId)))
+        .for('update')
         .limit(1);
       if (!row) return refuse(404, 'NOT_FOUND', 'Item not found on this report');
 

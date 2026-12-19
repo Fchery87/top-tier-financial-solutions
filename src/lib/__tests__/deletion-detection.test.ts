@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
+import { setServerLogSinkForTests } from '@/lib/server-logger';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 import { blockingIdentities, isNegativeAccountRow, planBackfill, planBackfillWithoutReport, planDetection, type DetectionCandidate, type DetectionFacts } from '@/lib/deletion-detection';
 
@@ -130,6 +131,15 @@ describe('planDetection', () => {
     const plan = planDetection(facts({ candidates: [first, { ...first, negativeItemId: 'n-2', disputeId: 'd-2', disputeRound: 2 }] }));
     expect(plan.charges).toHaveLength(1);
     expect(plan.skipped[0].reason).toBe('already_charged');
+  });
+
+  it('runs twice on the same report without a second charge', () => {
+    // First run plans one charge; the second run sees that charge's identity as live and plans none.
+    const first = planDetection(facts());
+    expect(first.charges).toHaveLength(1);
+    const second = planDetection(facts({ existingIdentities: new Set(first.charges.map((charge) => charge.tradelineIdentity)) }));
+    expect(second.charges).toHaveLength(0);
+    expect(second.skipped.map((entry) => entry.reason)).toEqual(['already_charged']);
   });
 
   it('does not mutate the caller identity set', () => {
@@ -343,5 +353,106 @@ describe('candidate loader', () => {
       .join(' and ');
     expect(conditions).toContain('"disputes"."negative_item_id" = "negative_items"."id"');
     expect(conditions).toContain('"negative_items"."client_id" = "disputes"."client_id"');
+  });
+});
+
+describe('unreadable billing evidence', () => {
+  const corrupt = 'v1:not-a-real-ciphertext';
+  const account = (o: object) => ({ id: 'a-1', bureau: 'experian', creditorName: 'MIDLAND', originalCreditor: null, accountNumber: null, accountType: 'collection',
+    accountStatus: 'collection', paymentStatus: null, dateOpened: null, balance: 1, tradelineKey: 'k1', ...o });
+  const disputeRow = { disputeId: 'd-1', negativeItemId: 'n-1', bureau: 'experian', round: 1, itemType: 'collection', creditAccountId: 'a-1', sentAt: new Date('2024-01-15'),
+    responseReceivedAt: null, baselineReportId: 'r-1', baselineVersion: '10', baselineReviewStatus: 'approved', baselineReportDate: new Date('2024-01-01'), source: 'parsed', creditorName: 'MIDLAND', originalCreditor: null, amount: 1 };
+  const events: Array<Record<string, unknown>> = [];
+  beforeEach(() => {
+    events.length = 0;
+    dbMock.select.mockReset();
+    setServerLogSinkForTests((event) => events.push(event as unknown as Record<string, unknown>));
+  });
+  afterEach(() => setServerLogSinkForTests(undefined));
+
+  it('ignores an unreadable row the candidate does not use', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([disputeRow]))
+      .mockReturnValueOnce(queryChain([account({}), account({ id: 'a-2', bureau: 'transunion', tradelineKey: 'k2', creditorName: corrupt })]));
+    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
+    await expect(loadDetectionCandidate('d-1', 'e-1')).resolves.toMatchObject({ baselineReportId: 'r-1', baseline: { id: 'a-1', creditorName: 'MIDLAND' } });
+    expect(events.filter((event) => event.event === 'deletion_detection.billing_evidence_unreadable')).toEqual([]);
+  });
+
+  it('fails closed and names the report when the chosen baseline row is unreadable', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([disputeRow])).mockReturnValueOnce(queryChain([account({ creditorName: corrupt })]));
+    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
+    const { BillingEvidenceError } = await import('@/lib/billing-evidence');
+    await expect(loadDetectionCandidate('d-1', 'e-1')).rejects.toBeInstanceOf(BillingEvidenceError);
+    expect(events).toContainEqual(expect.objectContaining({ level: 'warn', event: 'deletion_detection.billing_evidence_unreadable', resourceId: 'r-1' }));
+    expect(JSON.stringify(events)).not.toContain(corrupt);
+  });
+
+  it('skips a baseline whose re-parse is held for review, so no charge can cite it', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ ...disputeRow, baselineReviewStatus: 'rejected', baselineRawData: '{"ingestionPending":true,"parserReviewReason":"x"}' }]));
+    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
+    await expect(loadDetectionCandidate('d-1', 'e-1')).resolves.toBeNull();
+    // Only the dispute query ran: the held report's accounts were never read.
+    expect(dbMock.select).toHaveBeenCalledTimes(1);
+    expect(events).toContainEqual(expect.objectContaining({ level: 'warn', event: 'deletion_detection.baseline_report_under_review', resourceId: 'r-1' }));
+  });
+
+  it('does not skip a legacy needs_review baseline that carries no hold marker', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ ...disputeRow, baselineReviewStatus: 'needs_review', baselineRawData: '{"summary":{},"accountCount":3}' }]))
+      .mockReturnValueOnce(queryChain([account({})]));
+    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
+    await expect(loadDetectionCandidate('d-1', 'e-1')).resolves.toMatchObject({ baselineReportId: 'r-1' });
+    expect(events.filter((event) => event.event === 'deletion_detection.baseline_report_under_review')).toEqual([]);
+  });
+
+  it('does not skip an approved baseline even if the hold marker is still present', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ ...disputeRow, baselineReviewStatus: 'approved', baselineRawData: '{"ingestionPending":true}' }]))
+      .mockReturnValueOnce(queryChain([account({})]));
+    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
+    await expect(loadDetectionCandidate('d-1', 'e-1')).resolves.toMatchObject({ baselineReportId: 'r-1' });
+  });
+
+  it('reports a held baseline as under review, and a missing dispute as not', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ ...disputeRow, baselineReviewStatus: 'needs_review', baselineRawData: '{"ingestionPending":true}' }]))
+      .mockReturnValueOnce(queryChain([]));
+    const { baselineUnderReview } = await import('@/lib/deletion-detection');
+    await expect(baselineUnderReview('d-1', 'e-1')).resolves.toBe(true);
+    await expect(baselineUnderReview('d-missing', 'e-1')).resolves.toBe(false);
+  });
+
+  it('logs and fails closed when a manual baseline is unreadable', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ ...disputeRow, source: 'manual', creditAccountId: null, creditorName: corrupt }]))
+      .mockReturnValueOnce(queryChain([]));
+    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
+    const { BillingEvidenceError } = await import('@/lib/billing-evidence');
+    await expect(loadDetectionCandidate('d-1', 'e-1')).rejects.toBeInstanceOf(BillingEvidenceError);
+    expect(events).toContainEqual(expect.objectContaining({ level: 'warn', event: 'deletion_detection.billing_evidence_unreadable', resourceType: 'negative_item', resourceId: 'n-1' }));
+    expect(JSON.stringify(events)).not.toContain(corrupt);
+  });
+
+  it('does not decode a newer report that cannot cover the requested bureau', async () => {
+    const reports = [{ id: 'r-new', version: '2', bureau: 'transunion', reportDate: new Date('2024-05-01') }, { id: 'r-old', version: '1', bureau: 'experian', reportDate: new Date('2024-03-01') }];
+    dbMock.select.mockReturnValueOnce(queryChain(reports)).mockReturnValueOnce(queryChain([account({})]));
+    const { loadNewestCoveringReport } = await import('@/lib/deletion-detection');
+    await expect(loadNewestCoveringReport('c1', 'experian')).resolves.toMatchObject({ id: 'r-old' });
+    // Reports list plus the one Experian report's accounts: the TransUnion report's accounts were never read.
+    expect(dbMock.select).toHaveBeenCalledTimes(2);
+    expect(events).toEqual([]);
+  });
+
+  it('still fails closed on an unreadable row in a report that can cover the bureau', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'r-combined', version: '2', bureau: 'combined', reportDate: new Date('2024-05-01') }]))
+      .mockReturnValueOnce(queryChain([account({ creditorName: corrupt })]));
+    const { loadNewestCoveringReport } = await import('@/lib/deletion-detection');
+    const { BillingEvidenceError } = await import('@/lib/billing-evidence');
+    await expect(loadNewestCoveringReport('c1', 'experian')).rejects.toBeInstanceOf(BillingEvidenceError);
+    expect(events).toContainEqual(expect.objectContaining({ event: 'deletion_detection.billing_evidence_unreadable', resourceId: 'r-combined' }));
+  });
+
+  it('keeps proof rows fail-closed, whatever their bureau, and names the report', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([account({ bureau: 'transunion', creditorName: corrupt })]));
+    const { loadReportMatchRows } = await import('@/lib/deletion-detection');
+    const { BillingEvidenceError } = await import('@/lib/billing-evidence');
+    await expect(loadReportMatchRows('r-9')).rejects.toBeInstanceOf(BillingEvidenceError);
+    expect(events).toContainEqual(expect.objectContaining({ level: 'warn', event: 'deletion_detection.billing_evidence_unreadable', resourceId: 'r-9' }));
   });
 });

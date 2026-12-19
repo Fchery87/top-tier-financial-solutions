@@ -43,12 +43,14 @@ const BACKFILL_SKIP_LABEL: Record<string, string> = {
   bureau_not_covered: 'the report does not cover that bureau',
   report_not_approved: 'report not approved',
   proof_report_not_approved: 'report no longer approved',
+  engagement_cancelled: 'the client cancelled',
   proof_report_undated: 'report has no date',
   baseline_undated: 'original report has no date',
   dispute_not_sent: 'dispute was never sent',
   proof_not_newer: 'report is not newer than the dispute',
   superseded_by_newer_report: 'a newer report decides it',
   baseline_row_not_found: 'original account not found',
+  baseline_report_under_review: 'original report is awaiting review',
 };
 
 export function summarizeBackfill(result: { created: number; skipped: Array<{ reason: string }> }): string {

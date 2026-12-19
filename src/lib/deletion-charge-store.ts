@@ -1,3 +1,5 @@
+import { encryptChargeCreditor, readableCharge } from '@/lib/db-encryption';
+import { lockBillingEvidence } from '@/lib/billing-evidence';
 import { randomUUID } from 'crypto';
 import { and, asc, eq, isNull, lte, or } from 'drizzle-orm';
 import { db } from '@/db/client';
@@ -9,6 +11,7 @@ import { canTransition } from '@/lib/deletion-charge-status';
 import {
   assertPayPerDeleteEngagement,
   assertProofReportApproved,
+  baselineUnderReview,
   loadDetectionCandidate,
   loadNewestCoveringReport,
   type DetectionCandidate,
@@ -286,7 +289,7 @@ export async function listCharges(clientId: string): Promise<ChargeView[]> {
     .where(eq(deletionCharges.clientId, clientId))
     .orderBy(asc(deletionCharges.disputeRound), asc(deletionCharges.createdAt));
   return rows.map((row) => ({
-    ...row,
+    ...readableCharge(row),
     accountNumberMasked: maskAccountNumber(row.accountNumberMasked),
     matchSignals: publicMatchSignals(parseSignals(row.matchSignals)),
   }));
@@ -331,6 +334,9 @@ export async function recordLetterProof(input: {
   const coverCache = new Map<SpecificBureau, Awaited<ReturnType<typeof loadNewestCoveringReport>>>();
   for (const disputeId of disputeIds) {
     const candidate = await loadDetectionCandidate(disputeId, input.engagementId);
+    if (!candidate && await baselineUnderReview(disputeId, input.engagementId)) {
+      return refuse(409, 'BASELINE_REPORT_UNDER_REVIEW', 'The original report for a selected item is awaiting review. Approve or reject it, then try again.');
+    }
     if (!candidate) return refuse(404, 'DISPUTE_NOT_FOUND', 'A selected item is not a disputed item in this client\'s engagement');
     const amountCents = deletionPriceFor(prices, candidate.itemType);
     if (!Number.isInteger(amountCents) || amountCents <= 0) return refuse(409, 'FEE_TERMS_NOT_LOCKED', 'Fee terms have no price for a selected item');
@@ -380,6 +386,10 @@ export async function recordLetterProof(input: {
 
   try {
     const outcome = await db.transaction(async (tx) => {
+    await lockBillingEvidence(tx, input.clientId, [
+      ...Array.from(plans.values(), ({ candidate }) => ({ id: candidate.baselineReportId, version: candidate.baselineVersion })),
+      ...Array.from(coverCache.values()).flatMap(report => report ? [{ id: report.id, version: report.version }] : []),
+    ]);
     let created = 0;
     let needsReview = 0;
     for (const plan of plans.values()) {
@@ -396,7 +406,7 @@ export async function recordLetterProof(input: {
           disputeId: plan.candidate.disputeId,
           disputeRound: plan.candidate.disputeRound,
           itemType: plan.candidate.itemType,
-          creditorName: plan.candidate.baseline.creditorName,
+          creditorName: encryptChargeCreditor(plan.candidate.baseline.creditorName),
           accountNumberMasked: maskAccountNumber(plan.candidate.baseline.accountNumber),
           amountCents: plan.amountCents,
           status: plan.status,

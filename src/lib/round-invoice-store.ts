@@ -1,5 +1,6 @@
 import { getPaymentsConfig } from '@/lib/payments/config';
 import { holdExpiresAt } from '@/lib/payments/hold';
+import { readableCharge } from '@/lib/db-encryption';
 import { randomUUID } from 'crypto';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
@@ -123,7 +124,7 @@ export async function createRoundDraft(input: {
           .orderBy(asc(deletionCharges.reversedAt), asc(deletionCharges.id))
           .for('update');
 
-        const composed = composeRoundLines(charges, credits);
+        const composed = composeRoundLines(charges.map(readableCharge), credits.map(readableCharge));
         if (!composed.lines.some((line) => line.kind === 'deletion')) {
           throw new Refused<DraftRefusal>({ result: 'rejected', status: 409, code: 'NOTHING_TO_BILL', error: 'This round has no verified deletions to bill' });
         }

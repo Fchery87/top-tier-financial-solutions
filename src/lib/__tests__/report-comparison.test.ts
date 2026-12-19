@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { compareReportData, gridComparisonFor, reviewReportPulls, type ReportData } from '@/lib/report-comparison';
 
-const report = (id: string, parserReviewStatus: string | null) => ({ id, parserReviewStatus }) as ReportData['report'];
+const report = (id: string, parserReviewStatus: string | null) => ({ id, parserReviewStatus, parseStatus: 'completed' }) as ReportData['report'];
 const item = (id: string, creditorName: string, extra: Record<string, unknown> = {}) => ({
   id, creditorName, itemType: 'collection', bureau: 'transunion', amount: 1000, riskSeverity: null,
   experianStatus: null, equifaxStatus: null, transunionStatus: 'open', ...extra,
@@ -21,6 +21,50 @@ const newer = (review: string | null = 'approved'): ReportData => ({
 });
 
 describe('compareReportData', () => {
+  it('compares standalone items when both pulls have bureau evidence without accounts', () => {
+    const standalone = (name: string): ReportData => ({ report: { ...report(name, 'approved'), bureau: 'transunion' }, accounts: [], negativeItems: [item(name, name)] });
+    const result = compareReportData(standalone('Midland'), standalone('LVNV'));
+    expect(result.items_removed).toMatchObject([{ id: 'Midland' }]);
+    expect(result.items_added).toMatchObject([{ id: 'LVNV' }]);
+  });
+
+  it('does not infer presence after staff clears the last bureau flag', () => {
+    const next = newer();
+    next.negativeItems[1] = item('n3', 'Capital One', { onTransunion: false, correctedFields: ['on_transunion'] });
+    expect(compareReportData(older(), next).items_removed.map(i => i.id)).toContain('o3');
+  });
+  const pull = (id: string, balance: number, experian: boolean): ReportData => ({
+    report: { ...report(id, 'approved'), bureau: 'combined', parseStatus: 'completed' },
+    accounts: ['transunion', 'experian', 'equifax'].map(bureau => ({
+      ...account(`${id}-${bureau}`, 'Bank', balance), bureau, accountNumber: '***1234',
+      dateOpened: new Date('2020-03-01'), tradelineKey: `${id}:0`,
+    })),
+    negativeItems: [item(id, 'Bank', { bureau: 'combined', creditAccountId: `${id}-transunion`, onTransunion: true, onExperian: experian })],
+  });
+
+  it('detects an Experian-only removal and counts three views of one balance once', () => {
+    const result = compareReportData(pull('old', 100, true), pull('new', 70, false));
+    expect(result.items_removed).toMatchObject([{ id: 'old', bureau: 'experian' }]);
+    expect(result.debt_change).toBe(-30);
+    expect(result).toMatchObject({ debt_change_by_bureau: { experian: -30, transunion: -30, equifax: -30 } });
+    expect(result.accounts_added).toEqual([]);
+  });
+
+  it('does not claim a deletion when the next pull lacks coverage of the bureau', () => {
+    const next = pull('new', 100, false);
+    next.accounts = next.accounts.filter(a => a.bureau !== 'experian');
+    expect(compareReportData(pull('old', 100, true), next).items_removed).toEqual([]);
+    expect(compareReportData(pull('old', 100, true), { report: report('empty', 'approved'), accounts: [], negativeItems: [] }).items_removed).toEqual([]);
+  });
+
+  it('distinguishes two same-creditor accounts across pulls without exposing the digits', () => {
+    const old = pull('old', 100, false);
+    old.accounts.push({ ...old.accounts[0], id: 'second', tradelineKey: 'old:1', accountNumber: '****9876' });
+    old.negativeItems.push({ ...old.negativeItems[0], id: 'second-item', creditAccountId: 'second' });
+    const result = compareReportData(old, pull('new', 100, false));
+    expect(result.items_removed).toMatchObject([{ id: 'second-item', bureau: 'transunion' }]);
+    expect(JSON.stringify(result)).not.toContain('9876');
+  });
   it('lists removed and added items by creditor, type and bureau, and account key changes', () => {
     const result = compareReportData(older(), newer());
     expect(result.items_removed.map((entry) => entry.id)).toEqual(['o1']);

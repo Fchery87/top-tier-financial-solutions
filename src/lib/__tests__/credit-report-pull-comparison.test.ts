@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareApprovedCreditReportPulls, compareCreditReportPulls } from '@/lib/credit-report-pull-comparison';
+import { reviewReportPulls, compareCreditReportPulls } from '@/lib/report-comparison';
 
 describe('compareCreditReportPulls', () => {
   it('classifies deleted, updated, unchanged, and new negative items between pulls', () => {
@@ -25,12 +25,8 @@ describe('compareCreditReportPulls', () => {
   });
 
   it('requires both Credit Report Pull fact sets to be approved before comparison', () => {
-    const result = compareApprovedCreditReportPulls({
-      olderPull: { parserReviewStatus: 'approved' },
-      newerPull: { parserReviewStatus: 'needs_review' },
-      olderNegativeItems: [],
-      newerNegativeItems: [],
-    });
+    const result = reviewReportPulls({ report: { parserReviewStatus: 'approved', parseStatus: 'completed' } },
+      { report: { parserReviewStatus: 'needs_review', parseStatus: 'completed' } });
 
     expect(result).toMatchObject({
       approved: false,

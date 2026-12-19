@@ -31,6 +31,7 @@ export const ENCRYPTED_FIELDS = {
     'creditorName',
   ] as const,
 
+  deletionCharges: ['creditorName'] as const,
   negativeItems: [
     'creditorName',
   ] as const,
@@ -50,6 +51,12 @@ export const ENCRYPTED_FIELDS = {
 
   personalInfoDisputes: [
     'value',
+  ] as const,
+
+  publicRecords: [
+    'courtName',
+    'referenceNumber',
+    'plaintiff',
   ] as const,
 };
 
@@ -71,6 +78,16 @@ export type ClientEncryptionInput = Partial<ClientEncryptionFields>;
 
 /** Value decryptClientData and friends return for a field that could not be decrypted. */
 export const DECRYPTION_FAILED = '[decryption-failed]';
+
+/** Display placeholders and malformed encryption envelopes are never matching signals. */
+export function readableIdentity(value: string): string | null {
+  const result = safeDecryptValue(value);
+  if (typeof result !== 'string' || !result.trim() || result.trim() === DECRYPTION_FAILED
+    || /^(?:v\d+:|[a-f0-9]{32}:)/i.test(result.trim())) {
+    return null;
+  }
+  return result;
+}
 
 function safeDecryptValue(value: unknown): unknown {
   if (!value) return value;
@@ -163,9 +180,20 @@ export function decryptCreditAccountData(data: Record<string, unknown>) {
   return decrypted;
 }
 
-/**
- * Encrypt negative item data
- */
+export function encryptChargeCreditor(name: string): string {
+  const ciphertext = encrypt(name);
+  if (!ciphertext) throw new Error('Missing deletion charge creditor');
+  return ciphertext;
+}
+
+/** Legacy charges contain plaintext. Refuse unreadable ciphertext rather than invoicing it. */
+export function readableCharge<T extends { creditorName: string }>(charge: T): T {
+  if (!charge.creditorName || !isCiphertextValue(charge.creditorName)) return charge;
+  const creditorName = decrypt(charge.creditorName);
+  if (!creditorName) throw new Error('Unreadable deletion charge creditor');
+  return { ...charge, creditorName };
+}
+
 export function encryptNegativeItemData(data: Record<string, unknown>) {
   const encrypted = { ...data };
 
@@ -278,6 +306,33 @@ export function decryptPersonalInfoDisputeData<T extends Record<string, unknown>
   const decrypted: Record<string, unknown> = { ...data };
 
   for (const field of ENCRYPTED_FIELDS.personalInfoDisputes) {
+    if (field in decrypted && decrypted[field]) {
+      decrypted[field] = safeDecryptValue(decrypted[field]);
+    }
+  }
+
+  return decrypted as T;
+}
+
+/** Encrypt a public record's court, reference number and plaintiff before insert. */
+export function encryptPublicRecordData<T extends Record<string, unknown>>(data: T): T {
+  const encrypted: Record<string, unknown> = { ...data };
+
+  for (const field of ENCRYPTED_FIELDS.publicRecords) {
+    const value = encrypted[field];
+    if (typeof value === 'string' && value) {
+      encrypted[field] = encrypt(value);
+    }
+  }
+
+  return encrypted as T;
+}
+
+/** Decrypt a public record row read from the database (legacy plaintext passes through). */
+export function decryptPublicRecordData<T extends Record<string, unknown>>(data: T): T {
+  const decrypted: Record<string, unknown> = { ...data };
+
+  for (const field of ENCRYPTED_FIELDS.publicRecords) {
     if (field in decrypted && decrypted[field]) {
       decrypted[field] = safeDecryptValue(decrypted[field]);
     }

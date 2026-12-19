@@ -132,6 +132,15 @@ const approvedReport = { id: 'r-2', clientId: 'client-1', bureau: 'combined', pa
 const invoicedCharge = { id: 'dc-1', bureau: 'experian', baselineReportId: 'r-1', negativeItemId: 'ni-1', invoiceId: 'inv-1', issuedAt: ISSUED };
 
 describe('runReinsertionCheck', () => {
+  it('discards findings when a successor has already finished and released the report', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([approvedReport]))
+      .mockReturnValueOnce(queryChain([invoicedCharge])).mockReturnValueOnce(queryChain([]));
+    const { sets, inserts } = recordingTx([[{ ...approvedReport, parseStartedAt: null }], [{ id: 'dc-1' }]]);
+    expect(await runReinsertionCheck({ reportId: 'r-2', now: NOW, claimedAt: NOW })).toEqual({ flagged: 0 });
+    expect(sets).toEqual([]);
+    expect(inserts).toEqual([]);
+  });
+
   beforeEach(() => {
     vi.resetAllMocks();
     loadersMock.loadReportMatchRows.mockResolvedValue([presentRow]);
@@ -309,8 +318,22 @@ describe('resolveReinsertion', () => {
     expect(JSON.parse(audit?.values.details as string)).toMatchObject({ from: 'verified', to: 'rejected', reason: 'reinserted' });
     const task = inserts.find((row) => row.values.title);
     expect(task?.values).toMatchObject({
-      title: 'Re-dispute reinserted item: Midland Credit (Experian)', clientId: 'client-1', createdById: 'staff-1', visibleToClient: false,
+      title: 'Re-dispute reinserted item (Experian)', clientId: 'client-1', createdById: 'staff-1', visibleToClient: false,
     });
+  });
+
+  it('gives two confirmed reinsertions for the same client and bureau distinguishable, PII-free tasks', async () => {
+    const taskFor = async (chargeId: string) => {
+      const { inserts } = recordingTx([[peek({ invoiceLineItemId: null })], [{ id: 'r-2' }], [lockedCharge({ status: 'verified', invoiceLineItemId: null })]]);
+      await resolveReinsertion({ chargeId, clientId: 'client-1', action: 'confirm', ...actor });
+      return inserts.find((row) => row.values.title)?.values as { description: string };
+    };
+    const first = await taskFor('dc-1');
+    const second = await taskFor('dc-2');
+    expect(first.description).toContain('dc-1');
+    expect(second.description).toContain('dc-2');
+    expect(first.description).not.toBe(second.description);
+    expect(JSON.stringify([first, second])).not.toMatch(/MIDLAND/i);
   });
 
   it('confirm on a paid invoice reverses the charge, leaving an open credit, and creates a staff task', async () => {
