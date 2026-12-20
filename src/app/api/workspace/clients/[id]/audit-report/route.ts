@@ -77,48 +77,54 @@ export async function GET(
           // Route by detected provider, as import does; only IdentityIQ fills the extended sections.
           const parsedData: ExtendedParsedCreditData = parseHtmlCreditReport(htmlContent);
 
-          // Build comprehensive report data
-          const comprehensiveData: CreditAnalysisReportData = {
-            client: {
-              firstName: decryptClientName(client.firstName, client.lastName).firstName,
-              lastName: decryptClientName(client.firstName, client.lastName).lastName,
-              email: client.email,
-              phone: decryptClientPhone(client.phone),
-            },
-            reportDate: latestReport.reportDate?.toISOString() || new Date().toISOString(),
-            bureauSummary: parsedData.bureauSummary || createEmptyBureauSummary(),
-            bureauPersonalInfo: parsedData.bureauPersonalInfo,
-            personalInfoDisputes: parsedData.personalInfoDisputes,
-            inquiryDisputes: parsedData.inquiryDisputes,
-            creditUtilization: parsedData.creditUtilization || createEmptyCreditUtilization(),
-            derogatoryAccounts: parsedData.derogatoryAccounts || [],
-            publicRecords: parsedData.publicRecords || [],
-            inquiries: parsedData.inquiries.map(inq => ({
-              creditorName: inq.creditorName,
-              inquiryDate: inq.inquiryDate,
-              bureau: inq.bureau,
-              inquiryType: inq.inquiryType,
-            })),
-            companyInfo: {
-              name: 'Top Tier Financial Solutions',
-              address: '2141 Cortelyou Road',
-              city: 'Brooklyn',
-              state: 'NY',
-              zip: '11226',
-              email: 'info@toptierfinancialsolutions.com',
-              phone: '(347) 699-4664',
-              officePhone: '(800) 478-7119',
-              fax: '(718) 489-4145',
-              website: 'https://www.toptierfinancialsolutions.com',
-              preparedBy: 'Frantz Chery',
-            },
-          };
+          // The comprehensive report needs the IdentityIQ parser's extended sections. Any other parse (the generic
+          // reader, SmartCredit, a low-confidence guess) has none and would read as "no derogatory items", so it
+          // takes the simple report below.
+          const source = parsedData.detectedSource;
+          if (source?.source === 'identityiq' && source.confidence !== 'low' && parsedData.derogatoryAccounts && parsedData.bureauSummary) {
+            // Build comprehensive report data
+            const comprehensiveData: CreditAnalysisReportData = {
+              client: {
+                firstName: decryptClientName(client.firstName, client.lastName).firstName,
+                lastName: decryptClientName(client.firstName, client.lastName).lastName,
+                email: client.email,
+                phone: decryptClientPhone(client.phone),
+              },
+              reportDate: latestReport.reportDate?.toISOString() || new Date().toISOString(),
+              bureauSummary: parsedData.bureauSummary || createEmptyBureauSummary(),
+              bureauPersonalInfo: parsedData.bureauPersonalInfo,
+              personalInfoDisputes: parsedData.personalInfoDisputes,
+              inquiryDisputes: parsedData.inquiryDisputes,
+              creditUtilization: parsedData.creditUtilization || createEmptyCreditUtilization(),
+              derogatoryAccounts: parsedData.derogatoryAccounts || [],
+              publicRecords: parsedData.publicRecords || [],
+              inquiries: parsedData.inquiries.map(inq => ({
+                creditorName: inq.creditorName,
+                inquiryDate: inq.inquiryDate,
+                bureau: inq.bureau,
+                inquiryType: inq.inquiryType,
+              })),
+              companyInfo: {
+                name: 'Top Tier Financial Solutions',
+                address: '2141 Cortelyou Road',
+                city: 'Brooklyn',
+                state: 'NY',
+                zip: '11226',
+                email: 'info@toptierfinancialsolutions.com',
+                phone: '(347) 699-4664',
+                officePhone: '(800) 478-7119',
+                fax: '(718) 489-4145',
+                website: 'https://www.toptierfinancialsolutions.com',
+                preparedBy: 'Frantz Chery',
+              },
+            };
 
-          const reportHtml = generateCreditAnalysisReportHTML(comprehensiveData);
+            const reportHtml = generateCreditAnalysisReportHTML(comprehensiveData);
 
-          return new NextResponse(reportHtml, {
-            headers: REPORT_HTML_HEADERS,
-          });
+            return new NextResponse(reportHtml, {
+              headers: REPORT_HTML_HEADERS,
+            });
+          }
         } catch (parseError) {
           logServerEvent({
             level: 'warn',

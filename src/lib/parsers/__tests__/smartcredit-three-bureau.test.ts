@@ -131,3 +131,72 @@ describe('SmartCredit label collisions', () => {
     for (const account of data.accounts) expect(account.accountStatus).toBe('charge_off');
   });
 });
+
+describe('SmartCredit colspan cells', () => {
+  const spanning = (rows: string) => report(`
+    <div class="account-item">
+      <h3 class="creditor">SPAN BANK</h3>
+      <table>
+        <tr><th></th><th>TransUnion</th><th>Experian</th><th>Equifax</th></tr>
+        <tr><td>Account #:</td><td>1111****</td><td>1111****</td><td>1111****</td></tr>
+        ${rows}
+      </table>
+    </div>`);
+
+  it('gives a colspan value to no bureau and reads the cell after it as its own column', () => {
+    const data = parseSmartCreditReport(spanning('<tr><td>Account Status:</td><td colspan="2">Open</td><td>Charged Off</td></tr>'));
+    const byBureau = Object.fromEntries(data.accounts.map((a) => [a.bureau, a]));
+    expect(byBureau.equifax).toMatchObject({ accountStatus: 'charge_off', isNegative: true });
+    expect(byBureau.experian.accountStatus).not.toBe('charge_off');
+    expect(byBureau.transunion.accountStatus).not.toBe('charge_off');
+    expect(data.negativeItems.map((i) => i.bureau)).toEqual(['equifax']);
+  });
+
+  it('never moves a charge-off from the last column onto Experian when a span shifts the cells', () => {
+    const data = parseSmartCreditReport(spanning('<tr><td>Account Status:</td><td>Open</td><td colspan="2">Charged Off</td></tr>'));
+    const byBureau = Object.fromEntries(data.accounts.map((a) => [a.bureau, a]));
+    expect(byBureau.transunion.accountStatus).toBe('open');
+    expect(byBureau.experian.accountStatus).not.toBe('charge_off');
+    expect(byBureau.equifax.accountStatus).not.toBe('charge_off');
+  });
+
+  it('skips a row whose logical columns do not match the header', () => {
+    const data = parseSmartCreditReport(spanning('<tr><td>Account Status:</td><td>Charged Off</td><td>Charged Off</td></tr>'));
+    expect(data.accounts.every((a) => a.accountStatus !== 'charge_off')).toBe(true);
+  });
+});
+
+describe('SmartCredit score cards', () => {
+  it('reads the explicit score field before scanning the card text', () => {
+    const html = `<html><body>SmartCredit Report
+      <div class="score-card" data-bureau="transunion">TransUnion <span>Range: 300-850</span> <span class="score-value">701</span></div>
+      <div class="score-card" data-bureau="experian"><span class="scoreValue">688</span> Experian Range 300-850</div>
+    </body></html>`;
+    expect(parseSmartCreditReport(html).scores).toMatchObject({ transunion: 701, experian: 688 });
+  });
+
+  it('falls back to the card text without reading a range as a score', () => {
+    const html = '<html><body><div class="score-card" data-bureau="equifax">Equifax range 300-850 score 702</div></body></html>';
+    expect(parseSmartCreditReport(html).scores.equifax).toBe(702);
+  });
+});
+
+describe('unreadable SmartCredit status rows', () => {
+  const misaligned = `<html><body><div>SmartCredit Report</div><div>smartcredit.com</div>
+    <div class="account-item"><h3 class="creditor">BANK</h3><table>
+      <tr><th></th><th>TransUnion</th><th>Experian</th><th>Equifax</th></tr>
+      <tr><td>Account #:</td><td>1111****</td><td>1111****</td><td>1111****</td></tr>
+      <tr><td>Account Status:</td><td colspan="2">Open</td><td>Charged Off</td></tr>
+    </table></div></body></html>`;
+
+  it('holds the report (low confidence) when a status row cannot be tied to every bureau', () => {
+    const data = parseHtmlCreditReport(misaligned);
+    expect(data.detectedSource).toMatchObject({ source: 'smartcredit', confidence: 'low' });
+    expect(data.detectedSource?.signatures).toContain('html:misaligned-rows');
+  });
+
+  it('keeps a clean SmartCredit report at its detected confidence', () => {
+    const data = parseHtmlCreditReport(misaligned.replace('<td colspan="2">Open</td>', '<td>Open</td><td>Open</td>'));
+    expect(data.detectedSource?.confidence).not.toBe('low');
+  });
+});

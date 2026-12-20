@@ -18,7 +18,7 @@ export type BureauField =
 // phrase (fieldForLabel strips a trailing colon), so "Status Date" or "Balance Updated" is not a status or balance.
 const FIELD_LABELS: Array<[RegExp, BureauField]> = [
   [/^date\s*of\s*first\s*delinquency|^dofd\b/i, 'dateOfFirstDelinquency'],
-  [/removed\s*by|removal\s*date|on\s*record\s*until|estimated\s*removal/i, 'removalDate'],
+  [/removed\s*by|removal\s*date|on\s*record\s*until|estimated\s{0,5}(?:date\s{0,5}of\s{0,5})?removal/i, 'removalDate'],
   [/^original\s*creditor/i, 'originalCreditor'],
   [/^(?:account|acct)\s*(?:#|no\.?|number)/i, 'accountNumber'],
   [/^account\s*type\s*-\s*detail/i, 'accountTypeDetail'],
@@ -79,8 +79,10 @@ export function parseDateCell(raw: string | undefined): Date | undefined {
 }
 
 // A range such as "30-59 Days Late" reads by its lower bound.
-const LATE = /\b(?:late\s*(30|60|90|120|150|180)|(30|60|90|120|150|180)(?:\s*-\s*\d{2,3})?\s*days?\s*(?:late|past\s*due|delinquent))\b/i;
-const COLLECTION = /(?<!\b(?:never|no|not|non)[\s-]+)\b(?:in\s+)?collections?\b|\bplaced\s+for\s+collection\b/i;
+// "Never 30 days late" is not a late payment: the whole phrase is negated, not just its last word.
+const LATE = /(?<!\b(?:never|no|not|non)[\s-]+)\b(?:late\s*(30|60|90|120|150|180)|(30|60|90|120|150|180)(?:\s*-\s*\d{2,3})?\s*days?\s*(?:late|past\s*due|delinquent))\b/i;
+// Negation may sit before "in" or "placed for" ("Not in collection"), so the lookbehind skips those words.
+const COLLECTION = /(?<!\b(?:never|no|not|non)[\s-]+(?:(?:in|placed\s+for)\s+)?)\bcollections?\b/i;
 const CHARGE_OFF = /(?<!\b(?:never|no|not|non)[\s-]+)\b(?:charg(?:e|ed)[\s-]*off|chargeoff|written\s+off|profit\s+and\s+loss)\b/i;
 const CLOSED = /\bclosed\b/i;
 const PAID = /\bpaid\b/i;
@@ -97,7 +99,7 @@ export interface StatusReading {
 
 /**
  * Reads the account and payment status from the dedicated status fields only.
- * Collection and charge-off are checked before closed, so "Closed - charged off" is a charge-off.
+ * Charge-off, then collection, are checked before closed, so "Closed - charged off" is a charge-off.
  */
 export function readStatus(fields: { accountStatus?: string; paymentStatus?: string; accountType?: string; accountTypeDetail?: string }): StatusReading {
   const status = [fields.accountStatus, fields.paymentStatus].filter(Boolean).join(' | ');
@@ -106,8 +108,10 @@ export function readStatus(fields: { accountStatus?: string; paymentStatus?: str
   const lateDays = lateMatch ? parseInt(lateMatch[1] ?? lateMatch[2], 10) : 0;
 
   let accountStatus: StatusReading['accountStatus'] = 'open';
-  if (COLLECTION.test(status) || COLLECTION.test(type)) accountStatus = 'collection';
-  else if (CHARGE_OFF.test(status)) accountStatus = 'charge_off';
+  // Charge-off wording wins over collection ("Collection/Chargeoff"), as in the IdentityIQ HTML parser;
+  // a collection account type counts only when the status has no charge-off.
+  if (CHARGE_OFF.test(status)) accountStatus = 'charge_off';
+  else if (COLLECTION.test(status) || COLLECTION.test(type)) accountStatus = 'collection';
   else if (CLOSED.test(status)) accountStatus = 'closed';
   else if (PAID.test(status)) accountStatus = 'paid';
 

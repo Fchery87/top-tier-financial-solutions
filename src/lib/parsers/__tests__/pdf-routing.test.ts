@@ -84,6 +84,23 @@ describe('PDF provider routing', () => {
     expect(data.accounts.every((a) => a.accountStatus === 'open' && !a.isNegative)).toBe(true);
   });
 
+  it('holds the report for review when a status row does not line up with the bureau columns', () => {
+    const text = ['Provided by IdentityIQ', 'Your IdentityIQ Report', 'BANK', row('TransUnion', 'Experian', 'Equifax'),
+      row('Account #:', '1111****', '1111****', '1111****'), 'Account Status: Open Charged Off Open'].join('\n');
+    const data = parsePdfText(text);
+    expect(data.detectedSource).toMatchObject({ source: 'identityiq', confidence: 'low' });
+    expect(data.detectedSource?.signatures).toContain('pdf:misaligned-rows');
+    // The ambiguous value is still skipped, never guessed.
+    expect(data.accounts.every((a) => !a.isNegative)).toBe(true);
+    expect(parsePdfText(IDENTITYIQ_PDF_TEXT).detectedSource).toMatchObject({ confidence: 'high' });
+  });
+
+  it('does not hold the report for a misaligned non-status row such as free-text comments', () => {
+    const text = ['Provided by IdentityIQ', 'Your IdentityIQ Report', 'BANK', row('TransUnion', 'Experian', 'Equifax'),
+      row('Account #:', '1111****', '1111****', '1111****'), row('Account Status:', 'Open', 'Open', 'Open'), 'Comments: Account closed at consumer request'].join('\n');
+    expect(parsePdfText(text).detectedSource).toMatchObject({ confidence: 'high' });
+  });
+
   it('never copies one generic score into all three bureaus', () => {
     const data = parsePdfText('Some Credit Monitor\nCredit Score: 702\nAccount Name: GENERIC BANK\nBalance: $100.00\n'.repeat(2));
     expect(data.scores).toEqual({});
@@ -136,6 +153,16 @@ describe('PDF text extraction (pdf-parse v2)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('PDF consumer profile on the dedicated path', () => {
+  it('keeps the consumer profile so an approved re-parse does not delete the stored one', () => {
+    const text = ['Provided by IdentityIQ', 'Your IdentityIQ Report', 'Name: Jane Q Sample', '123 Main Street, Springfield, IL 62704', IDENTITYIQ_PDF_TEXT].join('\n');
+    const data = parsePdfText(text);
+    expect(data.detectedSource?.source).toBe('identityiq');
+    expect(data.consumerProfile?.names).toEqual([expect.objectContaining({ firstName: 'Jane', lastName: 'Sample' })]);
+    expect(data.consumerProfile?.addresses).toEqual([expect.objectContaining({ city: 'Springfield', state: 'IL', zipCode: '62704' })]);
   });
 });
 

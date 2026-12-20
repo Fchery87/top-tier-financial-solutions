@@ -50,8 +50,14 @@ const INQUIRIES = '.inquiry-container, [class*="inquiries"]';
 export function parseSmartCreditReport(html: string): ParsedCreditData {
   const $ = cheerio.load(html);
   const text = $.root().text();
-  const accounts = extractSCAccounts($);
+  const warnings = { unresolvedStatusRows: 0 };
+  const accounts = extractSCAccounts($, warnings);
   return {
+    // A status row that could not be tied to its bureaus must not leave an account looking clean:
+    // mark the parse low confidence so the import review gate holds it for staff.
+    ...(warnings.unresolvedStatusRows
+      ? { detectedSource: { source: 'smartcredit' as const, confidence: 'low' as const, signatures: ['html:misaligned-rows'] } }
+      : {}),
     scores: extractSCScores($, text),
     accounts,
     negativeItems: negativeItemsFor(accounts),
@@ -68,14 +74,14 @@ function tradelineElements($: cheerio.CheerioAPI): Element[] {
   return all.filter((el) => !$(el).parents(TRADELINE).length);
 }
 
-export function extractSCAccounts($: cheerio.CheerioAPI): ParsedAccount[] {
+export function extractSCAccounts($: cheerio.CheerioAPI, warnings: { unresolvedStatusRows: number } = { unresolvedStatusRows: 0 }): ParsedAccount[] {
   const accounts: ParsedAccount[] = [];
   tradelineElements($).forEach((el, index) => {
     const container = $(el);
     const creditorName = creditorNameOf($, container);
     if (!creditorName) return;
     const tradelineGroup = `smartcredit-${index + 1}`;
-    const columns = readBureauColumns($, container);
+    const columns = readBureauColumns($, container, warnings);
     for (const bureau of BUREAUS) {
       const values = columns[bureau];
       if (!values) continue;
@@ -98,14 +104,22 @@ function creditorNameOf($: cheerio.CheerioAPI, container: cheerio.Cheerio<AnyNod
  * (header row naming the bureaus, then "Label | TU | EX | EQ" rows) and single-bureau
  * label/value blocks inside a [data-bureau] section.
  */
-export function readBureauColumns($: cheerio.CheerioAPI, container: cheerio.Cheerio<AnyNode>): Partial<Record<ParsedAccountBureau, BureauValues>> {
+export function readBureauColumns(
+  $: cheerio.CheerioAPI,
+  container: cheerio.Cheerio<AnyNode>,
+  warnings: { unresolvedStatusRows: number } = { unresolvedStatusRows: 0 },
+): Partial<Record<ParsedAccountBureau, BureauValues>> {
   const result: Partial<Record<ParsedAccountBureau, BureauValues>> = {};
   let headerBureaus: Array<ParsedAccountBureau | undefined> | undefined;
 
   container.find('tr').each((_, row) => {
-    const cells = $(row).children('th, td').toArray().map((cell) => $(cell).text().replace(/\s+/g, ' ').trim());
+    const physical = $(row).children('th, td').toArray() as Element[];
+    const cells = physical.map((cell) => $(cell).text().replace(/\s+/g, ' ').trim());
     if (cells.length < 2) return;
-    const bureaus = cells.slice(1).map(bureauForLabel);
+    // One entry per logical column. A cell spanning several columns cannot be tied to one bureau
+    // (it may be one shared value or a merged blank), so its columns are undefined and no bureau gets it.
+    const columns = logicalColumns($, physical, cells);
+    const bureaus = columns.slice(1).map((cell) => (cell === undefined ? undefined : bureauForLabel(cell)));
     if (bureaus.some(Boolean) && !fieldForLabel(cells[0])) {
       headerBureaus = bureaus;
       return;
@@ -113,8 +127,16 @@ export function readBureauColumns($: cheerio.CheerioAPI, container: cheerio.Chee
     const field = fieldForLabel(cells[0]);
     if (!field) return;
     if (headerBureaus) {
+      const statusRow = field === 'accountStatus' || field === 'paymentStatus';
+      // A row that does not line up with the header is skipped rather than guessed.
+      if (columns.length !== headerBureaus.length + 1) {
+        if (statusRow) warnings.unresolvedStatusRows += 1;
+        return;
+      }
+      // A spanning status cell is given to no bureau; those bureaus' status is unknown, not clean.
+      if (statusRow && columns.slice(1).some((cell) => cell === undefined)) warnings.unresolvedStatusRows += 1;
       headerBureaus.forEach((bureau, i) => {
-        const value = cleanValue(cells[i + 1]);
+        const value = cleanValue(columns[i + 1]);
         if (bureau && value) (result[bureau] ??= {})[field] ??= value;
       });
       return;
@@ -144,9 +166,34 @@ export function readBureauColumns($: cheerio.CheerioAPI, container: cheerio.Chee
   return result;
 }
 
+const MAX_COLSPAN = 3;
+
+/** Expands each cell by its colspan (at most 3); the columns of a spanning cell are undefined. */
+function logicalColumns($: cheerio.CheerioAPI, physical: Element[], cells: string[]): Array<string | undefined> {
+  return physical.flatMap((cell, i) => {
+    const span = Math.min(Math.max(parseInt($(cell).attr('colspan') ?? '1', 10) || 1, 1), MAX_COLSPAN);
+    return span === 1 ? [cells[i]] : Array.from({ length: span }, () => undefined);
+  });
+}
+
 function bureauOfSection($: cheerio.CheerioAPI, el: Element): ParsedAccountBureau | undefined {
   const attr = $(el).closest('[data-bureau]').attr('data-bureau');
   return attr ? bureauForLabel(attr) : undefined;
+}
+
+const SCORE_VALUE = '.score-value, .score-num, [class*="scoreValue"]';
+const inScoreRange = (value: number) => value >= 300 && value <= 850;
+
+/** The explicit score field first; only then the card text, skipping ranges such as "300-850". */
+function cardScore(card: cheerio.Cheerio<AnyNode>): number | undefined {
+  for (const field of card.find(SCORE_VALUE).toArray()) {
+    const match = cheerio.load(field).root().text().match(/\b(\d{3})\b/);
+    if (match && inScoreRange(parseInt(match[1], 10))) return parseInt(match[1], 10);
+  }
+  for (const match of card.text().matchAll(/(?<![\d-])(\d{3})(?![\d]|\s*-\s*\d)/g)) {
+    if (inScoreRange(parseInt(match[1], 10))) return parseInt(match[1], 10);
+  }
+  return undefined;
 }
 
 function extractSCScores($: cheerio.CheerioAPI, text: string): ParsedCreditData['scores'] {
@@ -155,11 +202,9 @@ function extractSCScores($: cheerio.CheerioAPI, text: string): ParsedCreditData[
     const el = $(card);
     const bureau = bureauForLabel(el.attr('data-bureau') ?? '')
       ?? BUREAUS.find((b) => new RegExp(`\\b${b}\\b`, 'i').test(el.text()));
-    const score = el.text().match(/\b(\d{3})\b/);
-    if (bureau && score) {
-      const value = parseInt(score[1], 10);
-      if (value >= 300 && value <= 850 && scores[bureau] === undefined) scores[bureau] = value;
-    }
+    if (!bureau || scores[bureau] !== undefined) return;
+    const value = cardScore(el);
+    if (value !== undefined) scores[bureau] = value;
   });
   return { ...scoresFromText(text), ...scores };
 }

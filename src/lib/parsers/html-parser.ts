@@ -53,10 +53,13 @@ export function parseHtmlCreditReport(html: string): ParsedCreditData {
       const parser = SERVICE_PARSERS[detectionResult.source]!;
       const result = parser(html);
       
-      // Add detection metadata
+      // Add detection metadata. A parser that reports low confidence (rows it could not read) keeps it.
+      const parserDoubts = result.detectedSource?.confidence === 'low';
       return {
         ...result,
-        detectedSource: detectionResult,
+        detectedSource: parserDoubts
+          ? { ...detectionResult, confidence: 'low', signatures: [...detectionResult.signatures, ...result.detectedSource!.signatures] }
+          : detectionResult,
       } as ParsedCreditData;
     } catch (error) {
       logServerEvent({ level: 'warn', event: 'server.lib.parsers.html.parser.warn', error: `[Credit Parser] Specialized parser failed, falling back to generic: ${error}` });

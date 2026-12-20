@@ -305,7 +305,8 @@ export function parsePdfText(text: string): ParsedCreditData {
   logServerEvent({ level: 'info', event: 'server.lib.parsers.pdf.parser.log', error: `[PDF Parser] Detected source: ${detectedSource.source} (confidence: ${detectedSource.confidence})` });
 
   if (detectedSource.confidence !== 'low' && (detectedSource.source === 'identityiq' || detectedSource.source === 'smartcredit')) {
-    return extractThreeBureauPdf(text, detectedSource.source, detectedSource);
+    // The profile is stored with the import; omitting it would make an approved re-parse delete the stored one.
+    return { ...extractThreeBureauPdf(text, detectedSource.source, detectedSource), consumerProfile: extractConsumerProfile(text) };
   }
 
   // Generic reader for anything else; the review gate holds these for staff.

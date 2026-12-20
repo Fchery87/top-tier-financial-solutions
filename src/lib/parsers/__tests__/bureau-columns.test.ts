@@ -53,6 +53,42 @@ describe('readStatus', () => {
   });
 });
 
+describe('readStatus: review round 3', () => {
+  it('reads the IdentityIQ removal wording', () => {
+    expect(fieldForLabel('Estimated Date of Removal:')).toBe('removalDate');
+    expect(fieldForLabel('Removal Date')).toBe('removalDate');
+    expect(fieldForLabel('Estimated Removal')).toBe('removalDate');
+  });
+
+  it('ignores negated late phrases and keeps the positive forms', () => {
+    for (const phrase of ['Never 30 days late', 'No 60 days late', 'Not 90 days late', 'Non 30-59 days late', 'Never late 90']) {
+      expect(readStatus({ paymentStatus: phrase })).toMatchObject({ lateDays: 0, derogatory: false });
+    }
+    expect(readStatus({ paymentStatus: '30 days late' }).lateDays).toBe(30);
+    expect(readStatus({ paymentStatus: 'Late 90' }).lateDays).toBe(90);
+    expect(readStatus({ paymentStatus: '30-59 Days Late' }).lateDays).toBe(30);
+  });
+
+  it('negates the whole collection phrase', () => {
+    for (const phrase of ['Not in collection', 'Not placed for collection', 'No collections', 'Never in collection']) {
+      expect(readStatus({ accountStatus: phrase }).accountStatus).toBe('open');
+    }
+    expect(readStatus({ accountStatus: 'Collection account' }).accountStatus).toBe('collection');
+    expect(readStatus({ accountStatus: 'In collection' }).accountStatus).toBe('collection');
+    expect(readStatus({ accountStatus: 'Placed for collection' }).accountStatus).toBe('collection');
+  });
+
+  it('lets charge-off wording win over collection, as the IdentityIQ parser does', () => {
+    const both = readStatus({ accountStatus: 'Closed - Charge Off', paymentStatus: 'Collection/Chargeoff' });
+    expect(both).toMatchObject({ accountStatus: 'charge_off', paymentStatus: 'charge_off', derogatory: true });
+    expect(readStatus({ accountStatus: 'Collection', paymentStatus: 'Charged off' }).accountStatus).toBe('charge_off');
+    // Collection from the account type applies only when the status has no charge-off.
+    expect(readStatus({ accountStatus: 'Open', accountType: 'Collection' }).accountStatus).toBe('collection');
+    expect(readStatus({ accountStatus: 'Charged off', accountType: 'Collection' }).accountStatus).toBe('charge_off');
+    expect(readStatus({ accountStatus: 'Closed', accountType: 'Collection' }).accountStatus).toBe('collection');
+  });
+});
+
 describe('parseMoney', () => {
   it('keeps the sign', () => {
     expect(parseMoney('-$50.00')).toBe(-5000);

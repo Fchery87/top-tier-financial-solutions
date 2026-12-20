@@ -42,6 +42,9 @@ export function extractThreeBureauPdf(text: string, provider: PdfProvider, detec
   const scores: ParsedCreditData['scores'] = {};
   let block: { creditor?: string; bureaus: ParsedAccountBureau[]; values: Partial<Record<ParsedAccountBureau, BureauValues>>; lines: string[] } | undefined;
   let tradelines = 0;
+  // Status rows skipped for not lining up with the bureau columns. Those accounts would otherwise be built
+  // as open and current, which invents good standing, so the report is held for review instead.
+  let misalignedStatusRows = 0;
 
   const closeBlock = () => {
     if (block?.creditor) {
@@ -71,7 +74,11 @@ export function extractThreeBureauPdf(text: string, provider: PdfProvider, detec
     const row = line.match(LABEL_ROW);
     if (!row) return;
     const cells = splitCells(row[2]);
-    if (cells.length !== block.bureaus.length) return;
+    if (cells.length !== block.bureaus.length) {
+      const skipped = fieldForLabel(row[1]);
+      if (skipped === 'accountStatus' || skipped === 'paymentStatus') misalignedStatusRows += 1;
+      return;
+    }
     block.lines.push(line);
     if (SCORE_LABEL.test(row[1])) {
       // A score block, not a tradeline: keep the per-bureau scores.
@@ -98,7 +105,9 @@ export function extractThreeBureauPdf(text: string, provider: PdfProvider, detec
     inquiries: extractPdfInquiries(lines),
     summary: summarize(accounts),
     rawText: text,
-    detectedSource,
+    detectedSource: misalignedStatusRows && detectedSource
+      ? { ...detectedSource, confidence: 'low', signatures: [...detectedSource.signatures, 'pdf:misaligned-rows'] }
+      : detectedSource,
   };
 }
 
