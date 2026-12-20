@@ -3,7 +3,7 @@ import { db } from '@/db/client';
 import { disputes } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import { evaluateComplianceGateAction } from '@/lib/compliance-gate';
-import { syncComplianceGateStatus } from '@/lib/compliance-gate-sync';
+import { syncComplianceGateStatus, type GateExecutor } from '@/lib/compliance-gate-sync';
 import { evaluateCancellationWindowAction } from '@/lib/cancellation-window-policy';
 import {
   DisputeEngagementRefusedError,
@@ -18,6 +18,7 @@ import {
   resolveSubmissionEngagement,
 } from '@/lib/engagement-active';
 import { recordFirstDisputePackage, type FirstPackageResult } from '@/lib/disputes/first-dispute-package';
+import { createDatabaseLetterTransaction, saveDisputeLetterInTransaction, type SaveLetterInput, type SaveLetterResult } from '@/lib/dispute-letter-workflow';
 
 /** Refusal of a submission: the Compliance Gate is not cleared or the Cancellation Window is still open (HTTP 409). */
 export class SubmissionRefusedError extends Error {
@@ -32,6 +33,11 @@ export class SubmissionRefusedError extends Error {
 
 /** A dispute was asked to be created in a state only the submission gate may set (HTTP 400). */
 export class DisputeCreationRefusedError extends Error {}
+export class DisputeLetterSaveRefusedError extends Error {
+  constructor(readonly result: SaveLetterResult) {
+    super('The dispute letter could not be saved');
+  }
+}
 
 /** Maps the typed refusals of this module to the response a route sends; null for any other error. */
 export function disputeRefusalResponse(error: unknown): NextResponse | null {
@@ -44,6 +50,12 @@ export function disputeRefusalResponse(error: unknown): NextResponse | null {
   }
   if (error instanceof DisputeCreationRefusedError) {
     return NextResponse.json({ error: error.message }, { status: 400 });
+  }
+  if (error instanceof DisputeLetterSaveRefusedError) {
+    if (error.result.kind === 'immutable') return NextResponse.json({ error: 'This letter is immutable' }, { status: 409 });
+    if (error.result.kind === 'conflict') return NextResponse.json({ error: 'conflict', ...error.result }, { status: 409 });
+    if (error.result.kind === 'blocked') return NextResponse.json({ error: 'This letter references data that is not in the client file.', ...error.result }, { status: 422 });
+    if (error.result.kind === 'warnings') return NextResponse.json({ error: 'needs_acknowledgement', ...error.result }, { status: 409 });
   }
   return null;
 }
@@ -90,6 +102,7 @@ export interface SubmitDisputeInput {
   actorUserId: string | null;
   /** Set when the route already ran `assertSubmissionAllowed` (before saving a letter), so it is not repeated up front. */
   preflight?: SubmissionPreflight;
+  letter?: SaveLetterInput;
 }
 
 export interface SubmissionPreflight {
@@ -100,11 +113,12 @@ export interface SubmitDisputeResult {
   serviceEngagementId: string;
   /** Null when the dispute was already sent (a tracking edit records no event). */
   firstPackage: FirstPackageResult | null;
+  letter?: SaveLetterResult;
 }
 
 /** Refuses with the typed errors unless the engagement's Compliance Gate is cleared and its Cancellation Window is over. */
-async function refuseUnlessGateCleared(engagementId: string): Promise<void> {
-  const gate = await syncComplianceGateStatus(engagementId);
+async function refuseUnlessGateCleared(engagementId: string, executor: GateExecutor = db, now = new Date()): Promise<void> {
+  const gate = await syncComplianceGateStatus(engagementId, now, executor);
   if (!gate) {
     throw new DisputeEngagementRefusedError(NextResponse.json(
       { error: 'The service engagement is not active', code: ENGAGEMENT_NOT_ACTIVE_CODE },
@@ -176,6 +190,9 @@ export async function submitDispute(input: SubmitDisputeInput): Promise<SubmitDi
   const { engagementId } = input.preflight ?? await assertSubmissionAllowed(dispute);
 
   const sentAt = (updateData.sentAt instanceof Date ? updateData.sentAt : null) ?? new Date();
+  if (sentAt.getTime() > Date.now()) {
+    throw new SubmissionRefusedError('CANCELLATION_WINDOW_OPEN', ['submission_date'], 'A dispute cannot be recorded with a future submission date');
+  }
   const firstPackage = await db.transaction(async (tx) => {
     // The helper's lock is the first statement: it re-checks the engagement (active, restoration, the client's own)
     // and serialises concurrent sends, so only one writes the event. The gate is re-evaluated once it is held.
@@ -186,12 +203,19 @@ export async function submitDispute(input: SubmitDisputeInput): Promise<SubmitDi
       occurredAt: sentAt,
       recordedById: input.actorUserId,
       requireRestoration: true,
-      afterLock: () => refuseUnlessGateCleared(engagementId),
+      afterLock: async (lockedTx) => {
+        await refuseUnlessGateCleared(engagementId, lockedTx);
+        await refuseUnlessGateCleared(engagementId, lockedTx, sentAt);
+      },
     });
     if (outcome.kind === 'refused') throw new DisputeEngagementRefusedError(outcome.response);
+    const letter = input.letter
+      ? await saveDisputeLetterInTransaction(createDatabaseLetterTransaction(tx), input.letter)
+      : undefined;
+    if (letter && letter.kind !== 'saved') throw new DisputeLetterSaveRefusedError(letter);
     const bind = dispute.serviceEngagementId ? {} : { serviceEngagementId: engagementId };
     await tx.update(disputes).set({ ...updateData, ...bind }).where(eq(disputes.id, dispute.id));
-    return outcome;
+    return { ...outcome, letter };
   });
 
   return { serviceEngagementId: engagementId, firstPackage };

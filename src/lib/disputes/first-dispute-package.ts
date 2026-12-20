@@ -7,7 +7,7 @@ import { ENGAGEMENT_NOT_ACTIVE_CODE, wrongServiceResponse } from '@/lib/engageme
 
 export const FIRST_DISPUTE_PACKAGE_EVENT = 'first_dispute_package_submitted';
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export type ServicesRenderedEvent = typeof servicesRenderedEvents.$inferSelect;
 
 export type FirstPackageResult =
@@ -40,7 +40,7 @@ export async function recordFirstDisputePackage(
     /** Disputes need a credit restoration engagement; the manual record accepts any active one. */
     requireRestoration: boolean;
     /** Runs once the engagement lock is held, before the event is read or written; throw to refuse and roll back. */
-    afterLock?: () => Promise<void>;
+    afterLock?: (tx: Tx) => Promise<void>;
   },
 ): Promise<FirstPackageResult> {
   const locked = await tx.execute(sql`
@@ -57,7 +57,7 @@ export async function recordFirstDisputePackage(
     return { kind: 'refused', response: wrongServiceResponse() };
   }
 
-  if (input.afterLock) await input.afterLock();
+  if (input.afterLock) await input.afterLock(tx);
 
   const [existing] = await tx
     .select()

@@ -289,8 +289,9 @@ async function postHandler(request: NextRequest) {
       );
     }
     const { policyDecision, evidencePacketIds } = claimDecision;
+    const resolvedRecipient = policyDecision.targetRecipient;
 
-    if (targetRecipient === 'cfpb') {
+    if (resolvedRecipient === 'cfpb') {
       const requestedItemIds = [
         ...(Array.isArray(disputeItems) ? disputeItems.map(item => item?.id) : []),
         ...(Array.isArray(negativeItemIds) ? negativeItemIds : []),
@@ -412,7 +413,7 @@ async function postHandler(request: NextRequest) {
       // Use provided dispute items if available, otherwise fetch legacy negative items
       let itemPayloads: DisputeItemPayload[];
       if (disputeItems && disputeItems.length > 0) {
-        itemPayloads = (disputeItems as DisputeItemPayload[]).map(withEffectiveAccountNumber);
+        itemPayloads = (disputeItems as DisputeItemPayload[]).filter(Boolean).map(withEffectiveAccountNumber);
       } else {
         // Effective values: staff corrections apply. Not-disputing items were refused above.
         // Every id must be one of this client's items; an unknown or foreign id is refused, not dropped.
@@ -434,7 +435,7 @@ async function postHandler(request: NextRequest) {
       // Generate combined letter
       const combinedSelection = await selectLibraryForGeneration({
         round: round || 1,
-        targetRecipient: targetRecipient || 'bureau',
+        targetRecipient: resolvedRecipient,
         bureau,
         itemType: validItems[0]?.itemType || 'unknown',
         reasonCodes,
@@ -443,7 +444,7 @@ async function postHandler(request: NextRequest) {
       const generation = await generateMultiItemDisputeLetter({
         disputeType: disputeType || 'standard',
         round: round || 1,
-        targetRecipient: targetRecipient || 'bureau',
+        targetRecipient: resolvedRecipient,
         clientData: consumer,
         items: validItems.map(item => ({
           ...mapPayloadToItemData(item),
@@ -468,7 +469,7 @@ async function postHandler(request: NextRequest) {
         round: round || 1,
         reasonCodes,
         policyDecision,
-        escalationPath: targetRecipient || 'bureau',
+        escalationPath: resolvedRecipient,
         priorDisputeId: priorDisputeId || null,
         methodology: methodology || null,
         letterContent: generation.letter,
@@ -515,7 +516,7 @@ async function postHandler(request: NextRequest) {
     const payloadData = mapPayloadToItemData(itemPayload || body);
     const selection = await selectLibraryForGeneration({
       round: round || 1,
-      targetRecipient: targetRecipient || 'bureau',
+      targetRecipient: resolvedRecipient,
       bureau,
       itemType: payloadData.itemType,
       reasonCodes,
@@ -525,7 +526,7 @@ async function postHandler(request: NextRequest) {
     const generation = await generateUniqueDisputeLetter({
       disputeType: disputeType || 'standard',
       round: round || 1,
-      targetRecipient: targetRecipient || 'bureau',
+      targetRecipient: resolvedRecipient,
       methodology: methodology,
       metro2Violations: metro2Violations,
       priorDisputeDate: priorDisputeDate,
@@ -568,7 +569,7 @@ async function postHandler(request: NextRequest) {
       round: round || 1,
       reasonCodes,
       policyDecision,
-      escalationPath: targetRecipient || 'bureau',
+      escalationPath: resolvedRecipient,
       priorDisputeId: priorDisputeId || null,
       methodology: methodology || null,
       letterContent: generation.letter,

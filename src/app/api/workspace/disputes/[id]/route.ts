@@ -7,7 +7,7 @@ import { clients, disputes, negativeItems, disputeOutcomes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
-import { decryptDisputeData, decryptNegativeItemData } from '@/lib/db-encryption';
+import { decryptDisputeData, decryptNegativeItemData, DECRYPTION_FAILED } from '@/lib/db-encryption';
 import { recordLibraryOutcome } from '@/lib/letter-library-effectiveness';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { triggerAutomation } from '@/lib/email-service';
@@ -144,7 +144,7 @@ export async function GET(
         analysis_confidence: dispute.analysisConfidence,
         auto_selected: dispute.autoSelected,
         escalation_reason: dispute.escalationReason,
-        creditor_name: disputeCreditorName || negativeItemCreditorName,
+         creditor_name: disputeCreditorName !== DECRYPTION_FAILED ? (disputeCreditorName || negativeItemCreditorName) : negativeItemCreditorName,
         account_number: dispute.accountNumber,
         created_at: dispute.createdAt?.toISOString(),
         updated_at: dispute.updatedAt?.toISOString(),
@@ -266,7 +266,9 @@ export async function PUT(
     }
     // The tracking date stands in for sentAt when a dispute is marked sent without one, so the first-package event and
     // the response deadlines have a real date.
-    const effectiveSentAt = sentAt !== undefined ? sentAt : (sendingNow && submissionDate ? submissionDate : undefined);
+    const effectiveSentAt = sendingNow
+      ? (sentAt instanceof Date || typeof sentAt === 'string' ? sentAt : submissionDate)
+      : sentAt;
 
     const hasSubmissionTracking = Boolean(submissionMethod && submissionRecipient && (submissionDate || sentAt));
     if (isMarkingSubmitted && !hasSubmissionTracking) {
@@ -278,7 +280,7 @@ export async function PUT(
     let preflight: SubmissionPreflight | undefined;
     if (sendingNow) preflight = await assertSubmissionAllowed(currentDispute);
 
-    if (letterContent !== undefined) {
+    if (letterContent !== undefined && !sendingNow) {
       if (typeof letterContent !== 'string') {
         return NextResponse.json({ error: 'letterContent must be a string' }, { status: 400 });
       }
@@ -464,6 +466,14 @@ export async function PUT(
         updateData,
         actorUserId: adminUser.id,
         preflight,
+        letter: sendingNow && typeof letterContent === 'string' ? {
+          disputeId: id,
+          content: letterContent,
+          source: 'manual',
+          actorUserId: adminUser.id,
+          acknowledgeWarnings: acknowledgeWarnings === true,
+          expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined,
+        } : undefined,
       });
     } else {
       await db
@@ -528,7 +538,7 @@ export async function PUT(
     // Trigger email automations based on status/outcome changes
     try {
       // Dispute marked as sent
-      if (sentAt && currentDispute.sentAt === null) {
+       if (sendingNow && effectiveSentAt && currentDispute.sentAt === null) {
         const responseDeadlineDate = updatedDispute.responseDeadline 
           ? formatLetterDate(new Date(updatedDispute.responseDeadline))
           : 'within 30 days';

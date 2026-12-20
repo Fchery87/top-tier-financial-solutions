@@ -6,7 +6,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { eq, and, gte, desc } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
-import { decryptDisputeData, decryptNegativeItemData } from '@/lib/db-encryption';
+import { decryptDisputeData, decryptNegativeItemData, DECRYPTION_FAILED } from '@/lib/db-encryption';
 
 /** creditorName is an encrypted column on both rows: decrypt before it leaves the server. */
 function decryptedCreditorName(
@@ -15,7 +15,9 @@ function decryptedCreditorName(
 ): string {
   const fromItem = negativeItem ? decryptNegativeItemData({ creditorName: negativeItem.creditorName }).creditorName : null;
   const fromDispute = decryptDisputeData({ creditorName: dispute.creditorName }).creditorName;
-  return (typeof fromItem === 'string' && fromItem) || (typeof fromDispute === 'string' && fromDispute) || 'Unknown';
+  return (typeof fromItem === 'string' && fromItem !== DECRYPTION_FAILED && fromItem)
+    || (typeof fromDispute === 'string' && fromDispute !== DECRYPTION_FAILED && fromDispute)
+    || 'Unknown';
 }
 
 function toISOStringSafe(value: unknown): string | null {

@@ -130,9 +130,9 @@ describe('submitDispute', () => {
     const { afterLock } = mocks.recordFirst.mock.calls[0][1] as { afterLock: () => Promise<void> };
     expect(typeof afterLock).toBe('function');
 
-    // Still cleared: passes, and the gate was read again (once early, once under the lock).
+    // Still cleared: passes, and the gate was read early, under the lock, and at the recorded send date.
     await expect(afterLock()).resolves.toBeUndefined();
-    expect(mocks.syncStatus).toHaveBeenCalledTimes(2);
+    expect(mocks.syncStatus).toHaveBeenCalledTimes(3);
 
     // A cancellation or gate change that committed after the early check is caught under the lock.
     mocks.syncStatus.mockResolvedValue({ records: gateRecordsFor(READY_GATE_FACTS, false), inCancellationWindow: false });

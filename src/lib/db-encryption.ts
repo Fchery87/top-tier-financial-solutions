@@ -89,6 +89,10 @@ export function readableIdentity(value: string): string | null {
   return result;
 }
 
+export function readableDecryptedValue(value: string | null | undefined): string | null {
+  return typeof value === 'string' && value.trim() && value.trim() !== DECRYPTION_FAILED ? value : null;
+}
+
 function safeDecryptValue(value: unknown): unknown {
   if (!value) return value;
 

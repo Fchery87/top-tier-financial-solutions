@@ -146,6 +146,7 @@ async function postHandler(request: NextRequest) {
       );
     }
     const { policyDecision, evidencePacketIds } = claimDecision;
+    const resolvedRecipient = policyDecision.targetRecipient;
 
     // Get client info
     const [client] = await db
@@ -183,7 +184,7 @@ async function postHandler(request: NextRequest) {
       }
     }
 
-    if (targetRecipient === 'cfpb') {
+    if (resolvedRecipient === 'cfpb') {
       if (typeof negativeItemId !== 'string' || !negativeItemId.trim()) {
         return NextResponse.json({ error: 'CFPB generation requires exactly one item per eligible CRA predecessor', reason: 'one_item_required' }, { status: 409 });
       }
@@ -233,7 +234,7 @@ async function postHandler(request: NextRequest) {
       ? { chosen: null, score: 0, rationale: [], runnersUp: [] }
       : await selectLibraryForGeneration({
         round: round || 1,
-        targetRecipient: targetRecipient || 'bureau',
+        targetRecipient: resolvedRecipient,
         bureau,
         itemType: negativeItem?.itemType || 'unknown',
         reasonCodes: normalizedReasonCodes,
@@ -247,7 +248,7 @@ async function postHandler(request: NextRequest) {
     const generation = !consumer ? null : await generateUniqueDisputeLetter({
       disputeType: disputeType || 'standard',
       round: round || 1,
-      targetRecipient: targetRecipient || 'bureau',
+      targetRecipient: resolvedRecipient,
       clientData: consumer,
       itemData: {
         creditorName: negativeItem?.creditorName || 'Unknown Creditor',
@@ -295,7 +296,7 @@ async function postHandler(request: NextRequest) {
         round: round || 1,
         reasonCodes: normalizedReasonCodes,
         policyDecision,
-        escalationPath: escalationPath || targetRecipient || 'bureau',
+        escalationPath: resolvedRecipient,
         methodology,
         letterContent: generatedLetterContent,
         generatedByAi: generation?.source === 'ai',
