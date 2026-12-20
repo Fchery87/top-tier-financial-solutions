@@ -23,8 +23,8 @@ const notActive = () => NextResponse.json(
 /**
  * Records the `first_dispute_package_submitted` Services Rendered event for an engagement, once. Call it inside the
  * transaction that writes the dispute (or the manual record). It locks the engagement row with
- * `SELECT ... FOR UPDATE OF service_engagements` as its first statement, so two concurrent sends (or a send and a manual
- * record) serialise on the row; the loser then finds the event and creates nothing. The same lock re-checks that the
+ * `SELECT ... FOR NO KEY UPDATE OF service_engagements` as its first statement, so two concurrent sends (or a send and a manual
+ * record) serialise on the row (FOR NO KEY UPDATE, not FOR UPDATE: it still conflicts with a cancellation and another send, but not with the FOR KEY SHARE lock that foreign-key inserts such as a gate-check upsert take, so those cannot deadlock against it); the loser then finds the event and creates nothing. The same lock re-checks that the
  * engagement is active and the client's own, so a client cancellation cannot commit between the caller's check and
  * the event. Take no invoice or agreement lock after this one. `occurredAt` is the dispute's sentAt.
  */
@@ -39,13 +39,15 @@ export async function recordFirstDisputePackage(
     notes?: string | null;
     /** Disputes need a credit restoration engagement; the manual record accepts any active one. */
     requireRestoration: boolean;
+    /** Runs once the engagement lock is held, before the event is read or written; throw to refuse and roll back. */
+    afterLock?: () => Promise<void>;
   },
 ): Promise<FirstPackageResult> {
   const locked = await tx.execute(sql`
     SELECT service_engagements.id, service_engagements.status, service_engagements.client_id, service_engagements.service_type
     FROM service_engagements
     WHERE service_engagements.id = ${input.engagementId}
-    FOR UPDATE OF service_engagements
+    FOR NO KEY UPDATE OF service_engagements
   `);
   const engagement = locked.rows[0] as { status: string; client_id: string; service_type: string } | undefined;
   if (!engagement || engagement.client_id !== input.clientId || engagement.status !== 'active') {
@@ -54,6 +56,8 @@ export async function recordFirstDisputePackage(
   if (input.requireRestoration && engagement.service_type !== 'credit_restoration') {
     return { kind: 'refused', response: wrongServiceResponse() };
   }
+
+  if (input.afterLock) await input.afterLock();
 
   const [existing] = await tx
     .select()

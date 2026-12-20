@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   wrongService: vi.fn(),
   syncStatus: vi.fn(),
   recordFirst: vi.fn(),
+  lockShared: vi.fn(),
 }));
 
 vi.mock('@/db/client', () => ({ db: { transaction: mocks.transaction } }));
@@ -19,6 +20,7 @@ vi.mock('@/lib/engagement-active', () => ({
   ENGAGEMENT_NOT_ACTIVE_CODE: 'ENGAGEMENT_NOT_ACTIVE',
   engagementWrongServiceResponse: mocks.wrongService,
   resolveSubmissionEngagement: mocks.resolveEngagement,
+  lockRestorationEngagementShared: mocks.lockShared,
 }));
 vi.mock('@/lib/dispute-draft-generator', () => ({
   DisputeEngagementRefusedError: class extends Error {
@@ -29,9 +31,9 @@ vi.mock('@/lib/dispute-draft-generator', () => ({
 
 const dispute = { id: 'dispute-1', clientId: 'client-1', serviceEngagementId: 'eng-1', sentAt: null };
 const sentAt = new Date('2026-03-10T00:00:00.000Z');
-const submit = async (updateData: Record<string, unknown> = { status: 'sent', sentAt }) => {
+const submit = async (updateData: Record<string, unknown> = { status: 'sent', sentAt }, preflight?: { engagementId: string }) => {
   const { submitDispute } = await import('@/lib/disputes/create-and-submit');
-  return submitDispute({ dispute, updateData, actorUserId: 'staff-1' });
+  return submitDispute({ dispute, updateData, actorUserId: 'staff-1', preflight });
 };
 const refusal = async (promise: Promise<unknown>) => {
   const { disputeRefusalResponse } = await import('@/lib/disputes/create-and-submit');
@@ -49,6 +51,7 @@ beforeEach(() => {
   mocks.syncStatus.mockResolvedValue({ records: gateRecordsFor(), inCancellationWindow: false });
   mocks.recordFirst.mockResolvedValue({ kind: 'created', event: { id: 'event-1' } });
   mocks.wrongService.mockResolvedValue(null);
+  mocks.lockShared.mockResolvedValue(null);
   mocks.persist.mockResolvedValue({ disputeId: 'dispute-1', revision: 1, serviceEngagementId: 'eng-1' });
 });
 
@@ -56,6 +59,7 @@ describe('submitDispute', () => {
   it('records the first package once, at the dispute sentAt, in the transaction that writes the dispute', async () => {
     const result = await submit();
     expect(result).toMatchObject({ serviceEngagementId: 'eng-1', firstPackage: { kind: 'created' } });
+    expect(mocks.syncStatus).toHaveBeenCalledTimes(1);
     expect(mocks.recordFirst).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       engagementId: 'eng-1', clientId: 'client-1', disputeId: 'dispute-1', occurredAt: sentAt, recordedById: 'staff-1', requireRestoration: true,
     }));
@@ -65,7 +69,7 @@ describe('submitDispute', () => {
   it('a second send creates no second event (the helper reports the existing one) and still writes the dispute', async () => {
     mocks.recordFirst.mockResolvedValue({ kind: 'existing', event: { id: 'event-1' } });
     const result = await submit();
-    expect(result.firstPackage.kind).toBe('existing');
+    expect(result.firstPackage?.kind).toBe('existing');
     expect(mocks.update).toHaveBeenCalledTimes(1);
   });
 
@@ -120,6 +124,75 @@ describe('submitDispute', () => {
     const { submitDispute } = await import('@/lib/disputes/create-and-submit');
     await submitDispute({ dispute: { ...dispute, serviceEngagementId: null }, updateData: { status: 'sent', sentAt }, actorUserId: 'staff-1' });
     expect(set).toHaveBeenCalledWith(expect.objectContaining({ serviceEngagementId: 'eng-9', status: 'sent' }));
+  });
+  it('re-evaluates the Compliance Gate and the Cancellation Window from records read after the lock is taken', async () => {
+    await submit();
+    const { afterLock } = mocks.recordFirst.mock.calls[0][1] as { afterLock: () => Promise<void> };
+    expect(typeof afterLock).toBe('function');
+
+    // Still cleared: passes, and the gate was read again (once early, once under the lock).
+    await expect(afterLock()).resolves.toBeUndefined();
+    expect(mocks.syncStatus).toHaveBeenCalledTimes(2);
+
+    // A cancellation or gate change that committed after the early check is caught under the lock.
+    mocks.syncStatus.mockResolvedValue({ records: gateRecordsFor(READY_GATE_FACTS, false), inCancellationWindow: false });
+    await expect(afterLock()).rejects.toMatchObject({ code: 'COMPLIANCE_GATE_BLOCKED' });
+    mocks.syncStatus.mockResolvedValue({ records: gateRecordsFor(), inCancellationWindow: true });
+    await expect(afterLock()).rejects.toMatchObject({ code: 'CANCELLATION_WINDOW_OPEN' });
+  });
+
+  it('a gate that turns blocked under the lock rolls the send back: no dispute update', async () => {
+    mocks.recordFirst.mockImplementation(async (_tx: unknown, input: { afterLock: () => Promise<void> }) => {
+      mocks.syncStatus.mockResolvedValue({ records: gateRecordsFor(READY_GATE_FACTS, false), inCancellationWindow: false });
+      await input.afterLock();
+      return { kind: 'created', event: { id: 'event-1' } };
+    });
+    const response = await refusal(submit());
+    expect(response.status).toBe(409);
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it('skips the preflight when the route already ran it', async () => {
+    await submit({ status: 'sent', sentAt }, { engagementId: 'eng-1' });
+    expect(mocks.resolveEngagement).not.toHaveBeenCalled();
+    expect(mocks.syncStatus).not.toHaveBeenCalled();
+    expect(mocks.recordFirst).toHaveBeenCalled();
+  });
+
+  it('assertSubmissionAllowed refuses without writing anything', async () => {
+    const { assertSubmissionAllowed } = await import('@/lib/disputes/create-and-submit');
+    mocks.syncStatus.mockResolvedValue({ records: gateRecordsFor(), inCancellationWindow: true });
+    await expect(assertSubmissionAllowed(dispute)).rejects.toMatchObject({ code: 'CANCELLATION_WINDOW_OPEN' });
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it('a dispute that already has sentAt only gets an ownership check: no gate re-run, no event', async () => {
+    mocks.syncStatus.mockResolvedValue({ records: gateRecordsFor(READY_GATE_FACTS, false), inCancellationWindow: true });
+    const { submitDispute } = await import('@/lib/disputes/create-and-submit');
+    const result = await submitDispute({
+      dispute: { ...dispute, sentAt: new Date('2026-03-01T00:00:00.000Z') },
+      updateData: { trackingNumber: 'NEW-1' },
+      actorUserId: 'staff-1',
+    });
+    expect(result.firstPackage).toBeNull();
+    expect(mocks.resolveEngagement).toHaveBeenCalledWith('eng-1', 'client-1');
+    expect(mocks.syncStatus).not.toHaveBeenCalled();
+    expect(mocks.recordFirst).not.toHaveBeenCalled();
+    expect(mocks.lockShared).toHaveBeenCalled();
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('a sent dispute whose engagement is no longer the client\'s own active one is still refused', async () => {
+    mocks.resolveEngagement.mockResolvedValue({
+      engagementId: null,
+      response: NextResponse.json({ code: 'ENGAGEMENT_NOT_ACTIVE' }, { status: 409 }),
+    });
+    const { submitDispute } = await import('@/lib/disputes/create-and-submit');
+    const response = await refusal(submitDispute({
+      dispute: { ...dispute, sentAt: new Date('2026-03-01T00:00:00.000Z') }, updateData: {}, actorUserId: 'staff-1',
+    }));
+    expect(response.status).toBe(409);
+    expect(mocks.update).not.toHaveBeenCalled();
   });
 });
 

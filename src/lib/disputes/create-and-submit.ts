@@ -14,6 +14,7 @@ import {
 import {
   ENGAGEMENT_NOT_ACTIVE_CODE,
   engagementWrongServiceResponse,
+  lockRestorationEngagementShared,
   resolveSubmissionEngagement,
 } from '@/lib/engagement-active';
 import { recordFirstDisputePackage, type FirstPackageResult } from '@/lib/disputes/first-dispute-package';
@@ -76,29 +77,33 @@ export async function createDisputeDraft(
 }
 
 export interface SubmitDisputeInput {
-  dispute: { id: string; clientId: string; serviceEngagementId: string | null; sentAt: Date | null };
+  dispute: {
+    id: string;
+    clientId: string;
+    serviceEngagementId: string | null;
+    sentAt: Date | null;
+    /** True when the dispute is already past draft/ready, so this write only edits it (no gate, no event). */
+    alreadySent?: boolean;
+  };
   /** The columns the route computed for this update (status, sentAt, tracking, deadlines, history...). */
   updateData: Record<string, unknown>;
   actorUserId: string | null;
+  /** Set when the route already ran `assertSubmissionAllowed` (before saving a letter), so it is not repeated up front. */
+  preflight?: SubmissionPreflight;
+}
+
+export interface SubmissionPreflight {
+  engagementId: string;
 }
 
 export interface SubmitDisputeResult {
   serviceEngagementId: string;
-  firstPackage: FirstPackageResult;
+  /** Null when the dispute was already sent (a tracking edit records no event). */
+  firstPackage: FirstPackageResult | null;
 }
 
-/**
- * Marks a dispute sent. Refuses (typed errors, HTTP 409) when there is no active credit restoration engagement, when the
- * Compliance Gate is not cleared, or while the Cancellation Window is open. On success, in ONE transaction that holds
- * the engagement row FOR UPDATE: records the `first_dispute_package_submitted` event once for the engagement (occurredAt
- * is the dispute's sentAt) and writes the dispute update. Callers must have validated Submission Tracking.
- */
-export async function submitDispute(input: SubmitDisputeInput): Promise<SubmitDisputeResult> {
-  const { dispute, updateData } = input;
-  const resolved = await resolveSubmissionEngagement(dispute.serviceEngagementId, dispute.clientId);
-  if (resolved.response) throw new DisputeEngagementRefusedError(resolved.response);
-  const engagementId = resolved.engagementId;
-
+/** Refuses with the typed errors unless the engagement's Compliance Gate is cleared and its Cancellation Window is over. */
+async function refuseUnlessGateCleared(engagementId: string): Promise<void> {
   const gate = await syncComplianceGateStatus(engagementId);
   if (!gate) {
     throw new DisputeEngagementRefusedError(NextResponse.json(
@@ -125,11 +130,55 @@ export async function submitDispute(input: SubmitDisputeInput): Promise<SubmitDi
       'Compliance Gate must pass before a dispute is sent',
     );
   }
+}
 
-  const sentAt = (updateData.sentAt instanceof Date ? updateData.sentAt : null) ?? dispute.sentAt ?? new Date();
+/**
+ * The early (unlocked) check for sending a dispute: resolves the active credit restoration engagement, then requires the
+ * Compliance Gate cleared and the Cancellation Window over. A route calls it before it saves anything, so a refused send
+ * leaves no side effect. `submitDispute` repeats the gate under the engagement lock.
+ */
+export async function assertSubmissionAllowed(
+  dispute: { clientId: string; serviceEngagementId: string | null },
+): Promise<SubmissionPreflight> {
+  const resolved = await resolveSubmissionEngagement(dispute.serviceEngagementId, dispute.clientId);
+  if (resolved.response) throw new DisputeEngagementRefusedError(resolved.response);
+  await refuseUnlessGateCleared(resolved.engagementId);
+  return { engagementId: resolved.engagementId };
+}
+
+/**
+ * Sends a dispute (an unsent one moving to sent). Refuses (typed errors, HTTP 409) when there is no active credit
+ * restoration engagement, when the Compliance Gate is not cleared, or while the Cancellation Window is open. The gate is
+ * checked early (fast path) and again inside the transaction once the engagement row is locked FOR NO KEY UPDATE, from
+ * records read after the lock, so a cancellation or a gate change that commits in between is caught. The transaction
+ * records the `first_dispute_package_submitted` event once for the engagement (occurredAt is the dispute's sentAt) and
+ * writes the dispute update. Callers must have validated Submission Tracking.
+ *
+ * A dispute that is already sent (`alreadySent`, default: it has a `sentAt`) is only being edited (tracking details, response data): the gate is not
+ * re-run and no event is recorded; the engagement must still be the client's own and active.
+ */
+export async function submitDispute(input: SubmitDisputeInput): Promise<SubmitDisputeResult> {
+  const { dispute, updateData } = input;
+
+  if (dispute.alreadySent ?? Boolean(dispute.sentAt)) {
+    const resolved = await resolveSubmissionEngagement(dispute.serviceEngagementId, dispute.clientId);
+    if (resolved.response) throw new DisputeEngagementRefusedError(resolved.response);
+    const engagementId = resolved.engagementId;
+    await db.transaction(async (tx) => {
+      const refusal = await lockRestorationEngagementShared(tx, engagementId, dispute.clientId);
+      if (refusal) throw new DisputeEngagementRefusedError(refusal);
+      const bind = dispute.serviceEngagementId ? {} : { serviceEngagementId: engagementId };
+      await tx.update(disputes).set({ ...updateData, ...bind }).where(eq(disputes.id, dispute.id));
+    });
+    return { serviceEngagementId: engagementId, firstPackage: null };
+  }
+
+  const { engagementId } = input.preflight ?? await assertSubmissionAllowed(dispute);
+
+  const sentAt = (updateData.sentAt instanceof Date ? updateData.sentAt : null) ?? new Date();
   const firstPackage = await db.transaction(async (tx) => {
-    // The helper's FOR UPDATE lock is the first statement: it re-checks the engagement (active, restoration, the
-    // client's own) and serialises concurrent sends, so only one writes the event.
+    // The helper's lock is the first statement: it re-checks the engagement (active, restoration, the client's own)
+    // and serialises concurrent sends, so only one writes the event. The gate is re-evaluated once it is held.
     const outcome = await recordFirstDisputePackage(tx, {
       engagementId,
       clientId: dispute.clientId,
@@ -137,6 +186,7 @@ export async function submitDispute(input: SubmitDisputeInput): Promise<SubmitDi
       occurredAt: sentAt,
       recordedById: input.actorUserId,
       requireRestoration: true,
+      afterLock: () => refuseUnlessGateCleared(engagementId),
     });
     if (outcome.kind === 'refused') throw new DisputeEngagementRefusedError(outcome.response);
     const bind = dispute.serviceEngagementId ? {} : { serviceEngagementId: engagementId };

@@ -29,7 +29,9 @@ describe('recordFirstDisputePackage', () => {
 
     expect(result.kind).toBe('created');
     const lock = dialect.sqlToQuery((tx.execute.mock.calls[0] as unknown as [never])[0]);
-    expect(lock.sql).toMatch(/FOR UPDATE OF service_engagements/i);
+    // NO KEY UPDATE: a plain FOR UPDATE would block the FOR KEY SHARE lock every foreign-key insert takes on the engagement.
+    expect(lock.sql).toMatch(/FOR NO KEY UPDATE OF service_engagements/i);
+    expect(lock.sql).not.toMatch(/FOR UPDATE/i);
     expect(lock.sql).toContain('service_engagements.status');
     expect(lock.sql).toContain('service_engagements.id');
     expect(lock.params).toEqual(['eng-1']);
@@ -70,5 +72,18 @@ describe('recordFirstDisputePackage', () => {
     const { recordFirstDisputePackage } = await import('@/lib/disputes/first-dispute-package');
     const tx = makeTx({ engagement: { service_type: 'credit_audit' } });
     expect((await recordFirstDisputePackage(tx as never, { ...input, requireRestoration: false })).kind).toBe('created');
+  });
+
+  it('runs the afterLock check once the lock is held and before anything is read or inserted; a refusal stops the record', async () => {
+    const { recordFirstDisputePackage } = await import('@/lib/disputes/first-dispute-package');
+    const tx = makeTx({});
+    const afterLock = vi.fn(async () => { expect(tx.select).not.toHaveBeenCalled(); });
+    await recordFirstDisputePackage(tx as never, { ...input, afterLock });
+    expect(afterLock).toHaveBeenCalledTimes(1);
+    expect(tx.execute.mock.invocationCallOrder[0]).toBeLessThan(afterLock.mock.invocationCallOrder[0]);
+
+    const tx2 = makeTx({});
+    await expect(recordFirstDisputePackage(tx2 as never, { ...input, afterLock: async () => { throw new Error('gate changed'); } })).rejects.toThrow('gate changed');
+    expect(tx2.insert).not.toHaveBeenCalled();
   });
 });
