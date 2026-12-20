@@ -1,0 +1,244 @@
+// Shared reading of three-bureau report rows (label, then one value per bureau) for the
+// SmartCredit HTML parser and the IdentityIQ / SmartCredit PDF extractors.
+// Statuses are read only from dedicated status fields, with whole-word patterns, so a
+// balance ($300), a limit ($6,000), a date (03/30/2024) or "charge card" is never a delinquency.
+
+import type { ParsedAccount, ParsedAccountBureau, ParsedCreditData, ParsedNegativeItem } from './pdf-parser';
+import { parseMonthDayYearDate, parseMonthYearDate } from './report-date';
+
+export const BUREAUS: readonly ParsedAccountBureau[] = ['transunion', 'experian', 'equifax'];
+
+export type BureauField =
+  | 'accountNumber' | 'accountType' | 'accountTypeDetail' | 'accountStatus' | 'paymentStatus'
+  | 'balance' | 'creditLimit' | 'highCredit' | 'monthlyPayment' | 'pastDue'
+  | 'dateOpened' | 'dateReported' | 'dateOfLastPayment' | 'dateOfLastActivity'
+  | 'dateOfFirstDelinquency' | 'removalDate' | 'originalCreditor' | 'comments';
+
+// Order matters: more specific labels first.
+const FIELD_LABELS: Array<[RegExp, BureauField]> = [
+  [/^date\s*of\s*first\s*delinquency|^dofd\b/i, 'dateOfFirstDelinquency'],
+  [/removed\s*by|removal\s*date|on\s*record\s*until|estimated\s*removal/i, 'removalDate'],
+  [/^original\s*creditor/i, 'originalCreditor'],
+  [/^(?:account|acct)\s*(?:#|no\.?|number)/i, 'accountNumber'],
+  [/^account\s*type\s*-\s*detail/i, 'accountTypeDetail'],
+  [/^(?:account\s*)?type\b/i, 'accountType'],
+  [/^payment\s*status|^pay\s*status/i, 'paymentStatus'],
+  [/^(?:account\s*)?status|^condition/i, 'accountStatus'],
+  [/^(?:current\s*)?balance|^amount\s*owed/i, 'balance'],
+  [/^credit\s*limit|^limit\b/i, 'creditLimit'],
+  [/^high\s*(?:credit|balance)/i, 'highCredit'],
+  [/^monthly\s*payment|^payment\s*amount/i, 'monthlyPayment'],
+  [/^past\s*due/i, 'pastDue'],
+  [/^date\s*opened|^opened\b/i, 'dateOpened'],
+  [/^last\s*reported|^date\s*reported|^reported\b/i, 'dateReported'],
+  [/^date\s*of\s*last\s*payment|^last\s*payment/i, 'dateOfLastPayment'],
+  [/^date\s*(?:of\s*)?last\s*activ|^last\s*activ/i, 'dateOfLastActivity'],
+  [/^comments?|^remarks?/i, 'comments'],
+];
+
+export function fieldForLabel(label: string): BureauField | undefined {
+  const clean = label.replace(/:\s*$/, '').trim();
+  return FIELD_LABELS.find(([pattern]) => pattern.test(clean))?.[1];
+}
+
+export function bureauForLabel(label: string): ParsedAccountBureau | undefined {
+  const t = label.toLowerCase().replace(/\s+/g, '');
+  if (t === 'transunion' || t === 'tu') return 'transunion';
+  if (t === 'experian' || t === 'exp' || t === 'ex') return 'experian';
+  if (t === 'equifax' || t === 'eqf' || t === 'eq') return 'equifax';
+  return undefined;
+}
+
+const EMPTY = /^(?:-+|—|n\/?a|none)?$/i;
+
+export function cleanValue(raw: string | undefined | null): string | undefined {
+  const value = (raw ?? '').replace(/\s+/g, ' ').trim();
+  return EMPTY.test(value) ? undefined : value;
+}
+
+/** Money in integer cents. */
+export function parseMoney(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const match = raw.replace(/,/g, '').match(/-?\$?\s*(\d+(?:\.\d{1,2})?)/);
+  if (!match) return undefined;
+  return Math.round(parseFloat(match[1]) * 100);
+}
+
+/** MM/DD/YYYY or MM/YYYY; impossible calendar dates are rejected, not rolled forward. */
+export function parseDateCell(raw: string | undefined): Date | undefined {
+  if (!raw) return undefined;
+  const full = raw.match(/\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b/);
+  if (full) return parseMonthDayYearDate(full[1]);
+  const monthYear = raw.match(/\b(\d{1,2}[/-]\d{4})\b/);
+  return monthYear ? parseMonthYearDate(monthYear[1]) : undefined;
+}
+
+const LATE = /\b(?:late\s*(30|60|90|120|150|180)|(30|60|90|120|150|180)\s*days?\s*(?:late|past\s*due|delinquent))\b/i;
+const COLLECTION = /\b(?:in\s+)?collections?\b|\bplaced\s+for\s+collection\b/i;
+const CHARGE_OFF = /\bcharg(?:e|ed)[\s-]*off\b|\bchargeoff\b|\bwritten\s+off\b|\bprofit\s+and\s+loss\b/i;
+const CLOSED = /\bclosed\b/i;
+const PAID = /\bpaid\b/i;
+const DEROGATORY = /\b(?:derogatory|delinquent|repossess(?:ion|ed)|foreclos(?:ure|ed)|bankruptcy|settled\s+for\s+less)\b/i;
+
+export interface StatusReading {
+  accountStatus: 'open' | 'closed' | 'collection' | 'charge_off' | 'paid';
+  /** current, collection, charge_off or N_days_late. */
+  paymentStatus: string;
+  lateDays: number;
+  derogatory: boolean;
+}
+
+/**
+ * Reads the account and payment status from the dedicated status fields only.
+ * Collection and charge-off are checked before closed, so "Closed - charged off" is a charge-off.
+ */
+export function readStatus(fields: { accountStatus?: string; paymentStatus?: string; accountType?: string; accountTypeDetail?: string }): StatusReading {
+  const status = [fields.accountStatus, fields.paymentStatus].filter(Boolean).join(' | ');
+  const type = [fields.accountType, fields.accountTypeDetail].filter(Boolean).join(' ');
+  const lateMatch = status.match(LATE);
+  const lateDays = lateMatch ? parseInt(lateMatch[1] ?? lateMatch[2], 10) : 0;
+
+  let accountStatus: StatusReading['accountStatus'] = 'open';
+  if (COLLECTION.test(status) || COLLECTION.test(type)) accountStatus = 'collection';
+  else if (CHARGE_OFF.test(status)) accountStatus = 'charge_off';
+  else if (CLOSED.test(status)) accountStatus = 'closed';
+  else if (PAID.test(status)) accountStatus = 'paid';
+
+  let paymentStatus = 'current';
+  if (accountStatus === 'collection') paymentStatus = 'collection';
+  else if (accountStatus === 'charge_off') paymentStatus = 'charge_off';
+  else if (lateDays) paymentStatus = `${lateDays}_days_late`;
+
+  const derogatory = accountStatus === 'collection' || accountStatus === 'charge_off' || lateDays >= 30 || DEROGATORY.test(status);
+  return { accountStatus, paymentStatus, lateDays, derogatory };
+}
+
+export function accountTypeFor(type: string | undefined, detail: string | undefined, status: StatusReading): string {
+  if (status.accountStatus === 'collection') return 'collection';
+  const t = `${type ?? ''} ${detail ?? ''}`.toLowerCase();
+  if (/\bcredit\s*card\b|\brevolving\b|\bcharge\s*card\b/.test(t)) return 'credit_card';
+  if (/\bauto\b|\bvehicle\b/.test(t)) return 'auto_loan';
+  if (/\bmortgage\b|\breal\s*estate\b/.test(t)) return 'mortgage';
+  if (/\bstudent\b|\beducation/.test(t)) return 'student_loan';
+  if (/\binstallment\b|\bpersonal\s*loan\b/.test(t)) return 'personal_loan';
+  return 'other';
+}
+
+export type BureauValues = Partial<Record<BureauField, string>>;
+
+/** Builds one bureau's account from its column of values. */
+export function buildBureauAccount(input: {
+  creditorName: string;
+  bureau: ParsedAccountBureau;
+  values: BureauValues;
+  tradelineGroup: string;
+  sourceText?: string;
+}): ParsedAccount | undefined {
+  const v = input.values;
+  // A bureau column with no account number, status or balance does not report this tradeline.
+  if (!v.accountNumber && !v.accountStatus && !v.paymentStatus && !v.balance) return undefined;
+  const status = readStatus(v);
+  const account: ParsedAccount = {
+    creditorName: input.creditorName,
+    accountNumber: v.accountNumber,
+    accountType: accountTypeFor(v.accountType, v.accountTypeDetail, status),
+    accountStatus: status.accountStatus,
+    paymentStatus: status.paymentStatus,
+    balance: parseMoney(v.balance),
+    creditLimit: parseMoney(v.creditLimit),
+    highCredit: parseMoney(v.highCredit),
+    monthlyPayment: parseMoney(v.monthlyPayment),
+    pastDueAmount: parseMoney(v.pastDue),
+    dateOpened: parseDateCell(v.dateOpened),
+    dateReported: parseDateCell(v.dateReported),
+    dateOfLastPayment: parseDateCell(v.dateOfLastPayment),
+    dateOfLastActivity: parseDateCell(v.dateOfLastActivity),
+    dateOfFirstDelinquency: parseDateCell(v.dateOfFirstDelinquency),
+    bureauStatedRemovalDate: parseDateCell(v.removalDate),
+    originalCreditor: v.originalCreditor,
+    bureau: input.bureau,
+    tradelineGroup: input.tradelineGroup,
+    remarks: v.comments,
+    isNegative: status.derogatory || (parseMoney(v.pastDue) ?? 0) > 0,
+    riskLevel: riskFor(status),
+    sourceText: input.sourceText,
+  };
+  account.bureauEvidence = {
+    [input.bureau]: Object.fromEntries(Object.entries({
+      // The evidence keeps the bureau's own type wording; the account carries the normalized type.
+      accountNumber: account.accountNumber, accountType: v.accountType ?? account.accountType, accountStatus: account.accountStatus,
+      balance: account.balance, creditLimit: account.creditLimit, highCredit: account.highCredit,
+      monthlyPayment: account.monthlyPayment, pastDueAmount: account.pastDueAmount, paymentStatus: account.paymentStatus,
+      dateOpened: account.dateOpened, dateReported: account.dateReported, sourceText: input.sourceText,
+    }).filter(([, value]) => value !== undefined)),
+  };
+  return account;
+}
+
+function riskFor(status: StatusReading): string {
+  if (status.accountStatus === 'collection' || status.accountStatus === 'charge_off' || status.lateDays >= 120) return 'severe';
+  if (status.lateDays >= 90) return 'high';
+  if (status.lateDays >= 60) return 'medium';
+  return 'low';
+}
+
+/** One negative item per negative bureau account. */
+export function negativeItemsFor(accounts: ParsedAccount[]): ParsedNegativeItem[] {
+  return accounts.filter((account) => account.isNegative).map((account) => {
+    const late = account.paymentStatus?.match(/^(\d+)_days_late$/);
+    const lateDays = late ? parseInt(late[1], 10) : 0;
+    const itemType = account.accountStatus === 'collection' ? 'collection'
+      : account.accountStatus === 'charge_off' ? 'charge_off'
+        : lateDays ? 'late_payment' : 'derogatory';
+    return {
+      itemType,
+      creditorName: account.creditorName,
+      originalCreditor: account.originalCreditor,
+      accountNumber: account.accountNumber,
+      amount: account.balance,
+      dateReported: account.dateReported,
+      dateOfLastActivity: account.dateOfLastActivity,
+      dateOfFirstDelinquency: account.dateOfFirstDelinquency,
+      bureauStatedRemovalDate: account.bureauStatedRemovalDate,
+      bureau: account.bureau,
+      tradelineGroup: account.tradelineGroup,
+      riskSeverity: itemType === 'collection' || itemType === 'charge_off' || lateDays >= 90 ? 'high' : 'medium',
+    };
+  });
+}
+
+export function summarize(accounts: ParsedAccount[]): ParsedCreditData['summary'] {
+  // One tradeline reported by three bureaus counts once.
+  const groups = new Map<string, ParsedAccount[]>();
+  accounts.forEach((account, index) => {
+    const key = account.tradelineGroup ?? `single-${index}`;
+    groups.set(key, [...(groups.get(key) ?? []), account]);
+  });
+  const tradelines = [...groups.values()];
+  const isOpen = (group: ParsedAccount[]) => group.some((a) => a.accountStatus === 'open');
+  let totalDebt = 0;
+  let totalCreditLimit = 0;
+  for (const group of tradelines) {
+    totalDebt += Math.max(0, ...group.map((a) => a.balance ?? 0));
+    totalCreditLimit += Math.max(0, ...group.map((a) => a.creditLimit ?? 0));
+  }
+  return {
+    totalAccounts: tradelines.length,
+    openAccounts: tradelines.filter(isOpen).length,
+    closedAccounts: tradelines.filter((group) => !isOpen(group)).length,
+    totalDebt,
+    totalCreditLimit,
+    utilizationPercent: totalCreditLimit > 0 ? Math.round((totalDebt / totalCreditLimit) * 100) : 0,
+  };
+}
+
+/** Scores only when a bureau name sits next to a plausible score; never one score copied to every bureau. */
+export function scoresFromText(text: string): ParsedCreditData['scores'] {
+  const scores: ParsedCreditData['scores'] = {};
+  for (const match of text.matchAll(/\b(TransUnion|Experian|Equifax)\b[^\d\n]{0,30}?(?:score[^\d\n]{0,10})?\b(\d{3})\b/gi)) {
+    const bureau = bureauForLabel(match[1]);
+    const score = parseInt(match[2], 10);
+    if (bureau && score >= 300 && score <= 850 && scores[bureau] === undefined) scores[bureau] = score;
+  }
+  return scores;
+}

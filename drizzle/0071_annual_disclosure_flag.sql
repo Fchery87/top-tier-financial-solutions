@@ -1,0 +1,1 @@
+ALTER TABLE "credit_reports" ADD COLUMN "is_annual_disclosure" boolean DEFAULT false NOT NULL;

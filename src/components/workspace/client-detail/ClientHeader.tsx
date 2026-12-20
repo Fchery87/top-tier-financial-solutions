@@ -36,6 +36,7 @@ export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
   const [bureau, setBureau] = React.useState('combined');
   const [file, setFile] = React.useState<File | null>(null);
   const [reportDate, setReportDate] = React.useState('');
+  const [annualDisclosure, setAnnualDisclosure] = React.useState(false);
   const fileInput = React.useRef<HTMLInputElement>(null);
 
   React.useEffect(() => {
@@ -63,12 +64,14 @@ export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
       formData.append('client_id', clientId);
       formData.append('bureau', bureau);
       if (reportDate) formData.append('report_date', reportDate);
+      if (annualDisclosure) formData.append('is_annual_disclosure', 'true');
       const response = await fetch('/api/workspace/credit-reports/upload', { method: 'POST', body: formData });
       if (response.ok) {
         setShowUpload(false);
         setFile(null);
         setBureau('combined');
         setReportDate('');
+        setAnnualDisclosure(false);
         router.refresh();
       } else {
         const body = await response.json().catch(() => ({}));
@@ -139,6 +142,13 @@ export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
           <label htmlFor="upload-report-date" className="text-sm font-medium">Report Date (Optional)</label>
           <Input id="upload-report-date" type="date" value={reportDate} onChange={(e) => setReportDate(e.target.value)} />
         </div>
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-0.5 h-4 w-4 accent-secondary" checked={annualDisclosure} onChange={(e) => setAnnualDisclosure(e.target.checked)} />
+          <span>
+            <span className="font-medium">Free annual disclosure</span>
+            <span className="block text-xs text-muted-foreground">A report from AnnualCreditReport.com.</span>
+          </span>
+        </label>
         <div>
           <label htmlFor="upload-file" className="text-sm font-medium">File</label>
           <button

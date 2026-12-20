@@ -5,13 +5,15 @@ export interface CreditReportFile {
   bureau: 'transunion' | 'experian' | 'equifax' | 'combined' | null;
   reportDate: Date | null;
   sourceProvider: string | null; // e.g. 'identityiq', from detect-source, or the API name
+  /** A free annual disclosure (AnnualCreditReport.com): set by the uploader or by source detection. */
+  isAnnualDisclosure?: boolean;
 }
 
 export interface CreditReportConnector {
   id: string;
   label: string;
   capabilities: { upload: boolean; pull: boolean };
-  ingestUpload?(input: { file: File; bureau: string | null; reportDate: string | null }): Promise<CreditReportFile>;
+  ingestUpload?(input: { file: File; bureau: string | null; reportDate: string | null; isAnnualDisclosure?: boolean }): Promise<CreditReportFile>;
   pull?(input: { clientId: string; engagementId: string | null }): Promise<CreditReportFile>;
 }
 

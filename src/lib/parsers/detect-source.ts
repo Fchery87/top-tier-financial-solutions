@@ -12,6 +12,13 @@ export type CreditReportSource =
   | 'equifax'
   | 'unknown';
 
+/** Sources with dedicated, tested parsers (HTML and PDF). A report from any other source needs staff review. */
+export const DEDICATED_PARSER_SOURCES: readonly CreditReportSource[] = ['identityiq', 'smartcredit'];
+
+export function hasDedicatedParser(source: string | undefined): boolean {
+  return DEDICATED_PARSER_SOURCES.includes(source as CreditReportSource);
+}
+
 export interface SourceDetectionResult {
   source: CreditReportSource;
   confidence: 'high' | 'medium' | 'low';
@@ -19,94 +26,106 @@ export interface SourceDetectionResult {
   signatures: string[];
 }
 
-// Signature patterns for each monitoring service
-const SOURCE_SIGNATURES: Record<CreditReportSource, RegExp[]> = {
+// Signature patterns for each source, with a weight. Provider-specific marks (a provider's own name
+// or domain) weigh 3; loose phrases weigh less; generic bureau URLs, product names and score labels,
+// which any report can mention, weigh 1. Confidence comes from the winning source's total weight.
+type Signature = [RegExp, number];
+const STRONG = 3;
+const LOOSE = 2;
+const GENERIC = 1;
+
+const SOURCE_SIGNATURES: Record<CreditReportSource, Signature[]> = {
   identityiq: [
-    /identityiq/i,
-    /identity\s*iq/i,
-    /idiq/i,
-    /class="?iq-/i,
-    /id="?iq-/i,
-    /data-iq-/i,
-    /IdentityIQ\.com/i,
-    /Your\s+IdentityIQ\s+Report/i,
+    [/identityiq/i, STRONG],
+    [/identity\s+iq/i, LOOSE],
+    [/\bidiq\b/i, LOOSE],
+    [/class="?iq-/i, GENERIC],
+    [/id="?iq-/i, GENERIC],
+    [/data-iq-/i, GENERIC],
+    [/IdentityIQ\.com/i, STRONG],
+    [/Your\s+IdentityIQ\s+Report/i, STRONG],
   ],
   smartcredit: [
-    /smartcredit/i,
-    /smart\s*credit/i,
-    /class="?sc-/i,
-    /smartcredit\.com/i,
-    /SmartCredit\s+Report/i,
-    /data-smartcredit/i,
+    [/smartcredit/i, STRONG],
+    [/smart\s+credit\s+report/i, LOOSE],
+    [/class="?sc-/i, GENERIC],
+    [/smartcredit\.com/i, STRONG],
+    [/SmartCredit\s+Report/i, STRONG],
+    [/data-smartcredit/i, STRONG],
   ],
   privacyguard: [
-    /privacyguard/i,
-    /privacy\s*guard/i,
-    /class="?pg-/i,
-    /privacyguard\.com/i,
-    /PrivacyGuard\s+Report/i,
+    [/privacyguard/i, STRONG],
+    [/privacy\s+guard/i, LOOSE],
+    [/class="?pg-/i, GENERIC],
+    [/privacyguard\.com/i, STRONG],
   ],
   myscoreiq: [
-    /myscoreiq/i,
-    /my\s*score\s*iq/i,
-    /class="?msiq-/i,
-    /myscoreiq\.com/i,
-    /MyScoreIQ\s+Report/i,
+    [/myscoreiq/i, STRONG],
+    [/my\s+score\s+iq/i, LOOSE],
+    [/class="?msiq-/i, GENERIC],
+    [/myscoreiq\.com/i, STRONG],
   ],
   creditkarma: [
-    /creditkarma/i,
-    /credit\s*karma/i,
-    /creditkarma\.com/i,
-    /class="?ck-/i,
+    [/creditkarma/i, STRONG],
+    [/credit\s+karma/i, LOOSE],
+    [/class="?ck-/i, GENERIC],
   ],
   annualcreditreport: [
-    /annualcreditreport/i,
-    /annual\s*credit\s*report/i,
-    /annualcreditreport\.com/i,
-    /Free\s+Annual\s+Credit\s+Report/i,
-    /AnnualCreditReport\.com/i,
-    /Disclosure\s+Report/i,
-    /Your\s+Free\s+Credit\s+Report/i,
-    /centralsource/i,
+    [/annualcreditreport/i, STRONG],
+    [/annual\s+credit\s+report/i, LOOSE],
+    [/Free\s+Annual\s+Credit\s+Report/i, LOOSE],
+    [/centralsource/i, LOOSE],
+    [/Disclosure\s+Report/i, GENERIC],
+    [/Your\s+Free\s+Credit\s+Report/i, GENERIC],
   ],
   experian: [
-    /experian\.com/i,
-    /Experian\s+Credit\s+Report/i,
-    /class="?experian-/i,
-    /class="?ex-/i,
-    /data-experian/i,
-    /FICO.*Score.*8/i,
-    /Experian\s+Member/i,
-    /experian\.com\/consumer/i,
-    /Potentially\s+Negative\s+Information/i,
-    /Your\s+Experian\s+Credit\s+Report/i,
+    [/experian\.com/i, GENERIC],
+    [/Experian\s+Credit\s+Report/i, GENERIC],
+    [/class="?experian-/i, GENERIC],
+    [/data-experian/i, GENERIC],
+    [/FICO.*Score.*8/i, GENERIC],
+    [/Experian\s+Member/i, GENERIC],
+    [/Potentially\s+Negative\s+Information/i, GENERIC],
+    [/Your\s+Experian\s+Credit\s+Report/i, GENERIC],
   ],
   transunion: [
-    /transunion\.com/i,
-    /TransUnion\s+Credit\s+Report/i,
-    /class="?tu-/i,
-    /data-transunion/i,
-    /VantageScore.*3\.0/i,
-    /TransUnion\s+Member/i,
-    /transunion\.com\/consumer/i,
-    /TrueVision/i,
-    /Your\s+TransUnion\s+Credit\s+Report/i,
-    /Trade\s*Line\s*Information/i,
+    [/transunion\.com/i, GENERIC],
+    [/TransUnion\s+Credit\s+Report/i, GENERIC],
+    [/class="?tu-/i, GENERIC],
+    [/data-transunion/i, GENERIC],
+    [/VantageScore.*3\.0/i, GENERIC],
+    [/TransUnion\s+Member/i, GENERIC],
+    [/TrueVision/i, GENERIC],
+    [/Your\s+TransUnion\s+Credit\s+Report/i, GENERIC],
+    [/Trade\s*Line\s*Information/i, GENERIC],
   ],
   equifax: [
-    /equifax\.com/i,
-    /myequifax\.com/i,
-    /Equifax\s+Credit\s+Report/i,
-    /class="?efx-/i,
-    /class="?eq-/i,
-    /data-equifax/i,
-    /Equifax\s+Member/i,
-    /equifax\.com\/personal/i,
-    /Your\s+Equifax\s+Credit\s+Report/i,
-    /Equifax\s+Core\s+Credit/i,
+    [/equifax\.com/i, GENERIC],
+    [/myequifax/i, GENERIC],
+    [/Equifax\s+Credit\s+Report/i, GENERIC],
+    [/class="?efx-/i, GENERIC],
+    [/data-equifax/i, GENERIC],
+    [/Equifax\s+Member/i, GENERIC],
+    [/Your\s+Equifax\s+Credit\s+Report/i, GENERIC],
+    [/Equifax\s+Core\s+Credit/i, GENERIC],
   ],
   unknown: [],
 };
+
+// Format-specific marks: meta tags, stylesheets and scripts in HTML; header and footer lines in PDFs.
+const HTML_SIGNATURES: Array<[CreditReportSource, string, RegExp]> = [
+  ['identityiq', 'meta:identityiq', /<meta[^>]*identityiq/i],
+  ['smartcredit', 'meta:smartcredit', /<meta[^>]*smartcredit/i],
+  ['identityiq', 'stylesheet:identityiq', /href="[^"]*identityiq[^"]*\.css"/i],
+  ['smartcredit', 'stylesheet:smartcredit', /href="[^"]*smartcredit[^"]*\.css"/i],
+  ['identityiq', 'script:identityiq', /src="[^"]*identityiq[^"]*\.js"/i],
+  ['smartcredit', 'script:smartcredit', /src="[^"]*smartcredit[^"]*\.js"/i],
+];
+const PDF_SIGNATURES: Array<[CreditReportSource, string, RegExp]> = [
+  ['identityiq', 'pdf-header:identityiq', /Provided\s+by\s+IdentityIQ/i],
+  ['smartcredit', 'pdf-header:smartcredit', /Powered\s+by\s+SmartCredit/i],
+  ['privacyguard', 'pdf-header:privacyguard', /PrivacyGuard\s+Member\s+Report/i],
+];
 
 // Bureau detection patterns
 const BUREAU_PATTERNS = {
@@ -116,45 +135,46 @@ const BUREAU_PATTERNS = {
 };
 
 export function detectCreditReportSource(content: string): SourceDetectionResult {
+  return detectWith(content, []);
+}
+
+function detectWith(content: string, formatSignatures: Array<[CreditReportSource, string, RegExp]>): SourceDetectionResult {
   const matchedSignatures: string[] = [];
+  const weights = new Map<CreditReportSource, number>();
+  const specific = new Map<CreditReportSource, number>();
+  const add = (source: CreditReportSource, label: string, weight: number) => {
+    matchedSignatures.push(`${source}: ${label}`);
+    weights.set(source, (weights.get(source) ?? 0) + weight);
+    if (weight > GENERIC) specific.set(source, (specific.get(source) ?? 0) + weight);
+  };
+
+  for (const [source, signatures] of Object.entries(SOURCE_SIGNATURES) as Array<[CreditReportSource, Signature[]]>) {
+    for (const [pattern, weight] of signatures) {
+      if (pattern.test(content)) add(source, pattern.source, weight);
+    }
+  }
+  for (const [source, label, pattern] of formatSignatures) {
+    if (pattern.test(content)) add(source, label, STRONG);
+  }
+
   let bestSource: CreditReportSource = 'unknown';
-  let bestMatchCount = 0;
-
-  // Check each source's signatures
-  for (const [source, patterns] of Object.entries(SOURCE_SIGNATURES)) {
-    if (source === 'unknown') continue;
-    
-    let matchCount = 0;
-    for (const pattern of patterns) {
-      if (pattern.test(content)) {
-        matchCount++;
-        matchedSignatures.push(`${source}: ${pattern.source}`);
-      }
-    }
-    
-    if (matchCount > bestMatchCount) {
-      bestMatchCount = matchCount;
-      bestSource = source as CreditReportSource;
+  let bestWeight = 0;
+  for (const [source, weight] of weights) {
+    if (weight > bestWeight) {
+      bestSource = source;
+      bestWeight = weight;
     }
   }
 
-  // Determine confidence based on match count
-  let confidence: 'high' | 'medium' | 'low';
-  if (bestMatchCount >= 3) {
-    confidence = 'high';
-  } else if (bestMatchCount >= 1) {
-    confidence = 'medium';
-  } else {
-    confidence = 'low';
-  }
-
-  // Detect bureau
-  const detectedBureau = detectBureau(content);
+  // Generic marks help pick the source but never raise confidence: only provider-specific weight does.
+  // High: two strong marks' worth. Medium: one. Generic bureau marks alone stay low.
+  const specificWeight = specific.get(bestSource) ?? 0;
+  const confidence: SourceDetectionResult['confidence'] = specificWeight >= 2 * STRONG ? 'high' : specificWeight >= STRONG ? 'medium' : 'low';
 
   return {
     source: bestSource,
     confidence,
-    detectedBureau,
+    detectedBureau: detectBureau(content),
     signatures: matchedSignatures,
   };
 }
@@ -181,59 +201,12 @@ export function detectBureau(content: string): 'transunion' | 'experian' | 'equi
   return 'combined';
 }
 
-// HTML-specific detection with DOM analysis
+/** HTML detection: the shared signatures plus HTML meta, stylesheet and script marks. */
 export function detectHtmlSource(html: string): SourceDetectionResult {
-  const baseResult = detectCreditReportSource(html);
-  
-  // Additional HTML-specific checks
-  const additionalSignatures: string[] = [];
-
-  // Check for specific meta tags
-  if (/<meta[^>]*identityiq/i.test(html)) {
-    additionalSignatures.push('meta:identityiq');
-  }
-  if (/<meta[^>]*smartcredit/i.test(html)) {
-    additionalSignatures.push('meta:smartcredit');
-  }
-
-  // Check for specific stylesheets
-  if (/href="[^"]*identityiq[^"]*\.css"/i.test(html)) {
-    additionalSignatures.push('stylesheet:identityiq');
-  }
-  if (/href="[^"]*smartcredit[^"]*\.css"/i.test(html)) {
-    additionalSignatures.push('stylesheet:smartcredit');
-  }
-
-  // Check for specific script sources
-  if (/src="[^"]*identityiq[^"]*\.js"/i.test(html)) {
-    additionalSignatures.push('script:identityiq');
-  }
-
-  return {
-    ...baseResult,
-    signatures: [...baseResult.signatures, ...additionalSignatures],
-  };
+  return detectWith(html, HTML_SIGNATURES);
 }
 
-// PDF-specific detection (from extracted text)
+/** PDF detection (from extracted text): the shared signatures plus provider header and footer lines. */
 export function detectPdfSource(text: string): SourceDetectionResult {
-  const baseResult = detectCreditReportSource(text);
-  
-  // PDFs often have specific header/footer text
-  const additionalSignatures: string[] = [];
-
-  if (/Provided\s+by\s+IdentityIQ/i.test(text)) {
-    additionalSignatures.push('pdf-header:identityiq');
-  }
-  if (/Powered\s+by\s+SmartCredit/i.test(text)) {
-    additionalSignatures.push('pdf-header:smartcredit');
-  }
-  if (/PrivacyGuard\s+Member\s+Report/i.test(text)) {
-    additionalSignatures.push('pdf-header:privacyguard');
-  }
-
-  return {
-    ...baseResult,
-    signatures: [...baseResult.signatures, ...additionalSignatures],
-  };
+  return detectWith(text, PDF_SIGNATURES);
 }

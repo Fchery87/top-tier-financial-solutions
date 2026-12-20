@@ -51,6 +51,7 @@ import { analyzeCreditReport } from '@/lib/credit-analysis';
 import { ReportBusyError } from '@/lib/credit-report-claim';
 import { parseIdentityIQReport } from '@/lib/parsers/identityiq-parser';
 import { identityIqReport, tradeline } from '@/lib/parsers/__tests__/identityiq-fixture';
+import { buildPdf } from '@/lib/parsers/__tests__/pdf-builder';
 import { decryptPublicRecordData, decryptNegativeItemData } from '@/lib/db-encryption';
 
 const CLAIMED_AT = new Date('2026-12-01T10:00:00Z');
@@ -125,6 +126,43 @@ describe('analyzeCreditReport: needs_review approval', () => {
     setup({ alreadyClaimed: true, parsedValue: parsedBase() });
     await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true });
     expect(reportUpdates()[0]).not.toMatchObject({ parseStatus: 'processing' });
+  });
+});
+
+describe('analyzeCreditReport: ticket 12 provider routing', () => {
+  it('holds a report from a source without a dedicated parser for staff review', async () => {
+    setup({ parsedValue: parsedBase({ detectedSource: { source: 'privacyguard', confidence: 'high', signatures: [] } }) });
+    await analyzeCreditReport('rep-1');
+    expect(inserted(negativeItems)).toHaveLength(0);
+    const held = reportUpdates().at(-1)!;
+    expect(held).toMatchObject({ parserReviewStatus: 'needs_review' });
+    expect(JSON.parse(held.rawData as string).parserReviewReason).toBe('No dedicated parser for this report format');
+  });
+
+  it('backfills source_provider from the parsed content when the upload could not name it (PDFs)', async () => {
+    setup({ report: report({ sourceProvider: null }), parsedValue: parsedBase({ detectedSource: { source: 'smartcredit', confidence: 'high', signatures: [] } }) });
+    await analyzeCreditReport('rep-1');
+    expect(reportUpdates()).toContainEqual({ sourceProvider: 'smartcredit' });
+  });
+
+  it('never overwrites a source_provider the upload already recorded', async () => {
+    setup({ report: report({ sourceProvider: 'identityiq' }), parsedValue: parsedBase({ detectedSource: { source: 'smartcredit', confidence: 'high', signatures: [] } }) });
+    await analyzeCreditReport('rep-1');
+    expect(reportUpdates().some((values) => 'sourceProvider' in values)).toBe(false);
+  });
+
+  it('marks an AnnualCreditReport file as an annual disclosure and holds it for review', async () => {
+    setup({ report: report({ isAnnualDisclosure: false }), parsedValue: parsedBase({ detectedSource: { source: 'annualcreditreport', confidence: 'medium', signatures: [] } }) });
+    await analyzeCreditReport('rep-1');
+    expect(reportUpdates()).toContainEqual({ isAnnualDisclosure: true });
+    expect(reportUpdates().at(-1)).toMatchObject({ parserReviewStatus: 'needs_review' });
+  });
+
+  it('records SCANNED_PDF_UNSUPPORTED when a PDF has no readable text', async () => {
+    setup({ report: report({ fileType: 'pdf' }), parsedValue: parsedBase() });
+    storedFile.text = buildPdf([]).toString('latin1'); // a valid PDF with no text layer, like an image-only scan
+    await expect(analyzeCreditReport('rep-1')).rejects.toMatchObject({ code: 'SCANNED_PDF_UNSUPPORTED' });
+    expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'failed', parseError: 'SCANNED_PDF_UNSUPPORTED' });
   });
 });
 

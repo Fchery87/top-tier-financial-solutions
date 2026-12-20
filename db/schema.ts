@@ -594,6 +594,8 @@ export const creditReports = pgTable('credit_reports', {
   parseError: text('parse_error'),
   connectorId: text('connector_id').default('file_upload').notNull(),
   sourceProvider: text('source_provider'),
+  // A free annual disclosure (AnnualCreditReport.com): the dispute engine applies the 45-day reinvestigation clock.
+  isAnnualDisclosure: boolean('is_annual_disclosure').default(false).notNull(),
   rawData: text('raw_data'), // JSON string of parsed raw data
   // SHA-256 (hex) of the uploaded file. A client cannot hold two live reports with the same hash.
   fileHash: text('file_hash'),

@@ -25,6 +25,8 @@ import {
   type ParsedNegativeItem,
 } from './parsers/pdf-parser';
 import { parseHtmlCreditReport } from './parsers/html-parser';
+import { hasDedicatedParser } from './parsers/detect-source';
+import { ScannedPdfError } from './parsers/pdf-text';
 import {
   isAccountNegative,
   calculateRiskLevel,
@@ -52,6 +54,7 @@ import { BILLING_PENDING, claimReportForProcessing, releaseReportClaim, ReportBu
 import { escapeHtml } from '@/lib/safe-html';
 
 function determineParserReviewStatus(params: {
+  source?: string;
   sourceConfidence?: string;
   accountCompleteness: number[];
   accountCount: number;
@@ -62,6 +65,10 @@ function determineParserReviewStatus(params: {
   }
   if (params.sourceConfidence === 'low') {
     return { status: 'needs_review', reason: 'Low source detection confidence' };
+  }
+  // Only IdentityIQ and SmartCredit have tested parsers; anything else was read by the generic reader.
+  if (!hasDedicatedParser(params.source)) {
+    return { status: 'needs_review', reason: 'No dedicated parser for this report format' };
   }
 
   if (params.accountCount === 0 || params.accountCount > 250) {
@@ -254,7 +261,9 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
     const failed = await db.update(creditReports).set({
       parseStatus: refused ? 'completed' : 'failed', parseStartedAt: null,
       ...(refused && options.claimed ? { parserReviewStatus: 'needs_review' } : {}),
-      parseError: error instanceof ReparseConflict ? error.message : 'Credit report processing failed',
+      parseError: error instanceof ReparseConflict ? error.message
+        : error instanceof ScannedPdfError ? error.code
+          : 'Credit report processing failed',
     }).where(ownsLock).returning({ id: creditReports.id });
     if (failed.length === 0) lockLost();
     throw error;
@@ -288,11 +297,26 @@ async function persistParsedReport(
 
     const prepared = normalization.accounts.map(({ account }) => ({ account, derived: buildCreditAccountDerivedFields(account) }));
     const parserReview = determineParserReviewStatus({
+      source: parsedData.detectedSource?.source,
       sourceConfidence: parsedData.detectedSource?.confidence,
       accountCompleteness: prepared.map(row => row.derived.completenessScore),
       accountCount: parsedData.accounts.length,
       normalizationWarningCount: normalization.warnings.length,
     });
+    // Record what the parsed content shows: a PDF's provider is known only after text extraction (ADR 0008),
+    // and an AnnualCreditReport file is a free annual disclosure (45-day reinvestigation clock).
+    const detected = parsedData.detectedSource;
+    const detectedProvider = detected && detected.confidence !== 'low' ? detected.source : undefined;
+    const reportFacts = {
+      ...(!report.sourceProvider && (detectedProvider === 'identityiq' || detectedProvider === 'smartcredit') ? { sourceProvider: detectedProvider } : {}),
+      ...(!report.isAnnualDisclosure && detectedProvider === 'annualcreditreport' ? { isAnnualDisclosure: true } : {}),
+    };
+    if (Object.keys(reportFacts).length) {
+      const updated = await db.update(creditReports).set(reportFacts).where(ownsLock).returning({ id: creditReports.id });
+      if (!updated.length) throw new ReportBusyError();
+      Object.assign(report, reportFacts);
+    }
+
     const priorHold = report.parserReviewStatus === 'needs_review' && !!(report.parsedAt || report.parseError);
     const hold = options.reviewDecision !== 'approved' && (priorHold || parserReview.status === 'needs_review');
     const holdForReview = async () => {
@@ -334,10 +358,10 @@ async function persistParsedReport(
       const { completenessScore, missingFields, remarks } = derived;
 
       // Re-calculate negative status and risk using metro2 functions
-      // IdentityIQ decides negativity per bureau in the parser; recomputing from raw statuses would mark "Unknown" negative.
+      // The IdentityIQ and SmartCredit parsers decide negativity per bureau; recomputing from raw statuses would mark "Unknown" negative.
       const parserDecidesNegative = parsedData.detectedSource
-        ? parsedData.detectedSource.source === 'identityiq'
-        : !!account.tradelineGroup?.startsWith('identityiq-');
+        ? hasDedicatedParser(parsedData.detectedSource.source)
+        : /^(?:identityiq|smartcredit)-/.test(account.tradelineGroup ?? '');
       const isNegativeCalc = parserDecidesNegative
         ? account.isNegative
         : isAccountNegative({

@@ -18,6 +18,7 @@ vi.mock('@/lib/rate-limit', async (importOriginal) => ({
 }));
 
 import { ReportBusyError } from '@/lib/credit-report-claim';
+import { ScannedPdfError } from '@/lib/parsers/pdf-text';
 import { BILLING_EVIDENCE_MESSAGE, ReparseConflict } from '@/lib/report-reparse';
 
 const call = async () => {
@@ -55,6 +56,13 @@ describe('POST /api/workspace/credit-reports/[id]/parse', () => {
     const response = await call();
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ code: 'DUPLICATE_REPORT' });
+  });
+
+  it('returns 422 with SCANNED_PDF_UNSUPPORTED for a PDF with no readable text', async () => {
+    analyzeMock.mockRejectedValue(new ScannedPdfError());
+    const response = await call();
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ code: 'SCANNED_PDF_UNSUPPORTED', error: expect.stringMatching(/scanned/i) });
   });
 
   it('returns 409 when another parse already holds the report', async () => {

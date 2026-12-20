@@ -9,9 +9,9 @@ import { and, eq, desc } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { generateAuditReportHTML, calculateProjectedScoreIncrease, type AuditReportData } from '@/lib/audit-report';
 import { generateCreditAnalysisReportHTML, type CreditAnalysisReportData } from '@/lib/credit-analysis-report';
-import { parseIdentityIQReport } from '@/lib/parsers/identityiq-parser';
+import { parseHtmlCreditReport } from '@/lib/parsers/html-parser';
 import { getFileFromR2 } from '@/lib/r2-storage';
-import type { BureauSummary, BureauCreditUtilization } from '@/lib/parsers/pdf-parser';
+import type { BureauSummary, BureauCreditUtilization, ExtendedParsedCreditData } from '@/lib/parsers/pdf-parser';
 import { logServerEvent } from '@/lib/server-logger';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { decryptClientName } from '@/lib/client-display-identity';
@@ -74,7 +74,8 @@ export async function GET(
           // Get file from R2 and parse it fresh
           const fileBuffer = await getFileFromR2(latestReport.fileUrl);
           const htmlContent = fileBuffer.toString('utf-8');
-          const parsedData = parseIdentityIQReport(htmlContent);
+          // Route by detected provider, as import does; only IdentityIQ fills the extended sections.
+          const parsedData: ExtendedParsedCreditData = parseHtmlCreditReport(htmlContent);
 
           // Build comprehensive report data
           const comprehensiveData: CreditAnalysisReportData = {

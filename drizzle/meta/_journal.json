@@ -498,6 +498,13 @@
       "when": 1797642665738,
       "tag": "0070_ingestion_hardening",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1797731560467,
+      "tag": "0071_annual_disclosure_flag",
+      "breakpoints": true
     }
   ]
 }
