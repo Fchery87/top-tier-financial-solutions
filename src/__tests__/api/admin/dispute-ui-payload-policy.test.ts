@@ -144,6 +144,12 @@ async function postGenerateLetter(body: unknown) {
   return { status: response.status, body: await response.json() };
 }
 
+// The Effective account number lookup is covered with real corrections in letter-routes-effective-items.test.ts.
+vi.mock('@/lib/disputes/effective-account-number', () => ({
+  loadEffectiveAccountNumbers: async () => new Map<string, string | null>(),
+  loadEffectiveAccountNumber: async () => null,
+}));
+
 describe('dispute screens -> server-decided dispute policy', () => {
   beforeEach(() => {
     vi.resetAllMocks();

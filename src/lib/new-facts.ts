@@ -8,6 +8,8 @@ export interface NewFact {
   description: string;
   /** Set when the fact is client-supplied evidence the new letter should enclose. */
   evidencePacketId?: string;
+  /** The packet's evidence document ids: the new letter encloses them. */
+  documentIds?: string[];
 }
 
 interface UnusedEvidencePacket {
@@ -16,24 +18,26 @@ interface UnusedEvidencePacket {
   documentIds: string;
 }
 
-function documentCount(documentIds: string): number {
+function parseDocumentIds(documentIds: string): string[] {
   try {
     const parsed: unknown = JSON.parse(documentIds);
-    return Array.isArray(parsed) ? parsed.length : 0;
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string' && id.length > 0) : [];
   } catch {
-    return 0;
+    return [];
   }
 }
 
 /** A packet keeps the first dispute that used it, so a packet with no dispute was never cited. */
 export function describeUnusedEvidence(packets: UnusedEvidencePacket[]): NewFact[] {
   return packets.flatMap(packet => {
-    const count = documentCount(packet.documentIds);
+    const ids = parseDocumentIds(packet.documentIds);
+    const count = ids.length;
     if (count === 0) return [];
     const claim = packet.claimType.replace(/_/g, ' ');
     return [{
       description: `client-supplied ${claim} evidence (${count} ${count === 1 ? 'document' : 'documents'}) not included in an earlier dispute`,
       evidencePacketId: packet.id,
+      documentIds: ids,
     }];
   });
 }

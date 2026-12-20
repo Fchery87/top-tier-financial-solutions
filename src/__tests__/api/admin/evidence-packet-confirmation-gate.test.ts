@@ -1,6 +1,7 @@
 vi.mock('@/lib/client-workspace/client-active', () => import('@/__tests__/fixtures/client-active-open'));
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { gateRecordsFor } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({
   select: vi.fn(),
@@ -19,10 +20,10 @@ vi.mock('@/lib/letter-findings', async (importOriginal) => ({
 vi.mock('@/db/client', () => ({
   db: dbMock,
 }));
-vi.mock('@/lib/engagement-active', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/engagement-active')>()),
-  // The FOR SHARE lock inside the mark-sent transaction is covered in engagement-active.test.ts.
-  lockRestorationEngagementShared: vi.fn(async () => null),
+// The engagement lock + first-package event and the gate sync are covered in their own tests.
+vi.mock('@/lib/disputes/first-dispute-package', () => ({ recordFirstDisputePackage: vi.fn(async () => ({ kind: 'created', event: { id: 'event-1' } })) }));
+vi.mock('@/lib/compliance-gate-sync', () => ({
+  syncComplianceGateStatus: vi.fn(async () => ({ records: gateRecordsFor(), inCancellationWindow: false })),
 }));
 
 vi.mock('@/lib/admin-session', () => ({
@@ -45,6 +46,7 @@ vi.mock('@/lib/letter-generation-library', () => ({
 
 vi.mock('@/lib/dispute-draft-generator', () => ({
   persistGeneratedDisputeDraft: vi.fn(),
+  DisputeEngagementRefusedError: class extends Error { constructor(readonly response: Response) { super('refused'); } },
 }));
 
 function rows(result: unknown[]) {
@@ -122,7 +124,6 @@ describe('high-risk confirmation gates', () => {
         sentAt: null,
         escalationHistory: null,
       }]))
-      .mockReturnValueOnce(rows([{ status: 'active', clientId: 'client-1', serviceType: 'credit_restoration' }]))
       .mockReturnValueOnce(rows([{
         claimType: 'fraud',
         documentIds: JSON.stringify(['doc-1']),

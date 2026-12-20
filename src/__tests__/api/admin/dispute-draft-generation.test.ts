@@ -41,6 +41,12 @@ vi.mock('@/lib/report-view/effective-items', async (importOriginal) => ({
   loadClientNegativeItems: async (_clientId: string, ids: string[]) => new Map(ids.map((id) => [id, { id }])),
 }));
 
+// The Effective account number lookup is covered with real corrections in letter-routes-effective-items.test.ts.
+vi.mock('@/lib/disputes/effective-account-number', () => ({
+  loadEffectiveAccountNumbers: async () => new Map<string, string | null>(),
+  loadEffectiveAccountNumber: async () => null,
+}));
+
 describe('POST /api/workspace/disputes/drafts/generate', () => {
   beforeEach(() => {
     vi.resetAllMocks();

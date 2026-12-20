@@ -6,7 +6,7 @@ import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { setSetting } from '@/lib/settings-service';
 import { buildEscalationPlan, type EscalationPlan } from '@/lib/dispute-automation';
-import { persistGeneratedDisputeDraft } from '@/lib/dispute-draft-generator';
+import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
 import { decideHighRiskClaims } from '@/lib/high-risk-claim-gate';
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { tryLoadLetterConsumerIdentity, type LetterConsumerIdentity, type LetterIdentityField } from '@/lib/letter-consumer-identity';
@@ -23,6 +23,7 @@ export interface RunDisputeEscalationOptions {
 /** Why a candidate was skipped, when staff must act on it. */
 export type EscalationSkipReason =
   | { dispute_id: string; reason: 'letter_identity_incomplete'; missing: LetterIdentityField[] }
+  | { dispute_id: string; reason: 'engagement_refused' }
   /** Staff marked the item not disputing, so no next-round draft is made for it. */
   | { dispute_id: string; reason: 'not_disputing' };
 
@@ -159,6 +160,7 @@ export async function runDisputeEscalationAutomation(
       clientId: dispute.clientId,
       reasonCodes: plan.reasonCodes,
       items: [{ kind: 'tradeline', id: negativeItem.id }],
+      recipient: { targetRecipient: plan.targetRecipient, disputeType: plan.disputeType, methodology: plan.methodology },
     });
     if (claimDecision.kind !== 'approved') {
       skippedCount += 1;
@@ -210,7 +212,9 @@ export async function runDisputeEscalationAutomation(
     const generation = await generateUniqueDisputeLetter({ ...letterParams, ...letterReasons, librarySelection });
 
     const createdAt = new Date();
-    const persistedDraft = await persistGeneratedDisputeDraft({
+    const drafted = await createDisputeDraft({
+      // The escalation stays on the engagement the escalated dispute was written under.
+      serviceEngagementId: dispute.serviceEngagementId,
       citedFindings: letterReasons.metro2Violations,
       clientId: dispute.clientId,
       negativeItemId: dispute.negativeItemId,
@@ -239,7 +243,20 @@ export async function runDisputeEscalationAutomation(
         dateReported: negativeItem.dateReported?.toISOString(),
       }],
       selection: librarySelection,
-    });
+    }).then(
+      (draft) => ({ draft }),
+      (error: unknown) => {
+        // A typed refusal (engagement gone or not restoration) skips this dispute; anything else is a real failure.
+        if (disputeRefusalResponse(error)) return { draft: null };
+        throw error;
+      },
+    );
+    if (!drafted.draft) {
+      skippedCount += 1;
+      skipReasons.push({ dispute_id: dispute.id, reason: 'engagement_refused' });
+      continue;
+    }
+    const persistedDraft = drafted.draft;
 
     await db
       .update(disputes)

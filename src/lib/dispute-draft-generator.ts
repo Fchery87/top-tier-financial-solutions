@@ -74,6 +74,8 @@ export interface PersistGeneratedDisputeDraftInput {
 export interface PersistedDisputeDraft {
   disputeId: string;
   revision: number;
+  /** The engagement the dispute is tied to: the named one, the stored one on a regeneration, else the sole active one. */
+  serviceEngagementId: string | null;
 }
 
 function maskAccountNumber(value: string | null | undefined): string | undefined {
@@ -208,6 +210,7 @@ export async function persistGeneratedDisputeDraft(
         : { ...input, serviceEngagementId: existing ? existing.serviceEngagementId ?? defaultEngagement : defaultEngagement },
       now,
     );
+    const boundEngagementId = values.serviceEngagementId;
     if (existing) {
       await tx.update(disputes).set(values).where(eq(disputes.id, disputeId));
     } else {
@@ -236,6 +239,6 @@ export async function persistGeneratedDisputeDraft(
         .where(and(inArray(evidencePackets.id, input.evidencePacketIds), isNull(evidencePackets.disputeId)));
     }
 
-    return { disputeId, revision };
+    return { disputeId, revision, serviceEngagementId: boundEngagementId };
   });
 }

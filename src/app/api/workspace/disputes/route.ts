@@ -1,5 +1,4 @@
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
-import { engagementWrongServiceResponse, resolveSubmissionEngagement } from '@/lib/engagement-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { disputes, clients } from '@/db/schema';
@@ -15,9 +14,9 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import type { Capability } from '@/lib/capabilities';
 import { decideHighRiskClaims, highRiskConfirmationRequiredBody } from '@/lib/high-risk-claim-gate';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
-import { DisputeEngagementRefusedError, persistGeneratedDisputeDraft } from '@/lib/dispute-draft-generator';
+import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
+import { loadEffectiveAccountNumber } from '@/lib/disputes/effective-account-number';
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
-import { calculateDisputeDeadlines } from '@/lib/dispute-automation';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity, type LetterConsumerIdentity } from '@/lib/letter-consumer-identity';
@@ -80,7 +79,6 @@ async function postHandler(request: NextRequest) {
       letterContent,
       trackingNumber,
       sentAt,
-      responseDeadline,
       responseChannel,
       scoreImpact,
       reasonCodes,
@@ -95,6 +93,15 @@ async function postHandler(request: NextRequest) {
       return NextResponse.json(
         { error: 'Client ID, bureau, and dispute reason are required' },
         { status: 400 }
+      );
+    }
+
+    // A dispute is created as a draft. Marking it sent is external execution and goes through PUT /disputes/[id]
+    // (engagement, Compliance Gate, Cancellation Window, Submission Tracking), never through creation.
+    if (status === 'sent' || status === 'submitted' || (sentAt !== undefined && sentAt !== null && sentAt !== '')) {
+      return NextResponse.json(
+        { error: 'A dispute cannot be created as sent; create the draft, then mark it sent with submission tracking' },
+        { status: 400 },
       );
     }
 
@@ -127,6 +134,7 @@ async function postHandler(request: NextRequest) {
       clientId,
       reasonCodes: normalizedReasonCodes,
       items: typeof negativeItemId === 'string' && negativeItemId ? [{ kind: 'tradeline', id: negativeItemId }] : [],
+      recipient: { targetRecipient, escalationPath, disputeType, methodology },
     });
     if (claimDecision.kind === 'confirmation_required') {
       return NextResponse.json(highRiskConfirmationRequiredBody(claimDecision.blockers), { status: 409 });
@@ -232,6 +240,10 @@ async function postHandler(request: NextRequest) {
         methodology: methodology || undefined,
       });
 
+    // The account number the letter states is the Effective Value of the linked credit account (staff corrections
+    // applied); an item without a linked account states none.
+    const effectiveAccountNumber = await loadEffectiveAccountNumber(negativeItemId);
+
     const generation = !consumer ? null : await generateUniqueDisputeLetter({
       disputeType: disputeType || 'standard',
       round: round || 1,
@@ -240,7 +252,7 @@ async function postHandler(request: NextRequest) {
       itemData: {
         creditorName: negativeItem?.creditorName || 'Unknown Creditor',
         originalCreditor: negativeItem?.originalCreditor || undefined,
-        accountNumber: negativeItem?.creditAccountId ? undefined : negativeItem?.id?.slice(-4) || undefined,
+        accountNumber: effectiveAccountNumber || undefined,
         itemType: negativeItem?.itemType || 'unknown',
         amount: negativeItem?.amount || undefined,
         dateReported: negativeItem?.dateReported?.toISOString() || undefined,
@@ -256,20 +268,6 @@ async function postHandler(request: NextRequest) {
       ? Math.round(analysisConfidence)
       : null;
 
-    // A dispute created already submitted is external execution: only an active engagement may do it.
-    const isMarkingSubmitted = Boolean(sentAt) || status === 'sent' || status === 'submitted';
-    let resolvedEngagementId: string | null = serviceEngagementId ?? null;
-    if (isMarkingSubmitted) {
-      const resolved = await resolveSubmissionEngagement(serviceEngagementId, clientId);
-      if (resolved.response) return resolved.response;
-      resolvedEngagementId = resolved.engagementId;
-    }
-    else if (serviceEngagementId) {
-      // A draft may only name a credit restoration engagement (never, for example, a credit audit).
-      const wrongService = await engagementWrongServiceResponse(serviceEngagementId, clientId);
-      if (wrongService) return wrongService;
-    }
-
     // Persist the dispute and its first revision through the shared generation seam.
     const now = new Date();
     
@@ -281,24 +279,15 @@ async function postHandler(request: NextRequest) {
       adminEmail: adminUser.email,
     }]);
 
-    const sentDate = sentAt ? new Date(sentAt) : null;
-    const computedDeadlines = sentDate ? calculateDisputeDeadlines(sentDate, escalationPath || targetRecipient) : null;
-    const computedResponseDeadline = sentDate
-      ? responseDeadline
-        ? new Date(responseDeadline)
-        : computedDeadlines?.responseDeadline || null
-      : null;
-
     // The item's effective creditor name, as the letter states it.
     const creditorNameValue = negativeItem?.creditorName || null;
 
-    let persistedDraft: Awaited<ReturnType<typeof persistGeneratedDisputeDraft>>;
+    let persistedDraft: Awaited<ReturnType<typeof createDisputeDraft>>;
     try {
-      persistedDraft = await persistGeneratedDisputeDraft({
+      persistedDraft = await createDisputeDraft({
         clientId,
-        serviceEngagementId: resolvedEngagementId,
-        // Created already sent: re-check the engagement under a FOR SHARE lock in the write transaction.
-        lockEngagement: isMarkingSubmitted && resolvedEngagementId ? { engagementId: resolvedEngagementId, clientId } : undefined,
+        // Named, or the client's sole active credit restoration engagement: persisted on the dispute either way.
+        serviceEngagementId: typeof serviceEngagementId === 'string' && serviceEngagementId ? serviceEngagementId : null,
         negativeItemId,
         bureau,
         disputeReason,
@@ -313,13 +302,13 @@ async function postHandler(request: NextRequest) {
         status: status || 'draft',
         revisionSource: letterContent ? 'manual' : 'generated',
         creditorName: creditorNameValue,
-        accountNumber: negativeItem?.creditAccountId ? null : negativeItem?.id?.slice(-4) || null,
+        accountNumber: effectiveAccountNumber,
         items: [{
           kind: 'tradeline',
           bureau,
           creditorName: negativeItem?.creditorName || null,
           originalCreditor: negativeItem?.originalCreditor || null,
-          accountNumber: negativeItem?.creditAccountId ? null : negativeItem?.id?.slice(-4) || null,
+          accountNumber: effectiveAccountNumber,
           itemType: negativeItem?.itemType || 'unknown',
           amount: negativeItem?.amount || null,
           dateReported: negativeItem?.dateReported?.toISOString() || null,
@@ -331,7 +320,8 @@ async function postHandler(request: NextRequest) {
         evidencePacketIds,
       });
     } catch (error) {
-      if (error instanceof DisputeEngagementRefusedError) return error.response;
+      const refusal = disputeRefusalResponse(error);
+      if (refusal) return refusal;
       throw error;
     }
     const id = persistedDraft.disputeId;
@@ -342,9 +332,6 @@ async function postHandler(request: NextRequest) {
       evidenceDocumentIds: evidenceDocumentIds ? JSON.stringify(evidenceDocumentIds) : null,
       escalationHistory: initialHistory,
       trackingNumber: trackingNumber || null,
-      sentAt: sentDate,
-      responseDeadline: computedResponseDeadline,
-      escalationReadyAt: computedDeadlines?.escalationReadyAt || null,
       responseChannel: responseChannel || null,
       scoreImpact: scoreImpact ?? null,
       updatedAt: now,

@@ -15,7 +15,12 @@ import { toast } from 'sonner';
 import type { NegativeItem, Dispute } from './types';
 import { getRiskSeverityColor } from './types';
 import { formatCurrency, formatItemType } from '@/lib/format';
-import { buildCreateDisputeRequestBody, CREATE_DISPUTE_REASON_OPTIONS } from './buildCreateDisputeRequestBody';
+import {
+  buildCreateDisputeRequestBody,
+  CREATE_DISPUTE_REASON_OPTIONS,
+  CREATE_DISPUTE_RECIPIENT_OPTIONS,
+  type CreateDisputeRecipient,
+} from './buildCreateDisputeRequestBody';
 import { HeldFindingsPanel } from './HeldFindingsPanel';
 
 interface DisputesTabProps {
@@ -36,6 +41,7 @@ export function DisputesTab({
   const [disputeBureau, setDisputeBureau] = React.useState('transunion');
   const [disputeReason, setDisputeReason] = React.useState('');
   const [disputeType, setDisputeType] = React.useState('standard');
+  const [targetRecipient, setTargetRecipient] = React.useState<CreateDisputeRecipient>('bureau');
   const [disputeReasonCode, setDisputeReasonCode] = React.useState('');
 
   const handleCreateDispute = (item: NegativeItem) => {
@@ -43,6 +49,7 @@ export function DisputesTab({
     setDisputeBureau(item.bureau || 'transunion');
     setDisputeReason(item.dispute_reason || `This ${formatItemType(item.item_type).toLowerCase()} is inaccurate and should be removed.`);
     setDisputeType('standard');
+    setTargetRecipient('bureau');
     setDisputeReasonCode('');
     setShowDisputeModal(true);
   };
@@ -60,6 +67,7 @@ export function DisputesTab({
           bureau: disputeBureau,
           disputeReason,
           disputeType,
+          targetRecipient,
           reasonCode: disputeReasonCode,
         })),
       });
@@ -188,6 +196,14 @@ export function DisputesTab({
                     <option value="method_of_verification">Method of Verification</option>
                     <option value="direct_creditor">Direct to Creditor (courtesy)</option>
                     <option value="goodwill">Goodwill Letter</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="dispute-recipient" className="text-sm font-medium">Send To</label>
+                  <select id="dispute-recipient" value={targetRecipient} onChange={(e) => setTargetRecipient(e.target.value as CreateDisputeRecipient)} className="w-full h-10 px-3 rounded-md border border-input bg-background text-sm">
+                    {CREATE_DISPUTE_RECIPIENT_OPTIONS.map(option => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
                   </select>
                 </div>
                 <div>

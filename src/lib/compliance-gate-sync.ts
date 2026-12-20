@@ -13,6 +13,7 @@ import {
 } from '@/db/schema';
 import {
   deriveComplianceGateChecks,
+  isInCancellationWindow,
   type AttestedComplianceGateCheckKey,
   type ComplianceGateCheckRecord,
   type ComplianceGateFacts,
@@ -128,6 +129,14 @@ export async function syncComplianceGate(
   engagementId: string,
   now: Date = new Date(),
 ): Promise<ComplianceGateCheckRecord[] | null> {
+  return (await syncComplianceGateStatus(engagementId, now))?.records ?? null;
+}
+
+/** The synced gate rows plus whether the engagement is still inside its Cancellation Window (for dispute submission). */
+export async function syncComplianceGateStatus(
+  engagementId: string,
+  now: Date = new Date(),
+): Promise<{ records: ComplianceGateCheckRecord[]; inCancellationWindow: boolean } | null> {
   const facts = await loadComplianceGateFacts(engagementId);
   if (!facts) return null;
 
@@ -156,7 +165,7 @@ export async function syncComplianceGate(
       },
     });
 
-  return readGateRecords(engagementId);
+  return { records: await readGateRecords(engagementId), inCancellationWindow: isInCancellationWindow(facts, now) };
 }
 
 export async function attestComplianceGateCheck(input: {

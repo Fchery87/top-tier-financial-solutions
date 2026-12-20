@@ -8,7 +8,10 @@ import { eq } from 'drizzle-orm';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
-import { persistGeneratedDisputeDraft } from '@/lib/dispute-draft-generator';
+import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
+import { loadEffectiveAccountNumber } from '@/lib/disputes/effective-account-number';
+import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
+import { DOCUMENT_TYPE_LABELS } from '@/lib/dispute-evidence';
 import { decideHighRiskClaims, highRiskConfirmationRequiredBody } from '@/lib/high-risk-claim-gate';
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
@@ -129,6 +132,7 @@ export async function POST(
       clientId: currentDispute.clientId,
       reasonCodes: letterReasons.reasonCodes,
       items: [{ kind: 'tradeline', id: negativeItem.id }],
+      recipient: { targetRecipient: escalationPlan.targetRecipient, disputeType: escalationPlan.disputeType, methodology: escalationPlan.methodology },
     });
     if (claimDecision.kind === 'confirmation_required') {
       return NextResponse.json(highRiskConfirmationRequiredBody(claimDecision.blockers), { status: 409 });
@@ -155,6 +159,20 @@ export async function POST(
       methodology: escalationPlan.methodology,
     });
 
+    // The account number is the linked credit account's Effective Value (staff corrections applied).
+    const accountNumber = await loadEffectiveAccountNumber(negativeItem.id);
+
+    // A new-evidence letter encloses the client's evidence documents that make it a new fact.
+    const enclosureIds = escalationPlan.disputeType === 'new_evidence'
+      ? [...new Set(newFacts.flatMap(fact => fact.documentIds ?? []))]
+      : [];
+    const enclosures = enclosureIds.length === 0
+      ? []
+      : (await loadEvidenceDocuments({ id: currentDispute.clientId }, enclosureIds)).map(doc => ({
+        documentType: doc.fileType || 'other',
+        documentName: DOCUMENT_TYPE_LABELS[doc.fileType as keyof typeof DOCUMENT_TYPE_LABELS] || doc.fileName,
+      }));
+
     const generation = await generateUniqueDisputeLetter({
       disputeType: escalationPlan.disputeType,
       round: escalationPlan.nextRound,
@@ -164,7 +182,7 @@ export async function POST(
       itemData: {
         creditorName: negativeItem.creditorName,
         originalCreditor: negativeItem.originalCreditor || undefined,
-        accountNumber: negativeItem.creditAccountId ? undefined : negativeItem.id.slice(-4),
+        accountNumber: accountNumber || undefined,
         itemType: negativeItem.itemType,
         amount: negativeItem.amount || undefined,
         dateReported: negativeItem.dateReported?.toISOString(),
@@ -173,10 +191,13 @@ export async function POST(
       reasonCodes: letterReasons.reasonCodes,
       customReason: escalationPlan.customReason,
       metro2Violations: letterReasons.metro2Violations,
+      enclosures,
       librarySelection,
     });
 
-    const persistedDraft = await persistGeneratedDisputeDraft({
+    const persistedDraft = await createDisputeDraft({
+      // The re-dispute stays on the engagement the prior letter was written under.
+      serviceEngagementId: currentDispute.serviceEngagementId,
       citedFindings: letterReasons.metro2Violations,
       clientId: currentDispute.clientId,
       negativeItemId: currentDispute.negativeItemId,
@@ -188,7 +209,7 @@ export async function POST(
       letterContent: generation.letter,
       generatedByAi: generation.source === 'ai',
       creditorName: negativeItem.creditorName,
-      accountNumber: negativeItem.creditAccountId ? null : negativeItem.id.slice(-4),
+      accountNumber,
       methodology: escalationPlan.methodology,
       reasonCodes: letterReasons.reasonCodes,
       policyDecision,
@@ -200,7 +221,7 @@ export async function POST(
         bureau: currentDispute.bureau,
         creditorName: negativeItem.creditorName,
         originalCreditor: negativeItem.originalCreditor,
-        accountNumber: negativeItem.creditAccountId ? null : negativeItem.id.slice(-4),
+        accountNumber,
         itemType: negativeItem.itemType,
         amount: negativeItem.amount,
         dateReported: negativeItem.dateReported?.toISOString(),
@@ -226,6 +247,8 @@ export async function POST(
       generation_failure_reason: generation.failureReason ?? null,
     });
   } catch (error) {
+    const refusal = disputeRefusalResponse(error);
+    if (refusal) return refusal;
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.quick.redispute.error', error: error });
     return NextResponse.json({ error: 'Failed to create quick re-dispute' }, { status: 500 });
   }

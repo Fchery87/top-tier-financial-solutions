@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { lockRestorationEngagementShared, resolveSubmissionEngagement } from '@/lib/engagement-active';
+import { disputeRefusalResponse, submitDispute } from '@/lib/disputes/create-and-submit';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
@@ -7,6 +7,7 @@ import { clients, disputes, negativeItems, disputeOutcomes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
+import { decryptDisputeData, decryptNegativeItemData } from '@/lib/db-encryption';
 import { recordLibraryOutcome } from '@/lib/letter-library-effectiveness';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { triggerAutomation } from '@/lib/email-service';
@@ -106,6 +107,12 @@ export async function GET(
       negativeItem = item;
     }
 
+    // creditorName is an encrypted column: decrypt both copies before they leave the server.
+    const disputeCreditorName = (decryptDisputeData({ creditorName: dispute.creditorName }).creditorName as string | null) || null;
+    const negativeItemCreditorName = negativeItem
+      ? (decryptNegativeItemData({ creditorName: negativeItem.creditorName }).creditorName as string | null)
+      : null;
+
     return NextResponse.json({
       dispute: {
         id: dispute.id,
@@ -132,7 +139,7 @@ export async function GET(
         analysis_confidence: dispute.analysisConfidence,
         auto_selected: dispute.autoSelected,
         escalation_reason: dispute.escalationReason,
-        creditor_name: dispute.creditorName || negativeItem?.creditorName,
+        creditor_name: disputeCreditorName || negativeItemCreditorName,
         account_number: dispute.accountNumber,
         created_at: dispute.createdAt?.toISOString(),
         updated_at: dispute.updatedAt?.toISOString(),
@@ -140,7 +147,7 @@ export async function GET(
       negative_item: negativeItem ? {
         id: negativeItem.id,
         item_type: negativeItem.itemType,
-        creditor_name: negativeItem.creditorName,
+        creditor_name: negativeItemCreditorName,
         original_creditor: negativeItem.originalCreditor,
         amount: negativeItem.amount,
         bureau: negativeItem.bureau,
@@ -246,18 +253,16 @@ export async function PUT(
       if (letterResult.kind === 'warnings') return NextResponse.json({ error: 'needs_acknowledgement', ...letterResult }, { status: 409 });
     }
 
-    let submissionEngagementId: string | null = null;
     const markingSent = status === 'sent' || status === 'submitted' || (sentAt !== undefined && sentAt !== null);
     if (markingSent) {
-      // Marking a dispute sent is external execution: only an active engagement may do it.
-      const resolved = await resolveSubmissionEngagement(currentDispute.serviceEngagementId, currentDispute.clientId);
-      if (resolved.response) return resolved.response;
-      if (!currentDispute.serviceEngagementId) submissionEngagementId = resolved.engagementId;
       const awaitingConfirmation = await findAwaitingClientConfirmation(id);
       if (awaitingConfirmation) {
         return NextResponse.json({ error: 'High-risk evidence packet is awaiting client confirmation' }, { status: 409 });
       }
     }
+    // The tracking date stands in for sentAt when a dispute is marked sent without one, so the first-package event and
+    // the response deadlines have a real date.
+    const effectiveSentAt = sentAt !== undefined ? sentAt : (markingSent && submissionDate ? submissionDate : undefined);
 
     const hasSubmissionTracking = Boolean(submissionMethod && submissionRecipient && (submissionDate || sentAt));
     if (isMarkingSubmitted && !hasSubmissionTracking) {
@@ -374,11 +379,11 @@ export async function PUT(
       updateData.trackingNumber = trackingNumber;
     }
 
-    if (sentAt !== undefined) {
-      updateData.sentAt = sentAt ? new Date(sentAt) : null;
+    if (effectiveSentAt !== undefined) {
+      updateData.sentAt = effectiveSentAt ? new Date(effectiveSentAt) : null;
       // Set response deadline and escalationReadyAt when marked as sent
-      if (sentAt) {
-        const sendDate = new Date(sentAt);
+      if (effectiveSentAt) {
+        const sendDate = new Date(effectiveSentAt);
         const { responseDeadline, escalationReadyAt } = calculateDisputeDeadlines(
           sendDate,
           currentDispute.escalationPath
@@ -395,9 +400,6 @@ export async function PUT(
     if (escalationReason !== undefined) {
       updateData.escalationReason = escalationReason;
     }
-
-    // A dispute created without an engagement is bound to the client's sole active one in the same update.
-    if (submissionEngagementId) updateData.serviceEngagementId = submissionEngagementId;
 
     // Add admin audit entry to escalation history
     const existingHistory = currentDispute.escalationHistory 
@@ -419,17 +421,19 @@ export async function PUT(
     });
     updateData.escalationHistory = JSON.stringify(existingHistory);
     
-    // Update dispute. Marking it sent re-checks the engagement and writes in ONE transaction that holds the engagement
-    // row FOR SHARE, so a client cancellation cannot slip in between the check and the write.
-    const gateEngagementId = currentDispute.serviceEngagementId ?? submissionEngagementId;
-    if (markingSent && gateEngagementId) {
-      const refused = await db.transaction(async (tx) => {
-        const lockRefusal = await lockRestorationEngagementShared(tx, gateEngagementId, currentDispute.clientId);
-        if (lockRefusal) return lockRefusal;
-        await tx.update(disputes).set(updateData).where(eq(disputes.id, id));
-        return null;
+    // Marking it sent goes through the submission gate: engagement, Compliance Gate and Cancellation Window checks, then
+    // the first-package event and the dispute update in ONE transaction that holds the engagement row.
+    if (markingSent) {
+      await submitDispute({
+        dispute: {
+          id,
+          clientId: currentDispute.clientId,
+          serviceEngagementId: currentDispute.serviceEngagementId,
+          sentAt: currentDispute.sentAt,
+        },
+        updateData,
+        actorUserId: adminUser.id,
       });
-      if (refused) return refused;
     } else {
       await db
         .update(disputes)
@@ -572,6 +576,8 @@ export async function PUT(
       message: 'Dispute updated successfully',
     });
   } catch (error) {
+    const refusal = disputeRefusalResponse(error);
+    if (refusal) return refusal;
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.error', error: error });
     return NextResponse.json(
       { error: 'Failed to update dispute' },

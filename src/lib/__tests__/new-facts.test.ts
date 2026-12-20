@@ -10,8 +10,8 @@ describe('describeUnusedEvidence', () => {
       { id: 'packet-1', claimType: 'payment_record', documentIds: '["doc-1","doc-2"]' },
       { id: 'packet-2', claimType: 'never_late', documentIds: '["doc-3"]' },
     ])).toEqual([
-      { description: 'client-supplied payment record evidence (2 documents) not included in an earlier dispute', evidencePacketId: 'packet-1' },
-      { description: 'client-supplied never late evidence (1 document) not included in an earlier dispute', evidencePacketId: 'packet-2' },
+      { description: 'client-supplied payment record evidence (2 documents) not included in an earlier dispute', evidencePacketId: 'packet-1', documentIds: ['doc-1', 'doc-2'] },
+      { description: 'client-supplied never late evidence (1 document) not included in an earlier dispute', evidencePacketId: 'packet-2', documentIds: ['doc-3'] },
     ]);
   });
 

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+import { gateRecordsFor, queryChain } from '@/__tests__/fixtures/compliance-gate';
 import { staffUser } from '@/__tests__/fixtures/capability';
 import { clients, disputes, itemCorrections, negativeItems, serviceEngagements } from '@/db/schema';
 
@@ -17,10 +17,10 @@ const decideHighRiskClaimsMock = vi.hoisted(() => vi.fn());
 const storeMock = vi.hoisted(() => ({ loadDisputeCycle: vi.fn(), moveCycleToReady: vi.fn(), moveCycleToSentIfComplete: vi.fn() }));
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
-vi.mock('@/lib/engagement-active', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/engagement-active')>()),
-  // The FOR SHARE lock inside the mark-sent transaction is covered in engagement-active.test.ts.
-  lockRestorationEngagementShared: vi.fn(async () => null),
+// The engagement lock + first-package event and the gate sync are covered in their own tests.
+vi.mock('@/lib/disputes/first-dispute-package', () => ({ recordFirstDisputePackage: vi.fn(async () => ({ kind: 'created', event: { id: 'event-1' } })) }));
+vi.mock('@/lib/compliance-gate-sync', () => ({
+  syncComplianceGateStatus: vi.fn(async () => ({ records: gateRecordsFor(), inCancellationWindow: false })),
 }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/next-round-store', () => storeMock);
@@ -47,7 +47,10 @@ vi.mock('@/lib/ai-letter-generator', () => ({
   generateUniqueDisputeLetter: generateUniqueDisputeLetterMock,
   generateMultiItemDisputeLetter: generateMultiItemDisputeLetterMock,
 }));
-vi.mock('@/lib/dispute-draft-generator', () => ({ persistGeneratedDisputeDraft: persistGeneratedDisputeDraftMock }));
+vi.mock('@/lib/dispute-draft-generator', () => ({
+  persistGeneratedDisputeDraft: persistGeneratedDisputeDraftMock,
+  DisputeEngagementRefusedError: class extends Error { constructor(readonly response: Response) { super('refused'); } },
+}));
 vi.mock('@/lib/email-service', () => ({ triggerAutomation: vi.fn() }));
 vi.mock('@/lib/dispute-evidence', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/dispute-evidence')>()),

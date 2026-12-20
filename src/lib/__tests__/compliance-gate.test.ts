@@ -4,6 +4,7 @@ import {
   deriveComplianceGateChecks,
   evaluateComplianceGateAction,
   isAttestedCheckKey,
+  isInCancellationWindow,
   type ComplianceGateCheckRecord,
   type ComplianceGateFacts,
 } from '@/lib/compliance-gate';
@@ -137,6 +138,24 @@ describe('deriveComplianceGateChecks', () => {
     expect(byKey(cancelled).cancellation_window_complete).toBe(false);
     expect(cancelled.find((record) => record.checkKey === 'cancellation_window_complete')?.notes)
       .toBe('Agreement was cancelled');
+  });
+
+  it('isInCancellationWindow agrees with cancellation_window_complete', () => {
+    const agreement = completeFacts.signedAgreement!;
+    const at = (deadline: string, cancelledAt: Date | null = null) => ({
+      ...completeFacts,
+      signedAgreement: { ...agreement, cancellationDeadline: new Date(deadline), cancelledAt },
+    });
+    expect(isInCancellationWindow(at('2026-03-10T12:00:01.000Z'), now)).toBe(true);
+    expect(isInCancellationWindow(at('2026-03-10T12:00:00.000Z'), now)).toBe(true);
+    expect(isInCancellationWindow(at('2026-03-10T11:59:59.000Z'), now)).toBe(false);
+    // A cancelled agreement is closed, not inside the window.
+    expect(isInCancellationWindow(at('2026-03-12T00:00:00.000Z', new Date('2026-03-04T00:00:00.000Z')), now)).toBe(false);
+    expect(isInCancellationWindow({ ...completeFacts, signedAgreement: null }, now)).toBe(false);
+    for (const deadline of ['2026-03-10T12:00:01.000Z', '2026-03-10T11:59:59.000Z']) {
+      const facts = at(deadline);
+      expect(isInCancellationWindow(facts, now)).toBe(!byKey(deriveComplianceGateChecks(facts, now)).cancellation_window_complete && Boolean(facts.signedAgreement?.cancellationDeadline));
+    }
   });
 
   it('fails fee terms when the signed agreement has no snapshot', () => {

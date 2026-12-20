@@ -123,7 +123,7 @@ describe('persistGeneratedDisputeDraft', () => {
       items: [{ kind: 'tradeline', bureau: 'experian', creditorName: 'Example Bank' }],
     });
 
-    expect(result).toEqual({ disputeId: 'draft-1', revision: 2 });
+    expect(result).toEqual({ disputeId: 'draft-1', revision: 2, serviceEngagementId: null });
     expect(txMock.insert).toHaveBeenCalledTimes(1);
     expect(txMock.update).toHaveBeenCalledTimes(1);
     expect(txMock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]).toMatchObject({

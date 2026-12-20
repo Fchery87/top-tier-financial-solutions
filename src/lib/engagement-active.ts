@@ -11,7 +11,7 @@ export const ENGAGEMENT_WRONG_SERVICE_CODE = 'ENGAGEMENT_WRONG_SERVICE';
 
 type Executor = Pick<typeof db, 'select'>;
 
-const wrongServiceResponse = () =>
+export const wrongServiceResponse = () =>
   NextResponse.json(
     { error: 'Disputes can only be tied to a credit restoration engagement', code: ENGAGEMENT_WRONG_SERVICE_CODE },
     { status: 409 },

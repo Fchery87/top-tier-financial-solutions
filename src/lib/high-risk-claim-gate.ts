@@ -2,7 +2,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { evidencePackets, inquiryDisputes, negativeItems, personalInfoDisputes } from '@/db/schema';
 import { deriveItemClaimConfirmation } from '@/lib/dispute-evidence';
-import { decideDisputePolicy, type DisputePolicyDecision } from '@/lib/dispute-policy-decision';
+import { decideDisputePolicy, type DisputePolicyDecision, type DisputeRecipientHints } from '@/lib/dispute-policy-decision';
 import {
   HIGH_RISK_CONFIRMATION_REQUIRED,
   isDisputeItemKind,
@@ -36,6 +36,8 @@ export async function decideHighRiskClaims(params: {
   clientId: string;
   reasonCodes: string[];
   items: DisputeItemRef[];
+  /** Who the letter goes to; the policy decision derives its target recipient from it (default: a bureau). */
+  recipient?: DisputeRecipientHints;
 }): Promise<HighRiskClaimDecision> {
   const highRiskCodes = Array.from(new Set(params.reasonCodes.filter(isHighRiskClaimType)));
   const blockers: HighRiskClaimBlocker[] = [];
@@ -83,6 +85,7 @@ export async function decideHighRiskClaims(params: {
   if (blockers.length > 0) return { kind: 'confirmation_required', blockers };
 
   const policyDecision = decideDisputePolicy({
+    recipient: params.recipient,
     reasonCodes: params.reasonCodes,
     hasEvidencePacket: highRiskCodes.length > 0,
     hasClientFactualConfirmation: highRiskCodes.length > 0,

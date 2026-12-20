@@ -1,7 +1,7 @@
 import { HIGH_RISK_CLAIM_TYPES } from '@/lib/dispute-evidence';
 
 export type ClaimRisk = 'ordinary' | 'high';
-export type TargetRecipient = 'bureau' | 'furnisher' | 'collector' | 'creditor';
+export type TargetRecipient = 'bureau' | 'furnisher' | 'collector' | 'creditor' | 'cfpb';
 
 export interface DisputePolicyInput {
   claimType: string;
@@ -47,7 +47,48 @@ export function evaluateDisputePolicy(input: DisputePolicyInput): DisputePolicyD
   };
 }
 
+/** What the request says about who the letter goes to. Every field is optional; the default is a bureau (ADR 0004). */
+export interface DisputeRecipientHints {
+  targetRecipient?: string | null;
+  disputeType?: string | null;
+  methodology?: string | null;
+  escalationPath?: string | null;
+}
+
+const EXPLICIT_RECIPIENTS: Record<string, TargetRecipient> = {
+  bureau: 'bureau',
+  cfpb: 'cfpb',
+  collector: 'collector',
+  furnisher: 'furnisher',
+  // The wizard calls the furnisher "creditor".
+  creditor: 'furnisher',
+};
+
+// Dispute types and strategy methodologies whose configured audience is a single non-bureau recipient
+// (config/dispute-strategies.yaml: debt_validation -> collector, goodwill -> creditor).
+const STRATEGY_RECIPIENTS: Record<string, TargetRecipient> = {
+  direct_creditor: 'furnisher',
+  goodwill: 'furnisher',
+  debt_validation: 'collector',
+};
+
+/**
+ * Who the letter goes to, derived from the request: an explicit recipient (or escalation path) wins, then the dispute
+ * type, then the methodology. With nothing to go on it is a bureau: no direct dispute to a furnisher by default (ADR 0004).
+ * Pure: it never reads the database.
+ */
+export function deriveTargetRecipient(hints: DisputeRecipientHints = {}): TargetRecipient {
+  const explicit = [hints.targetRecipient, hints.escalationPath].find((value) => value && Object.hasOwn(EXPLICIT_RECIPIENTS, value));
+  if (explicit) return EXPLICIT_RECIPIENTS[explicit];
+  for (const value of [hints.disputeType, hints.methodology]) {
+    if (value && Object.hasOwn(STRATEGY_RECIPIENTS, value)) return STRATEGY_RECIPIENTS[value];
+  }
+  return 'bureau';
+}
+
 export interface DisputePolicyRequest {
+  /** Who the letter is for; omitted means a bureau. */
+  recipient?: DisputeRecipientHints;
   reasonCodes: string[];
   hasEvidencePacket: boolean;
   hasClientFactualConfirmation: boolean;
@@ -78,7 +119,7 @@ export function decideDisputePolicy(request: DisputePolicyRequest): DisputePolic
         : ['identity_document', 'proof_of_address'],
     )),
     claimRisk: decisions.some((decision) => decision.claimRisk === 'high') ? 'high' : 'ordinary',
-    targetRecipient: 'bureau',
+    targetRecipient: deriveTargetRecipient(request.recipient),
     violations,
   };
 }

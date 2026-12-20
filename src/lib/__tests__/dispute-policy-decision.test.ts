@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decideDisputePolicy, evaluateDisputePolicy } from '@/lib/dispute-policy-decision';
+import { decideDisputePolicy, deriveTargetRecipient, evaluateDisputePolicy } from '@/lib/dispute-policy-decision';
 
 describe('evaluateDisputePolicy', () => {
   it('approves an ordinary verification dispute without AI policy decisions', () => {
@@ -107,5 +107,39 @@ describe('decideDisputePolicy', () => {
       approved: false,
       violations: ['At least one dispute reason code is required.'],
     });
+  });
+});
+
+describe('deriveTargetRecipient (ADR 0004: the default stays bureau)', () => {
+  it.each([
+    [{}, 'bureau'],
+    [{ disputeType: 'standard', methodology: 'factual' }, 'bureau'],
+    [{ disputeType: 'method_of_verification', methodology: 'method_of_verification' }, 'bureau'],
+    [{ methodology: 'consumer_law' }, 'bureau'],
+    [{ disputeType: 'fcra_violation_notice' }, 'bureau'],
+    [{ targetRecipient: 'bureau' }, 'bureau'],
+    [{ targetRecipient: 'cfpb' }, 'cfpb'],
+    [{ targetRecipient: 'collector' }, 'collector'],
+    [{ targetRecipient: 'creditor' }, 'furnisher'],
+    [{ targetRecipient: 'furnisher' }, 'furnisher'],
+    [{ escalationPath: 'cfpb' }, 'cfpb'],
+    [{ disputeType: 'direct_creditor' }, 'furnisher'],
+    [{ disputeType: 'goodwill' }, 'furnisher'],
+    [{ methodology: 'goodwill' }, 'furnisher'],
+    [{ disputeType: 'debt_validation' }, 'collector'],
+    [{ methodology: 'debt_validation' }, 'collector'],
+    [{ targetRecipient: 'bureau', disputeType: 'debt_validation' }, 'bureau'],
+    [{ targetRecipient: 'something-else' }, 'bureau'],
+    [{ targetRecipient: 'constructor', disputeType: 'toString' }, 'bureau'],
+  ] as const)('%j -> %s', (input, expected) => {
+    expect(deriveTargetRecipient(input)).toBe(expected);
+  });
+
+  it('puts the derived recipient on the policy decision and leaves the default alone', () => {
+    const base = { reasonCodes: ['verification_required'], hasEvidencePacket: false, hasClientFactualConfirmation: false };
+    expect(decideDisputePolicy(base).targetRecipient).toBe('bureau');
+    expect(decideDisputePolicy({ ...base, recipient: { targetRecipient: 'cfpb' } }).targetRecipient).toBe('cfpb');
+    expect(decideDisputePolicy({ ...base, recipient: { disputeType: 'debt_validation' } }).targetRecipient).toBe('collector');
+    expect(decideDisputePolicy({ ...base, recipient: { methodology: 'goodwill' } }).targetRecipient).toBe('furnisher');
   });
 });

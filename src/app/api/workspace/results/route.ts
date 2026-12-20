@@ -6,6 +6,17 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { eq, and, gte, desc } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
+import { decryptDisputeData, decryptNegativeItemData } from '@/lib/db-encryption';
+
+/** creditorName is an encrypted column on both rows: decrypt before it leaves the server. */
+function decryptedCreditorName(
+  negativeItem: { creditorName: string | null } | null,
+  dispute: { creditorName: string | null },
+): string {
+  const fromItem = negativeItem ? decryptNegativeItemData({ creditorName: negativeItem.creditorName }).creditorName : null;
+  const fromDispute = decryptDisputeData({ creditorName: dispute.creditorName }).creditorName;
+  return (typeof fromItem === 'string' && fromItem) || (typeof fromDispute === 'string' && fromDispute) || 'Unknown';
+}
 
 function toISOStringSafe(value: unknown): string | null {
   if (!value) return null;
@@ -150,7 +161,7 @@ export async function GET(request: NextRequest) {
       id: d.dispute.id,
       client_id: d.dispute.clientId,
       client_name: d.client ? decryptClientName(d.client.firstName, d.client.lastName).fullName : 'Unknown',
-      creditor_name: d.negativeItem?.creditorName || d.dispute.creditorName || 'Unknown',
+      creditor_name: decryptedCreditorName(d.negativeItem, d.dispute),
       item_type: d.negativeItem?.itemType || 'unknown',
       bureau: d.dispute.bureau,
       amount: d.negativeItem?.amount || null,

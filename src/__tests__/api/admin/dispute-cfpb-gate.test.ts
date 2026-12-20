@@ -16,7 +16,10 @@ vi.mock('@/lib/parser-review-gate', () => ({ requireLatestApprovedReportForClien
 vi.mock('@/lib/dispute-escalation-decision', () => ({ loadDisputeChain: loadDisputeChainMock, decideEscalation: decideEscalationMock }));
 vi.mock('@/lib/ai-letter-generator', () => ({ generateUniqueDisputeLetter: generateLetterMock }));
 vi.mock('@/lib/letter-generation-library', () => ({ selectLibraryForGeneration: vi.fn() }));
-vi.mock('@/lib/dispute-draft-generator', () => ({ persistGeneratedDisputeDraft: vi.fn() }));
+vi.mock('@/lib/dispute-draft-generator', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/dispute-draft-generator')>()),
+  persistGeneratedDisputeDraft: vi.fn(),
+}));
 vi.mock('@/lib/rate-limit-middleware', () => ({ rateLimited: () => (handler: unknown) => handler }));
 vi.mock('@/lib/rate-limit', () => ({ sensitiveLimiter: {} }));
 

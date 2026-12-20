@@ -13,6 +13,7 @@ const requireLatestApprovedReportForClientMock = vi.hoisted(() => vi.fn());
 const generateUniqueDisputeLetterMock = vi.hoisted(() => vi.fn());
 const persistGeneratedDisputeDraftMock = vi.hoisted(() => vi.fn());
 const loadNewFactsMock = vi.hoisted(() => vi.fn());
+const loadEvidenceDocumentsMock = vi.hoisted(() => vi.fn());
 
 const loadLetterFindingsMock = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/letter-findings', async (importOriginal) => ({
@@ -24,7 +25,11 @@ vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock
 vi.mock('@/lib/letter-generation-library', () => ({ selectLibraryForGeneration: selectLibraryForGenerationMock }));
 vi.mock('@/lib/parser-review-gate', () => ({ requireLatestApprovedReportForClient: requireLatestApprovedReportForClientMock }));
 vi.mock('@/lib/ai-letter-generator', () => ({ generateUniqueDisputeLetter: generateUniqueDisputeLetterMock }));
-vi.mock('@/lib/dispute-draft-generator', () => ({ persistGeneratedDisputeDraft: persistGeneratedDisputeDraftMock }));
+vi.mock('@/lib/dispute-draft-generator', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/dispute-draft-generator')>()),
+  persistGeneratedDisputeDraft: persistGeneratedDisputeDraftMock,
+}));
+vi.mock('@/lib/client-documents/evidence', () => ({ loadEvidenceDocuments: loadEvidenceDocumentsMock }));
 vi.mock('@/lib/new-facts', () => ({ loadNewFacts: loadNewFactsMock, citedInChain: () => new Set<string>() }));
 vi.mock('@/lib/dispute-escalation-decision', () => ({
   decideEscalation: vi.fn(),
@@ -41,6 +46,12 @@ function selectResult(rows: unknown[]) {
   };
 }
 
+// The Effective account number lookup is covered with real corrections in letter-routes-effective-items.test.ts.
+vi.mock('@/lib/disputes/effective-account-number', () => ({
+  loadEffectiveAccountNumbers: async () => new Map<string, string | null>(),
+  loadEffectiveAccountNumber: async () => null,
+}));
+
 describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -55,11 +66,13 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
 
   it('creates a Round 3 new-evidence bureau draft when the verified item has unused evidence', async () => {
     const { POST } = await import('@/app/api/workspace/disputes/[id]/quick-redispute/route');
-    loadNewFactsMock.mockResolvedValue([{ description: 'client-supplied payment record evidence (1 document) not included in an earlier dispute', evidencePacketId: 'packet-9' }]);
+    loadNewFactsMock.mockResolvedValue([{ description: 'client-supplied payment record evidence (1 document) not included in an earlier dispute', evidencePacketId: 'packet-9', documentIds: ['doc-1'] }]);
+    loadEvidenceDocumentsMock.mockResolvedValue([{ id: 'doc-1', fileType: 'bank_statement', fileName: 'march.pdf' }]);
     dbMock.select
       .mockReturnValueOnce(selectResult([{
         id: 'dispute-2',
         clientId: 'client-1',
+        serviceEngagementId: 'eng-5',
         negativeItemId: 'item-1',
         bureau: 'experian',
         round: 2,
@@ -77,6 +90,8 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
       .mockReturnValueOnce(queryChain([]))
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) })
       .mockReturnValueOnce(selectResult([{ firstName: 'Test', lastName: 'Client', streetAddress: '100 Main St', city: 'Albany', state: 'NY', zipCode: '12207', dateOfBirth: null, ssnLast4: null }]))
+      // The named engagement is validated (the client's own credit restoration engagement) before the draft is written.
+      .mockReturnValueOnce(selectResult([{ clientId: 'client-1', serviceType: 'credit_restoration' }]))
       .mockReturnValueOnce(selectResult([{ id: 'draft-1', round: 3, disputeType: 'new_evidence', status: 'draft' }]));
 
     const response = await POST(
@@ -92,9 +107,16 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
       disputeType: 'new_evidence',
       reasonCodes: ['previously_disputed', 'new_evidence'],
     }));
+    // The new-fact packet's documents are enclosed in the letter, owned-by-client lookup only.
+    expect(loadEvidenceDocumentsMock).toHaveBeenCalledWith({ id: 'client-1' }, ['doc-1']);
+    expect(generateUniqueDisputeLetterMock).toHaveBeenCalledWith(expect.objectContaining({
+      enclosures: [{ documentType: 'bank_statement', documentName: expect.any(String) }],
+    }));
     expect(persistGeneratedDisputeDraftMock).toHaveBeenCalledWith(expect.objectContaining({
       escalationPath: 'bureau',
       evidencePacketIds: ['packet-9'],
+      // The re-dispute stays on the prior letter's engagement.
+      serviceEngagementId: 'eng-5',
     }));
   });
 
