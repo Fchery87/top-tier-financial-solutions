@@ -230,6 +230,7 @@ export async function PUT(
     if (letterContent !== undefined || isMarkingSubmitted) {
       const archived = await clientArchivedResponse(currentDispute.clientId);
       if (archived) return archived;
+    }
 
     if (currentDispute.sentAt && reasonCodes !== undefined) {
       return NextResponse.json({ error: 'Reason codes are immutable after a dispute is sent' }, { status: 409 });
