@@ -5,7 +5,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
 import { disputes, clients } from '@/db/schema';
 import { eq } from 'drizzle-orm';
-import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
+import { generateUniqueDisputeLetter, LetterLintBlockedError } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
 import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
@@ -247,6 +247,9 @@ export async function POST(
       generation_failure_reason: generation.failureReason ?? null,
     });
   } catch (error) {
+    if (error instanceof LetterLintBlockedError) {
+      return NextResponse.json({ error: 'LETTER_LINT_BLOCKED' }, { status: 422 });
+    }
     const refusal = disputeRefusalResponse(error);
     if (refusal) return refusal;
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.quick.redispute.error', error: error });

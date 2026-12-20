@@ -4,7 +4,7 @@ import { db } from '@/db/client';
 import { disputes, clients } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq, and } from 'drizzle-orm';
-import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
+import { generateUniqueDisputeLetter, LetterLintBlockedError } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { sensitiveLimiter } from '@/lib/rate-limit';
@@ -369,6 +369,9 @@ async function postHandler(request: NextRequest) {
       created_at: createdDispute.createdAt?.toISOString(),
     }, { status: 201 });
   } catch (error) {
+    if (error instanceof LetterLintBlockedError) {
+      return NextResponse.json({ error: 'LETTER_LINT_BLOCKED' }, { status: 422 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.error', error: error });
     return NextResponse.json(
       { error: 'Failed to create dispute' },
