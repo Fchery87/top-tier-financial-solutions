@@ -13,7 +13,7 @@ describe('lintGeneratedLetter', () => {
     identityTheftFlag: false,
   };
 
-  it.each(['not mine', 'never opened', 'fraudulent', 'I was never late', 'I did not authorize this inquiry', 'unauthorized inquiry', 'FCRA § 623(a)(8)', '15 U.S.C. § 1681s-2(a)(8)'])('blocks %s', text => {
+  it.each(['not mine', 'never opened', 'fraudulent', 'I was never late', 'I did not authorize this inquiry', 'unauthorized inquiry'])('blocks %s', text => {
     expect(lintGeneratedLetter(text, baseContext).blocked).toBe(true);
   });
 
@@ -75,5 +75,16 @@ describe('lintGeneratedLetter', () => {
   it('allows the alternate FCRA statute names', () => {
     const result = lintGeneratedLetter('Under 15 U.S.C. § 1681e(b) and § 1681b, please investigate.', baseContext);
     expect(result.findings).toHaveLength(0);
+  });
+
+  it('blocks canonical high-risk claims and allows an approved inquiry claim', () => {
+    expect(lintGeneratedLetter('I have never been late on this account.', baseContext).blocked).toBe(true);
+    expect(lintGeneratedLetter('I did not apply for credit with this company or authorize this inquiry.', baseContext).blocked).toBe(true);
+    expect(lintGeneratedLetter('I did not apply for credit with this company or authorize this inquiry.', { ...baseContext, reasonCodes: ['unauthorized_inquiry'] }).blocked).toBe(false);
+  });
+
+  it('allows a courtesy direct-dispute disclaimer while blocking an investigation demand', () => {
+    expect(lintGeneratedLetter('This is a courtesy request. You have no duty to investigate under FCRA Section 623(a)(8).', baseContext).blocked).toBe(false);
+    expect(lintGeneratedLetter('Please investigate under FCRA Section 623(a)(8).', baseContext).blocked).toBe(true);
   });
 });

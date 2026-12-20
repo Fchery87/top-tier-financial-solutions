@@ -4,7 +4,7 @@ import { db } from '@/db/client';
 import { clients } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
-import { generateUniqueDisputeLetter, generateMultiItemDisputeLetter, LetterLintBlockedError, DISPUTE_REASON_CODES } from '@/lib/ai-letter-generator';
+import { generateUniqueDisputeLetter, generateMultiItemDisputeLetter, DISPUTE_REASON_CODES } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
 import { DOCUMENT_TYPE_LABELS } from '@/lib/dispute-evidence';
@@ -601,7 +601,7 @@ async function postHandler(request: NextRequest) {
       library_selection: selection,
     });
   } catch (error) {
-    if (error instanceof LetterLintBlockedError) {
+    if (isLetterLintBlockedError(error)) {
       return NextResponse.json({ error: 'LETTER_LINT_BLOCKED' }, { status: 422 });
     }
     const refusal = disputeRefusalResponse(error);
@@ -612,6 +612,10 @@ async function postHandler(request: NextRequest) {
       { status: 500 }
     );
   }
+}
+
+function isLetterLintBlockedError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'LETTER_LINT_BLOCKED';
 }
 
 export async function GET() {

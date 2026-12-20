@@ -105,7 +105,13 @@ export async function POST(request: Request) {
       pastDueAmount: item.pastDueAmount,
       paymentStatus: item.paymentStatus,
       paymentHistoryGrid: item.account?.paymentHistoryGrid
-        ? (() => { try { return JSON.parse(item.account.paymentHistoryGrid) as Record<string, string>; } catch { return null; } })()
+        ? (() => {
+            try {
+              const parsed = JSON.parse(item.account.paymentHistoryGrid) as Record<string, unknown>;
+              const grid = parsed[item.bureau || ''];
+              return grid && typeof grid === 'object' && !Array.isArray(grid) ? grid as Record<string, string> : null;
+            } catch { return null; }
+          })()
         : null,
       dateOpened: item.dateOpened?.toISOString() || null,
       remarks: item.remarks,

@@ -5,7 +5,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
 import { disputes, clients } from '@/db/schema';
 import { eq } from 'drizzle-orm';
-import { generateUniqueDisputeLetter, LetterLintBlockedError } from '@/lib/ai-letter-generator';
+import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
 import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
@@ -190,6 +190,7 @@ export async function POST(
       },
       reasonCodes: letterReasons.reasonCodes,
       customReason: escalationPlan.customReason,
+      demandDeletion: escalationPlan.disputeType === 'demand_deletion',
       metro2Violations: letterReasons.metro2Violations,
       enclosures,
       librarySelection,
@@ -247,7 +248,7 @@ export async function POST(
       generation_failure_reason: generation.failureReason ?? null,
     });
   } catch (error) {
-    if (error instanceof LetterLintBlockedError) {
+    if (isLetterLintBlockedError(error)) {
       return NextResponse.json({ error: 'LETTER_LINT_BLOCKED' }, { status: 422 });
     }
     const refusal = disputeRefusalResponse(error);
@@ -255,4 +256,8 @@ export async function POST(
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.quick.redispute.error', error: error });
     return NextResponse.json({ error: 'Failed to create quick re-dispute' }, { status: 500 });
   }
+}
+
+function isLetterLintBlockedError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'LETTER_LINT_BLOCKED';
 }

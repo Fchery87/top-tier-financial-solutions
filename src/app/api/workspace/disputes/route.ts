@@ -4,7 +4,7 @@ import { db } from '@/db/client';
 import { disputes, clients } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq, and } from 'drizzle-orm';
-import { generateUniqueDisputeLetter, LetterLintBlockedError } from '@/lib/ai-letter-generator';
+import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { sensitiveLimiter } from '@/lib/rate-limit';
@@ -369,7 +369,7 @@ async function postHandler(request: NextRequest) {
       created_at: createdDispute.createdAt?.toISOString(),
     }, { status: 201 });
   } catch (error) {
-    if (error instanceof LetterLintBlockedError) {
+    if (isLetterLintBlockedError(error)) {
       return NextResponse.json({ error: 'LETTER_LINT_BLOCKED' }, { status: 422 });
     }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.error', error: error });
@@ -378,6 +378,10 @@ async function postHandler(request: NextRequest) {
       { status: 500 }
     );
   }
+}
+
+function isLetterLintBlockedError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'LETTER_LINT_BLOCKED';
 }
 
 async function getHandler(request: NextRequest) {

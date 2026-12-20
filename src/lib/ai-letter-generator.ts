@@ -141,6 +141,7 @@ interface GenerateLetterParams {
   itemData: NegativeItemInfo;
   reasonCodes: string[];
   customReason?: string;
+  demandDeletion?: boolean;
   methodology?: string;
   metro2Violations?: string[];
   priorDisputeDate?: string;
@@ -203,7 +204,9 @@ function buildNeutralFallbackLetter(params: GenerateLetterParams): string {
   const maskedAccountNumber = params.itemData.accountNumber
     ? `****${params.itemData.accountNumber.slice(-4)}`
     : '';
-  const actionRequest = params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
+  const actionRequest = params.demandDeletion
+    ? 'Because no timely response was received, please delete information that was not investigated and cannot be verified as accurate.'
+    : params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
     ? 'Please review your reporting of this account and correct anything that is inaccurate or incomplete.'
     : params.round >= 3
     ? 'Please conduct a new reinvestigation that considers the information above, which my earlier disputes did not include, and send me the results in writing.'
@@ -257,7 +260,11 @@ ${buildEnclosuresSection(params.enclosures)}`;
 
 /** Only the consumer's name reaches the provider; address, DOB and SSN are rendered by code. */
 export function buildManualLetterPrompt(params: GenerateLetterParams): string {
-  return buildDisputeLetterPrompt({ ...params, clientData: { name: params.clientData.fullName } });
+  return buildDisputeLetterPrompt({
+    ...params,
+    clientData: { name: params.clientData.fullName },
+    demandDeletion: params.demandDeletion || params.reasonCodes.includes('demand_deletion'),
+  });
 }
 
 function buildLetterLintContext(params: GenerateLetterParams) {

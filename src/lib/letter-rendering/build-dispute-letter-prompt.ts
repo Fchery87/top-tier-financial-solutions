@@ -19,6 +19,7 @@ export interface DisputeLetterPromptInput {
   customReason?: string;
   metro2Violations?: string[];
   librarySelection?: Selection;
+  demandDeletion?: boolean;
 }
 
 function formatCurrency(cents: number): string {
@@ -73,7 +74,9 @@ export function buildDisputeLetterPrompt(params: DisputeLetterPromptInput): stri
   const targetLabel = params.targetRecipient === 'bureau'
     ? params.itemData.bureau.toUpperCase()
     : params.itemData.creditorName;
-  const defaultStrategy = params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
+  const defaultStrategy = params.demandDeletion
+    ? 'No timely response was received. Request deletion of information that was not investigated and cannot be verified; do not request a method of verification.'
+    : params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
     ? 'This is a courtesy request sent directly to the furnisher. Ask it to review and correct its reporting. Do not claim the furnisher is legally required to investigate.'
     : params.round >= 3
     ? 'This is a repeat bureau dispute that raises information the earlier disputes did not include. Lead with that new information and request a new reinvestigation that considers it.'
@@ -98,7 +101,7 @@ RULES
 - Begin at the "Re:" subject line or the salutation. Do not write a sender header, the client's address, a date line, or the recipient's address; those are added to the letter separately.
 - End with "Sincerely," followed by the client's name.
 - Ask for investigation, verification, and correction or removal if the information cannot be verified.
-- If this is Round 2, include a request for the method of verification.
+  - If this is Round 2 and the strategy is a method-of-verification follow-up, include a request for the method of verification.
 - If this is Round 3 or later, lead with the information the earlier disputes did not include. Do not repeat earlier arguments on their own.
 
 LETTER CONTEXT
