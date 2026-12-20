@@ -51,7 +51,7 @@ import { analyzeCreditReport } from '@/lib/credit-analysis';
 import { ReportBusyError } from '@/lib/credit-report-claim';
 import { parseIdentityIQReport } from '@/lib/parsers/identityiq-parser';
 import { identityIqReport, tradeline } from '@/lib/parsers/__tests__/identityiq-fixture';
-import { buildPdf } from '@/lib/parsers/__tests__/pdf-builder';
+import { buildBlankPages, buildPdf } from '@/lib/parsers/__tests__/pdf-builder';
 import { decryptPublicRecordData, decryptNegativeItemData } from '@/lib/db-encryption';
 
 const CLAIMED_AT = new Date('2026-12-01T10:00:00Z');
@@ -158,11 +158,50 @@ describe('analyzeCreditReport: ticket 12 provider routing', () => {
     expect(reportUpdates().at(-1)).toMatchObject({ parserReviewStatus: 'needs_review' });
   });
 
+  it('recomputes negativity when the provider was only a low-confidence guess (generic reader fallback)', async () => {
+    const keywordGuess = { ...account, isNegative: true }; // the generic reader's keyword scan said negative; the status fields say clean
+    setup({
+      alreadyClaimed: true,
+      parsedValue: parsedBase({ detectedSource: { source: 'smartcredit', confidence: 'low', signatures: [] } }),
+      normalizedValue: { accounts: [{ account: keywordGuess }], negativeItems: [], warnings: [] },
+    });
+    await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true });
+    expect((inserted(creditAccounts)[0].values as { isNegative: boolean }).isNegative).toBe(false);
+  });
+
+  it('keeps the dedicated parser\'s negativity when the provider was detected with confidence', async () => {
+    const parserVerdict = { ...account, isNegative: true };
+    setup({
+      alreadyClaimed: true,
+      parsedValue: parsedBase({ detectedSource: { source: 'smartcredit', confidence: 'medium', signatures: [] } }),
+      normalizedValue: { accounts: [{ account: parserVerdict }], negativeItems: [], warnings: [] },
+    });
+    await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true });
+    expect((inserted(creditAccounts)[0].values as { isNegative: boolean }).isNegative).toBe(true);
+  });
+
   it('records SCANNED_PDF_UNSUPPORTED when a PDF has no readable text', async () => {
     setup({ report: report({ fileType: 'pdf' }), parsedValue: parsedBase() });
     storedFile.text = buildPdf([]).toString('latin1'); // a valid PDF with no text layer, like an image-only scan
     await expect(analyzeCreditReport('rep-1')).rejects.toMatchObject({ code: 'SCANNED_PDF_UNSUPPORTED' });
     expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'failed', parseError: 'SCANNED_PDF_UNSUPPORTED' });
+  });
+
+  it('logs a scanned PDF as a warning, not a server error', async () => {
+    setup({ report: report({ fileType: 'pdf' }), parsedValue: parsedBase() });
+    storedFile.text = buildPdf([]).toString('latin1');
+    await expect(analyzeCreditReport('rep-1')).rejects.toMatchObject({ code: 'SCANNED_PDF_UNSUPPORTED' });
+    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ level: 'warn', event: 'server.lib.credit.analysis.unsupported_pdf' }));
+    expect(logMock.logServerEvent).not.toHaveBeenCalledWith(expect.objectContaining({ level: 'error' }));
+  });
+
+  it('records PDF_TOO_MANY_PAGES as the parse error and logs it as a warning', async () => {
+    setup({ report: report({ fileType: 'pdf' }), parsedValue: parsedBase() });
+    storedFile.text = buildBlankPages(501).toString('latin1');
+    await expect(analyzeCreditReport('rep-1')).rejects.toMatchObject({ code: 'PDF_TOO_MANY_PAGES' });
+    expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'failed', parseError: 'PDF_TOO_MANY_PAGES' });
+    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ level: 'warn', event: 'server.lib.credit.analysis.unsupported_pdf' }));
+    expect(logMock.logServerEvent).not.toHaveBeenCalledWith(expect.objectContaining({ level: 'error' }));
   });
 });
 

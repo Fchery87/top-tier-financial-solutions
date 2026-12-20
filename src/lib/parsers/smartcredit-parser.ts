@@ -115,14 +115,14 @@ export function readBureauColumns($: cheerio.CheerioAPI, container: cheerio.Chee
     if (headerBureaus) {
       headerBureaus.forEach((bureau, i) => {
         const value = cleanValue(cells[i + 1]);
-        if (bureau && value) (result[bureau] ??= {})[field] = value;
+        if (bureau && value) (result[bureau] ??= {})[field] ??= value;
       });
       return;
     }
     // A two-cell row without a header belongs to the bureau section around it, if any.
     const bureau = bureauOfSection($, row as Element);
     const value = cleanValue(cells[1]);
-    if (bureau && value && cells.length === 2) (result[bureau] ??= {})[field] = value;
+    if (bureau && value && cells.length === 2) (result[bureau] ??= {})[field] ??= value;
   });
 
   // Class-marked fields in a card that sits inside a bureau section.
@@ -181,7 +181,8 @@ function extractSCConsumerProfile($: cheerio.CheerioAPI, text: string): Standard
     });
     $(section).find('.address-block, [class*="address"]').each((_, el) => {
       const bureau = bureauOfSection($, el as Element);
-      const match = $(el).text().trim().match(/(.+?),\s*(.+?),\s*([A-Z]{2})\s*(\d{5}(?:-\d{4})?)/i);
+      // An address is short: cap the text and every gap so a hostile element cannot make the match super-linear.
+      const match = $(el).text().trim().slice(0, 300).match(/([^\n]{1,100}?),\s*([^,\n]{1,60}),\s*([A-Z]{2})\s*(\d{5}(?:-\d{4})?)/i);
       if (bureau && match) {
         profile.addresses.push({ street: match[1].trim(), city: match[2].trim(), state: match[3].toUpperCase(), zipCode: match[4], bureau });
       }

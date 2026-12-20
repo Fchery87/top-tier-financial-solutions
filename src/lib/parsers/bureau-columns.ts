@@ -14,17 +14,18 @@ export type BureauField =
   | 'dateOpened' | 'dateReported' | 'dateOfLastPayment' | 'dateOfLastActivity'
   | 'dateOfFirstDelinquency' | 'removalDate' | 'originalCreditor' | 'comments';
 
-// Order matters: more specific labels first.
+// Order matters: more specific labels first. Status, type and balance labels must be exactly that
+// phrase (fieldForLabel strips a trailing colon), so "Status Date" or "Balance Updated" is not a status or balance.
 const FIELD_LABELS: Array<[RegExp, BureauField]> = [
   [/^date\s*of\s*first\s*delinquency|^dofd\b/i, 'dateOfFirstDelinquency'],
   [/removed\s*by|removal\s*date|on\s*record\s*until|estimated\s*removal/i, 'removalDate'],
   [/^original\s*creditor/i, 'originalCreditor'],
   [/^(?:account|acct)\s*(?:#|no\.?|number)/i, 'accountNumber'],
   [/^account\s*type\s*-\s*detail/i, 'accountTypeDetail'],
-  [/^(?:account\s*)?type\b/i, 'accountType'],
-  [/^payment\s*status|^pay\s*status/i, 'paymentStatus'],
-  [/^(?:account\s*)?status|^condition/i, 'accountStatus'],
-  [/^(?:current\s*)?balance|^amount\s*owed/i, 'balance'],
+  [/^(?:account\s*)?type$/i, 'accountType'],
+  [/^payment\s*status$|^pay\s*status$/i, 'paymentStatus'],
+  [/^(?:account\s*)?status$|^condition$/i, 'accountStatus'],
+  [/^(?:current\s*)?balance$|^amount\s*owed$/i, 'balance'],
   [/^credit\s*limit|^limit\b/i, 'creditLimit'],
   [/^high\s*(?:credit|balance)/i, 'highCredit'],
   [/^monthly\s*payment|^payment\s*amount/i, 'monthlyPayment'],
@@ -59,9 +60,13 @@ export function cleanValue(raw: string | undefined | null): string | undefined {
 /** Money in integer cents. */
 export function parseMoney(raw: string | undefined): number | undefined {
   if (!raw) return undefined;
-  const match = raw.replace(/,/g, '').match(/-?\$?\s*(\d+(?:\.\d{1,2})?)/);
+  const clean = raw.replace(/,/g, '');
+  const match = clean.match(/(-)?\$?\s*(-)?(\d+(?:\.\d{1,2})?)/);
   if (!match) return undefined;
-  return Math.round(parseFloat(match[1]) * 100);
+  // A minus sign or accounting parentheses make the amount a credit, e.g. "-$50.00" or "($50.00)".
+  const negative = !!(match[1] || match[2]) || /^\s*\(.*\)\s*$/.test(clean);
+  const cents = Math.round(parseFloat(match[3]) * 100);
+  return negative && cents !== 0 ? -cents : cents;
 }
 
 /** MM/DD/YYYY or MM/YYYY; impossible calendar dates are rejected, not rolled forward. */
@@ -73,12 +78,14 @@ export function parseDateCell(raw: string | undefined): Date | undefined {
   return monthYear ? parseMonthYearDate(monthYear[1]) : undefined;
 }
 
-const LATE = /\b(?:late\s*(30|60|90|120|150|180)|(30|60|90|120|150|180)\s*days?\s*(?:late|past\s*due|delinquent))\b/i;
+// A range such as "30-59 Days Late" reads by its lower bound.
+const LATE = /\b(?:late\s*(30|60|90|120|150|180)|(30|60|90|120|150|180)(?:\s*-\s*\d{2,3})?\s*days?\s*(?:late|past\s*due|delinquent))\b/i;
 const COLLECTION = /\b(?:in\s+)?collections?\b|\bplaced\s+for\s+collection\b/i;
 const CHARGE_OFF = /\bcharg(?:e|ed)[\s-]*off\b|\bchargeoff\b|\bwritten\s+off\b|\bprofit\s+and\s+loss\b/i;
 const CLOSED = /\bclosed\b/i;
 const PAID = /\bpaid\b/i;
-const DEROGATORY = /\b(?:derogatory|delinquent|repossess(?:ion|ed)|foreclos(?:ure|ed)|bankruptcy|settled\s+for\s+less)\b/i;
+// "Never delinquent", "no derogatory" and "not delinquent" are clean statuses, not derogatory ones.
+const DEROGATORY = /(?<!\b(?:never|no|not|non)[\s-]+)\b(?:derog(?:atory)?|delinquent|repossess(?:ion|ed)|foreclos(?:ure|ed)|bankruptcy|settled\s+for\s+less)\b/i;
 
 export interface StatusReading {
   accountStatus: 'open' | 'closed' | 'collection' | 'charge_off' | 'paid';
@@ -232,10 +239,19 @@ export function summarize(accounts: ParsedAccount[]): ParsedCreditData['summary'
   };
 }
 
+// Bureau name, then a score keyword within a short window, then the number. A number followed by
+// "-digit" (a phone number) or a street word (an address) is not a score. Every gap is bounded.
+const SCORE_PATTERN = new RegExp(
+  '\\b(TransUnion|Experian|Equifax)\\b[^\\d\\n]{0,30}?(?:score|fico)[^\\d\\n]{0,10}(?:\\d(?:\\.\\d)?[^\\d\\n]{0,5})?\\b(\\d{3})\\b'
+  + '(?!\\s{0,3}-\\s{0,3}\\d)'
+  + '(?!\\s{1,3}(?:[A-Za-z]{1,12}\\s{1,3})?(?:street|st|avenue|ave|boulevard|blvd|road|rd|drive|dr|lane|ln|way|suite|ste|court|ct|highway|hwy|parkway|pkwy)\\b)',
+  'gi',
+);
+
 /** Scores only when a bureau name sits next to a plausible score; never one score copied to every bureau. */
 export function scoresFromText(text: string): ParsedCreditData['scores'] {
   const scores: ParsedCreditData['scores'] = {};
-  for (const match of text.matchAll(/\b(TransUnion|Experian|Equifax)\b[^\d\n]{0,30}?(?:score[^\d\n]{0,10})?\b(\d{3})\b/gi)) {
+  for (const match of text.matchAll(SCORE_PATTERN)) {
     const bureau = bureauForLabel(match[1]);
     const score = parseInt(match[2], 10);
     if (bureau && score >= 300 && score <= 850 && scores[bureau] === undefined) scores[bureau] = score;

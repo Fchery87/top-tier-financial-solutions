@@ -83,7 +83,7 @@ const SOURCE_SIGNATURES: Record<CreditReportSource, Signature[]> = {
     [/Experian\s+Credit\s+Report/i, GENERIC],
     [/class="?experian-/i, GENERIC],
     [/data-experian/i, GENERIC],
-    [/FICO.*Score.*8/i, GENERIC],
+    [/FICO[^\n]{0,20}Score[^\n]{0,10}8/i, GENERIC],
     [/Experian\s+Member/i, GENERIC],
     [/Potentially\s+Negative\s+Information/i, GENERIC],
     [/Your\s+Experian\s+Credit\s+Report/i, GENERIC],
@@ -93,7 +93,7 @@ const SOURCE_SIGNATURES: Record<CreditReportSource, Signature[]> = {
     [/TransUnion\s+Credit\s+Report/i, GENERIC],
     [/class="?tu-/i, GENERIC],
     [/data-transunion/i, GENERIC],
-    [/VantageScore.*3\.0/i, GENERIC],
+    [/VantageScore[^\n]{0,20}3\.0/i, GENERIC],
     [/TransUnion\s+Member/i, GENERIC],
     [/TrueVision/i, GENERIC],
     [/Your\s+TransUnion\s+Credit\s+Report/i, GENERIC],
@@ -112,14 +112,16 @@ const SOURCE_SIGNATURES: Record<CreditReportSource, Signature[]> = {
   unknown: [],
 };
 
+// Every pattern here is bounded (no open-ended .* or [^x]*), so a large hostile file cannot make a
+// signature scan super-linear.
 // Format-specific marks: meta tags, stylesheets and scripts in HTML; header and footer lines in PDFs.
 const HTML_SIGNATURES: Array<[CreditReportSource, string, RegExp]> = [
-  ['identityiq', 'meta:identityiq', /<meta[^>]*identityiq/i],
-  ['smartcredit', 'meta:smartcredit', /<meta[^>]*smartcredit/i],
-  ['identityiq', 'stylesheet:identityiq', /href="[^"]*identityiq[^"]*\.css"/i],
-  ['smartcredit', 'stylesheet:smartcredit', /href="[^"]*smartcredit[^"]*\.css"/i],
-  ['identityiq', 'script:identityiq', /src="[^"]*identityiq[^"]*\.js"/i],
-  ['smartcredit', 'script:smartcredit', /src="[^"]*smartcredit[^"]*\.js"/i],
+  ['identityiq', 'meta:identityiq', /<meta[^>]{0,300}identityiq/i],
+  ['smartcredit', 'meta:smartcredit', /<meta[^>]{0,300}smartcredit/i],
+  ['identityiq', 'stylesheet:identityiq', /href="[^"]{0,300}identityiq[^"]{0,300}\.css"/i],
+  ['smartcredit', 'stylesheet:smartcredit', /href="[^"]{0,300}smartcredit[^"]{0,300}\.css"/i],
+  ['identityiq', 'script:identityiq', /src="[^"]{0,300}identityiq[^"]{0,300}\.js"/i],
+  ['smartcredit', 'script:smartcredit', /src="[^"]{0,300}smartcredit[^"]{0,300}\.js"/i],
 ];
 const PDF_SIGNATURES: Array<[CreditReportSource, string, RegExp]> = [
   ['identityiq', 'pdf-header:identityiq', /Provided\s+by\s+IdentityIQ/i],
@@ -157,12 +159,17 @@ function detectWith(content: string, formatSignatures: Array<[CreditReportSource
     if (pattern.test(content)) add(source, label, STRONG);
   }
 
+  // The provider-specific total decides; the total weight only breaks ties. A report with no
+  // provider-specific mark falls back to total weight so a bureau-direct report still names its bureau.
   let bestSource: CreditReportSource = 'unknown';
-  let bestWeight = 0;
-  for (const [source, weight] of weights) {
-    if (weight > bestWeight) {
+  let bestSpecific = 0;
+  let bestTotal = 0;
+  for (const [source, total] of weights) {
+    const specificTotal = specific.get(source) ?? 0;
+    if (specificTotal > bestSpecific || (specificTotal === bestSpecific && total > bestTotal)) {
       bestSource = source;
-      bestWeight = weight;
+      bestSpecific = specificTotal;
+      bestTotal = total;
     }
   }
 

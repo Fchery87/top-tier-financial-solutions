@@ -4,7 +4,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { analyzeCreditReport } from '@/lib/credit-analysis';
 import { ReportBusyError } from '@/lib/credit-report-claim';
 import { ReparseConflict } from '@/lib/report-reparse';
-import { ScannedPdfError } from '@/lib/parsers/pdf-text';
+import { PdfTooLargeError, ScannedPdfError } from '@/lib/parsers/pdf-text';
 import { hasLiveReparseDuplicate } from '@/lib/report-reparse-store';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
 import { logServerEvent } from '@/lib/server-logger';
@@ -38,7 +38,7 @@ async function postHandler(
     if (error instanceof ReparseConflict) {
       return NextResponse.json({ code: error.code, error: error.message }, { status: 409 });
     }
-    if (error instanceof ScannedPdfError) {
+    if (error instanceof ScannedPdfError || error instanceof PdfTooLargeError) {
       return NextResponse.json({ code: error.code, error: error.message }, { status: 422 });
     }
     if (error instanceof ReportBusyError) {

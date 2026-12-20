@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parsePdfCreditReport, parsePdfText } from '@/lib/parsers/pdf-parser';
-import { extractPdfText, ScannedPdfError, SCANNED_PDF_UNSUPPORTED } from '@/lib/parsers/pdf-text';
-import { buildPdf } from './pdf-builder';
+import { extractPdfText, MAX_PDF_PAGES, PdfTooLargeError, PDF_TOO_MANY_PAGES, ScannedPdfError, SCANNED_PDF_UNSUPPORTED } from '@/lib/parsers/pdf-text';
+import { buildBlankPages, buildPdf } from './pdf-builder';
 
 // Synthetic PDF text in the shape pdf-parse v2 returns for a three-bureau table (cells split by tabs).
 // No real IdentityIQ or SmartCredit PDF was available (see ticket 12).
@@ -105,7 +105,18 @@ describe('PDF text extraction (pdf-parse v2)', () => {
     await expect(extractPdfText(buildPdf([]))).rejects.toMatchObject({ code: SCANNED_PDF_UNSUPPORTED });
   });
 
-  it('extracts text in a separate Node process, as a serverless function loads pdf-parse', () => {
+  it('refuses a PDF with more than 500 pages before extracting any text', async () => {
+    expect(MAX_PDF_PAGES).toBe(500);
+    const attempt = extractPdfText(buildBlankPages(501));
+    await expect(attempt).rejects.toBeInstanceOf(PdfTooLargeError);
+    await expect(extractPdfText(buildBlankPages(501))).rejects.toMatchObject({ code: PDF_TOO_MANY_PAGES });
+  });
+
+  it('accepts a PDF at the page limit as far as the page check goes (blank pages are then "scanned")', async () => {
+    await expect(extractPdfText(buildBlankPages(500))).rejects.toBeInstanceOf(ScannedPdfError);
+  });
+
+  it('extracts text in a separate Node process that loads pdf-parse from node_modules', () => {
     // Regression for the v2 worker setup: require('pdf-parse/worker') before pdf-parse, outside the test runner.
     const dir = mkdtempSync(path.join(tmpdir(), 'pdf-parse-fork-'));
     try {
@@ -125,5 +136,25 @@ describe('PDF text extraction (pdf-parse v2)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('PDF label collisions', () => {
+  const text = [
+    'Provided by IdentityIQ',
+    'Your IdentityIQ Report',
+    'CITI',
+    row('TransUnion', 'Experian'),
+    row('Account #:', '1111****', '1111****'),
+    row('Account Status:', 'Charged Off', 'Charged Off'),
+    row('Status Date:', '03/2024', '03/2024'),
+    row('Account Status:', 'Open', 'Open'),
+    row('Balance:', '$500.00', '$500.00'),
+  ].join('\n');
+
+  it('keeps the first status and ignores "Status Date" rows', () => {
+    const data = parsePdfText(text);
+    expect(data.accounts).toHaveLength(2);
+    for (const account of data.accounts) expect(account).toMatchObject({ accountStatus: 'charge_off', isNegative: true });
   });
 });

@@ -86,7 +86,7 @@ export function extractThreeBureauPdf(text: string, provider: PdfProvider, detec
     if (!field) return;
     block.bureaus.forEach((bureau, i) => {
       const value = cleanValue(cells[i]);
-      if (value) (block!.values[bureau] ??= {})[field] = value;
+      if (value) (block!.values[bureau] ??= {})[field] ??= value;
     });
   });
   closeBlock();

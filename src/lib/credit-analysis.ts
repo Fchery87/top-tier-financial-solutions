@@ -26,7 +26,7 @@ import {
 } from './parsers/pdf-parser';
 import { parseHtmlCreditReport } from './parsers/html-parser';
 import { hasDedicatedParser } from './parsers/detect-source';
-import { ScannedPdfError } from './parsers/pdf-text';
+import { PdfTooLargeError, ScannedPdfError } from './parsers/pdf-text';
 import {
   isAccountNegative,
   calculateRiskLevel,
@@ -256,13 +256,17 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       lockLost();
       throw error;
     }
-    logServerEvent({ level: 'error', event: 'server.lib.credit.analysis.error', error });
+    // An unsupported PDF (scanned, or too many pages) is a bad upload, not a server fault.
+    const unsupportedPdf = error instanceof ScannedPdfError || error instanceof PdfTooLargeError;
+    logServerEvent(unsupportedPdf
+      ? { level: 'warn', event: 'server.lib.credit.analysis.unsupported_pdf', error }
+      : { level: 'error', event: 'server.lib.credit.analysis.error', error });
     const refused = error instanceof ReparseConflict && (preloaded?.parseStatus === 'completed' || options.claimed);
     const failed = await db.update(creditReports).set({
       parseStatus: refused ? 'completed' : 'failed', parseStartedAt: null,
       ...(refused && options.claimed ? { parserReviewStatus: 'needs_review' } : {}),
       parseError: error instanceof ReparseConflict ? error.message
-        : error instanceof ScannedPdfError ? error.code
+        : unsupportedPdf ? error.code
           : 'Credit report processing failed',
     }).where(ownsLock).returning({ id: creditReports.id });
     if (failed.length === 0) lockLost();
@@ -359,8 +363,9 @@ async function persistParsedReport(
 
       // Re-calculate negative status and risk using metro2 functions
       // The IdentityIQ and SmartCredit parsers decide negativity per bureau; recomputing from raw statuses would mark "Unknown" negative.
+      // A low-confidence detection means the generic reader handled the file, so its keyword-scan verdict is not trusted.
       const parserDecidesNegative = parsedData.detectedSource
-        ? hasDedicatedParser(parsedData.detectedSource.source)
+        ? hasDedicatedParser(parsedData.detectedSource.source) && parsedData.detectedSource.confidence !== 'low'
         : /^(?:identityiq|smartcredit)-/.test(account.tradelineGroup ?? '');
       const isNegativeCalc = parserDecidesNegative
         ? account.isNegative

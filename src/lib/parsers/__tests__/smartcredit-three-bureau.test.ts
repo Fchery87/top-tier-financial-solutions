@@ -106,3 +106,28 @@ describe('readStatus word boundaries', () => {
     expect(reading.derogatory).toBe(derogatory);
   });
 });
+
+describe('SmartCredit label collisions', () => {
+  it('keeps a charge-off when a "Status Date" row follows the status row', () => {
+    const card = tradeline('CITI', [
+      ['Account #:', '1111****', '1111****', '1111****'],
+      ['Account Status:', 'Charged Off', 'Charged Off', 'Charged Off'],
+      ['Status Date:', '03/2024', '03/2024', '03/2024'],
+      ['Balance:', '$500.00', '$500.00', '$500.00'],
+      ['Balance Updated:', '$0.00', '$0.00', '$0.00'],
+    ]);
+    const data = parseSmartCreditReport(report(card));
+    expect(data.accounts).toHaveLength(3);
+    for (const account of data.accounts) expect(account).toMatchObject({ accountStatus: 'charge_off', balance: 50000, isNegative: true });
+  });
+
+  it('keeps the first value written for a repeated label', () => {
+    const card = tradeline('CITI', [
+      ['Account #:', '1111****', '1111****', '1111****'],
+      ['Account Status:', 'Charged Off', 'Charged Off', 'Charged Off'],
+      ['Account Status:', 'Open', 'Open', 'Open'],
+    ]);
+    const data = parseSmartCreditReport(report(card));
+    for (const account of data.accounts) expect(account.accountStatus).toBe('charge_off');
+  });
+});
