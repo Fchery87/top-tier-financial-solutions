@@ -114,3 +114,12 @@ describe('review follow-ups', () => {
     expect(fieldForLabel('Balance Updated:')).toBeUndefined();
   });
 });
+
+describe('second review follow-ups', () => {
+  it('keeps a debt buyer account typed as a collection when its status says charged off', async () => {
+    const { accountTypeFor, readStatus } = await import('@/lib/parsers/bureau-columns');
+    const status = readStatus({ accountStatus: 'Closed - Charge Off', paymentStatus: 'Collection/Chargeoff', accountType: 'Collection' });
+    expect(status.accountStatus).toBe('charge_off');
+    expect(accountTypeFor('Collection', undefined, status)).toBe('collection');
+  });
+});

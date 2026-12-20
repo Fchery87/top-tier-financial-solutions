@@ -125,8 +125,9 @@ export function readStatus(fields: { accountStatus?: string; paymentStatus?: str
 }
 
 export function accountTypeFor(type: string | undefined, detail: string | undefined, status: StatusReading): string {
-  if (status.accountStatus === 'collection') return 'collection';
   const t = `${type ?? ''} ${detail ?? ''}`.toLowerCase();
+  // A debt buyer's account stays a collection even when its status says charged off.
+  if (status.accountStatus === 'collection' || COLLECTION.test(t)) return 'collection';
   if (/\bcredit\s*card\b|\brevolving\b|\bcharge\s*card\b/.test(t)) return 'credit_card';
   if (/\bauto\b|\bvehicle\b/.test(t)) return 'auto_loan';
   if (/\bmortgage\b|\breal\s*estate\b/.test(t)) return 'mortgage';

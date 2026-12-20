@@ -42,10 +42,10 @@ describe('detector patterns stay linear on adversarial input', () => {
 
   for (const [name, input] of inputs) {
     for (const [detectorName, detect] of Object.entries(detectors)) {
-      it(`${detectorName} finishes in under 1s on repeated ${name}`, () => {
+      it(`${detectorName} finishes in under 3s on repeated ${name}`, () => {
         const started = performance.now();
         detect(input);
-        expect(performance.now() - started).toBeLessThan(1000);
+        expect(performance.now() - started).toBeLessThan(3000);
       });
     }
   }

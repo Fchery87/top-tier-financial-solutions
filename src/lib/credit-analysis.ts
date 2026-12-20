@@ -56,6 +56,7 @@ import { escapeHtml } from '@/lib/safe-html';
 function determineParserReviewStatus(params: {
   source?: string;
   sourceConfidence?: string;
+  signatures?: string[];
   accountCompleteness: number[];
   accountCount: number;
   normalizationWarningCount: number;
@@ -64,6 +65,10 @@ function determineParserReviewStatus(params: {
     return { status: 'needs_review', reason: 'Normalization reported unsupported or conflicting bureau data' };
   }
   if (params.sourceConfidence === 'low') {
+    // A parser lowers confidence when status rows could not be matched to bureaus: say so, the held accounts look clean.
+    if (params.signatures?.some((signature) => signature.endsWith(':misaligned-rows'))) {
+      return { status: 'needs_review', reason: 'Status rows could not be matched to bureaus; check account statuses' };
+    }
     return { status: 'needs_review', reason: 'Low source detection confidence' };
   }
   // Only IdentityIQ and SmartCredit have tested parsers; anything else was read by the generic reader.
@@ -302,6 +307,7 @@ async function persistParsedReport(
     const prepared = normalization.accounts.map(({ account }) => ({ account, derived: buildCreditAccountDerivedFields(account) }));
     const parserReview = determineParserReviewStatus({
       source: parsedData.detectedSource?.source,
+      signatures: parsedData.detectedSource?.signatures,
       sourceConfidence: parsedData.detectedSource?.confidence,
       accountCompleteness: prepared.map(row => row.derived.completenessScore),
       accountCount: parsedData.accounts.length,

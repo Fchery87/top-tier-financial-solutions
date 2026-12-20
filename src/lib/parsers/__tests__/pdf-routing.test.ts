@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parsePdfCreditReport, parsePdfText } from '@/lib/parsers/pdf-parser';
-import { extractPdfText, MAX_PDF_PAGES, PdfTooLargeError, PDF_TOO_MANY_PAGES, ScannedPdfError, SCANNED_PDF_UNSUPPORTED } from '@/lib/parsers/pdf-text';
+import { parsePdfText } from '@/lib/parsers/pdf-parser';
+import { MAX_PDF_PAGES, PDF_TOO_MANY_PAGES, SCANNED_PDF_UNSUPPORTED } from '@/lib/parsers/pdf-text';
 import { buildBlankPages, buildPdf } from './pdf-builder';
 
 // Synthetic PDF text in the shape pdf-parse v2 returns for a three-bureau table (cells split by tabs).
@@ -108,29 +108,40 @@ describe('PDF provider routing', () => {
   });
 });
 
+// Real extraction runs in a child process (pdf-extract-runner.ts): the native addon pdf-parse loads has crashed
+// the Vitest runner inside its worker threads. This also checks extraction the way a server process loads it.
+function extractInChildProcess(pdf: Buffer): { ok: boolean; rawText?: string; source?: string; name?: string; code?: string } {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pdf-extract-'));
+  try {
+    const pdfPath = path.join(dir, 'report.pdf');
+    writeFileSync(pdfPath, pdf);
+    const tsx = path.join(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');
+    const runner = path.join(process.cwd(), 'src', 'lib', 'parsers', '__tests__', 'pdf-extract-runner.ts');
+    const output = execFileSync(process.execPath, [tsx, '--conditions=react-server', runner, pdfPath], { cwd: process.cwd(), encoding: 'utf8', timeout: 120000 });
+    return JSON.parse(output.trim().split('\n').at(-1)!);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 describe('PDF text extraction (pdf-parse v2)', () => {
-  it('extracts text from a real PDF and routes it by provider', async () => {
-    const pdf = buildPdf(['Provided by IdentityIQ', 'Your IdentityIQ Report', 'Account summary for the consumer named in this report']);
-    const data = await parsePdfCreditReport(pdf);
-    expect(data.rawText).toContain('Provided by IdentityIQ');
-    expect(data.detectedSource?.source).toBe('identityiq');
+  it('extracts text from a real PDF and routes it by provider', () => {
+    const result = extractInChildProcess(buildPdf(['Provided by IdentityIQ', 'Your IdentityIQ Report', 'Account summary for the consumer named in this report']));
+    expect(result).toMatchObject({ ok: true, source: 'identityiq' });
+    expect(result.rawText).toContain('Provided by IdentityIQ');
   });
 
-  it('rejects an image-only or empty-text PDF with SCANNED_PDF_UNSUPPORTED', async () => {
-    const attempt = extractPdfText(buildPdf([]));
-    await expect(attempt).rejects.toBeInstanceOf(ScannedPdfError);
-    await expect(extractPdfText(buildPdf([]))).rejects.toMatchObject({ code: SCANNED_PDF_UNSUPPORTED });
+  it('rejects an image-only or empty-text PDF with SCANNED_PDF_UNSUPPORTED', () => {
+    expect(extractInChildProcess(buildPdf([]))).toMatchObject({ ok: false, name: 'ScannedPdfError', code: SCANNED_PDF_UNSUPPORTED });
   });
 
-  it('refuses a PDF with more than 500 pages before extracting any text', async () => {
+  it('refuses a PDF with more than 500 pages before extracting any text', () => {
     expect(MAX_PDF_PAGES).toBe(500);
-    const attempt = extractPdfText(buildBlankPages(501));
-    await expect(attempt).rejects.toBeInstanceOf(PdfTooLargeError);
-    await expect(extractPdfText(buildBlankPages(501))).rejects.toMatchObject({ code: PDF_TOO_MANY_PAGES });
+    expect(extractInChildProcess(buildBlankPages(501))).toMatchObject({ ok: false, name: 'PdfTooLargeError', code: PDF_TOO_MANY_PAGES });
   });
 
-  it('accepts a PDF at the page limit as far as the page check goes (blank pages are then "scanned")', async () => {
-    await expect(extractPdfText(buildBlankPages(500))).rejects.toBeInstanceOf(ScannedPdfError);
+  it('accepts a PDF at the page limit as far as the page check goes (blank pages are then "scanned")', () => {
+    expect(extractInChildProcess(buildBlankPages(500))).toMatchObject({ ok: false, code: SCANNED_PDF_UNSUPPORTED });
   });
 
   it('extracts text in a separate Node process that loads pdf-parse from node_modules', () => {

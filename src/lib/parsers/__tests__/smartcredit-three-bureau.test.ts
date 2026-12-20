@@ -200,3 +200,10 @@ describe('unreadable SmartCredit status rows', () => {
     expect(data.detectedSource?.confidence).not.toBe('low');
   });
 });
+
+describe('score card fallback', () => {
+  it('does not read a phone number on a card as the score', () => {
+    const html = '<html><body><div>SmartCredit Report</div><div class="score-card" data-bureau="transunion">Call TransUnion (800) 916-8800</div></body></html>';
+    expect(parseSmartCreditReport(html).scores.transunion).toBeUndefined();
+  });
+});

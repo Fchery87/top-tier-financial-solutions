@@ -116,6 +116,7 @@ const SOURCE_SIGNATURES: Record<CreditReportSource, Signature[]> = {
 // Every pattern here is bounded (no open-ended .* or [^x]*), so a large hostile file cannot make a
 // signature scan super-linear.
 // Format-specific marks: meta tags, stylesheets and scripts in HTML; header and footer lines in PDFs.
+const FORMAT_SCAN_CHARS = 128 * 1024;
 const HTML_SIGNATURES: Array<[CreditReportSource, string, RegExp]> = [
   ['identityiq', 'meta:identityiq', /<meta[^>]{0,300}identityiq/i],
   ['smartcredit', 'meta:smartcredit', /<meta[^>]{0,300}smartcredit/i],
@@ -156,8 +157,10 @@ function detectWith(content: string, formatSignatures: Array<[CreditReportSource
       if (pattern.test(content)) add(source, pattern.source, weight);
     }
   }
+  // Format marks sit in the HTML head or a PDF's first and last pages: scan only those ends of a large file.
+  const ends = content.length > 2 * FORMAT_SCAN_CHARS ? `${content.slice(0, FORMAT_SCAN_CHARS)}\n${content.slice(-FORMAT_SCAN_CHARS)}` : content;
   for (const [source, label, pattern] of formatSignatures) {
-    if (pattern.test(content)) add(source, label, STRONG);
+    if (pattern.test(ends)) add(source, label, STRONG);
   }
 
   // The provider-specific total decides. On a tie, a provider with a dedicated parser wins (its reports

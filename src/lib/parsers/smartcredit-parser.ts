@@ -190,7 +190,7 @@ function cardScore(card: cheerio.Cheerio<AnyNode>): number | undefined {
     const match = cheerio.load(field).root().text().match(/\b(\d{3})\b/);
     if (match && inScoreRange(parseInt(match[1], 10))) return parseInt(match[1], 10);
   }
-  for (const match of card.text().matchAll(/(?<![\d-])(\d{3})(?![\d]|\s*-\s*\d)/g)) {
+  for (const match of card.text().matchAll(/(?<![\d(-])(\d{3})(?![\d)]|\s*-\s*\d)/g)) {
     if (inScoreRange(parseInt(match[1], 10))) return parseInt(match[1], 10);
   }
   return undefined;

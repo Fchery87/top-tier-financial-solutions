@@ -146,6 +146,13 @@ describe('analyzeCreditReport: ticket 12 provider routing', () => {
     expect(JSON.parse(held.rawData as string).parserReviewReason).toBe('No dedicated parser for this report format');
   });
 
+  it('tells staff why a report with unreadable status rows was held', async () => {
+    setup({ parsedValue: parsedBase({ detectedSource: { source: 'smartcredit', confidence: 'low', signatures: ['html:misaligned-rows'] } }) });
+    await analyzeCreditReport('rep-1');
+    const held = reportUpdates().at(-1)!;
+    expect(JSON.parse(held.rawData as string).parserReviewReason).toBe('Status rows could not be matched to bureaus; check account statuses');
+  });
+
   it('backfills source_provider from the parsed content when the upload could not name it (PDFs)', async () => {
     setup({ report: report({ sourceProvider: null }), parsedValue: parsedBase({ detectedSource: { source: 'smartcredit', confidence: 'high', signatures: [] } }) });
     await analyzeCreditReport('rep-1');
