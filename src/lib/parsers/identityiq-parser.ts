@@ -31,7 +31,7 @@ import {
   isAccountNegative,
   calculateRiskLevel,
 } from './metro2-mapping';
-import { parseMonthYearDate, parseReportDate, parseYearDate } from './report-date';
+import { parseMonthDayYearDate, parseMonthYearDate, parseReportDate, parseYearDate } from './report-date';
 import { extractAccountFields } from './account-fields';
 
 // IdentityIQ-specific CSS selectors (matching actual HTML structure)
@@ -732,6 +732,12 @@ function extractIIQAccounts($: cheerio.CheerioAPI): {
   $(IIQ_SELECTORS.accountHistorySection).find('table.crPrint').each((_, accountTable) => {
     const $accountTable = $(accountTable);
     const accountSourceText = $accountTable.text();
+    // Free text for per-bureau fallbacks: the 4-column tables and the grid are structured data, and their bureau
+    // headers would make the last bureau's segment swallow the whole table.
+    const $freeText = $accountTable.clone();
+    $freeText.find('table.rpt_table4column').remove();
+    $freeText.find(IIQ_SELECTORS.paymentHistoryTable).remove();
+    const fallbackText = $freeText.text();
 
     let creditorName = '';
     $accountTable.find('div.sub_header').each((_, header) => {
@@ -774,13 +780,13 @@ function extractIIQAccounts($: cheerio.CheerioAPI): {
       if (grid?.[bureau]) account.paymentHistoryGrid = { [bureau]: grid[bureau] };
       // Older layouts print these as labelled text instead of table rows. Read the text only for a field the table
       // lacks, and only this bureau's segment of it, so one bureau's date never fills another bureau's blank cell.
-      const segment = extractBureauSegment(accountSourceText, bureau);
+      const segment = extractBureauSegment(fallbackText, bureau);
       const fromText = extractAccountFields(segment);
       if (!tableFields.has('dateOfFirstDelinquency')) {
-        account.dateOfFirstDelinquency = extractBureauDateFromText(accountSourceText, bureau, IDENTITYIQ_PATTERNS.dofd) ?? fromText.dateOfFirstDelinquency;
+        account.dateOfFirstDelinquency = extractBureauDateFromText(fallbackText, bureau, IDENTITYIQ_PATTERNS.dofd) ?? fromText.dateOfFirstDelinquency;
       }
       if (!tableFields.has('removalDate')) {
-        account.bureauStatedRemovalDate = extractBureauFlexibleDateFromText(accountSourceText, bureau, IDENTITYIQ_PATTERNS.removalDate) ?? fromText.bureauStatedRemovalDate;
+        account.bureauStatedRemovalDate = extractBureauFlexibleDateFromText(fallbackText, bureau, IDENTITYIQ_PATTERNS.removalDate) ?? fromText.bureauStatedRemovalDate;
       }
       const textOriginalCreditor = tableFields.has('originalCreditor') ? undefined : fromText.originalCreditor;
       const originalCreditor = cleanOriginalCreditorCell(data.originalCreditor) ?? headerOriginalCreditor ?? textOriginalCreditor;
@@ -793,6 +799,10 @@ function extractIIQAccounts($: cheerio.CheerioAPI): {
       const removal = parseFlexibleDate(data.removalDate);
       if (removal) account.bureauStatedRemovalDate = removal;
       // The grid and statuses decide per bureau; a clean bureau must not inherit negativity from a raw status like "Unknown".
+      // Recognised parsed statuses count too ("Unknown" does not, so isAccountNegative is not used).
+      const recognisedNegative = account.accountStatus === 'collection' || account.accountStatus === 'charge_off'
+        || /^(collection|charge_off|\d+_days_late)$/.test(account.paymentStatus ?? '');
+      derogatoryByBureau[bureau] = derogatoryByBureau[bureau] || recognisedNegative;
       account.isNegative = derogatoryByBureau[bureau];
       lateDaysByAccount.set(account, paymentHistory[bureau].maxLateDays);
       bureauAccounts[bureau] = account;
@@ -1197,7 +1207,7 @@ function buildNegativeItems(accounts: ParsedAccount[], lateDaysByAccount: Map<Pa
     else if (status === 'charge_off' || payment === 'charge_off') itemType = 'charge_off';
     else if (payment.includes('late') || hasLateMonth || (lateDaysByAccount.get(account) ?? 0) >= 30) itemType = 'late_payment';
 
-    const severe = itemType === 'collection' || itemType === 'charge_off' || gridCodes.some(code => ['90', '120', '150', '180', 'CO', 'COL'].includes(code));
+    const severe = itemType === 'collection' || itemType === 'charge_off' || (lateDaysByAccount.get(account) ?? 0) >= 90 || /^(90|120|150|180)_days_late$/.test(payment) || gridCodes.some(code => ['90', '120', '150', '180', 'CO', 'COL'].includes(code));
     negativeItems.push({
       itemType,
       creditorName: account.creditorName,
@@ -1419,11 +1429,8 @@ function parseFlexibleDate(dateStr: string | undefined | null): Date | undefined
   if (!dateStr || dateStr === '-') return undefined;
   const trimmed = dateStr.trim();
 
-  if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(trimmed)) {
-    const [month, day, yearRaw] = trimmed.split(/[\/\-]/);
-    const year = yearRaw.length === 2 ? Number(`20${yearRaw}`) : Number(yearRaw);
-    return new Date(Date.UTC(year, Number(month) - 1, Number(day)));
-  }
+  // Validating parsers: an impossible day such as 02/30/2030 is no date, not a rolled-over one.
+  if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(trimmed)) return parseMonthDayYearDate(trimmed);
 
   if (/^\d{1,2}[\/\-]\d{4}$/.test(trimmed)) {
     return parseMonthYearDate(trimmed);
@@ -1449,8 +1456,9 @@ function extractBureauSegment(text: string, bureau: 'transunion' | 'experian' | 
     }
   }
 
+  // Only positively identified bureau text counts: with no label found there is no segment, never the whole block.
   if (startIndex === -1) {
-    return normalized;
+    return '';
   }
 
   const afterLabel = normalized.slice(startIndex + matchedLabel.length);

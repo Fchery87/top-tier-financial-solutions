@@ -435,6 +435,75 @@ describe('analyzeCreditReport: persistence for both providers', () => {
     expect((odd?.bureauStatedRemovalDate as Date).toISOString()).toBe('2030-03-01T00:00:00.000Z');
   });
 
+  const chargeOffWithActivity = (active: [string, string, string]) => identityIqReport([
+    tradeline('CHASE CARD', [
+      ['Account #:', row(['4266****', '4266****', '4266****'])],
+      ['Account Status:', row(['Closed - Charge Off', 'Closed - Charge Off', 'Closed - Charge Off'])],
+      ['Past Due:', row(['$500.00', '$500.00', '$500.00'])],
+      ['Payment Status:', row(['Collection/Chargeoff', 'Collection/Chargeoff', 'Collection/Chargeoff'])],
+      ['Date Last Active:', active],
+    ]),
+  ]);
+
+  it('stores separate rows when bureaus have no DOFD or removal date and different last-active dates', async () => {
+    await ingestParsed(chargeOffWithActivity(['01/10/2019', '02/10/2019', '01/10/2019']));
+    expect(inserted(negativeItems)).toHaveLength(2);
+  });
+
+  it('stores one row when no DOFD or removal date exists and last-active dates match', async () => {
+    await ingestParsed(chargeOffWithActivity(['01/10/2019', '01/10/2019', '01/10/2019']));
+    expect(inserted(negativeItems)).toHaveLength(1);
+  });
+
+  it('stores one row for a charge-off whose bureaus differ only in Last Reported date', async () => {
+    await ingestParsed(identityIqReport([
+      tradeline('CHASE CARD', [
+        ['Account #:', row(['4266****', '4266****', '4266****'])],
+        ['Account Status:', row(['Closed - Charge Off', 'Closed - Charge Off', 'Closed - Charge Off'])],
+        ['Past Due:', row(['$500.00', '$500.00', '$500.00'])],
+        ['Payment Status:', row(['Collection/Chargeoff', 'Collection/Chargeoff', 'Collection/Chargeoff'])],
+        ['Last Reported:', row(['03/31/2024', '03/30/2024', '03/28/2024'])],
+      ]),
+    ]));
+    const items = inserted(negativeItems).map(c => c.values as Record<string, unknown>);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ onTransunion: true, onExperian: true, onEquifax: true });
+    const analysis = inserted(creditAnalyses)[0].values as { derogatoryCount: number; collectionsCount: number; recommendations: string };
+    expect(analysis.derogatoryCount).toBe(1);
+    expect(analysis.recommendations).toContain('You have 1 charge-off(s)');
+  });
+
+  it('counts a collection reported on three bureaus once in the analysis and recommendations', async () => {
+    await ingestParsed(identityIqReport([
+      tradeline('MIDLAND CREDIT MANAGEMENT', [
+        ['Account #:', row(['MC1*****', 'MC1*****', 'MC1*****'])],
+        ['Account Type:', row(['Collection', 'Collection', 'Collection'])],
+        ['Account Status:', row(['Derogatory', 'Derogatory', 'Derogatory'])],
+        ['Payment Status:', row(['Collection/Chargeoff', 'Collection/Chargeoff', 'Collection/Chargeoff'])],
+        ['Date of First Delinquency:', row(['02/10/2021', '02/10/2021', '02/10/2021'])],
+      ]),
+    ]));
+    expect(inserted(negativeItems)).toHaveLength(1);
+    const analysis = inserted(creditAnalyses)[0].values as { collectionsCount: number; derogatoryCount: number; recommendations: string };
+    expect(analysis.collectionsCount).toBe(1);
+    expect(analysis.derogatoryCount).toBe(1);
+    expect(analysis.recommendations).toContain('You have 1 collection account(s)');
+  });
+
+  it('stores the IdentityIQ parser\'s per-bureau negativity instead of recomputing it from raw statuses', async () => {
+    await ingestParsed(identityIqReport([
+      tradeline('CLEAN LENDER', [
+        ['Account #:', row(['9999****', '9999****', '9999****'])],
+        ['Account Status:', row(['Unknown', 'Unknown', 'Unknown'])],
+        ['Past Due:', row(['$0.00', '$0.00', '$0.00'])],
+        ['Payment Status:', row(['Unknown', 'Unknown', 'Unknown'])],
+      ]),
+    ]));
+    const rows = inserted(creditAccounts).map(c => c.values as { isNegative: boolean });
+    expect(rows).toHaveLength(3);
+    expect(rows.every(r => r.isNegative === false)).toBe(true);
+  });
+
   it('links two same-issuer cards with identical masks to their own account and derogatory record', async () => {
     await ingestParsed(identityIqReport([
       tradeline('CHASE CARD', [

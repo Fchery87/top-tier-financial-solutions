@@ -259,3 +259,91 @@ describe('IdentityIQ clean bureaus and tradeline links', () => {
     expect(report.derogatoryAccounts?.find(da => da.tradelineGroup === item.tradelineGroup)?.experian.accountNumber).toBe('517800******5555');
   });
 });
+
+describe('IdentityIQ recognised statuses, text fallback and dates', () => {
+  it('treats a recognised late payment status as negative without a grid, typed late_payment', () => {
+    const parsed = parseIdentityIQReport(identityIqReport([
+      tradeline('LATE STATUS BANK', [
+        ['Account #:', ['3000****', '-', '-']],
+        ['Account Status:', ['Open', '-', '-']],
+        ['Past Due:', ['$0.00', '-', '-']],
+        ['Payment Status:', ['90 Days Late', '-', '-']],
+      ]),
+    ]));
+    expect(parsed.negativeItems.map(item => item.itemType)).toEqual(['late_payment']);
+    expect(parsed.negativeItems[0].riskSeverity).toBe('high');
+    expect(parsed.derogatoryAccounts?.[0].transunion.isDerogatory).toBe(true);
+  });
+
+  it('treats an account type detail of Collection as a negative collection even when status and payment look clean', () => {
+    const parsed = parseIdentityIQReport(identityIqReport([
+      tradeline('DETAIL COLLECTOR', [
+        ['Account #:', ['4000****', '-', '-']],
+        ['Account Type - Detail:', ['Collection', '-', '-']],
+        ['Account Status:', ['Open', '-', '-']],
+        ['Past Due:', ['$0.00', '-', '-']],
+        ['Payment Status:', ['Current', '-', '-']],
+      ]),
+    ]));
+    expect(parsed.negativeItems.map(item => item.itemType)).toEqual(['collection']);
+    expect(parsed.derogatoryAccounts).toHaveLength(1);
+  });
+
+  it('keeps an "Unknown" status clean', () => {
+    const parsed = parseIdentityIQReport(identityIqReport([
+      tradeline('UNKNOWN BANK', [
+        ['Account #:', ['5000****', '-', '-']],
+        ['Account Status:', ['Unknown', '-', '-']],
+        ['Past Due:', ['$0.00', '-', '-']],
+        ['Payment Status:', ['Unknown', '-', '-']],
+      ]),
+    ]));
+    expect(parsed.negativeItems).toEqual([]);
+    expect(parsed.derogatoryAccounts).toEqual([]);
+  });
+
+  it('never reads another bureau\'s free-text DOFD into a bureau that has none', () => {
+    const html = `<html><body><div id="CreditScore"></div><address-history><div>
+      <table class="crPrint"><tr><td>
+        <div class="sub_header">TEXT ONLY BANK</div>
+        <table class="rpt_content_table rpt_table4column">
+          <tr><th></th><th>TransUnion</th><th>Experian</th><th>Equifax</th></tr>
+          <tr><td>Account #:</td><td>8000****</td><td>8000****</td><td>-</td></tr>
+          <tr><td>Account Status:</td><td>Derogatory</td><td>Derogatory</td><td>-</td></tr>
+          <tr><td>Payment Status:</td><td>Collection/Chargeoff</td><td>Collection/Chargeoff</td><td>-</td></tr>
+        </table>
+        <div>TransUnion Date of First Delinquency: 01/15/2018</div>
+      </td></tr></table></div></address-history></body></html>`;
+    const parsed = parseIdentityIQReport(html);
+    const on = (bureau: string) => parsed.accounts.find(a => a.bureau === bureau);
+    expect(on('transunion')?.dateOfFirstDelinquency?.toISOString()).toBe('2018-01-15T00:00:00.000Z');
+    expect(on('experian')?.dateOfFirstDelinquency).toBeUndefined();
+  });
+
+  it('rejects impossible calendar dates in a removal cell and keeps valid ones', () => {
+    const removal = (cell: string) => parseIdentityIQReport(identityIqReport([
+      tradeline('DATE BANK', [
+        ['Account #:', ['6000****', '-', '-']],
+        ['Account Status:', ['Closed - Charge Off', '-', '-']],
+        ['Estimated Date of Removal:', [cell, '-', '-']],
+      ]),
+    ])).accounts[0].bureauStatedRemovalDate?.toISOString();
+    expect(removal('02/30/2030')).toBeUndefined();
+    expect(removal('02/28/2030')).toBe('2030-02-28T00:00:00.000Z');
+    expect(removal('06/2030')).toBe('2030-06-01T00:00:00.000Z');
+  });
+
+  it('rates severity from the late summary when the grid has no Year row', () => {
+    const severity = (code: '30' | '60' | '90') => parseIdentityIQReport(identityIqReport([
+      tradeline('SEVERITY BANK', [
+        ['Account #:', ['7000****', '-', '-']],
+        ['Account Status:', ['Open', '-', '-']],
+        ['Past Due:', ['$0.00', '-', '-']],
+        ['Payment Status:', ['Current', '-', '-']],
+      ], { newest: '2024-03', months: 6, omitYear: true, transunion: { fill: true, codes: { '2024-01': code } } }),
+    ])).negativeItems[0].riskSeverity;
+    expect(severity('30')).toBe('medium');
+    expect(severity('60')).toBe('medium');
+    expect(severity('90')).toBe('high');
+  });
+});

@@ -81,6 +81,41 @@ function isExtendedParsedData(data: ParsedCreditData): data is ExtendedParsedCre
   return 'derogatoryAccounts' in data && Array.isArray((data as ExtendedParsedCreditData).derogatoryAccounts);
 }
 
+/**
+ * Bureaus of one tradeline share a stored row only when they agree on type and the effective FCRA clock (ADR 0003):
+ * the clock falls back to last activity and date reported, which can differ per bureau.
+ */
+function tradelineGroupKey(item: ParsedNegativeItem): string {
+  const clock = getObsolescenceClock({
+    itemType: item.itemType,
+    bureauStatedRemovalDate: item.bureauStatedRemovalDate,
+    dateOfFirstDelinquency: item.dateOfFirstDelinquency,
+    dateOfLastActivity: item.dateOfLastActivity,
+    dateReported: item.dateReported,
+  });
+  // A report-date clock never decides a violation and differs by days per bureau, so it must not split a tradeline.
+  const decisive = clock && clock.confidence !== 'date_reported';
+  return `tl:${item.tradelineGroup}|${item.itemType}|${clock ? (decisive ? clock.confidence : 'date_reported') : 'none'}|${decisive ? clock.expiresOn.toISOString() : ''}`;
+}
+
+/** The key a stored negative item is deduplicated on. Grouped items ignore the bureau; ungrouped ones keep it. */
+function negativeItemDedupKey(item: ParsedNegativeItem, bureauKey: string): string {
+  return item.tradelineGroup
+    ? tradelineGroupKey(item)
+    : `${(item.creditorName || '').toLowerCase()}|${bureauKey}|${item.itemType}|${item.accountNumber || ''}`;
+}
+
+/** One item per stored unit, so counts match what persistence stores rather than what each bureau printed. */
+function dedupeNegativeItems(items: ParsedNegativeItem[]): ParsedNegativeItem[] {
+  const seen = new Set<string>();
+  return items.filter(item => {
+    const key = negativeItemDedupKey(item, item.bureau?.toLowerCase() || 'combined');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 // Helper to find matching derogatory account: by tradeline when the parser provides one, else by creditor and number
 function findDerogatoryMatch(
   item: Pick<ParsedNegativeItem, 'creditorName' | 'accountNumber' | 'amount' | 'bureau' | 'tradelineGroup'>,
@@ -299,11 +334,17 @@ async function persistParsedReport(
       const { completenessScore, missingFields, remarks } = derived;
 
       // Re-calculate negative status and risk using metro2 functions
-      const isNegativeCalc = isAccountNegative({
-        accountStatus,
-        paymentStatus,
-        pastDueAmount: account.pastDueAmount,
-      });
+      // IdentityIQ decides negativity per bureau in the parser; recomputing from raw statuses would mark "Unknown" negative.
+      const parserDecidesNegative = parsedData.detectedSource
+        ? parsedData.detectedSource.source === 'identityiq'
+        : !!account.tradelineGroup?.startsWith('identityiq-');
+      const isNegativeCalc = parserDecidesNegative
+        ? account.isNegative
+        : isAccountNegative({
+          accountStatus,
+          paymentStatus,
+          pastDueAmount: account.pastDueAmount,
+        });
       const riskLevelCalc = calculateRiskLevel({
         accountStatus,
         paymentStatus,
@@ -403,9 +444,7 @@ async function persistParsedReport(
 
     const negativeItemDedup = new Set<string>();
 
-    // Bureaus of one tradeline only share a row when they agree on type and clock dates (ADR 0003): a row never carries another bureau's dates.
-    const tradelineGroupKey = (item: ParsedNegativeItem) =>
-      `tl:${item.tradelineGroup}|${item.itemType}|${item.dateOfFirstDelinquency?.toISOString() ?? ''}|${item.bureauStatedRemovalDate?.toISOString() ?? ''}`;
+    // Bureaus of one tradeline only share a row when they agree on type and clock (see tradelineGroupKey).
     const groupBureaus = new Map<string, Set<string>>();
     for (const { item } of normalization.negativeItems) {
       const itemBureau = item.bureau?.toLowerCase();
@@ -456,7 +495,7 @@ async function persistParsedReport(
       const equifaxStatus = keep('equifax') ? presence.equifaxStatus : undefined;
 
       // Deduplication: one row per tradeline group; otherwise by creditor + bureau + itemType + accountNumber
-      const buildDedupKey = (bureauKey: string) => `${(item.creditorName || '').toLowerCase()}|${bureauKey}|${item.itemType}|${item.accountNumber || ''}`;
+      const buildDedupKey = (bureauKey: string) => negativeItemDedupKey(item, bureauKey);
       const bureauKeys: string[] = [];
       if (onTransunion) bureauKeys.push('transunion');
       if (onExperian) bureauKeys.push('experian');
@@ -465,15 +504,10 @@ async function persistParsedReport(
         bureauKeys.push(item.bureau?.toLowerCase() || 'combined');
       }
 
-      if (groupKey) {
-        if (negativeItemDedup.has(groupKey)) continue;
-        negativeItemDedup.add(groupKey);
-      } else {
-        if (bureauKeys.some(key => negativeItemDedup.has(buildDedupKey(key)))) {
-          continue; // Skip duplicate insert for the same bureau grouping
-        }
-        bureauKeys.forEach(key => negativeItemDedup.add(buildDedupKey(key)));
+      if (bureauKeys.some(key => negativeItemDedup.has(buildDedupKey(key)))) {
+        continue; // Skip duplicate insert for the same bureau grouping
       }
+      bureauKeys.forEach(key => negativeItemDedup.add(buildDedupKey(key)));
       
       const negativeItemId = await reparse.saveItem({
         id: randomUUID(),
@@ -528,6 +562,7 @@ async function persistParsedReport(
 
     // Create or update analysis
     const analysisId = randomUUID();
+    const storedNegativeItems = dedupeNegativeItems(parsedData.negativeItems);
     const analysisValues = {
       id: analysisId,
       clientId: report.clientId,
@@ -541,9 +576,9 @@ async function persistParsedReport(
       totalDebt: parsedData.summary.totalDebt,
       totalCreditLimit: parsedData.summary.totalCreditLimit,
       utilizationPercent: parsedData.summary.utilizationPercent,
-      derogatoryCount: parsedData.negativeItems.filter(i => i.itemType !== 'late_payment').length,
-      collectionsCount: parsedData.negativeItems.filter(i => i.itemType === 'collection').length,
-      latePaymentCount: parsedData.negativeItems.filter(i => i.itemType === 'late_payment').length,
+      derogatoryCount: storedNegativeItems.filter(i => i.itemType !== 'late_payment').length,
+      collectionsCount: storedNegativeItems.filter(i => i.itemType === 'collection').length,
+      latePaymentCount: storedNegativeItems.filter(i => i.itemType === 'late_payment').length,
       inquiryCount: parsedData.inquiries.length,
       analysisSummary: JSON.stringify({
         scores: parsedData.scores,
@@ -558,7 +593,7 @@ async function persistParsedReport(
           utilization: parsedData.summary.utilizationPercent,
         },
       }),
-      recommendations: JSON.stringify(generateRecommendations(parsedData)),
+      recommendations: JSON.stringify(generateRecommendations(parsedData, storedNegativeItems)),
       createdAt: now,
       updatedAt: now,
     };
@@ -636,7 +671,7 @@ function getRecommendedAction(item: { itemType: string; riskSeverity: string }):
   }
 }
 
-function generateRecommendations(data: ParsedCreditData): string[] {
+function generateRecommendations(data: ParsedCreditData, negativeItemUnits: ParsedNegativeItem[] = data.negativeItems): string[] {
   const recommendations: string[] = [];
   
   // Score-based recommendations
@@ -658,19 +693,19 @@ function generateRecommendations(data: ParsedCreditData): string[] {
   }
   
   // Collection recommendations
-  const collections = data.negativeItems.filter(i => i.itemType === 'collection');
+  const collections = negativeItemUnits.filter(i => i.itemType === 'collection');
   if (collections.length > 0) {
     recommendations.push(`You have ${collections.length} collection account(s). Consider disputing inaccuracies or negotiating pay-for-delete agreements.`);
   }
   
   // Late payment recommendations
-  const latePayments = data.negativeItems.filter(i => i.itemType === 'late_payment');
+  const latePayments = negativeItemUnits.filter(i => i.itemType === 'late_payment');
   if (latePayments.length > 0) {
     recommendations.push(`You have ${latePayments.length} late payment(s) on record. Consider sending goodwill letters to creditors for removal.`);
   }
   
   // Charge-off recommendations
-  const chargeOffs = data.negativeItems.filter(i => i.itemType === 'charge_off');
+  const chargeOffs = negativeItemUnits.filter(i => i.itemType === 'charge_off');
   if (chargeOffs.length > 0) {
     recommendations.push(`You have ${chargeOffs.length} charge-off(s). Dispute any inaccuracies and consider settling remaining balances.`);
   }
