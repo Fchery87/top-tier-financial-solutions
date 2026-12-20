@@ -192,6 +192,10 @@ interface WizardContextValue {
 
   bulkTrackingNumber: string;
   setBulkTrackingNumber: React.Dispatch<React.SetStateAction<string>>;
+  trackingNumbersByBureau: Record<string, string>;
+  setTrackingNumbersByBureau: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  bulkSubmissionMethod: string;
+  setBulkSubmissionMethod: React.Dispatch<React.SetStateAction<string>>;
   bulkSendDate: string;
   setBulkSendDate: React.Dispatch<React.SetStateAction<string>>;
   markingAsSent: boolean;
@@ -500,6 +504,10 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
   const {
     bulkTrackingNumber,
     setBulkTrackingNumber,
+    trackingNumbersByBureau,
+    setTrackingNumbersByBureau,
+    bulkSubmissionMethod,
+    setBulkSubmissionMethod,
     bulkSendDate,
     setBulkSendDate,
     markingAsSent,
@@ -687,7 +695,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     showDraftRecovery, setShowDraftRecovery, draftMetadata, setDraftMetadata,
     selectedReasonCodes, setSelectedReasonCodes, selectedDisputeType,
     generatedLetters, setGeneratedLetters, generating, setGenerating, generationProgress, setGenerationProgress,
-    bulkTrackingNumber, setBulkTrackingNumber, bulkSendDate, setBulkSendDate, markingAsSent, setMarkingAsSent, bulkSentSuccess, setBulkSentSuccess,
+    bulkTrackingNumber, setBulkTrackingNumber, trackingNumbersByBureau, setTrackingNumbersByBureau, bulkSubmissionMethod, setBulkSubmissionMethod, bulkSendDate, setBulkSendDate, markingAsSent, setMarkingAsSent, bulkSentSuccess, setBulkSentSuccess,
     fetchClients, fetchNegativeItems, fetchDiscrepancies, fetchTriage, fetchEvidence, fetchMethodologies, fetchReasonCodes,
     analyzeItemsWithAI, autoSelectDisputableItems, generateLetters, generationFailure, handleSelectClient, handleToggleItem, handleToggleBureau,
     handleUploadEvidence, handleRemoveEvidence, handleBulkMarkAsSent,

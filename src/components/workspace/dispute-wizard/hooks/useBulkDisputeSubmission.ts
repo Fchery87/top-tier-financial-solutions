@@ -14,6 +14,8 @@ export function useBulkDisputeSubmission({
   getTargetRecipient,
 }: UseBulkDisputeSubmissionOptions) {
   const [bulkTrackingNumber, setBulkTrackingNumber] = React.useState('');
+  const [trackingNumbersByBureau, setTrackingNumbersByBureau] = React.useState<Record<string, string>>({});
+  const [bulkSubmissionMethod, setBulkSubmissionMethod] = React.useState('online');
   const [bulkSendDate, setBulkSendDate] = React.useState('');
   const [markingAsSent, setMarkingAsSent] = React.useState(false);
   const [bulkSentSuccess, setBulkSentSuccess] = React.useState(false);
@@ -30,19 +32,20 @@ export function useBulkDisputeSubmission({
       const responseDeadline = new Date(sendDate);
       responseDeadline.setDate(responseDeadline.getDate() + 30);
 
-      const targetRecipient = getTargetRecipient();
-
       for (const letter of generatedLetters) {
+        const bureau = letter.bureau.trim().toLowerCase();
+        const targetRecipient = getTargetRecipient();
+        const submissionRecipient = targetRecipient === 'bureau' ? letter.bureau : targetRecipient;
         const response = await fetch(`/api/workspace/disputes/${letter.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             status: 'sent',
-            trackingNumber: bulkTrackingNumber || null,
+            trackingNumber: (trackingNumbersByBureau[bureau] ?? bulkTrackingNumber) || null,
             sentAt: sendDate.toISOString(),
             responseDeadline: responseDeadline.toISOString(),
-            submissionMethod: 'online',
-            submissionRecipient: targetRecipient,
+            submissionMethod: bulkSubmissionMethod,
+            submissionRecipient,
             submissionDate: sendDate.toISOString(),
           }),
         });
@@ -62,14 +65,20 @@ export function useBulkDisputeSubmission({
   }, [
     bulkSendDate,
     bulkTrackingNumber,
+    bulkSubmissionMethod,
     getGeneratedLetters,
     getSelectedClient,
     getTargetRecipient,
+    trackingNumbersByBureau,
   ]);
 
   return {
     bulkTrackingNumber,
     setBulkTrackingNumber,
+    trackingNumbersByBureau,
+    setTrackingNumbersByBureau,
+    bulkSubmissionMethod,
+    setBulkSubmissionMethod,
     bulkSendDate,
     setBulkSendDate,
     markingAsSent,

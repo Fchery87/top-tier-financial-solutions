@@ -110,6 +110,7 @@ export async function GET(
         client_id: dispute.clientId,
         client_name: client ? decryptClientName(client.firstName, client.lastName).fullName || 'Unknown' : 'Unknown',
         negative_item_id: dispute.negativeItemId,
+        item_kind: dispute.negativeItemId ? 'tradeline' : null,
         bureau: dispute.bureau,
         dispute_reason: dispute.disputeReason,
         dispute_type: dispute.disputeType,
@@ -206,6 +207,10 @@ export async function PUT(
       return NextResponse.json({
         error: 'Response review cannot create a next-cycle draft automatically',
       }, { status: 400 });
+    }
+
+    if (currentDispute.sentAt && reasonCodes !== undefined) {
+      return NextResponse.json({ error: 'Reason codes are immutable after a dispute is sent' }, { status: 409 });
     }
 
     let negativeItem: typeof negativeItems.$inferSelect | null = null;
@@ -414,7 +419,7 @@ export async function PUT(
     // letters are. A failure leaves the dispute update in place; the next send retries the move.
     if (markingSent) await moveCycleAfterSentChange(currentDispute.disputeCycleId, adminUser.id);
 
-    if (outcome) {
+    if (outcome && currentDispute.outcome !== outcome) {
       const outcomeId = randomUUID();
       const responseDateValue = responseReceivedAt ? new Date(responseReceivedAt) : new Date();
 
@@ -572,6 +577,10 @@ export async function DELETE(
 
     if (!dispute) {
       return NextResponse.json({ error: 'Dispute not found' }, { status: 404 });
+    }
+
+    if (dispute.sentAt || dispute.status === 'sent' || dispute.status === 'resolved') {
+      return NextResponse.json({ error: 'Sent or resolved disputes cannot be deleted' }, { status: 409 });
     }
 
     await db.transaction(async (tx) => {

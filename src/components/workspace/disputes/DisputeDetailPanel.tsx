@@ -14,6 +14,8 @@ import { letterGenerationNotice } from '@/lib/letter-generation-notice';
 interface Dispute {
   id: string;
   client_id: string;
+  negative_item_id?: string | null;
+  item_kind?: 'tradeline' | 'personal' | 'inquiry';
   client_name: string;
   bureau: string;
   dispute_reason: string;
@@ -163,6 +165,9 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged }:
   const [submitting, setSubmitting] = React.useState(false);
   const [creatingDraft, setCreatingDraft] = React.useState(false);
   const [showEvidencePacket, setShowEvidencePacket] = React.useState(false);
+  const [sendMethod, setSendMethod] = React.useState('online');
+  const [sendTracking, setSendTracking] = React.useState('');
+  const [markingSent, setMarkingSent] = React.useState(false);
 
   React.useEffect(() => {
     if (dispute) {
@@ -274,6 +279,38 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged }:
     }
   };
 
+  const handleMarkAsSent = async () => {
+    if (!dispute || !['draft', 'ready'].includes(dispute.status)) return;
+    setMarkingSent(true);
+    try {
+      const sentAt = new Date().toISOString();
+      const response = await fetch(`/api/workspace/disputes/${dispute.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status: 'sent',
+          sentAt,
+          submissionDate: sentAt,
+          submissionMethod: sendMethod,
+          submissionRecipient: dispute.bureau,
+          trackingNumber: sendTracking || null,
+        }),
+      });
+      const payload: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        toast.error(getErrorMessage(payload, 'Failed to mark dispute as sent'));
+        return;
+      }
+      toast.success('Dispute marked as sent.');
+      onResponseLogged();
+      onClose();
+    } catch {
+      toast.error('Failed to mark dispute as sent');
+    } finally {
+      setMarkingSent(false);
+    }
+  };
+
   const handleEvidenceUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const [file] = Array.from(event.target.files || []);
     if (!dispute || !file) return;
@@ -360,6 +397,26 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged }:
               </CardHeader>
               <CardContent className="space-y-4">
                 <LetterStudio disputeId={dispute.id} initialLetter={dispute.letter_content} />
+
+                {['draft', 'ready'].includes(dispute.status) && (
+                  <div className="rounded-lg border border-secondary/30 bg-secondary/5 p-3">
+                    <p className="text-sm font-medium">Mark as Sent</p>
+                    <p className="mt-1 text-xs text-muted-foreground">Record the bureau submission and start the response clock.</p>
+                    <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                      <select aria-label="Submission method" value={sendMethod} onChange={(event) => setSendMethod(event.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm">
+                        <option value="online">Online portal</option>
+                        <option value="certified_mail">Certified mail</option>
+                        <option value="regular_mail">Regular mail</option>
+                        <option value="email">Email</option>
+                      </select>
+                      <Input aria-label="Tracking number" placeholder="Tracking number (optional)" value={sendTracking} onChange={(event) => setSendTracking(event.target.value)} />
+                    </div>
+                    <Button className="mt-3 w-full" onClick={handleMarkAsSent} disabled={markingSent}>
+                      {markingSent ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                      Mark as Sent
+                    </Button>
+                  </div>
+                )}
 
                 {dispute.creditor_name && (
                   <div className="rounded-lg bg-muted/50 p-3">
@@ -511,7 +568,7 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged }:
                   </div>
                   {showEvidencePacket && (
                     <div className="mt-3">
-                      <EvidencePacketPanel clientId={dispute.client_id} disputeId={dispute.id} />
+                      <EvidencePacketPanel clientId={dispute.client_id} disputeId={dispute.id} itemKind={dispute.item_kind ?? (dispute.negative_item_id ? 'tradeline' : undefined)} itemId={dispute.negative_item_id} />
                     </div>
                   )}
                 </div>
