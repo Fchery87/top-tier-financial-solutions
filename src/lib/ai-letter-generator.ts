@@ -306,7 +306,7 @@ function renderSingleItemLetter(body: string, params: GenerateLetterParams): str
 
 function appendEnclosures(letter: string, enclosures?: EvidenceEnclosure[]): string {
   if (!enclosures?.length) return letter;
-  const withoutModelEnclosures = letter.replace(/\nEnclosures:\s*\n[\s\S]*$/i, '').trimEnd();
+  const withoutModelEnclosures = letter.replace(/\nEnclosures:\s*\n(?:- [^\n]*(?:\n|$))+/i, '').trimEnd();
   return `${withoutModelEnclosures}\n\n${buildEnclosuresSection(enclosures)}`;
 }
 

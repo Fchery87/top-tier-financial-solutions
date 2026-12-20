@@ -11,6 +11,7 @@ import { DOCUMENT_TYPE_LABELS } from '@/lib/dispute-evidence';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { decideHighRiskClaims, disputeItemRefs, highRiskConfirmationRequiredBody, type DisputeItemRef } from '@/lib/high-risk-claim-gate';
+import { deriveTargetRecipient } from '@/lib/dispute-policy-decision';
 import type { DraftItemSnapshotInput } from '@/lib/dispute-draft-generator';
 import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
 import { loadEffectiveAccountNumbers } from '@/lib/disputes/effective-account-number';
@@ -217,6 +218,7 @@ async function postHandler(request: NextRequest) {
       priorDisputeId,
     } = body;
     const engagementIdFromBody: string | null = typeof body.serviceEngagementId === 'string' && body.serviceEngagementId ? body.serviceEngagementId : null;
+    const resolvedRequestedRecipient = deriveTargetRecipient({ targetRecipient, disputeType, methodology });
 
     if (!clientId || !bureau) {
       return NextResponse.json(
@@ -257,12 +259,12 @@ async function postHandler(request: NextRequest) {
       return stored ? { ...payload, accountNumber: effectiveAccountNumbers.get(stored) ?? null } : payload;
     };
 
-    const cycleCheck = await checkDisputeCycle(body, clientId, bureau);
+    const cycleCheck = await checkDisputeCycle({ ...body, targetRecipient: resolvedRequestedRecipient }, clientId, bureau);
     if (!cycleCheck.ok) return cycleCheck.response;
     const disputeCycle = cycleCheck.cycle;
 
     // Cross-Bureau Mismatches and Item Timeline findings are decided here from stored tradelines, for this bureau only.
-    const crossBureau = (targetRecipient || 'bureau') === 'bureau'
+    const crossBureau = resolvedRequestedRecipient === 'bureau'
       ? applyLetterFindings(await loadLetterFindings({
         clientId,
         negativeItemIds: letterItemRefs(body).filter(ref => ref.kind === 'tradeline').map(ref => ref.id),
@@ -277,7 +279,7 @@ async function postHandler(request: NextRequest) {
       clientId,
       reasonCodes,
       items: letterItemRefs(body),
-      recipient: { targetRecipient, disputeType, methodology },
+      recipient: { targetRecipient: resolvedRequestedRecipient, disputeType, methodology },
     });
     if (claimDecision.kind === 'confirmation_required') {
       return NextResponse.json(highRiskConfirmationRequiredBody(claimDecision.blockers), { status: 409 });

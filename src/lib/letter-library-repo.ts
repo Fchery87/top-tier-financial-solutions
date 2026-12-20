@@ -1,4 +1,4 @@
-import { and, eq, isNull, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { disputeLetterLibrary } from '@/db/schema';
 import type { LibraryCandidate, SelectionRequest } from '@/lib/letter-library-selector';
@@ -79,7 +79,9 @@ export async function fetchCandidates(request: SelectionRequest): Promise<Librar
     .where(
       and(
         eq(disputeLetterLibrary.isActive, true),
-        eq(disputeLetterLibrary.targetRecipient, request.targetRecipient),
+        request.targetRecipient === 'furnisher'
+          ? inArray(disputeLetterLibrary.targetRecipient, ['furnisher', 'creditor'])
+          : eq(disputeLetterLibrary.targetRecipient, request.targetRecipient),
         or(
           isNull(disputeLetterLibrary.bureau),
           eq(disputeLetterLibrary.bureau, request.bureau),

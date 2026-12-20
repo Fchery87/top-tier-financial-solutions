@@ -275,15 +275,16 @@ export async function PUT(
       return NextResponse.json({ error: 'Submission tracking is required before marking a dispute submitted' }, { status: 400 });
     }
 
+    if (letterContent !== undefined && typeof letterContent !== 'string') {
+      return NextResponse.json({ error: 'letterContent must be a string' }, { status: 400 });
+    }
+
     // Refuse a send before anything is saved: engagement, Compliance Gate and Cancellation Window are evaluated first, so
     // a refused send leaves no letter revision behind.
     let preflight: SubmissionPreflight | undefined;
     if (sendingNow) preflight = await assertSubmissionAllowed(currentDispute);
 
     if (letterContent !== undefined && !sendingNow) {
-      if (typeof letterContent !== 'string') {
-        return NextResponse.json({ error: 'letterContent must be a string' }, { status: 400 });
-      }
       const letterResult = await saveDisputeLetter({
         disputeId: id,
         content: letterContent,

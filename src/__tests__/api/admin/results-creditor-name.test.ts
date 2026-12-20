@@ -3,11 +3,12 @@ import { NextRequest } from 'next/server';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 import { encryptDisputeData, encryptNegativeItemData } from '@/lib/db-encryption';
 
-const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn() }));
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
+vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: vi.fn() }));
 
 const deletedAt = new Date();
 const dispute = (creditorName: string | null) => ({

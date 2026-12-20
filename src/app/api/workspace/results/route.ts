@@ -7,6 +7,8 @@ import { eq, and, gte, desc } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { decryptDisputeData, decryptNegativeItemData, DECRYPTION_FAILED } from '@/lib/db-encryption';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
+import { withLiveCorrections } from '@/lib/report-view/effective-items';
 
 /** creditorName is an encrypted column on both rows: decrypt before it leaves the server. */
 function decryptedCreditorName(
@@ -70,8 +72,26 @@ export async function GET(request: NextRequest) {
       ? deletedDisputes
       : deletedDisputes.filter(d => {
           const deletedAt = d.dispute.responseReceivedAt;
-          return deletedAt && deletedAt >= startDate;
-        });
+           return deletedAt && deletedAt >= startDate;
+         });
+
+    const effectiveItems = await withLiveCorrections(
+      'negative_item',
+      filteredDisputes.map(({ negativeItem }) => negativeItem).filter((item): item is NonNullable<typeof item> => Boolean(item)),
+    );
+    const effectiveById = new Map(effectiveItems.map((item) => [item.id, item]));
+    const auditedClients = new Set<string>();
+    for (const row of filteredDisputes) {
+      if (auditedClients.has(row.dispute.clientId)) continue;
+      await recordSensitiveRead(db, {
+        kind: 'client_record',
+        actorUserId: adminUser.id,
+        clientId: row.dispute.clientId,
+        route: '/api/workspace/results',
+        requestId: request.headers.get('x-request-id') || crypto.randomUUID(),
+      });
+      auditedClients.add(row.dispute.clientId);
+    }
 
     // Calculate total deletions
     const totalDeletions = filteredDisputes.length;
@@ -163,7 +183,7 @@ export async function GET(request: NextRequest) {
       id: d.dispute.id,
       client_id: d.dispute.clientId,
       client_name: d.client ? decryptClientName(d.client.firstName, d.client.lastName).fullName : 'Unknown',
-      creditor_name: decryptedCreditorName(d.negativeItem, d.dispute),
+       creditor_name: decryptedCreditorName(effectiveById.get(d.negativeItem?.id || '') || d.negativeItem, d.dispute),
       item_type: d.negativeItem?.itemType || 'unknown',
       bureau: d.dispute.bureau,
       amount: d.negativeItem?.amount || null,
