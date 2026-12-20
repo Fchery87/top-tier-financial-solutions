@@ -62,3 +62,19 @@ describe('parseMoney', () => {
     expect(parseMoney('$0')).toBe(0);
   });
 });
+
+describe('review follow-ups', () => {
+  it('ignores negated collection and charge-off wording', async () => {
+    const { readStatus } = await import('@/lib/parsers/bureau-columns');
+    expect(readStatus({ paymentStatus: 'No collections' })).toMatchObject({ accountStatus: 'open', derogatory: false });
+    expect(readStatus({ accountStatus: 'Not charged off' })).toMatchObject({ accountStatus: 'open', derogatory: false });
+    expect(readStatus({ accountStatus: 'Charged Off' }).accountStatus).toBe('charge_off');
+  });
+
+  it('maps "Balance Owed" and "Account Balance" to the balance field', async () => {
+    const { fieldForLabel } = await import('@/lib/parsers/bureau-columns');
+    expect(fieldForLabel('Balance Owed:')).toBe('balance');
+    expect(fieldForLabel('Account Balance:')).toBe('balance');
+    expect(fieldForLabel('Balance Updated:')).toBeUndefined();
+  });
+});

@@ -25,7 +25,7 @@ const FIELD_LABELS: Array<[RegExp, BureauField]> = [
   [/^(?:account\s*)?type$/i, 'accountType'],
   [/^payment\s*status$|^pay\s*status$/i, 'paymentStatus'],
   [/^(?:account\s*)?status$|^condition$/i, 'accountStatus'],
-  [/^(?:current\s*)?balance$|^amount\s*owed$/i, 'balance'],
+  [/^(?:current\s*|account\s*)?balance(?:\s*owed)?$|^amount\s*owed$/i, 'balance'],
   [/^credit\s*limit|^limit\b/i, 'creditLimit'],
   [/^high\s*(?:credit|balance)/i, 'highCredit'],
   [/^monthly\s*payment|^payment\s*amount/i, 'monthlyPayment'],
@@ -80,8 +80,8 @@ export function parseDateCell(raw: string | undefined): Date | undefined {
 
 // A range such as "30-59 Days Late" reads by its lower bound.
 const LATE = /\b(?:late\s*(30|60|90|120|150|180)|(30|60|90|120|150|180)(?:\s*-\s*\d{2,3})?\s*days?\s*(?:late|past\s*due|delinquent))\b/i;
-const COLLECTION = /\b(?:in\s+)?collections?\b|\bplaced\s+for\s+collection\b/i;
-const CHARGE_OFF = /\bcharg(?:e|ed)[\s-]*off\b|\bchargeoff\b|\bwritten\s+off\b|\bprofit\s+and\s+loss\b/i;
+const COLLECTION = /(?<!\b(?:never|no|not|non)[\s-]+)\b(?:in\s+)?collections?\b|\bplaced\s+for\s+collection\b/i;
+const CHARGE_OFF = /(?<!\b(?:never|no|not|non)[\s-]+)\b(?:charg(?:e|ed)[\s-]*off|chargeoff|written\s+off|profit\s+and\s+loss)\b/i;
 const CLOSED = /\bclosed\b/i;
 const PAID = /\bpaid\b/i;
 // "Never delinquent", "no derogatory" and "not delinquent" are clean statuses, not derogatory ones.

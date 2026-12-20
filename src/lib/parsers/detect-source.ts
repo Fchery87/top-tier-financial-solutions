@@ -72,8 +72,9 @@ const SOURCE_SIGNATURES: Record<CreditReportSource, Signature[]> = {
   ],
   annualcreditreport: [
     [/annualcreditreport/i, STRONG],
-    [/annual\s+credit\s+report/i, LOOSE],
-    [/Free\s+Annual\s+Credit\s+Report/i, LOOSE],
+    [/annual\s+credit\s+report/i, GENERIC],
+    // Legal boilerplate on many provider reports, so it counts only as a generic mark.
+    [/Free\s+Annual\s+Credit\s+Report/i, GENERIC],
     [/centralsource/i, LOOSE],
     [/Disclosure\s+Report/i, GENERIC],
     [/Your\s+Free\s+Credit\s+Report/i, GENERIC],
@@ -159,14 +160,19 @@ function detectWith(content: string, formatSignatures: Array<[CreditReportSource
     if (pattern.test(content)) add(source, label, STRONG);
   }
 
-  // The provider-specific total decides; the total weight only breaks ties. A report with no
-  // provider-specific mark falls back to total weight so a bureau-direct report still names its bureau.
+  // The provider-specific total decides. On a tie, a provider with a dedicated parser wins (its reports
+  // quote other services' names, e.g. the annualcreditreport.com legal line), then the total weight.
+  // A report with no provider-specific mark falls back to total weight so a bureau-direct report
+  // still names its bureau.
   let bestSource: CreditReportSource = 'unknown';
   let bestSpecific = 0;
   let bestTotal = 0;
   for (const [source, total] of weights) {
     const specificTotal = specific.get(source) ?? 0;
-    if (specificTotal > bestSpecific || (specificTotal === bestSpecific && total > bestTotal)) {
+    const dedicated = Number(specificTotal > 0 && hasDedicatedParser(source));
+    const bestDedicated = Number(bestSpecific > 0 && hasDedicatedParser(bestSource));
+    if (specificTotal > bestSpecific
+      || (specificTotal === bestSpecific && (dedicated > bestDedicated || (dedicated === bestDedicated && total > bestTotal)))) {
       bestSource = source;
       bestSpecific = specificTotal;
       bestTotal = total;

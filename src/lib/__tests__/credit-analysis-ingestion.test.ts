@@ -44,6 +44,13 @@ vi.mock('@/lib/item-timeline-loader', () => timelineMock);
 vi.mock('@/lib/letter-findings', () => ({ collectItemFindings: vi.fn(async () => []) }));
 vi.mock('@/lib/post-import-billing', () => billingMock);
 vi.mock('@/lib/server-logger', () => logMock);
+// Real PDF extraction loads a native addon (@napi-rs/canvas); running it in more than one Vitest worker thread
+// crashed the runner, so real extraction is covered only in pdf-routing.test.ts. Here the PDF reader is stubbed.
+const pdfReader = vi.hoisted(() => ({ error: undefined as Error | undefined }));
+vi.mock('@/lib/parsers/pdf-parser', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/parsers/pdf-parser')>()),
+  parsePdfCreditReport: vi.fn(async () => { throw pdfReader.error ?? new Error('no stubbed PDF result'); }),
+}));
 
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { creditAccounts, creditAnalyses, creditReports, creditScoreHistory, inquiryDisputes, negativeItems, personalInfoDisputes, publicRecords } from '@/db/schema';
@@ -51,7 +58,7 @@ import { analyzeCreditReport } from '@/lib/credit-analysis';
 import { ReportBusyError } from '@/lib/credit-report-claim';
 import { parseIdentityIQReport } from '@/lib/parsers/identityiq-parser';
 import { identityIqReport, tradeline } from '@/lib/parsers/__tests__/identityiq-fixture';
-import { buildBlankPages, buildPdf } from '@/lib/parsers/__tests__/pdf-builder';
+import { PdfTooLargeError, ScannedPdfError } from '@/lib/parsers/pdf-text';
 import { decryptPublicRecordData, decryptNegativeItemData } from '@/lib/db-encryption';
 
 const CLAIMED_AT = new Date('2026-12-01T10:00:00Z');
@@ -182,14 +189,14 @@ describe('analyzeCreditReport: ticket 12 provider routing', () => {
 
   it('records SCANNED_PDF_UNSUPPORTED when a PDF has no readable text', async () => {
     setup({ report: report({ fileType: 'pdf' }), parsedValue: parsedBase() });
-    storedFile.text = buildPdf([]).toString('latin1'); // a valid PDF with no text layer, like an image-only scan
+    pdfReader.error = new ScannedPdfError(); // what extractPdfText throws for a PDF with no text layer
     await expect(analyzeCreditReport('rep-1')).rejects.toMatchObject({ code: 'SCANNED_PDF_UNSUPPORTED' });
     expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'failed', parseError: 'SCANNED_PDF_UNSUPPORTED' });
   });
 
   it('logs a scanned PDF as a warning, not a server error', async () => {
     setup({ report: report({ fileType: 'pdf' }), parsedValue: parsedBase() });
-    storedFile.text = buildPdf([]).toString('latin1');
+    pdfReader.error = new ScannedPdfError();
     await expect(analyzeCreditReport('rep-1')).rejects.toMatchObject({ code: 'SCANNED_PDF_UNSUPPORTED' });
     expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ level: 'warn', event: 'server.lib.credit.analysis.unsupported_pdf' }));
     expect(logMock.logServerEvent).not.toHaveBeenCalledWith(expect.objectContaining({ level: 'error' }));
@@ -197,7 +204,7 @@ describe('analyzeCreditReport: ticket 12 provider routing', () => {
 
   it('records PDF_TOO_MANY_PAGES as the parse error and logs it as a warning', async () => {
     setup({ report: report({ fileType: 'pdf' }), parsedValue: parsedBase() });
-    storedFile.text = buildBlankPages(501).toString('latin1');
+    pdfReader.error = new PdfTooLargeError(501);
     await expect(analyzeCreditReport('rep-1')).rejects.toMatchObject({ code: 'PDF_TOO_MANY_PAGES' });
     expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'failed', parseError: 'PDF_TOO_MANY_PAGES' });
     expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ level: 'warn', event: 'server.lib.credit.analysis.unsupported_pdf' }));

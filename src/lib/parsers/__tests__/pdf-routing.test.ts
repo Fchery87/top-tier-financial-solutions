@@ -117,14 +117,14 @@ describe('PDF text extraction (pdf-parse v2)', () => {
   });
 
   it('extracts text in a separate Node process that loads pdf-parse from node_modules', () => {
-    // Regression for the v2 worker setup: require('pdf-parse/worker') before pdf-parse, outside the test runner.
+    // Regression for the v2 worker setup used by pdf-text.ts (setWorker(getData())), outside the test runner.
     const dir = mkdtempSync(path.join(tmpdir(), 'pdf-parse-fork-'));
     try {
       const pdfPath = path.join(dir, 'report.pdf');
       writeFileSync(pdfPath, buildPdf(['Powered by SmartCredit', 'Forked extraction check']));
       const script = [
-        "require('pdf-parse/worker');",
         "const { PDFParse } = require('pdf-parse');",
+        "PDFParse.setWorker(require('pdf-parse/worker').getData());",
         "const data = new Uint8Array(require('fs').readFileSync(process.argv[1]));",
         'const parser = new PDFParse({ data });',
         "parser.getText({ pageJoiner: '' }).then(async (r) => { await parser.destroy(); process.stdout.write(r.text); })",

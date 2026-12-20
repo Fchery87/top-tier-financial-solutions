@@ -50,3 +50,10 @@ describe('detector patterns stay linear on adversarial input', () => {
     }
   }
 });
+
+describe('annual report boilerplate', () => {
+  it('does not let the "Free Annual Credit Report" legal line beat a provider mark', async () => {
+    const { detectHtmlSource } = await import('@/lib/parsers/detect-source');
+    expect(detectHtmlSource('<div>IdentityIQ</div><p>Get your Free Annual Credit Report at annualcreditreport.com</p>').source).toBe('identityiq');
+  });
+});

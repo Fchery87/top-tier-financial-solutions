@@ -53,8 +53,9 @@ export async function extractPdfText(buffer: Buffer): Promise<PdfText> {
   const parser = new PDFParse({ data: new Uint8Array(buffer) });
   try {
     // The page count comes from the document header, before any page text is read.
-    const { total } = await parser.getInfo();
-    if (total > MAX_PDF_PAGES) throw new PdfTooLargeError(total);
+    // getInfo also reads metadata and outlines; a broken outline must not refuse a readable PDF.
+    const total = await parser.getInfo().then((info) => info.total, () => undefined);
+    if (total !== undefined && total > MAX_PDF_PAGES) throw new PdfTooLargeError(total);
     // No page markers: they would read as report text.
     const result = await parser.getText({ pageJoiner: '' });
     const text = result.text ?? '';
