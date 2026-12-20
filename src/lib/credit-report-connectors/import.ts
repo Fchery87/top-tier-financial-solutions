@@ -57,6 +57,7 @@ export async function importCreditReport(input: {
       parseStatus: 'pending',
       connectorId: input.connectorId,
       sourceProvider: input.file.sourceProvider,
+      isAnnualDisclosure: input.file.isAnnualDisclosure ?? false,
       uploadedAt: input.now,
       createdAt: input.now,
     });

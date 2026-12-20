@@ -44,6 +44,13 @@ vi.mock('@/lib/item-timeline-loader', () => timelineMock);
 vi.mock('@/lib/letter-findings', () => ({ collectItemFindings: vi.fn(async () => []) }));
 vi.mock('@/lib/post-import-billing', () => billingMock);
 vi.mock('@/lib/server-logger', () => logMock);
+// Real PDF extraction loads a native addon (@napi-rs/canvas); running it in more than one Vitest worker thread
+// crashed the runner, so real extraction is covered only in pdf-routing.test.ts. Here the PDF reader is stubbed.
+const pdfReader = vi.hoisted(() => ({ error: undefined as Error | undefined }));
+vi.mock('@/lib/parsers/pdf-parser', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/parsers/pdf-parser')>()),
+  parsePdfCreditReport: vi.fn(async () => { throw pdfReader.error ?? new Error('no stubbed PDF result'); }),
+}));
 
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { creditAccounts, creditAnalyses, creditReports, creditScoreHistory, inquiryDisputes, negativeItems, personalInfoDisputes, publicRecords } from '@/db/schema';
@@ -51,6 +58,7 @@ import { analyzeCreditReport } from '@/lib/credit-analysis';
 import { ReportBusyError } from '@/lib/credit-report-claim';
 import { parseIdentityIQReport } from '@/lib/parsers/identityiq-parser';
 import { identityIqReport, tradeline } from '@/lib/parsers/__tests__/identityiq-fixture';
+import { PdfTooLargeError, ScannedPdfError } from '@/lib/parsers/pdf-text';
 import { decryptPublicRecordData, decryptNegativeItemData } from '@/lib/db-encryption';
 
 const CLAIMED_AT = new Date('2026-12-01T10:00:00Z');
@@ -125,6 +133,98 @@ describe('analyzeCreditReport: needs_review approval', () => {
     setup({ alreadyClaimed: true, parsedValue: parsedBase() });
     await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true });
     expect(reportUpdates()[0]).not.toMatchObject({ parseStatus: 'processing' });
+  });
+});
+
+describe('analyzeCreditReport: ticket 12 provider routing', () => {
+  it('holds a report from a source without a dedicated parser for staff review', async () => {
+    setup({ parsedValue: parsedBase({ detectedSource: { source: 'privacyguard', confidence: 'high', signatures: [] } }) });
+    await analyzeCreditReport('rep-1');
+    expect(inserted(negativeItems)).toHaveLength(0);
+    const held = reportUpdates().at(-1)!;
+    expect(held).toMatchObject({ parserReviewStatus: 'needs_review' });
+    expect(JSON.parse(held.rawData as string).parserReviewReason).toBe('No dedicated parser for this report format');
+  });
+
+  it('tells staff why a report with unreadable status rows was held', async () => {
+    setup({ parsedValue: parsedBase({ detectedSource: { source: 'smartcredit', confidence: 'low', signatures: ['html:misaligned-rows'] } }) });
+    await analyzeCreditReport('rep-1');
+    const held = reportUpdates().at(-1)!;
+    expect(JSON.parse(held.rawData as string).parserReviewReason).toBe('Status rows could not be matched to bureaus; check account statuses');
+  });
+
+  it('backfills source_provider from the parsed content when the upload could not name it (PDFs)', async () => {
+    setup({ report: report({ sourceProvider: null }), parsedValue: parsedBase({ detectedSource: { source: 'smartcredit', confidence: 'high', signatures: [] } }) });
+    await analyzeCreditReport('rep-1');
+    expect(reportUpdates()).toContainEqual({ sourceProvider: 'smartcredit' });
+  });
+
+  it('never overwrites a source_provider the upload already recorded', async () => {
+    setup({ report: report({ sourceProvider: 'identityiq' }), parsedValue: parsedBase({ detectedSource: { source: 'smartcredit', confidence: 'high', signatures: [] } }) });
+    await analyzeCreditReport('rep-1');
+    expect(reportUpdates().some((values) => 'sourceProvider' in values)).toBe(false);
+  });
+
+  it('marks an AnnualCreditReport file as an annual disclosure and holds it for review', async () => {
+    setup({ report: report({ isAnnualDisclosure: false }), parsedValue: parsedBase({ detectedSource: { source: 'annualcreditreport', confidence: 'medium', signatures: [], specificSources: ['annualcreditreport'] } }) });
+    await analyzeCreditReport('rep-1');
+    expect(reportUpdates()).toContainEqual({ isAnnualDisclosure: true });
+    expect(reportUpdates().at(-1)).toMatchObject({ parserReviewStatus: 'needs_review' });
+  });
+
+  it.each([
+    ['another provider also has specific marks (Privacy Guard with the legal line)', { source: 'annualcreditreport', confidence: 'high', signatures: [], specificSources: ['annualcreditreport', 'privacyguard'] }],
+    ['the detection is low confidence', { source: 'annualcreditreport', confidence: 'low', signatures: [], specificSources: ['annualcreditreport'] }],
+  ])('does not flag an annual disclosure when %s', async (_name, detectedSource) => {
+    setup({ report: report({ isAnnualDisclosure: false }), parsedValue: parsedBase({ detectedSource }) });
+    await analyzeCreditReport('rep-1');
+    expect(reportUpdates()).not.toContainEqual({ isAnnualDisclosure: true });
+  });
+
+  it('recomputes negativity when the provider was only a low-confidence guess (generic reader fallback)', async () => {
+    const keywordGuess = { ...account, isNegative: true }; // the generic reader's keyword scan said negative; the status fields say clean
+    setup({
+      alreadyClaimed: true,
+      parsedValue: parsedBase({ detectedSource: { source: 'smartcredit', confidence: 'low', signatures: [] } }),
+      normalizedValue: { accounts: [{ account: keywordGuess }], negativeItems: [], warnings: [] },
+    });
+    await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true });
+    expect((inserted(creditAccounts)[0].values as { isNegative: boolean }).isNegative).toBe(false);
+  });
+
+  it('keeps the dedicated parser\'s negativity when the provider was detected with confidence', async () => {
+    const parserVerdict = { ...account, isNegative: true };
+    setup({
+      alreadyClaimed: true,
+      parsedValue: parsedBase({ detectedSource: { source: 'smartcredit', confidence: 'medium', signatures: [] } }),
+      normalizedValue: { accounts: [{ account: parserVerdict }], negativeItems: [], warnings: [] },
+    });
+    await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true });
+    expect((inserted(creditAccounts)[0].values as { isNegative: boolean }).isNegative).toBe(true);
+  });
+
+  it('records SCANNED_PDF_UNSUPPORTED when a PDF has no readable text', async () => {
+    setup({ report: report({ fileType: 'pdf' }), parsedValue: parsedBase() });
+    pdfReader.error = new ScannedPdfError(); // what extractPdfText throws for a PDF with no text layer
+    await expect(analyzeCreditReport('rep-1')).rejects.toMatchObject({ code: 'SCANNED_PDF_UNSUPPORTED' });
+    expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'failed', parseError: 'SCANNED_PDF_UNSUPPORTED' });
+  });
+
+  it('logs a scanned PDF as a warning, not a server error', async () => {
+    setup({ report: report({ fileType: 'pdf' }), parsedValue: parsedBase() });
+    pdfReader.error = new ScannedPdfError();
+    await expect(analyzeCreditReport('rep-1')).rejects.toMatchObject({ code: 'SCANNED_PDF_UNSUPPORTED' });
+    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ level: 'warn', event: 'server.lib.credit.analysis.unsupported_pdf' }));
+    expect(logMock.logServerEvent).not.toHaveBeenCalledWith(expect.objectContaining({ level: 'error' }));
+  });
+
+  it('records PDF_TOO_MANY_PAGES as the parse error and logs it as a warning', async () => {
+    setup({ report: report({ fileType: 'pdf' }), parsedValue: parsedBase() });
+    pdfReader.error = new PdfTooLargeError(501);
+    await expect(analyzeCreditReport('rep-1')).rejects.toMatchObject({ code: 'PDF_TOO_MANY_PAGES' });
+    expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'failed', parseError: 'PDF_TOO_MANY_PAGES' });
+    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ level: 'warn', event: 'server.lib.credit.analysis.unsupported_pdf' }));
+    expect(logMock.logServerEvent).not.toHaveBeenCalledWith(expect.objectContaining({ level: 'error' }));
   });
 });
 

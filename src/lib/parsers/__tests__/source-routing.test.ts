@@ -17,4 +17,10 @@ describe('parser fixture routing corpus', () => {
     expect(result.detectedSource?.source).toBe('unknown');
     expect(Array.isArray(result.accounts)).toBe(true);
   });
+
+  it('reads formats without a dedicated parser with the generic reader (the import gate holds them)', () => {
+    const result = parseHtmlCreditReport(parserFixtures.privacyguard.content);
+    expect(result.detectedSource?.source).toBe('privacyguard');
+    expect(result.accounts).toEqual([]);
+  });
 });

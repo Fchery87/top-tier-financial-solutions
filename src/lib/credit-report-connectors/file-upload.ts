@@ -1,4 +1,4 @@
-import { detectCreditReportSource } from '@/lib/parsers/detect-source';
+import { detectCreditReportSource, isConfidentAnnualDisclosure } from '@/lib/parsers/detect-source';
 import { contentMatchesDeclaredType } from '@/lib/client-documents/file-safety';
 import {
   ConnectorInputError,
@@ -68,7 +68,7 @@ export const fileUploadConnector: CreditReportConnector = {
   id: 'file_upload',
   label: 'File upload',
   capabilities: { upload: true, pull: false },
-  async ingestUpload({ file, bureau, reportDate }) {
+  async ingestUpload({ file, bureau, reportDate, isAnnualDisclosure }) {
     const fileType = fileTypeFor(file);
     if (file.size > MAX_SIZE) {
       throw new ConnectorInputError('File too large. Maximum size is 10MB.');
@@ -79,11 +79,14 @@ export const fileUploadConnector: CreditReportConnector = {
     assertContentMatches(fileType, buffer);
 
     let sourceProvider: string | null = null;
+    let annualEvidence = false;
     if (fileType !== 'pdf') {
       // Detection is best effort: a detector failure must never fail a valid upload.
       try {
         const detected = detectCreditReportSource(buffer.toString('utf8'));
-        if (detected.source !== 'unknown') sourceProvider = detected.source;
+        annualEvidence = isConfidentAnnualDisclosure(detected);
+        // Generic bureau marks alone (low confidence) do not name a provider.
+        if (detected.source !== 'unknown' && detected.confidence !== 'low') sourceProvider = detected.source;
       } catch {
         sourceProvider = null;
       }
@@ -96,6 +99,7 @@ export const fileUploadConnector: CreditReportConnector = {
       bureau: (bureau || 'combined') as CreditReportFile['bureau'],
       reportDate: parsedReportDate,
       sourceProvider,
+      isAnnualDisclosure: isAnnualDisclosure === true || annualEvidence,
     };
   },
 };

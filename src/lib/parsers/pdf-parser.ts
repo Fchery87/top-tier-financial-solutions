@@ -1,16 +1,10 @@
-// PDF parsing utility - using pdf-parse v1.x simple API
+// PDF credit report parsing: pdf-parse v2 text extraction, then routing by detected provider.
 import { applyExtractedAccountFields } from './account-fields';
 import { detectPdfSource, type SourceDetectionResult } from './detect-source';
+import { extractPdfText } from './pdf-text';
+import { extractThreeBureauPdf } from './pdf-report-extractors';
 import { parseReportDate } from './report-date';
 import { logServerEvent } from '@/lib/server-logger';
-
-async function parsePdf(buffer: Buffer): Promise<{ text: string; numpages: number }> {
-  // Dynamic require to avoid build-time bundling issues
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const pdfParse = require('pdf-parse');
-  const result = await pdfParse(buffer);
-  return { text: result.text, numpages: result.numpages };
-}
 
 export interface ParsedCreditData {
   scores: {
@@ -299,14 +293,23 @@ const ACCOUNT_TYPE_PATTERNS: Record<string, RegExp> = {
   collection: /collection|collect/i,
 };
 
+/** Throws ScannedPdfError (SCANNED_PDF_UNSUPPORTED) when the PDF has no readable text. */
 export async function parsePdfCreditReport(buffer: Buffer): Promise<ParsedCreditData> {
-  const data = await parsePdf(buffer);
-  const text = data.text;
-  
-  // Detect source service
+  const { text } = await extractPdfText(buffer);
+  return parsePdfText(text);
+}
+
+/** Routes extracted PDF text to the IdentityIQ or SmartCredit extractor, or the generic reader. */
+export function parsePdfText(text: string): ParsedCreditData {
   const detectedSource = detectPdfSource(text);
   logServerEvent({ level: 'info', event: 'server.lib.parsers.pdf.parser.log', error: `[PDF Parser] Detected source: ${detectedSource.source} (confidence: ${detectedSource.confidence})` });
-  
+
+  if (detectedSource.confidence !== 'low' && (detectedSource.source === 'identityiq' || detectedSource.source === 'smartcredit')) {
+    // The profile is stored with the import; omitting it would make an approved re-parse delete the stored one.
+    return { ...extractThreeBureauPdf(text, detectedSource.source, detectedSource), consumerProfile: extractConsumerProfile(text) };
+  }
+
+  // Generic reader for anything else; the review gate holds these for staff.
   const scores = extractScores(text);
   const consumerProfile = extractConsumerProfile(text);
   const accounts = extractAccounts(text);
@@ -417,17 +420,7 @@ function extractScores(text: string): ParsedCreditData['scores'] {
   const eqMatch = text.match(/Equifax[:\s]*(\d{3})/i);
   if (eqMatch) scores.equifax = parseInt(eqMatch[1]);
   
-  // Generic score if no specific bureau found
-  if (!scores.transunion && !scores.experian && !scores.equifax) {
-    const genericMatch = text.match(/(?:FICO|VantageScore|Credit\s*Score)[:\s]*(\d{3})/i);
-    if (genericMatch) {
-      const score = parseInt(genericMatch[1]);
-      scores.transunion = score;
-      scores.experian = score;
-      scores.equifax = score;
-    }
-  }
-  
+  // A score with no bureau name is not assigned: copying it to all three bureaus would invent two scores.
   return scores;
 }
 

@@ -31,12 +31,13 @@ vi.mock('@/lib/rate-limit', async (importOriginal) => ({
   uploadLimiter: { limit: uploadLimiterLimitMock },
 }));
 
-function upload(fields: { file?: File | null; client_id?: string; bureau?: string; report_date?: string }) {
+function upload(fields: { file?: File | null; client_id?: string; bureau?: string; report_date?: string; is_annual_disclosure?: string }) {
   const form = new FormData();
   if (fields.file) form.set('file', fields.file);
   if (fields.client_id !== undefined) form.set('client_id', fields.client_id);
   if (fields.bureau !== undefined) form.set('bureau', fields.bureau);
   if (fields.report_date !== undefined) form.set('report_date', fields.report_date);
+  if (fields.is_annual_disclosure !== undefined) form.set('is_annual_disclosure', fields.is_annual_disclosure);
   return new NextRequest('http://localhost/api/workspace/credit-reports/upload', { method: 'POST', body: form });
 }
 
@@ -118,6 +119,7 @@ describe('POST /api/workspace/credit-reports/upload', () => {
       file_size: 10,
       bureau: 'experian',
       parse_status: 'pending',
+      is_annual_disclosure: false,
       uploaded_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/),
     });
     expect(uploadToR2Mock).toHaveBeenCalledWith(expect.any(Buffer), 'r.pdf', 'application/pdf', 'credit-reports/c1');
@@ -128,7 +130,35 @@ describe('POST /api/workspace/credit-reports/upload', () => {
       bureau: 'experian',
       reportDate: new Date('2026-11-01'),
       parseStatus: 'pending',
+      isAnnualDisclosure: false,
     }));
+  });
+
+  it('stores the annual disclosure flag when the uploader marks it', async () => {
+    const response = await post(upload({ file: pdf(), client_id: 'c1', is_annual_disclosure: 'true' }));
+    expect(response.status).toBe(201);
+    expect((await response.json()).is_annual_disclosure).toBe(true);
+    expect(valuesMock).toHaveBeenCalledWith(expect.objectContaining({ isAnnualDisclosure: true }));
+  });
+
+  it('does not flag a Privacy Guard report that only carries the annualcreditreport.com legal line', async () => {
+    const html = new File(['<html><body>PrivacyGuard Member Report. Get your Free Annual Credit Report at annualcreditreport.com</body></html>'], 'pg.html', { type: 'text/html' });
+    const response = await post(upload({ file: html, client_id: 'c1' }));
+    expect(response.status).toBe(201);
+    expect(valuesMock).toHaveBeenCalledWith(expect.objectContaining({ isAnnualDisclosure: false }));
+  });
+
+  it('still honours the upload checkbox for a Privacy Guard report', async () => {
+    const html = new File(['<html><body>PrivacyGuard Member Report. annualcreditreport.com</body></html>'], 'pg.html', { type: 'text/html' });
+    await post(upload({ file: html, client_id: 'c1', is_annual_disclosure: 'true' }));
+    expect(valuesMock).toHaveBeenCalledWith(expect.objectContaining({ isAnnualDisclosure: true }));
+  });
+
+  it('marks an AnnualCreditReport HTML upload as an annual disclosure from source detection', async () => {
+    const html = new File(['<html><body>AnnualCreditReport.com Free Annual Credit Report</body></html>'], 'acr.html', { type: 'text/html' });
+    const response = await post(upload({ file: html, client_id: 'c1' }));
+    expect(response.status).toBe(201);
+    expect(valuesMock).toHaveBeenCalledWith(expect.objectContaining({ sourceProvider: 'annualcreditreport', isAnnualDisclosure: true }));
   });
 
   it('defaults an empty bureau to combined and a missing date to null', async () => {

@@ -50,23 +50,19 @@ describe('SmartCredit parser', () => {
     expect(result.accounts[0].bureauEvidence?.transunion?.dateReported?.toISOString()).toBe('2024-03-01T00:00:00.000Z');
   });
 
-  it('extracts bureau removal dates from negative sections', () => {
-    const html = `
-      <html>
-        <body>
-          <div class="negative-accounts">
-            <div class="collection-item">
-              MIDLAND CREDIT balance $540.00 on record until 08/2028
-            </div>
-          </div>
-        </body>
-      </html>
-    `;
+  it('keeps the removal date, DOFD, original creditor and account number on negative items', () => {
+    const html = `<section data-bureau="experian"><div class="account-item">
+      <div class="creditor">MIDLAND CREDIT</div><div class="acct-number">5555****</div>
+      <div class="acct-type">Collection</div><div class="acct-status">Collection</div>
+      <div class="balance-amount">$540.00</div><div class="original-creditor">COMENITY BANK</div>
+      <div class="dofd">02/15/2021</div><div class="removal-date">08/2028</div></div></section>`;
 
-    const result = parseSmartCreditReport(html);
-    const item = result.negativeItems.find(entry => entry.creditorName.includes('MIDLAND CREDIT'));
-
-    expect(item).toBeDefined();
-    expect(item?.bureauStatedRemovalDate?.toISOString()).toBe('2028-08-01T00:00:00.000Z');
+    const [item] = parseSmartCreditReport(html).negativeItems;
+    expect(item).toMatchObject({
+      itemType: 'collection', creditorName: 'MIDLAND CREDIT', accountNumber: '5555****',
+      originalCreditor: 'COMENITY BANK', bureau: 'experian', amount: 54000, tradelineGroup: 'smartcredit-1',
+    });
+    expect(item.dateOfFirstDelinquency?.toISOString()).toBe('2021-02-15T00:00:00.000Z');
+    expect(item.bureauStatedRemovalDate?.toISOString()).toBe('2028-08-01T00:00:00.000Z');
   });
 });

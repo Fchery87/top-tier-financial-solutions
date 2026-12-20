@@ -4,12 +4,6 @@ import type { ParsedCreditData, ParsedAccount, ParsedNegativeItem, ParsedInquiry
 import { detectHtmlSource, type CreditReportSource, type SourceDetectionResult } from './detect-source';
 import { parseIdentityIQReport } from './identityiq-parser';
 import { parseSmartCreditReport } from './smartcredit-parser';
-import { parsePrivacyGuardReport } from './privacyguard-parser';
-import { parseMyScoreIQReport } from './myscoreiq-parser';
-import { parseAnnualCreditReport } from './annualcreditreport-parser';
-import { parseTransUnionReport } from './transunion-parser';
-import { parseExperianReport } from './experian-parser';
-import { parseEquifaxReport } from './equifax-parser';
 import { parseReportDate } from './report-date';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -32,18 +26,11 @@ const NEGATIVE_KEYWORDS = [
   'written off',
 ];
 
-// Parser routing map
+// Parser routing map. Only providers with tested parsers are listed; every other format goes to
+// the generic reader, and the import review gate holds it for staff (needs_review).
 const SERVICE_PARSERS: Partial<Record<CreditReportSource, (html: string) => ParsedCreditData>> = {
-  // Monitoring services
   identityiq: parseIdentityIQReport,
   smartcredit: parseSmartCreditReport,
-  privacyguard: parsePrivacyGuardReport,
-  myscoreiq: parseMyScoreIQReport,
-  // Bureau-direct parsers
-  annualcreditreport: parseAnnualCreditReport,
-  transunion: parseTransUnionReport,
-  experian: parseExperianReport,
-  equifax: parseEquifaxReport,
 };
 
 export interface ParseResult extends ParsedCreditData {
@@ -66,16 +53,21 @@ export function parseHtmlCreditReport(html: string): ParsedCreditData {
       const parser = SERVICE_PARSERS[detectionResult.source]!;
       const result = parser(html);
       
-      // Add detection metadata
+      // Add detection metadata. A parser that reports low confidence (rows it could not read) keeps it.
+      const parserDoubts = result.detectedSource?.confidence === 'low';
       return {
         ...result,
-        detectedSource: detectionResult,
+        detectedSource: parserDoubts
+          ? { ...detectionResult, confidence: 'low', signatures: [...detectionResult.signatures, ...result.detectedSource!.signatures] }
+          : detectionResult,
       } as ParsedCreditData;
     } catch (error) {
       logServerEvent({ level: 'warn', event: 'server.lib.parsers.html.parser.warn', error: `[Credit Parser] Specialized parser failed, falling back to generic: ${error}` });
+      // The generic reader's output is a guess: mark it low confidence so the review gate holds it.
+      return parseGenericHtmlReport(html, { ...detectionResult, confidence: 'low' });
     }
   }
-  
+
   // Fallback to generic parser
   return parseGenericHtmlReport(html, detectionResult);
 }

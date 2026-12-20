@@ -36,4 +36,17 @@ describe('ClientHeader actions', () => {
     await waitFor(() => expect(refresh).toHaveBeenCalled());
     expect(fetch).toHaveBeenCalledWith('/api/workspace/credit-reports/upload', expect.objectContaining({ method: 'POST' }));
   });
+
+  it('sends the annual disclosure flag only when the box is checked', async () => {
+    render(<ClientHeader clientId="c1" name="Jane Doe" hasAnalysis scores={scores} />);
+    fireEvent.click(screen.getByRole('button', { name: /Upload Report/ }));
+    fireEvent.change(document.getElementById('upload-file') as HTMLInputElement, { target: { files: [new File(['x'], 'r.pdf', { type: 'application/pdf' })] } });
+    const box = screen.getByRole('checkbox', { name: /Free annual disclosure/ });
+    expect(box).not.toBeChecked();
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    const body = vi.mocked(fetch).mock.calls[0][1]!.body as FormData;
+    expect(body.get('is_annual_disclosure')).toBe('true');
+  });
 });

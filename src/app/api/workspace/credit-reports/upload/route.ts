@@ -23,6 +23,8 @@ async function postHandler(request: NextRequest) {
     const clientId = formData.get('client_id') as string;
     const bureau = formData.get('bureau') as string || 'combined';
     const reportDateStr = formData.get('report_date') as string;
+    // Optional checkbox value: 'true' marks a free annual disclosure (45-day reinvestigation clock).
+    const isAnnualDisclosure = formData.get('is_annual_disclosure') === 'true';
 
     if (!file) {
       return NextResponse.json({ error: 'No file provided' }, { status: 400 });
@@ -48,6 +50,7 @@ async function postHandler(request: NextRequest) {
         file,
         bureau: bureau || null,
         reportDate: reportDateStr || null,
+        isAnnualDisclosure,
       });
       const now = new Date();
       const imported = await importCreditReport({
@@ -65,6 +68,7 @@ async function postHandler(request: NextRequest) {
         file_size: imported.fileSize,
         bureau: imported.bureau,
         parse_status: imported.parseStatus,
+        is_annual_disclosure: reportFile.isAnnualDisclosure ?? false,
         uploaded_at: imported.uploadedAt.toISOString(),
       }, { status: 201 });
     } catch (error) {
