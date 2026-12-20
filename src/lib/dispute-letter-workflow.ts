@@ -113,9 +113,8 @@ function parseLockedDispute(value: unknown): DisputeWorkflowRow | null {
   };
 }
 
-const databaseRepository: DisputeLetterWorkflowRepository = {
-  async transaction<T>(operation: (transaction: DisputeLetterWorkflowTransaction) => Promise<T>) {
-    return db.transaction(async (tx) => operation({
+export function createDatabaseLetterTransaction(tx: Parameters<Parameters<typeof db.transaction>[0]>[0]): DisputeLetterWorkflowTransaction {
+  return {
       async lockDispute(disputeId: string) {
         const result = await tx.execute(sql`
           SELECT
@@ -169,13 +168,19 @@ const databaseRepository: DisputeLetterWorkflowRepository = {
           createdAt: input.createdAt,
         });
       },
-    }));
+  };
+}
+
+const databaseRepository: DisputeLetterWorkflowRepository = {
+  async transaction<T>(operation: (transaction: DisputeLetterWorkflowTransaction) => Promise<T>) {
+    return db.transaction(async (tx) => operation(createDatabaseLetterTransaction(tx)));
   },
 };
 
-export function createSaveDisputeLetter(repository: DisputeLetterWorkflowRepository) {
-  return async function saveDisputeLetter(input: SaveLetterInput): Promise<SaveLetterResult> {
-    return repository.transaction(async (transaction) => {
+export async function saveDisputeLetterInTransaction(
+  transaction: DisputeLetterWorkflowTransaction,
+  input: SaveLetterInput,
+): Promise<SaveLetterResult> {
       const dispute = await transaction.lockDispute(input.disputeId);
       if (!dispute) throw new Error('Dispute not found');
       if (dispute.status === 'sent' || dispute.sentAt) return { kind: 'immutable' };
@@ -224,7 +229,11 @@ export function createSaveDisputeLetter(repository: DisputeLetterWorkflowReposit
       });
 
       return { kind: 'saved', content: input.content, revision, updatedAt, findings: lint.findings };
-    });
+}
+
+export function createSaveDisputeLetter(repository: DisputeLetterWorkflowRepository) {
+  return async function saveDisputeLetter(input: SaveLetterInput): Promise<SaveLetterResult> {
+    return repository.transaction((transaction) => saveDisputeLetterInTransaction(transaction, input));
   };
 }
 

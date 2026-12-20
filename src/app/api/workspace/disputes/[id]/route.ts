@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { lockRestorationEngagementShared, resolveSubmissionEngagement } from '@/lib/engagement-active';
+import { assertSubmissionAllowed, disputeRefusalResponse, submitDispute, type SubmissionPreflight } from '@/lib/disputes/create-and-submit';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
@@ -7,6 +7,7 @@ import { clients, disputes, negativeItems, disputeOutcomes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
+import { decryptDisputeData, decryptNegativeItemData, DECRYPTION_FAILED } from '@/lib/db-encryption';
 import { recordLibraryOutcome } from '@/lib/letter-library-effectiveness';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { triggerAutomation } from '@/lib/email-service';
@@ -48,6 +49,11 @@ async function moveCycleAfterSentChange(cycleId: string | null, actorUserId: str
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.cycle_sent.error', resourceType: 'dispute_cycle', resourceId: cycleId });
   }
 }
+
+/** Statuses PUT accepts. `submitted` is a synonym of `sent` and is stored as `sent`. */
+const ALLOWED_PUT_STATUSES: ReadonlySet<string> = new Set(['draft', 'ready', 'sent', 'submitted', 'in_progress', 'responded', 'resolved', 'escalated']);
+/** What a dispute becomes once a letter has gone out. Only sending (`sent`) may enter this family from an unsent dispute. */
+const POST_SEND_STATUSES: ReadonlySet<string> = new Set(['in_progress', 'responded', 'resolved', 'escalated']);
 
 function isResponseReviewOutcome(value: unknown): value is ResponseReviewOutcome {
   return typeof value === 'string' && STRUCTURED_RESPONSE_OUTCOMES.has(value);
@@ -106,6 +112,12 @@ export async function GET(
       negativeItem = item;
     }
 
+    // creditorName is an encrypted column: decrypt both copies before they leave the server.
+    const disputeCreditorName = (decryptDisputeData({ creditorName: dispute.creditorName }).creditorName as string | null) || null;
+    const negativeItemCreditorName = negativeItem
+      ? (decryptNegativeItemData({ creditorName: negativeItem.creditorName }).creditorName as string | null)
+      : null;
+
     return NextResponse.json({
       dispute: {
         id: dispute.id,
@@ -132,7 +144,7 @@ export async function GET(
         analysis_confidence: dispute.analysisConfidence,
         auto_selected: dispute.autoSelected,
         escalation_reason: dispute.escalationReason,
-        creditor_name: dispute.creditorName || negativeItem?.creditorName,
+         creditor_name: disputeCreditorName !== DECRYPTION_FAILED ? (disputeCreditorName || negativeItemCreditorName) : negativeItemCreditorName,
         account_number: dispute.accountNumber,
         created_at: dispute.createdAt?.toISOString(),
         updated_at: dispute.updatedAt?.toISOString(),
@@ -140,7 +152,7 @@ export async function GET(
       negative_item: negativeItem ? {
         id: negativeItem.id,
         item_type: negativeItem.itemType,
-        creditor_name: negativeItem.creditorName,
+        creditor_name: negativeItemCreditorName,
         original_creditor: negativeItem.originalCreditor,
         amount: negativeItem.amount,
         bureau: negativeItem.bureau,
@@ -228,10 +240,51 @@ export async function PUT(
       negativeItem = item || null;
     }
 
-    if (letterContent !== undefined) {
-      if (typeof letterContent !== 'string') {
-        return NextResponse.json({ error: 'letterContent must be a string' }, { status: 400 });
+    if (status !== undefined && (typeof status !== 'string' || !ALLOWED_PUT_STATUSES.has(status))) {
+      return NextResponse.json({ error: 'Unsupported dispute status' }, { status: 400 });
+    }
+
+    // An unsent dispute (no sentAt and still a draft or ready letter) can only become sent by being sent: through the submission gate with
+    // Submission Tracking. The later statuses (in_progress, responded, resolved, escalated) record what happened after a
+    // letter went out, so they are refused until it has. This keeps a draft from entering billing as "disputed".
+    const isUnsent = !currentDispute.sentAt && (!currentDispute.status || currentDispute.status === 'draft' || currentDispute.status === 'ready');
+    if (isUnsent && typeof status === 'string' && POST_SEND_STATUSES.has(status)) {
+      return NextResponse.json({
+        error: 'This dispute has not been sent. Send it with submission tracking before recording a later status.',
+        code: 'DISPUTE_NOT_SENT',
+      }, { status: 409 });
+    }
+
+    const markingSent = status === 'sent' || status === 'submitted' || (sentAt !== undefined && sentAt !== null);
+    // Only the unsent -> sent transition goes through the gate; later edits to a sent dispute keep an ownership check.
+    const sendingNow = markingSent && isUnsent;
+    if (markingSent) {
+      const awaitingConfirmation = await findAwaitingClientConfirmation(id);
+      if (awaitingConfirmation) {
+        return NextResponse.json({ error: 'High-risk evidence packet is awaiting client confirmation' }, { status: 409 });
       }
+    }
+    // The tracking date stands in for sentAt when a dispute is marked sent without one, so the first-package event and
+    // the response deadlines have a real date.
+    const effectiveSentAt = sendingNow
+      ? (sentAt instanceof Date || typeof sentAt === 'string' ? sentAt : submissionDate)
+      : sentAt;
+
+    const hasSubmissionTracking = Boolean(submissionMethod && submissionRecipient && (submissionDate || sentAt));
+    if (isMarkingSubmitted && !hasSubmissionTracking) {
+      return NextResponse.json({ error: 'Submission tracking is required before marking a dispute submitted' }, { status: 400 });
+    }
+
+    if (letterContent !== undefined && typeof letterContent !== 'string') {
+      return NextResponse.json({ error: 'letterContent must be a string' }, { status: 400 });
+    }
+
+    // Refuse a send before anything is saved: engagement, Compliance Gate and Cancellation Window are evaluated first, so
+    // a refused send leaves no letter revision behind.
+    let preflight: SubmissionPreflight | undefined;
+    if (sendingNow) preflight = await assertSubmissionAllowed(currentDispute);
+
+    if (letterContent !== undefined && !sendingNow) {
       const letterResult = await saveDisputeLetter({
         disputeId: id,
         content: letterContent,
@@ -244,24 +297,6 @@ export async function PUT(
       if (letterResult.kind === 'conflict') return NextResponse.json({ error: 'conflict', ...letterResult }, { status: 409 });
       if (letterResult.kind === 'blocked') return NextResponse.json({ error: 'This letter references data that is not in the client file.', ...letterResult }, { status: 422 });
       if (letterResult.kind === 'warnings') return NextResponse.json({ error: 'needs_acknowledgement', ...letterResult }, { status: 409 });
-    }
-
-    let submissionEngagementId: string | null = null;
-    const markingSent = status === 'sent' || status === 'submitted' || (sentAt !== undefined && sentAt !== null);
-    if (markingSent) {
-      // Marking a dispute sent is external execution: only an active engagement may do it.
-      const resolved = await resolveSubmissionEngagement(currentDispute.serviceEngagementId, currentDispute.clientId);
-      if (resolved.response) return resolved.response;
-      if (!currentDispute.serviceEngagementId) submissionEngagementId = resolved.engagementId;
-      const awaitingConfirmation = await findAwaitingClientConfirmation(id);
-      if (awaitingConfirmation) {
-        return NextResponse.json({ error: 'High-risk evidence packet is awaiting client confirmation' }, { status: 409 });
-      }
-    }
-
-    const hasSubmissionTracking = Boolean(submissionMethod && submissionRecipient && (submissionDate || sentAt));
-    if (isMarkingSubmitted && !hasSubmissionTracking) {
-      return NextResponse.json({ error: 'Submission tracking is required before marking a dispute submitted' }, { status: 400 });
     }
 
     if (outcome !== undefined && !isResponseReviewOutcome(outcome)) {
@@ -319,7 +354,9 @@ export async function PUT(
     };
 
     if (status !== undefined) {
-      updateData.status = status;
+      updateData.status = status === 'submitted' ? 'sent' : status;
+    } else if (sendingNow) {
+      updateData.status = 'sent';
     }
 
     if (outcome !== undefined) {
@@ -374,11 +411,11 @@ export async function PUT(
       updateData.trackingNumber = trackingNumber;
     }
 
-    if (sentAt !== undefined) {
-      updateData.sentAt = sentAt ? new Date(sentAt) : null;
+    if (effectiveSentAt !== undefined) {
+      updateData.sentAt = effectiveSentAt ? new Date(effectiveSentAt) : null;
       // Set response deadline and escalationReadyAt when marked as sent
-      if (sentAt) {
-        const sendDate = new Date(sentAt);
+      if (effectiveSentAt) {
+        const sendDate = new Date(effectiveSentAt);
         const { responseDeadline, escalationReadyAt } = calculateDisputeDeadlines(
           sendDate,
           currentDispute.escalationPath
@@ -395,9 +432,6 @@ export async function PUT(
     if (escalationReason !== undefined) {
       updateData.escalationReason = escalationReason;
     }
-
-    // A dispute created without an engagement is bound to the client's sole active one in the same update.
-    if (submissionEngagementId) updateData.serviceEngagementId = submissionEngagementId;
 
     // Add admin audit entry to escalation history
     const existingHistory = currentDispute.escalationHistory 
@@ -419,17 +453,29 @@ export async function PUT(
     });
     updateData.escalationHistory = JSON.stringify(existingHistory);
     
-    // Update dispute. Marking it sent re-checks the engagement and writes in ONE transaction that holds the engagement
-    // row FOR SHARE, so a client cancellation cannot slip in between the check and the write.
-    const gateEngagementId = currentDispute.serviceEngagementId ?? submissionEngagementId;
-    if (markingSent && gateEngagementId) {
-      const refused = await db.transaction(async (tx) => {
-        const lockRefusal = await lockRestorationEngagementShared(tx, gateEngagementId, currentDispute.clientId);
-        if (lockRefusal) return lockRefusal;
-        await tx.update(disputes).set(updateData).where(eq(disputes.id, id));
-        return null;
+    // Marking it sent goes through the submission gate: engagement, Compliance Gate and Cancellation Window checks, then
+    // the first-package event and the dispute update in ONE transaction that holds the engagement row.
+    if (markingSent) {
+      await submitDispute({
+        dispute: {
+          id,
+          clientId: currentDispute.clientId,
+          serviceEngagementId: currentDispute.serviceEngagementId,
+          sentAt: currentDispute.sentAt,
+          alreadySent: !isUnsent,
+        },
+        updateData,
+        actorUserId: adminUser.id,
+        preflight,
+        letter: sendingNow && typeof letterContent === 'string' ? {
+          disputeId: id,
+          content: letterContent,
+          source: 'manual',
+          actorUserId: adminUser.id,
+          acknowledgeWarnings: acknowledgeWarnings === true,
+          expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined,
+        } : undefined,
       });
-      if (refused) return refused;
     } else {
       await db
         .update(disputes)
@@ -493,7 +539,7 @@ export async function PUT(
     // Trigger email automations based on status/outcome changes
     try {
       // Dispute marked as sent
-      if (sentAt && currentDispute.sentAt === null) {
+       if (sendingNow && effectiveSentAt && currentDispute.sentAt === null) {
         const responseDeadlineDate = updatedDispute.responseDeadline 
           ? formatLetterDate(new Date(updatedDispute.responseDeadline))
           : 'within 30 days';
@@ -572,6 +618,8 @@ export async function PUT(
       message: 'Dispute updated successfully',
     });
   } catch (error) {
+    const refusal = disputeRefusalResponse(error);
+    if (refusal) return refusal;
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.error', error: error });
     return NextResponse.json(
       { error: 'Failed to update dispute' },

@@ -24,7 +24,10 @@ vi.mock('@/lib/dispute-escalation-decision', () => ({
 }));
 vi.mock('@/lib/ai-letter-generator', () => ({ generateUniqueDisputeLetter: vi.fn() }));
 vi.mock('@/lib/letter-generation-library', () => ({ selectLibraryForGeneration: vi.fn() }));
-vi.mock('@/lib/dispute-draft-generator', () => ({ persistGeneratedDisputeDraft: vi.fn() }));
+vi.mock('@/lib/dispute-draft-generator', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/dispute-draft-generator')>()),
+  persistGeneratedDisputeDraft: vi.fn(),
+}));
 vi.mock('@/lib/dispute-automation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/dispute-automation')>()),
   buildEscalationPlan: buildEscalationPlanMock,

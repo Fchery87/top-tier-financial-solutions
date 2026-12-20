@@ -43,6 +43,11 @@ function normalize(value: string): string {
   return value.trim().toLowerCase();
 }
 
+function equivalentRecipient(left: string, right: string): boolean {
+  const normalizeRecipient = (value: string) => normalize(value) === 'creditor' ? 'furnisher' : normalize(value);
+  return normalizeRecipient(left) === normalizeRecipient(right);
+}
+
 function reasonOverlap(candidate: LibraryCandidate, request: SelectionRequest): number {
   const requestReasons = new Set(request.reasonCodes.map(normalize));
   return (candidate.reasonCodes || []).filter(reason => requestReasons.has(normalize(reason))).length;
@@ -108,7 +113,7 @@ export function selectLibraryRow(
   request: SelectionRequest,
 ): Selection {
   const ranked = candidates
-    .filter(candidate => normalize(candidate.targetRecipient) === normalize(request.targetRecipient))
+    .filter(candidate => equivalentRecipient(candidate.targetRecipient, request.targetRecipient))
     .filter(candidate => !candidate.bureau || normalize(candidate.bureau) === normalize(request.bureau))
     .filter(candidate => !request.methodology || normalize(candidate.methodology) === normalize(request.methodology))
     .map(candidate => {

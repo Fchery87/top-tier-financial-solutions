@@ -10,6 +10,7 @@ import { buildRewritePrompt, rewriteLetter, type LetterTone, type RewriteMode } 
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadEffectiveNegativeItems, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
+import { loadEffectiveAccountNumber } from '@/lib/disputes/effective-account-number';
 import { splitRenderedLetter } from '@/lib/letter-rendering/render-generated-letter';
 import { sensitiveLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
@@ -93,7 +94,7 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       reasonCodes: parseReasonCodes(dispute.reasonCodes),
       creditorName: dispute.creditorName || negativeItem?.creditorName,
       originalCreditor: negativeItem?.originalCreditor,
-      accountNumber: dispute.accountNumber || negativeItem?.id.slice(-4),
+      accountNumber: dispute.accountNumber || await loadEffectiveAccountNumber(dispute.negativeItemId),
       bureau: dispute.bureau,
       letterContextSnapshot: dispute.letterContextSnapshot,
     });

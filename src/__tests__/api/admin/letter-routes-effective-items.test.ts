@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
-import { clients, itemCorrections, negativeItems } from '@/db/schema';
+import { clients, creditAccounts, itemCorrections, negativeItems, serviceEngagements } from '@/db/schema';
 
 // The database answers by table, so these tests do not depend on each route's query order.
 const rowsByTable = vi.hoisted(() => new Map<unknown, unknown[]>());
@@ -40,7 +40,10 @@ vi.mock('@/lib/ai-letter-generator', () => ({
   generateUniqueDisputeLetter: generateUniqueDisputeLetterMock,
   generateMultiItemDisputeLetter: vi.fn(),
 }));
-vi.mock('@/lib/dispute-draft-generator', () => ({ persistGeneratedDisputeDraft: persistGeneratedDisputeDraftMock }));
+vi.mock('@/lib/dispute-draft-generator', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/dispute-draft-generator')>()),
+  persistGeneratedDisputeDraft: persistGeneratedDisputeDraftMock,
+}));
 
 const item = (o: Record<string, unknown> = {}) => ({
   id: 'item-1', clientId: 'client-1', creditReportId: 'r1', creditAccountId: null, creditorName: 'MIDLND', originalCreditor: null,
@@ -211,5 +214,78 @@ describe('POST /api/workspace/disputes', () => {
     await expect(response.json()).resolves.toEqual({ error: 'Negative item not found', code: 'NOT_FOUND' });
     expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
     expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('account numbers on letters', () => {
+  const generateUrl = 'http://localhost/api/workspace/disputes/generate-letter';
+  const disputesUrl = 'http://localhost/api/workspace/disputes';
+  const account = { id: 'acct-1', creditorName: 'MIDLND', accountNumber: '4417123456781234' };
+  const accountCorrection = {
+    id: 'k2', targetKind: 'credit_account', targetId: 'acct-1', field: 'account_number', originalValue: '4417123456781234', correctedValue: '9999888877776543',
+    reason: 'Digits transposed', createdById: 'u1', createdAt: new Date('2026-12-01T00:00:00Z'), supersededAt: null,
+  };
+
+  function arrangeLinked(corrections: unknown[] = []) {
+    arrange(item({ creditAccountId: 'acct-1' }));
+    rowsByTable.set(creditAccounts, [account]);
+    rowsByTable.set(itemCorrections, corrections);
+  }
+  const generateBody = { clientId: 'client-1', bureau: 'experian', negativeItemId: 'item-1', reasonCodes: ['verification_required'] };
+  const createBody = { clientId: 'client-1', bureau: 'experian', negativeItemId: 'item-1', disputeReason: 'verification_required', reasonCodes: ['verification_required'] };
+
+  it('states the linked credit account number on a generated letter, not the tail of the item id', async () => {
+    arrangeLinked();
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    await POST(post(generateUrl, generateBody));
+    expect(letterItemData().accountNumber).toBe('4417123456781234');
+    expect(persistGeneratedDisputeDraftMock).toHaveBeenCalledWith(expect.objectContaining({ accountNumber: '4417123456781234' }));
+  });
+
+  it('states the staff-corrected account number (Effective Value) on a generated letter', async () => {
+    arrangeLinked([accountCorrection]);
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    await POST(post(generateUrl, generateBody));
+    expect(letterItemData().accountNumber).toBe('9999888877776543');
+    expect(persistGeneratedDisputeDraftMock).toHaveBeenCalledWith(expect.objectContaining({ accountNumber: '9999888877776543' }));
+  });
+
+  it('overrides an account number the wizard sent for a stored tradeline with the Effective Value', async () => {
+    arrangeLinked([accountCorrection]);
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    await POST(post(generateUrl, {
+      clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'],
+      disputeItems: [{ id: 'item-1', kind: 'tradeline', creditorName: 'Midland Funding', itemType: 'collection', accountNumber: 'em-1' }],
+    }));
+    expect(letterItemData().accountNumber).toBe('9999888877776543');
+  });
+
+  it('states no account number for an item with no linked credit account (never the item id tail)', async () => {
+    arrange(item());
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    await POST(post(generateUrl, generateBody));
+    expect(letterItemData().accountNumber).toBeUndefined();
+    const persisted = persistGeneratedDisputeDraftMock.mock.calls[0][0];
+    expect(persisted.accountNumber).toBeFalsy();
+    expect(persisted.items[0].accountNumber).toBeFalsy();
+  });
+
+  it('POST /disputes writes the corrected account number on the letter and the snapshot', async () => {
+    arrangeLinked([accountCorrection]);
+    const { POST } = await import('@/app/api/workspace/disputes/route');
+    await POST(post(disputesUrl, createBody));
+    expect(letterItemData().accountNumber).toBe('9999888877776543');
+    expect(persistGeneratedDisputeDraftMock).toHaveBeenCalledWith(expect.objectContaining({
+      accountNumber: '9999888877776543',
+      items: [expect.objectContaining({ accountNumber: '9999888877776543' })],
+    }));
+  });
+
+  it('hands the engagement named in the request to the persisted draft (service_engagement_id handoff)', async () => {
+    arrangeLinked();
+    rowsByTable.set(serviceEngagements, [{ id: 'eng-1', clientId: 'client-1', serviceType: 'credit_restoration', status: 'active' }]);
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    await POST(post(generateUrl, { ...generateBody, serviceEngagementId: 'eng-1' }));
+    expect(persistGeneratedDisputeDraftMock).toHaveBeenCalledWith(expect.objectContaining({ serviceEngagementId: 'eng-1' }));
   });
 });

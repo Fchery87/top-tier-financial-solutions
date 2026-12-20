@@ -11,7 +11,10 @@ import { DOCUMENT_TYPE_LABELS } from '@/lib/dispute-evidence';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { decideHighRiskClaims, disputeItemRefs, highRiskConfirmationRequiredBody, type DisputeItemRef } from '@/lib/high-risk-claim-gate';
-import { persistGeneratedDisputeDraft, type DraftItemSnapshotInput } from '@/lib/dispute-draft-generator';
+import { deriveTargetRecipient } from '@/lib/dispute-policy-decision';
+import type { DraftItemSnapshotInput } from '@/lib/dispute-draft-generator';
+import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
+import { loadEffectiveAccountNumbers } from '@/lib/disputes/effective-account-number';
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
@@ -40,14 +43,14 @@ interface DisputeItemPayload {
 }
 
 /** A stored negative item as a letter item, from its effective (staff-corrected) values. */
-function itemPayloadFrom(item: EffectiveNegativeItem, bureau: string): DisputeItemPayload {
+function itemPayloadFrom(item: EffectiveNegativeItem, bureau: string, accountNumber: string | null): DisputeItemPayload {
   return {
     id: item.id,
     kind: 'tradeline',
     bureau,
     creditorName: item.creditorName,
     originalCreditor: item.originalCreditor,
-    accountNumber: item.id?.slice(-4),
+    accountNumber,
     itemType: item.itemType,
     amount: item.amount,
     dateReported: item.dateReported?.toISOString(),
@@ -214,6 +217,8 @@ async function postHandler(request: NextRequest) {
       evidenceDocumentIds, // Optional: enclosures (evidence document ids, either table); never evidence of a claim
       priorDisputeId,
     } = body;
+    const engagementIdFromBody: string | null = typeof body.serviceEngagementId === 'string' && body.serviceEngagementId ? body.serviceEngagementId : null;
+    const resolvedRequestedRecipient = deriveTargetRecipient({ targetRecipient, disputeType, methodology });
 
     if (!clientId || !bureau) {
       return NextResponse.json(
@@ -245,12 +250,21 @@ async function postHandler(request: NextRequest) {
       return NextResponse.json(NEGATIVE_ITEM_NOT_FOUND_BODY, { status: 404 });
     }
 
-    const cycleCheck = await checkDisputeCycle(body, clientId, bureau);
+    // A letter states the Effective account number of the stored tradeline (staff corrections applied), never a value
+    // the wizard sent for it; entries that are not stored tradelines keep what staff typed.
+    const effectiveAccountNumbers = await loadEffectiveAccountNumbers(namedItemIds);
+    const withEffectiveAccountNumber = (payload: DisputeItemPayload): DisputeItemPayload => {
+      const stored = [(payload as { negativeItemId?: string }).negativeItemId, payload.kind === undefined || payload.kind === 'tradeline' ? payload.id : undefined]
+        .find((id): id is string => typeof id === 'string' && effectiveAccountNumbers.has(id));
+      return stored ? { ...payload, accountNumber: effectiveAccountNumbers.get(stored) ?? null } : payload;
+    };
+
+    const cycleCheck = await checkDisputeCycle({ ...body, targetRecipient: resolvedRequestedRecipient }, clientId, bureau);
     if (!cycleCheck.ok) return cycleCheck.response;
     const disputeCycle = cycleCheck.cycle;
 
     // Cross-Bureau Mismatches and Item Timeline findings are decided here from stored tradelines, for this bureau only.
-    const crossBureau = (targetRecipient || 'bureau') === 'bureau'
+    const crossBureau = resolvedRequestedRecipient === 'bureau'
       ? applyLetterFindings(await loadLetterFindings({
         clientId,
         negativeItemIds: letterItemRefs(body).filter(ref => ref.kind === 'tradeline').map(ref => ref.id),
@@ -265,6 +279,7 @@ async function postHandler(request: NextRequest) {
       clientId,
       reasonCodes,
       items: letterItemRefs(body),
+      recipient: { targetRecipient: resolvedRequestedRecipient, disputeType, methodology },
     });
     if (claimDecision.kind === 'confirmation_required') {
       return NextResponse.json(highRiskConfirmationRequiredBody(claimDecision.blockers), { status: 409 });
@@ -276,8 +291,9 @@ async function postHandler(request: NextRequest) {
       );
     }
     const { policyDecision, evidencePacketIds } = claimDecision;
+    const resolvedRecipient = policyDecision.targetRecipient;
 
-    if (targetRecipient === 'cfpb') {
+    if (resolvedRecipient === 'cfpb') {
       const requestedItemIds = [
         ...(Array.isArray(disputeItems) ? disputeItems.map(item => item?.id) : []),
         ...(Array.isArray(negativeItemIds) ? negativeItemIds : []),
@@ -399,7 +415,7 @@ async function postHandler(request: NextRequest) {
       // Use provided dispute items if available, otherwise fetch legacy negative items
       let itemPayloads: DisputeItemPayload[];
       if (disputeItems && disputeItems.length > 0) {
-        itemPayloads = disputeItems;
+        itemPayloads = (disputeItems as DisputeItemPayload[]).filter(Boolean).map(withEffectiveAccountNumber);
       } else {
         // Effective values: staff corrections apply. Not-disputing items were refused above.
         // Every id must be one of this client's items; an unknown or foreign id is refused, not dropped.
@@ -409,7 +425,7 @@ async function postHandler(request: NextRequest) {
         itemPayloads = ids
           .map((itemId) => byId.get(itemId))
           .filter((item): item is EffectiveNegativeItem => Boolean(item))
-          .map((item) => itemPayloadFrom(item, bureau));
+          .map((item) => itemPayloadFrom(item, bureau, effectiveAccountNumbers.get(item.id) ?? null));
       }
 
       const validItems = itemPayloads.filter(Boolean) as DisputeItemPayload[];
@@ -421,7 +437,7 @@ async function postHandler(request: NextRequest) {
       // Generate combined letter
       const combinedSelection = await selectLibraryForGeneration({
         round: round || 1,
-        targetRecipient: targetRecipient || 'bureau',
+        targetRecipient: resolvedRecipient,
         bureau,
         itemType: validItems[0]?.itemType || 'unknown',
         reasonCodes,
@@ -430,7 +446,7 @@ async function postHandler(request: NextRequest) {
       const generation = await generateMultiItemDisputeLetter({
         disputeType: disputeType || 'standard',
         round: round || 1,
-        targetRecipient: targetRecipient || 'bureau',
+        targetRecipient: resolvedRecipient,
         clientData: consumer,
         items: validItems.map(item => ({
           ...mapPayloadToItemData(item),
@@ -444,9 +460,10 @@ async function postHandler(request: NextRequest) {
         librarySelection: combinedSelection,
       });
 
-      const persistedDraft = await persistGeneratedDisputeDraft({
+      const persistedDraft = await createDisputeDraft({
         citedFindings: metro2Violations,
         clientId,
+        serviceEngagementId: engagementIdFromBody,
         bureau,
         negativeItemId: validItems.length === 1 && validItems[0]?.kind === 'tradeline' ? validItems[0].id : null,
         disputeReason: reasonCodes.join(', '),
@@ -454,7 +471,7 @@ async function postHandler(request: NextRequest) {
         round: round || 1,
         reasonCodes,
         policyDecision,
-        escalationPath: targetRecipient || 'bureau',
+        escalationPath: resolvedRecipient,
         priorDisputeId: priorDisputeId || null,
         methodology: methodology || null,
         letterContent: generation.letter,
@@ -490,18 +507,18 @@ async function postHandler(request: NextRequest) {
     // Single item letter (original behavior)
     let itemPayload: DisputeItemPayload | null = null;
     if (disputeItems && disputeItems.length > 0) {
-      itemPayload = disputeItems[0];
+      itemPayload = withEffectiveAccountNumber(disputeItems[0]);
     } else if (negativeItemId) {
       const item = (await loadClientNegativeItems(clientId, [negativeItemId]))?.get(negativeItemId);
       if (!item) return NextResponse.json(NEGATIVE_ITEM_NOT_FOUND_BODY, { status: 404 });
-      itemPayload = itemPayloadFrom(item, bureau);
+      itemPayload = itemPayloadFrom(item, bureau, effectiveAccountNumbers.get(item.id) ?? null);
     }
 
     // Generate the letter using AI
     const payloadData = mapPayloadToItemData(itemPayload || body);
     const selection = await selectLibraryForGeneration({
       round: round || 1,
-      targetRecipient: targetRecipient || 'bureau',
+      targetRecipient: resolvedRecipient,
       bureau,
       itemType: payloadData.itemType,
       reasonCodes,
@@ -511,7 +528,7 @@ async function postHandler(request: NextRequest) {
     const generation = await generateUniqueDisputeLetter({
       disputeType: disputeType || 'standard',
       round: round || 1,
-      targetRecipient: targetRecipient || 'bureau',
+      targetRecipient: resolvedRecipient,
       methodology: methodology,
       metro2Violations: metro2Violations,
       priorDisputeDate: priorDisputeDate,
@@ -543,9 +560,10 @@ async function postHandler(request: NextRequest) {
       amount: payloadData.amount,
       dateReported: payloadData.dateReported,
     };
-    const persistedDraft = await persistGeneratedDisputeDraft({
+    const persistedDraft = await createDisputeDraft({
       citedFindings: metro2Violations,
       clientId,
+      serviceEngagementId: engagementIdFromBody,
       bureau,
       negativeItemId: snapshotItem.kind === 'tradeline' ? negativeItemId || snapshotItem.id : null,
       disputeReason: reasonCodes.join(', '),
@@ -553,7 +571,7 @@ async function postHandler(request: NextRequest) {
       round: round || 1,
       reasonCodes,
       policyDecision,
-      escalationPath: targetRecipient || 'bureau',
+      escalationPath: resolvedRecipient,
       priorDisputeId: priorDisputeId || null,
       methodology: methodology || null,
       letterContent: generation.letter,
@@ -583,6 +601,8 @@ async function postHandler(request: NextRequest) {
       library_selection: selection,
     });
   } catch (error) {
+    const refusal = disputeRefusalResponse(error);
+    if (refusal) return refusal;
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.generate.letter.error', error: error });
     return NextResponse.json(
       { error: 'Failed to generate letter' },

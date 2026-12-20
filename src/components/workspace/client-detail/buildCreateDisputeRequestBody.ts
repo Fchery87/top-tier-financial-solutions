@@ -1,11 +1,21 @@
 import { PRESET_DISPUTE_INSTRUCTIONS } from '@/lib/dispute-wizard-utils';
 
+export const CREATE_DISPUTE_RECIPIENT_OPTIONS = [
+  { value: 'bureau', label: 'Credit Bureau' },
+  { value: 'furnisher', label: 'Furnisher / Creditor' },
+  { value: 'collector', label: 'Collection Agency' },
+] as const;
+
+export type CreateDisputeRecipient = (typeof CREATE_DISPUTE_RECIPIENT_OPTIONS)[number]['value'];
+
 export interface CreateDisputeFormState {
   clientId: string;
   negativeItemId: string;
   bureau: string;
   disputeReason: string;
   disputeType: string;
+  /** Who the letter goes to. Defaults to the bureau (ADR 0004: no direct disputes to furnishers by default). */
+  targetRecipient?: CreateDisputeRecipient;
   /** Chosen by the staff member; never inferred from the free-text reason. */
   reasonCode: string;
 }
@@ -27,6 +37,7 @@ export function buildCreateDisputeRequestBody(form: CreateDisputeFormState) {
     bureau: form.bureau,
     disputeReason: form.disputeReason,
     disputeType: form.disputeType,
+    targetRecipient: form.targetRecipient ?? 'bureau',
     reasonCodes: [form.reasonCode],
   };
 }

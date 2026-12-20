@@ -295,12 +295,19 @@ export function safeParseJsonObject<T>(raw: string): T | null {
 }
 
 function renderSingleItemLetter(body: string, params: GenerateLetterParams): string {
-  return renderGeneratedLetterDeterministically({
+  const letter = renderGeneratedLetterDeterministically({
     draftText: body,
     consumer: params.clientData,
     renderedOn: formatLetterDate(),
     recipientAddress: formatRecipientAddress(params.targetRecipient, params.itemData.bureau, params.itemData.creditorName),
   });
+  return appendEnclosures(letter, params.enclosures);
+}
+
+function appendEnclosures(letter: string, enclosures?: EvidenceEnclosure[]): string {
+  if (!enclosures?.length) return letter;
+  const withoutModelEnclosures = letter.replace(/\nEnclosures:\s*\n(?:- [^\n]*(?:\n|$))+/i, '').trimEnd();
+  return `${withoutModelEnclosures}\n\n${buildEnclosuresSection(enclosures)}`;
 }
 
 export async function generateUniqueDisputeLetter(params: GenerateLetterParams): Promise<LetterGenerationResult> {
@@ -351,12 +358,13 @@ function multiItemRecipientAddress(params: GenerateMultiItemLetterParams): strin
 }
 
 function renderMultiItemLetter(body: string, params: GenerateMultiItemLetterParams): string {
-  return renderGeneratedLetterDeterministically({
+  const letter = renderGeneratedLetterDeterministically({
     draftText: body,
     consumer: params.clientData,
     renderedOn: formatLetterDate(),
     recipientAddress: multiItemRecipientAddress(params),
   });
+  return appendEnclosures(letter, params.enclosures);
 }
 
 /** The template body; `renderMultiItemLetter` adds the consumer header, date and recipient. */

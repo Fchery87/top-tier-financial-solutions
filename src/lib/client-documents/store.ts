@@ -12,6 +12,8 @@ import type { DocumentChecklistInput } from '@/lib/document-checklist';
 import { onDocumentAccepted, onDocumentUploaded } from '@/lib/client-requests/hooks';
 export { decideDocumentReview } from '@/lib/client-documents/review-rules';
 
+type DocumentExecutor = Pick<typeof db, 'select'>;
+
 /** What a client or staff screen may see about a document. The storage key is deliberately absent. */
 export type ClientDocumentView = {
   id: string;
@@ -150,8 +152,8 @@ export async function listClientDocuments(clientId: string): Promise<ClientDocum
 }
 
 /** Accepted documents of a client, shaped for buildDocumentChecklist (which also ignores anything not accepted). */
-export async function listChecklistDocuments(clientId: string): Promise<DocumentChecklistInput[]> {
-  return db
+export async function listChecklistDocuments(clientId: string, executor: DocumentExecutor = db): Promise<DocumentChecklistInput[]> {
+  return executor
     .select({ fileType: clientIdentityDocuments.documentType, reviewStatus: clientIdentityDocuments.reviewStatus })
     .from(clientIdentityDocuments)
     .where(and(

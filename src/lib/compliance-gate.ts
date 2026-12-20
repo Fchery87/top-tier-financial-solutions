@@ -62,6 +62,18 @@ export type ComplianceGateFacts = {
   paymentReceivedAts: Date[];
 };
 
+/**
+ * True while the signed agreement's Cancellation Window is open: it has a deadline, was not cancelled, and the deadline
+ * has not passed. The complement of the `cancellation_window_complete` check for a live agreement (a cancelled or
+ * missing agreement is closed, not "in the window"). One definition for the gate and for dispute submission.
+ */
+export function isInCancellationWindow(facts: ComplianceGateFacts, now: Date): boolean {
+  const agreement = facts.signedAgreement;
+  if (!agreement || agreement.cancelledAt) return false;
+  const deadline = effectiveCancellationDeadline(agreement);
+  return Boolean(deadline) && deadline!.getTime() >= now.getTime();
+}
+
 export function deriveComplianceGateChecks(
   facts: ComplianceGateFacts,
   now: Date,

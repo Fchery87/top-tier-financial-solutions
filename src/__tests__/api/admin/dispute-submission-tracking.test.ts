@@ -1,6 +1,7 @@
 vi.mock('@/lib/client-workspace/client-active', () => import('@/__tests__/fixtures/client-active-open'));
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { gateRecordsFor } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({
   select: vi.fn(),
@@ -17,16 +18,15 @@ const authMock = vi.hoisted(() => ({
 
 const getUserRoleMock = vi.hoisted(() => vi.fn());
 const findAwaitingClientConfirmationMock = vi.hoisted(() => vi.fn());
-const lockMock = vi.hoisted(() => vi.fn());
+const recordFirstMock = vi.hoisted(() => vi.fn());
+const gateMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/db/client', () => ({
   db: dbMock,
 }));
-vi.mock('@/lib/engagement-active', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/engagement-active')>()),
-  // The FOR SHARE lock inside the mark-sent transaction is covered in engagement-active.test.ts.
-  lockRestorationEngagementShared: lockMock,
-}));
+// The engagement lock + first-package event inside the mark-sent transaction is covered in first-dispute-package.test.ts.
+vi.mock('@/lib/disputes/first-dispute-package', () => ({ recordFirstDisputePackage: recordFirstMock }));
+vi.mock('@/lib/compliance-gate-sync', () => ({ syncComplianceGateStatus: gateMock }));
 
 vi.mock('@/lib/auth', () => ({
   auth: authMock,
@@ -58,7 +58,8 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
     authMock.api.getSession.mockResolvedValue({ user: { id: 'admin-1', email: 'admin@example.com' } });
     getUserRoleMock.mockResolvedValue('super_admin');
     findAwaitingClientConfirmationMock.mockResolvedValue(false);
-    lockMock.mockResolvedValue(null);
+    recordFirstMock.mockResolvedValue({ kind: 'created', event: { id: 'event-1' } });
+    gateMock.mockResolvedValue({ records: gateRecordsFor(), inCancellationWindow: false });
   });
 
   it('blocks marking a dispute sent while a high-risk packet awaits client confirmation', async () => {
@@ -307,9 +308,9 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
       expect(dbMock.update).not.toHaveBeenCalled();
     }, 30000);
 
-    it('an active restoration engagement binds and sends inside one transaction, after the FOR SHARE lock', async () => {
+    it('an active restoration engagement binds and sends inside one transaction, after the engagement lock and first-package record', async () => {
       const order: string[] = [];
-      lockMock.mockImplementation(async () => { order.push('lock'); return null; });
+      recordFirstMock.mockImplementation(async () => { order.push('lock'); return { kind: 'created', event: { id: 'event-1' } }; });
       const updateValues: Record<string, unknown>[] = [];
       dbMock.select
         .mockReturnValueOnce(limitRows([draft]))
@@ -321,13 +322,13 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
       const response = await call();
       expect(response.status).toBe(200);
       expect(updateValues[0]).toMatchObject({ status: 'sent', serviceEngagementId: 'eng-r' });
-      expect(lockMock).toHaveBeenCalledWith(dbMock, 'eng-r', 'client-1');
+      expect(recordFirstMock).toHaveBeenCalledWith(dbMock, expect.objectContaining({ engagementId: 'eng-r', clientId: 'client-1', disputeId: 'dispute-1', requireRestoration: true }));
       expect(order.slice(0, 2)).toEqual(['lock', 'update']);
       expect(dbMock.transaction).toHaveBeenCalledTimes(1);
     }, 30000);
 
     it('a cancellation that commits between the check and the write is caught by the lock: 409 and no update', async () => {
-      lockMock.mockResolvedValue(Response.json({ error: 'The service engagement is not active', code: 'ENGAGEMENT_NOT_ACTIVE' }, { status: 409 }));
+      recordFirstMock.mockResolvedValue({ kind: 'refused', response: Response.json({ error: 'The service engagement is not active', code: 'ENGAGEMENT_NOT_ACTIVE' }, { status: 409 }) });
       dbMock.select
         .mockReturnValueOnce(limitRows([draft]))
         .mockReturnValueOnce(listRows([{ id: 'eng-r' }]))
@@ -336,6 +337,54 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
       expect(response.status).toBe(409);
       expect(await response.json()).toMatchObject({ code: 'ENGAGEMENT_NOT_ACTIVE' });
       expect(dbMock.update).not.toHaveBeenCalled();
+    }, 30000);
+  });
+
+  describe('CROA gates and the first dispute package', () => {
+    const limitRows = (result: unknown[]) => ({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue(result) }) }) });
+    const dispute = { id: 'dispute-1', clientId: 'client-1', serviceEngagementId: 'eng-1', negativeItemId: null, bureau: 'experian', round: 1, sentAt: null, escalationHistory: null, escalationPath: 'bureau' };
+    const body = JSON.stringify({ status: 'sent', sentAt: '2026-12-14T00:00:00.000Z', submissionMethod: 'certified_mail', submissionRecipient: 'Experian' });
+    const call = async () => {
+      const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+      return PUT(new NextRequest('http://localhost/api/workspace/disputes/dispute-1', { method: 'PUT', body }), { params: Promise.resolve({ id: 'dispute-1' }) });
+    };
+    const active = { status: 'active', clientId: 'client-1', serviceType: 'credit_restoration' };
+
+    it('refuses 409 with the unmet blockers when the Compliance Gate is not cleared, and writes nothing', async () => {
+      gateMock.mockResolvedValue({ records: gateRecordsFor(undefined, false), inCancellationWindow: false });
+      dbMock.select.mockReturnValueOnce(limitRows([dispute])).mockReturnValueOnce(limitRows([active]));
+      const response = await call();
+      const json = await response.json();
+      expect(response.status).toBe(409);
+      expect(json.code).toBe('COMPLIANCE_GATE_BLOCKED');
+      expect(json.blocking_checks.length).toBeGreaterThan(0);
+      expect(dbMock.update).not.toHaveBeenCalled();
+      expect(recordFirstMock).not.toHaveBeenCalled();
+    }, 30000);
+
+    it('refuses 409 inside the Cancellation Window, and writes nothing', async () => {
+      gateMock.mockResolvedValue({ records: gateRecordsFor(), inCancellationWindow: true });
+      dbMock.select.mockReturnValueOnce(limitRows([dispute])).mockReturnValueOnce(limitRows([active]));
+      const response = await call();
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'CANCELLATION_WINDOW_OPEN' });
+      expect(dbMock.update).not.toHaveBeenCalled();
+      expect(recordFirstMock).not.toHaveBeenCalled();
+    }, 30000);
+
+    it('records the first package at the dispute sentAt when it is sent, and a second send creates no second event', async () => {
+      const updated = { ...dispute, status: 'sent' };
+      const run = async (kind: 'created' | 'existing') => {
+        recordFirstMock.mockResolvedValue({ kind, event: { id: 'event-1' } });
+        dbMock.select.mockReturnValueOnce(limitRows([dispute])).mockReturnValueOnce(limitRows([active])).mockReturnValueOnce(limitRows([updated]));
+        dbMock.update.mockReturnValue({ set: vi.fn(() => ({ where: vi.fn().mockResolvedValue(undefined) })) });
+        dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ onConflictDoNothing: vi.fn().mockResolvedValue(undefined), onConflictDoUpdate: vi.fn().mockResolvedValue(undefined) }) });
+        return call();
+      };
+      expect((await run('created')).status).toBe(200);
+      expect((await run('existing')).status).toBe(200);
+      expect(recordFirstMock).toHaveBeenNthCalledWith(1, dbMock, expect.objectContaining({ occurredAt: new Date('2026-12-14T00:00:00.000Z'), engagementId: 'eng-1' }));
+      expect(recordFirstMock).toHaveBeenCalledTimes(2);
     }, 30000);
   });
 });

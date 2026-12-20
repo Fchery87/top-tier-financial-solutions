@@ -13,6 +13,7 @@ import {
 } from '@/db/schema';
 import {
   deriveComplianceGateChecks,
+  isInCancellationWindow,
   type AttestedComplianceGateCheckKey,
   type ComplianceGateCheckRecord,
   type ComplianceGateFacts,
@@ -22,8 +23,10 @@ import { listChecklistDocuments } from '@/lib/client-documents/store';
 import { resolveLegacyAgreementFallback } from '@/lib/client-agreements/legacy-agreement';
 import { recordAdminActivity } from '@/lib/admin-activity';
 
-export async function loadComplianceGateFacts(engagementId: string): Promise<ComplianceGateFacts | null> {
-  const [engagement] = await db
+export type GateExecutor = Pick<typeof db, 'select' | 'insert'>;
+
+export async function loadComplianceGateFacts(engagementId: string, executor: GateExecutor = db): Promise<ComplianceGateFacts | null> {
+  const [engagement] = await executor
     .select({ clientId: serviceEngagements.clientId, clientUserId: clients.userId, createdAt: serviceEngagements.createdAt })
     .from(serviceEngagements)
     .innerJoin(clients, eq(serviceEngagements.clientId, clients.id))
@@ -37,7 +40,7 @@ export async function loadComplianceGateFacts(engagementId: string): Promise<Com
   // agreement, which may belong to another engagement. A cancelled or expired agreement is never signed, so it
   // fails every agreement check. The legacy fallback (resolveLegacyAgreementFallback) applies only to a sole active
   // engagement with no fee terms row at all, for a legacy agreement signed on or after the engagement was created.
-  const [linkedAgreement] = await db
+  const [linkedAgreement] = await executor
     .select({
       id: clientAgreements.id,
       signedAt: clientAgreements.signedAt,
@@ -58,7 +61,7 @@ export async function loadComplianceGateFacts(engagementId: string): Promise<Com
   let agreement: typeof linkedAgreement | null = linkedAgreement ?? null;
   let legacyFallbackBlocked: ComplianceGateFacts['legacyFallbackBlocked'];
   if (!agreement) {
-    const fallback = await resolveLegacyAgreementFallback(db, {
+      const fallback = await resolveLegacyAgreementFallback(executor, {
       clientId: engagement.clientId,
       engagementId,
       engagementCreatedAt: engagement.createdAt,
@@ -68,23 +71,23 @@ export async function loadComplianceGateFacts(engagementId: string): Promise<Com
   }
 
   const disclosures = agreement
-    ? await db
+      ? await executor
       .select({ acknowledged: disclosureAcknowledgments.acknowledged })
       .from(disclosureAcknowledgments)
       .where(eq(disclosureAcknowledgments.agreementId, agreement.id))
     : [];
 
   // Only accepted documents count; legacy portal uploads were copied in as accepted (migration 0059).
-  const documents = await listChecklistDocuments(engagement.clientId);
+  const documents = await listChecklistDocuments(engagement.clientId, executor);
 
-  const [firstEvent] = await db
+  const [firstEvent] = await executor
     .select({ occurredAt: servicesRenderedEvents.occurredAt })
     .from(servicesRenderedEvents)
     .where(eq(servicesRenderedEvents.serviceEngagementId, engagementId))
     .orderBy(asc(servicesRenderedEvents.occurredAt))
     .limit(1);
 
-  const payments = await db
+  const payments = await executor
     .select({ receivedAt: invoicePayments.receivedAt })
     .from(invoicePayments)
     .where(and(eq(invoicePayments.clientId, engagement.clientId), eq(invoicePayments.kind, 'payment')));
@@ -107,8 +110,8 @@ export async function loadComplianceGateFacts(engagementId: string): Promise<Com
   };
 }
 
-async function readGateRecords(engagementId: string): Promise<ComplianceGateCheckRecord[]> {
-  return db
+async function readGateRecords(engagementId: string, executor: GateExecutor = db): Promise<ComplianceGateCheckRecord[]> {
+  return executor
     .select({
       checkKey: complianceGateChecks.checkKey,
       passed: complianceGateChecks.passed,
@@ -128,12 +131,21 @@ export async function syncComplianceGate(
   engagementId: string,
   now: Date = new Date(),
 ): Promise<ComplianceGateCheckRecord[] | null> {
-  const facts = await loadComplianceGateFacts(engagementId);
+  return (await syncComplianceGateStatus(engagementId, now))?.records ?? null;
+}
+
+/** The synced gate rows plus whether the engagement is still inside its Cancellation Window (for dispute submission). */
+export async function syncComplianceGateStatus(
+  engagementId: string,
+  now: Date = new Date(),
+  executor: GateExecutor = db,
+): Promise<{ records: ComplianceGateCheckRecord[]; inCancellationWindow: boolean } | null> {
+  const facts = await loadComplianceGateFacts(engagementId, executor);
   if (!facts) return null;
 
   const derived = deriveComplianceGateChecks(facts, now);
 
-  await db
+  await executor
     .insert(complianceGateChecks)
     .values(derived.map((record) => ({
       id: randomUUID(),
@@ -156,7 +168,7 @@ export async function syncComplianceGate(
       },
     });
 
-  return readGateRecords(engagementId);
+  return { records: await readGateRecords(engagementId, executor), inCancellationWindow: isInCancellationWindow(facts, now) };
 }
 
 export async function attestComplianceGateCheck(input: {

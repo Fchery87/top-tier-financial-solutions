@@ -124,6 +124,8 @@ describe('PUT /api/workspace/disputes/[id] response review intake', () => {
 
     dbMock.select.mockReturnValue({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{
       id: 'dispute-1', clientId: 'client-1', negativeItemId: null, bureau: 'experian', round: 1,
+      // A response is recorded on a dispute that was sent.
+      status: 'sent', sentAt: new Date('2026-01-01T00:00:00.000Z'),
       responseReceivedAt: null, responseDeadline: new Date('2026-02-01T00:00:00.000Z'), escalationHistory: null,
     }]) }) }) });
 
@@ -160,6 +162,7 @@ describe('PUT /api/workspace/disputes/[id] response review intake', () => {
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{
         id: 'dispute-1', clientId: 'client-1', negativeItemId: null, bureau: 'experian', round: 1,
+        status: 'sent', sentAt: new Date('2026-01-01T00:00:00.000Z'),
         responseReceivedAt: null, responseDeadline: new Date('2026-02-01T00:00:00.000Z'), escalationHistory: null,
       }]) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([updatedDispute]) }) }) });
@@ -209,7 +212,7 @@ describe('PUT /api/workspace/disputes/[id] response review intake', () => {
     };
 
     dbMock.select
-      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1', clientId: 'client-1', negativeItemId: null, bureau: 'experian', round: 1, responseReceivedAt: null, responseChannel: 'mail', escalationHistory: null }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1', clientId: 'client-1', negativeItemId: null, bureau: 'experian', round: 1, status: 'sent', sentAt: new Date('2026-01-02T00:00:00.000Z'), responseReceivedAt: null, responseChannel: 'mail', escalationHistory: null }]) }) }) })
       // client_identity_documents (the one documents table since the legacy table was retired).
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{
         id: 'doc-1', clientId: 'client-1', documentType: 'correspondence', evidenceType: null, fileName: 'response.pdf',

@@ -271,6 +271,25 @@ describe('syncComplianceGate', () => {
     expect(conflict.target.map((column) => column.name)).toEqual(['engagement_id', 'check_key']);
   });
 
+  it('syncComplianceGateStatus also says whether the engagement is inside the Cancellation Window', async () => {
+    const { syncComplianceGateStatus } = await import('@/lib/compliance-gate-sync');
+    const readRows = (deadline: string) => {
+      queueLoad({ agreement: [{ id: 'agreement-1', signedAt: new Date('2026-03-02T00:00:00.000Z'), cancellationDeadline: new Date(deadline), cancelledAt: null, feeTermsSnapshot: 'Standard plan' }] });
+      dbMock.select.mockReturnValueOnce(queryChain([{ checkKey: 'service_agreement_signed', passed: true, checkedAt: now, notes: null }]));
+      dbMock.insert.mockReturnValue(queryChain(undefined));
+    };
+    readRows('2026-03-12T00:00:00.000Z');
+    expect(await syncComplianceGateStatus('engagement-1', now)).toMatchObject({ inCancellationWindow: true });
+    readRows('2026-03-05T00:00:00.000Z');
+    expect(await syncComplianceGateStatus('engagement-1', now)).toMatchObject({ inCancellationWindow: false });
+  });
+
+  it('syncComplianceGateStatus returns null for an unknown engagement', async () => {
+    const { syncComplianceGateStatus } = await import('@/lib/compliance-gate-sync');
+    queueLoad({ engagement: [] });
+    expect(await syncComplianceGateStatus('missing', now)).toBeNull();
+  });
+
   it('writes nothing for an unknown engagement', async () => {
     const { syncComplianceGate } = await import('@/lib/compliance-gate-sync');
     queueLoad({ engagement: [] });

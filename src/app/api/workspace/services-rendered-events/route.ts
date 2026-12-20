@@ -1,9 +1,9 @@
-import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { disputes, serviceEngagements, servicesRenderedEvents } from '@/db/schema';
-import { engagementNotActiveResponse, lockActiveEngagementShared } from '@/lib/engagement-active';
+import { engagementNotActiveResponse } from '@/lib/engagement-active';
+import { recordFirstDisputePackage } from '@/lib/disputes/first-dispute-package';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { evaluateComplianceGateAction } from '@/lib/compliance-gate';
@@ -105,30 +105,20 @@ export async function POST(request: NextRequest) {
       }, { status: 409 });
     }
 
-    // The insert re-checks the engagement under a FOR SHARE lock in the same transaction, so a client cancellation
-    // (engagement FOR NO KEY UPDATE) either committed first and is refused here, or waits until the event commits.
-    const now = new Date();
-    const occurredAt = sourceDispute.sentAt;
-    const outcome = await db.transaction(async (tx) => {
-      const refused = await lockActiveEngagementShared(tx, serviceEngagementId, clientId, { requireRestoration: false });
-      if (refused) return { refused };
-      const [row] = await tx.insert(servicesRenderedEvents).values({
-        id: randomUUID(),
-        clientId,
-        serviceEngagementId,
-        eventType,
-        sourceDisputeId,
-        occurredAt,
-        recordedById: adminUser.id,
-        notes,
-        createdAt: now,
-      }).returning();
-      return { created: row };
-    });
-    if (outcome.refused) return outcome.refused;
-    const created = outcome.created;
+    // The helper locks the engagement FOR UPDATE and re-checks it in the same transaction, so a client cancellation
+    // either committed first and is refused, or waits until the event commits. A repeat returns the existing event.
+    const outcome = await db.transaction((tx) => recordFirstDisputePackage(tx, {
+      engagementId: serviceEngagementId,
+      clientId,
+      disputeId: sourceDisputeId,
+      occurredAt: sourceDispute.sentAt as Date,
+      recordedById: adminUser.id,
+      notes,
+      requireRestoration: false,
+    }));
+    if (outcome.kind === 'refused') return outcome.response;
 
-    return NextResponse.json(formatEvent(created), { status: 201 });
+    return NextResponse.json(formatEvent(outcome.event), { status: outcome.kind === 'created' ? 201 : 200 });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.services.rendered.events.error', error: error });
     return NextResponse.json({ error: 'Failed to record services rendered event' }, { status: 500 });
