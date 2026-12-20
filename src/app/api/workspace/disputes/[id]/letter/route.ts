@@ -58,15 +58,11 @@ export async function PUT(request: NextRequest, context: RouteContext) {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function parseJsonObject(value: string | null): Record<string, unknown> | null {
+function parseJsonObject(value: string | null): Record<string, unknown> | unknown[] | null {
   if (!value) return null;
   try {
     const parsed: unknown = JSON.parse(value);
-    return isRecord(parsed) ? parsed : null;
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> | unknown[] : null;
   } catch {
     return null;
   }

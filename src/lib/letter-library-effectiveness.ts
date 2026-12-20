@@ -21,7 +21,9 @@ export function calculateEffectivenessTransition(
 ): EffectivenessTransition {
   const wasDeleted = input.previousOutcome === 'deleted';
   const isDeleted = input.nextOutcome === 'deleted';
-  const successDelta: -1 | 0 | 1 = wasDeleted === isDeleted
+  const successDelta: -1 | 0 | 1 = input.previousOutcome == null && !isDeleted
+    ? 0
+    : wasDeleted === isDeleted
     ? 0
     : isDeleted
       ? 1
@@ -42,7 +44,13 @@ export async function recordLibraryOutcome(input: {
   if (!input.libraryId || !input.nextOutcome || input.previousOutcome === input.nextOutcome) return;
 
   try {
-    const successDelta = input.nextOutcome === 'deleted' ? 1 : -1;
+    const transition = calculateEffectivenessTransition({
+      previousOutcome: input.previousOutcome,
+      nextOutcome: input.nextOutcome,
+      timesUsed: 0,
+      successCount: 0,
+    });
+    const successDelta = transition.successDelta;
     const nextSuccessCount = sql<number>`greatest(0, coalesce(${disputeLetterLibrary.successCount}, 0) + ${successDelta})`;
 
     await db

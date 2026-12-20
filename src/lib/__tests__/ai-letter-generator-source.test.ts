@@ -57,6 +57,19 @@ describe('letter generation source', () => {
     getLLMConfigMock.mockResolvedValue(CONFIG);
   });
 
+  it('retries once with safe feedback before accepting a corrected draft', async () => {
+    generateLetterDraftMock.mockResolvedValueOnce('This is not mine.').mockResolvedValue(AI_LETTER);
+    expect((await generateUniqueDisputeLetter(singleParams)).letter).toContain('request a reasonable investigation');
+    expect(generateLetterDraftMock.mock.calls[1][0].prompt).toContain('ownership_denial');
+  });
+
+  it('falls back after two blocked drafts and rejects an unsafe fallback', async () => {
+    generateLetterDraftMock.mockResolvedValue('I was never late.');
+    expect(await generateMultiItemDisputeLetter(multiParams)).toMatchObject({ source: 'template_fallback', failureReason: 'lint_failed' });
+    expect(generateLetterDraftMock).toHaveBeenCalledTimes(2);
+    await expect(generateUniqueDisputeLetter({ ...singleParams, itemData: { ...singleParams.itemData, creditorName: 'Not Mine' } })).rejects.toMatchObject({ code: 'LETTER_LINT_BLOCKED' });
+  });
+
   it('reports an AI letter and asks the provider for plain text', async () => {
     generateLetterDraftMock.mockResolvedValue(AI_LETTER);
 

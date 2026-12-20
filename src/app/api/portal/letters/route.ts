@@ -3,7 +3,6 @@ import { db } from '@/db/client';
 import { findPortalClientId } from '@/lib/portal/client';
 import { disputes, letterApprovals } from '@/db/schema';
 import { eq, and, inArray, desc, isNotNull } from 'drizzle-orm';
-import { randomUUID } from 'crypto';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
 
@@ -61,31 +60,6 @@ export async function GET() {
     for (const approval of existingApprovals) {
       if (approval.disputeId) {
         approvalsByDisputeId.set(approval.disputeId, approval);
-      }
-    }
-
-    const approvalsToCreate = relevantDisputes
-      .filter((d) => !approvalsByDisputeId.has(d.id))
-      .map((d) => ({
-        id: randomUUID(),
-        clientId: clientId,
-        disputeId: d.id,
-        round: d.round,
-      }));
-
-    if (approvalsToCreate.length > 0) {
-      await db.insert(letterApprovals).values(approvalsToCreate);
-
-      const newApprovals = await db
-        .select()
-        .from(letterApprovals)
-        .where(inArray(letterApprovals.disputeId, disputeIds));
-
-      approvalsByDisputeId.clear();
-      for (const approval of newApprovals) {
-        if (approval.disputeId) {
-          approvalsByDisputeId.set(approval.disputeId, approval);
-        }
       }
     }
 

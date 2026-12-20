@@ -4,6 +4,7 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
 import { clients, disputes, negativeItems, disputeOutcomes } from '@/db/schema';
+import { creditReports } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
@@ -308,10 +309,24 @@ export async function PUT(
     }
 
     let selectedResponseDocument: { id: string; fileUrl: string } | null = null;
+    let reconciledDeadlines: { responseDeadline: Date; escalationReadyAt: Date } | null = null;
 
     if (outcome !== undefined) {
       if (outcome === 'no_response') {
-        const deadline = currentDispute.responseDeadline;
+        let deadline = currentDispute.responseDeadline;
+        if (currentDispute.sentAt && currentDispute.negativeItemId) {
+          const [report] = await db.select({ isAnnualDisclosure: creditReports.isAnnualDisclosure })
+            .from(negativeItems)
+            .innerJoin(creditReports, eq(negativeItems.creditReportId, creditReports.id))
+            .where(eq(negativeItems.id, currentDispute.negativeItemId)).limit(1);
+          if (report?.isAnnualDisclosure) {
+            const recalculated = calculateDisputeDeadlines(currentDispute.sentAt, currentDispute.escalationPath, true);
+            if (!deadline || deadline < recalculated.responseDeadline) {
+              deadline = recalculated.responseDeadline;
+              reconciledDeadlines = recalculated;
+            }
+          }
+        }
         if (!deadline || deadline > new Date()) {
           return NextResponse.json({ error: 'No response can be recorded only after the response deadline has elapsed' }, { status: 400 });
         }
@@ -352,6 +367,10 @@ export async function PUT(
     const updateData: Record<string, unknown> = {
       updatedAt: new Date(),
     };
+    if (reconciledDeadlines) {
+      updateData.responseDeadline = reconciledDeadlines.responseDeadline;
+      updateData.escalationReadyAt = reconciledDeadlines.escalationReadyAt;
+    }
 
     if (status !== undefined) {
       updateData.status = status === 'submitted' ? 'sent' : status;
@@ -416,9 +435,16 @@ export async function PUT(
       // Set response deadline and escalationReadyAt when marked as sent
       if (effectiveSentAt) {
         const sendDate = new Date(effectiveSentAt);
+        const [report] = currentDispute.negativeItemId
+          ? await db.select({ isAnnualDisclosure: creditReports.isAnnualDisclosure })
+            .from(negativeItems)
+            .innerJoin(creditReports, eq(negativeItems.creditReportId, creditReports.id))
+            .where(eq(negativeItems.id, currentDispute.negativeItemId)).limit(1)
+          : [];
         const { responseDeadline, escalationReadyAt } = calculateDisputeDeadlines(
           sendDate,
-          currentDispute.escalationPath
+          currentDispute.escalationPath,
+          report?.isAnnualDisclosure === true,
         );
         updateData.responseDeadline = responseDeadline;
         updateData.escalationReadyAt = escalationReadyAt;

@@ -601,6 +601,9 @@ async function postHandler(request: NextRequest) {
       library_selection: selection,
     });
   } catch (error) {
+    if (isLetterLintBlockedError(error)) {
+      return NextResponse.json({ error: 'LETTER_LINT_BLOCKED' }, { status: 422 });
+    }
     const refusal = disputeRefusalResponse(error);
     if (refusal) return refusal;
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.generate.letter.error', error: error });
@@ -609,6 +612,10 @@ async function postHandler(request: NextRequest) {
       { status: 500 }
     );
   }
+}
+
+function isLetterLintBlockedError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'LETTER_LINT_BLOCKED';
 }
 
 export async function GET() {

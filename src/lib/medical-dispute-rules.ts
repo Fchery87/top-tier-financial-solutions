@@ -29,6 +29,7 @@ export interface MedicalDebtInput {
   /** The Client's current state of residence. */
   clientState?: string | null;
   now?: Date;
+  counselReviewed?: boolean;
 }
 
 interface StateRuleFacts {
@@ -149,7 +150,7 @@ export function assessMedicalDebt(input: MedicalDebtInput): MedicalDebtAssessmen
   const isPaid = PAID_STATUSES.includes(normalize(input.accountStatus)) || normalize(input.itemType).includes('paid');
   const stateKey = STATE_NAMES[normalize(input.clientState)];
   const stateRule = stateKey ? MEDICAL_DEBT_STATE_RULES[stateKey] : undefined;
-  const stateFindings: MedicalDebtFinding[] = stateRule
+  const stateFindings: MedicalDebtFinding[] = stateRule && input.counselReviewed === true
     ? stateRule.findings({ creditorName: input.creditorName, isPaid, amount: input.amount ?? null })
       .map(text => ({ code: 'medical_state_rule', text }))
     : [];

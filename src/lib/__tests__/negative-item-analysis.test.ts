@@ -115,7 +115,7 @@ describe('analyzeNegativeItem balance rules', () => {
     expect(roundThree.suggestedMethodology).toBe('factual');
   });
 
-  it('flags current status when payment history shows late codes', () => {
+  it('does not flag current status when payment history shows historical late codes', () => {
     const result = analyzeNegativeItem({
       id: 'neg-7',
       creditorName: 'Example Creditor',
@@ -128,11 +128,7 @@ describe('analyzeNegativeItem balance rules', () => {
       },
     });
 
-    expect(result.metro2Violations).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining('Payment history grid shows late or derogatory codes while the current status remains current'),
-      ]),
-    );
+    expect(result.metro2Violations).not.toContain(expect.stringContaining('Payment history grid shows late or derogatory codes while the current status remains current'));
   });
 });
 
@@ -195,6 +191,14 @@ describe('analyzeNegativeItem obsolescence', () => {
 });
 
 describe('analyzeNegativeItem medical debt', () => {
+  it('does not treat historical late codes as an inconsistency on a current account', () => {
+    const result = analyzeNegativeItem({
+      id: 'neg-current-late', creditorName: 'Example Bank', itemType: 'late_payment',
+      accountStatus: 'current', paymentStatus: 'current',
+      paymentHistoryGrid: { '2025-01': '30', '2025-02': 'OK' },
+    });
+    expect(result.autoReasonCodes).not.toContain('status_inconsistency');
+  });
   it("states the client's state rule as a finding for a medical collection", () => {
     const result = analyzeNegativeItem({
       id: 'neg-med-1',
@@ -205,6 +209,7 @@ describe('analyzeNegativeItem medical debt', () => {
       amount: 120000,
       dateOfFirstDelinquency: '2023-01-15',
       clientState: 'NY',
+      counselReviewed: true,
     });
 
     expect(result.metro2Violations).toContain(

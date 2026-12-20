@@ -9,6 +9,7 @@ import { logServerEvent } from '@/lib/server-logger';
 import { loadItemCrossBureauFindings } from '@/lib/cross-bureau-loader';
 import { loadTimelineFindings } from '@/lib/item-timeline-loader';
 import { loadEffectiveNegativeItemsWithAccounts } from '@/lib/report-view/effective-items';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 
 export async function POST(request: NextRequest) {
   const admin = await requireCapability('disputes:write');
@@ -28,6 +29,13 @@ export async function POST(request: NextRequest) {
     const loaded = itemIds && itemIds.length > 0
       ? (await loadEffectiveNegativeItemsWithAccounts({ ids: itemIds })).filter((item) => item.clientId === clientId)
       : await loadEffectiveNegativeItemsWithAccounts({ clientId });
+    await recordSensitiveRead(db, {
+      kind: 'client_record',
+      actorUserId: admin.id,
+      clientId,
+      route: request.nextUrl.pathname,
+      requestId: request.headers.get('x-request-id') || crypto.randomUUID(),
+    });
     const items = loaded.map((item) => ({
       ...item,
       accountNumber: item.account?.accountNumber ?? null,
@@ -49,7 +57,7 @@ export async function POST(request: NextRequest) {
         id: item.id,
         creditorName: item.creditorName,
         originalCreditor: item.originalCreditor,
-        accountNumber: null,
+        accountNumber: item.accountNumber,
         itemType: item.itemType,
         accountType: item.accountType,
         paymentHistoryGrid,

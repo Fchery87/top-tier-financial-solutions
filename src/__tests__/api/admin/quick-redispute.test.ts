@@ -177,9 +177,9 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
   });
 
   it.each([
-    { outcome: 'verified', responseReceivedAt: new Date('2026-02-01T00:00:00.000Z'), responseDocumentUrl: 'https://files.example/verified.pdf' },
-    { outcome: 'no_response', responseReceivedAt: null, responseDocumentUrl: null },
-  ] as const)('creates a Round 2 draft after an eligible $outcome response review', async ({ outcome, responseReceivedAt, responseDocumentUrl }) => {
+    { outcome: 'verified', responseReceivedAt: new Date('2026-02-01T00:00:00.000Z'), responseDocumentUrl: 'https://files.example/verified.pdf', disputeType: 'method_of_verification', reasonCode: 'request_verification_method' },
+    { outcome: 'no_response', responseReceivedAt: null, responseDocumentUrl: null, disputeType: 'demand_deletion', reasonCode: 'demand_deletion' },
+  ] as const)('creates a Round 2 draft after an eligible $outcome response review', async ({ outcome, responseReceivedAt, responseDocumentUrl, disputeType, reasonCode }) => {
     const { POST } = await import('@/app/api/workspace/disputes/[id]/quick-redispute/route');
     const currentDispute = {
       id: 'dispute-1',
@@ -218,7 +218,7 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
       .mockReturnValueOnce(selectResult([{
         id: 'draft-1',
         round: 2,
-        disputeType: 'method_of_verification',
+        disputeType,
         status: 'draft',
       }]));
 
@@ -233,7 +233,7 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
       dispute: {
         id: 'draft-1',
         round: 2,
-        dispute_type: 'method_of_verification',
+        dispute_type: disputeType,
         status: 'draft',
       },
       generation_source: 'ai',
@@ -242,7 +242,7 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
     expect(generateUniqueDisputeLetterMock).toHaveBeenCalledWith(expect.objectContaining({
       round: 2,
       targetRecipient: 'bureau',
-      disputeType: 'method_of_verification',
+      disputeType,
       clientData: { fullName: 'Test Client', streetAddress: '100 Main St', city: 'Albany', state: 'NY', zip: '12207' },
     }));
     expect(persistGeneratedDisputeDraftMock).toHaveBeenCalledWith(expect.objectContaining({
@@ -251,7 +251,7 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
       generatedByAi: true,
       policyDecision: expect.objectContaining({
         approved: true,
-        reasonCodes: expect.arrayContaining(['request_verification_method']),
+        reasonCodes: expect.arrayContaining([reasonCode]),
         claimRisk: 'ordinary',
       }),
     }));

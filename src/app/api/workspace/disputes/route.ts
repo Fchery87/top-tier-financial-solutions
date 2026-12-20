@@ -369,12 +369,19 @@ async function postHandler(request: NextRequest) {
       created_at: createdDispute.createdAt?.toISOString(),
     }, { status: 201 });
   } catch (error) {
+    if (isLetterLintBlockedError(error)) {
+      return NextResponse.json({ error: 'LETTER_LINT_BLOCKED' }, { status: 422 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.error', error: error });
     return NextResponse.json(
       { error: 'Failed to create dispute' },
       { status: 500 }
     );
   }
+}
+
+function isLetterLintBlockedError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'LETTER_LINT_BLOCKED';
 }
 
 async function getHandler(request: NextRequest) {

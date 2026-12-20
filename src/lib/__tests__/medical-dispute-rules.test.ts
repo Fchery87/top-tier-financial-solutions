@@ -30,7 +30,7 @@ describe('assessMedicalDebt', () => {
   };
 
   it('cites the New York ban for a New York resident', () => {
-    expect(assessMedicalDebt({ ...baseCollection, clientState: 'NY' })).toEqual({
+    expect(assessMedicalDebt({ ...baseCollection, clientState: 'NY', counselReviewed: true })).toEqual({
       classification: 'medical',
       findings: [{
         code: 'medical_state_rule',
@@ -40,7 +40,7 @@ describe('assessMedicalDebt', () => {
   });
 
   it('adds the New Jersey bureau rule for medical debt under $500', () => {
-    const { findings } = assessMedicalDebt({ ...baseCollection, amount: 32500, clientState: 'New Jersey' });
+    const { findings } = assessMedicalDebt({ ...baseCollection, amount: 32500, clientState: 'New Jersey', counselReviewed: true });
 
     expect(findings.map(finding => finding.text)).toEqual([
       "This account is medical debt and I live in New Jersey. New Jersey's Louisa Carman Medical Debt Relief Act (2024) bars medical creditors and collection agencies such as Apex Recovery from reporting medical debt to consumer reporting agencies.",
@@ -50,7 +50,7 @@ describe('assessMedicalDebt', () => {
   });
 
   it('cites the Connecticut furnisher ban for a Connecticut resident', () => {
-    const { findings } = assessMedicalDebt({ ...baseCollection, clientState: 'ct' });
+    const { findings } = assessMedicalDebt({ ...baseCollection, clientState: 'ct', counselReviewed: true });
 
     expect(findings).toEqual([{
       code: 'medical_state_rule',

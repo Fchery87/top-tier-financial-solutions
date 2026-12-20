@@ -65,6 +65,7 @@ export async function POST(request: Request) {
     const analyses = analyzeNegativeItems(
       items.map((item) => ({
         clientState,
+        counselReviewed: false,
         id: item.id,
         creditorName: item.creditorName,
         originalCreditor: item.originalCreditor,
@@ -83,6 +84,15 @@ export async function POST(request: Request) {
         highCredit: item.highCredit,
         pastDueAmount: item.pastDueAmount,
         paymentStatus: item.paymentStatus,
+        paymentHistoryGrid: item.account?.paymentHistoryGrid
+          ? (() => {
+              try {
+                const parsed = JSON.parse(item.account.paymentHistoryGrid) as Record<string, unknown>;
+                const grid = parsed[item.bureau || ''];
+                return grid && typeof grid === 'object' && !Array.isArray(grid) ? grid as Record<string, string> : null;
+              } catch { return null; }
+            })()
+          : null,
         dateOpened: item.dateOpened?.toISOString() || null,
         remarks: item.remarks,
         monthlyPayment: item.monthlyPayment,

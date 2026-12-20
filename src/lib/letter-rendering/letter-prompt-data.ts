@@ -45,6 +45,7 @@ export const REASON_CODE_DESCRIPTIONS: Record<string, string> = {
   previously_disputed: 'This item has already been disputed previously and remains under challenge because the prior response did not resolve the reporting concerns.',
   request_verification_method: 'Please provide the specific method of verification used in your prior investigation, including how the disputed information was verified and with whom.',
   no_response: 'I did not receive a timely response to my prior dispute, so I am requesting reinvestigation and a complete written response.',
+  demand_deletion: 'Because no timely response was received, I am requesting deletion of information that was not investigated and cannot be verified as accurate.',
   repeat_verification: 'This item has been repeatedly verified without sufficient supporting detail or documentation to show that the reporting is complete and accurate.',
   fcra_non_compliance: 'Your handling of this dispute appears inconsistent with the investigation and accuracy duties required under the Fair Credit Reporting Act, so I am requesting corrective action and a compliant response.',
   not_mine: 'This account does not belong to me. I have never opened, authorized, or used this account.',

@@ -190,6 +190,7 @@ export async function POST(
       },
       reasonCodes: letterReasons.reasonCodes,
       customReason: escalationPlan.customReason,
+      demandDeletion: escalationPlan.disputeType === 'demand_deletion',
       metro2Violations: letterReasons.metro2Violations,
       enclosures,
       librarySelection,
@@ -247,9 +248,16 @@ export async function POST(
       generation_failure_reason: generation.failureReason ?? null,
     });
   } catch (error) {
+    if (isLetterLintBlockedError(error)) {
+      return NextResponse.json({ error: 'LETTER_LINT_BLOCKED' }, { status: 422 });
+    }
     const refusal = disputeRefusalResponse(error);
     if (refusal) return refusal;
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.quick.redispute.error', error: error });
     return NextResponse.json({ error: 'Failed to create quick re-dispute' }, { status: 500 });
   }
+}
+
+function isLetterLintBlockedError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'LETTER_LINT_BLOCKED';
 }
