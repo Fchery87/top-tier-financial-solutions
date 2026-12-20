@@ -19,6 +19,8 @@ import type {
   PersonalInfoPerBureau,
   BureauPersonalInfo,
   PaymentHistorySummary,
+  PaymentHistoryCode,
+  PaymentHistoryGrid,
   PersonalInfoDisputeType,
   PersonalInfoDisputeItem,
   InquiryDisputeItem,
@@ -29,8 +31,8 @@ import {
   isAccountNegative,
   calculateRiskLevel,
 } from './metro2-mapping';
-import { parseMonthYearDate, parseReportDate, parseYearDate } from './report-date';
-import { applyExtractedAccountFields } from './account-fields';
+import { parseMonthDayYearDate, parseMonthYearDate, parseReportDate, parseYearDate } from './report-date';
+import { extractAccountFields } from './account-fields';
 
 // IdentityIQ-specific CSS selectors (matching actual HTML structure)
 const IIQ_SELECTORS = {
@@ -113,6 +115,146 @@ const BUREAU_LABELS: Record<'transunion' | 'experian' | 'equifax', string[]> = {
   equifax: ['equifax', 'eq', 'eqf'],
 };
 
+type Bureau = 'transunion' | 'experian' | 'equifax';
+const BUREAUS: readonly Bureau[] = ['transunion', 'experian', 'equifax'];
+
+/** IdentityIQ prints a missing bureau value as blank, "-", "--" or "N/A". */
+const EMPTY_CELL = /^(?:-+|—|n\/?a)?$/i;
+
+function cellValue(text: string): string {
+  const cleaned = text.replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
+  return EMPTY_CELL.test(cleaned) ? '' : cleaned;
+}
+
+/** 4-column row label -> account field. First match wins, so the more specific labels come first. */
+const ACCOUNT_ROW_LABELS: Array<[RegExp, string]> = [
+  [/first\s*delinquency|\bdofd\b/, 'dateOfFirstDelinquency'],
+  [/removal|on\s*record\s*until|scheduled\s*to\s*(?:continue|remain)/, 'removalDate'],
+  [/original\s*creditor/, 'originalCreditor'],
+  [/account\s*#|account\s*number/, 'accountNumber'],
+  [/account\s*type\s*-\s*detail/, 'accountTypeDetail'],
+  [/account\s*type/, 'accountType'],
+  [/account\s*status/, 'accountStatus'],
+  [/^balance/, 'balance'],
+  [/credit\s*limit/, 'creditLimit'],
+  [/high\s*(?:credit|balance)/, 'highCredit'],
+  [/date\s*opened/, 'dateOpened'],
+  [/payment\s*status/, 'paymentStatus'],
+  [/monthly\s*payment/, 'monthlyPayment'],
+  [/past\s*due/, 'pastDue'],
+  [/last\s*reported/, 'lastReported'],
+  [/date\s*last\s*active/, 'lastActive'],
+  [/last\s*payment/, 'lastPayment'],
+  [/comments|remarks/, 'comments'],
+];
+
+function accountFieldForLabel(label: string): string | undefined {
+  const lower = label.toLowerCase();
+  return ACCOUNT_ROW_LABELS.find(([pattern]) => pattern.test(lower))?.[1];
+}
+
+const MONTH_ABBREVIATIONS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+function bureauForLabel(label: string): Bureau | undefined {
+  const lower = label.trim().toLowerCase();
+  return BUREAUS.find(bureau => lower === bureau || BUREAU_LABELS[bureau].includes(lower));
+}
+
+/** One grid cell's code. The cell class decides; the printed text is the fallback. Blank or unknown cells have no data. */
+function paymentCodeForCell(classes: string, text: string): PaymentHistoryCode | undefined {
+  const classList = classes.split(/\s+/);
+  for (const days of ['30', '60', '90', '120', '150', '180'] as const) {
+    if (classList.includes(`hstry-${days}`)) return days;
+  }
+  if (classList.includes(PAYMENT_HISTORY_CLASSES.collection)) return 'COL';
+  if (classList.includes(PAYMENT_HISTORY_CLASSES.chargeOff)) return 'CO';
+  if (classList.includes(PAYMENT_HISTORY_CLASSES.ok)) return 'OK';
+  const upper = text.trim().toUpperCase();
+  if (upper === 'OK') return 'OK';
+  if (['30', '60', '90', '120', '150', '180'].includes(upper)) return upper as PaymentHistoryCode;
+  if (upper === 'CO') return 'CO';
+  if (upper === 'C' || upper === 'COL') return 'COL';
+  return undefined;
+}
+
+function gridYear(text: string): number | undefined {
+  const digits = text.replace(/\D/g, '');
+  if (digits.length === 4) return Number(digits);
+  if (digits.length !== 2) return undefined;
+  const year = Number(digits);
+  return year <= 50 ? 2000 + year : 1900 + year;
+}
+
+interface PaymentHistoryRows {
+  grid?: Partial<Record<Bureau, PaymentHistoryGrid>>;
+  summary: Record<Bureau, PaymentHistorySummary>;
+}
+
+/**
+ * Reads the two-year grid: a Month row, a Year row and one row per bureau, each found by its label.
+ * Returns a month-keyed grid per bureau (YYYY-MM -> code) and the late counts derogatory detection uses.
+ * No grid is returned when the table is missing or holds no codes.
+ */
+function extractPaymentHistoryRows(
+  $: cheerio.CheerioAPI,
+  $accountTable: cheerio.Cheerio<AnyNode>
+): PaymentHistoryRows {
+  const summary = { transunion: createEmptyPaymentHistory(), experian: createEmptyPaymentHistory(), equifax: createEmptyPaymentHistory() };
+  let $historyTable = $accountTable.find(IIQ_SELECTORS.paymentHistoryTable).first();
+  if ($historyTable.length === 0) $historyTable = $accountTable.nextUntil('table.crPrint').filter(IIQ_SELECTORS.paymentHistoryTable).first();
+  if ($historyTable.length === 0) return { summary };
+
+  let months: string[] = [];
+  let years: string[] = [];
+  const codesByBureau: Partial<Record<Bureau, Array<PaymentHistoryCode | undefined>>> = {};
+  $historyTable.find('tr').each((_, row) => {
+    const $cells = $(row).find('td');
+    const label = $($cells[0]).text().trim().toLowerCase();
+    const values = $cells.slice(1).toArray();
+    if (label === 'month') months = values.map(cell => $(cell).text().trim().toLowerCase().slice(0, 3));
+    else if (label === 'year') years = values.map(cell => $(cell).text().trim());
+    else {
+      const bureau = bureauForLabel(label);
+      if (bureau) codesByBureau[bureau] = values.map(cell => paymentCodeForCell($(cell).attr('class') || '', $(cell).text()));
+    }
+  });
+
+  const grid: Partial<Record<Bureau, PaymentHistoryGrid>> = {};
+  for (const bureau of BUREAUS) {
+    const codes = codesByBureau[bureau] ?? [];
+    const history = summary[bureau];
+    const bureauGrid: PaymentHistoryGrid = {};
+    codes.forEach((code, index) => {
+      if (!code) return;
+      if (code === '30') history.lateCount30++;
+      else if (code === '60') history.lateCount60++;
+      else if (code === '90') history.lateCount90++;
+      else if (code === '120') history.lateCount120++;
+      else if (code === '150') history.lateCount150++;
+      else if (code === '180') history.lateCount180++;
+      else if (code === 'CO') history.chargeOffCount++;
+      else if (code === 'COL') history.collectionCount++;
+      const month = MONTH_ABBREVIATIONS.indexOf(months[index] ?? '');
+      const year = gridYear(years[index] ?? '');
+      if (month >= 0 && year) bureauGrid[`${year}-${String(month + 1).padStart(2, '0')}`] = code;
+    });
+    history.maxLateDays = computeMaxLateDays(history);
+    if (Object.keys(bureauGrid).length > 0) grid[bureau] = bureauGrid;
+  }
+  return { summary, grid: Object.keys(grid).length > 0 ? grid : undefined };
+}
+
+const DEROGATORY_STATUS = /derogatory|collection|charge\s*-?\s*off|chargeoff|repossess|foreclos|bankrupt/i;
+
+/** Whether one bureau reports this tradeline as negative: its status, its payment status or a late month in its grid. */
+function isBureauDerogatory(data: Record<string, string>, history: PaymentHistorySummary): boolean {
+  if (DEROGATORY_STATUS.test(data.accountStatus || '')) return true;
+  const paymentStatus = (data.paymentStatus || '').toLowerCase();
+  if (DEROGATORY_PATTERNS.some(pattern => paymentStatus.includes(pattern)) || DEROGATORY_STATUS.test(paymentStatus)) return true;
+  if ((parseMoneyValue(data.pastDue) ?? 0) > 0) return true;
+  return history.maxLateDays >= 30;
+}
+
 function createEmptyPaymentHistory(): PaymentHistorySummary {
   return {
     lateCount30: 0,
@@ -137,82 +279,6 @@ function computeMaxLateDays(history: PaymentHistorySummary): number {
   return 0;
 }
 
-function extractPaymentHistory(
-  $: cheerio.CheerioAPI,
-  $accountTable: cheerio.Cheerio<AnyNode>
-): Record<'transunion' | 'experian' | 'equifax', PaymentHistorySummary> {
-  const history: Record<'transunion' | 'experian' | 'equifax', PaymentHistorySummary> = {
-    transunion: createEmptyPaymentHistory(),
-    experian: createEmptyPaymentHistory(),
-    equifax: createEmptyPaymentHistory(),
-  };
-
-  // Find payment history table within or after the account table
-  // The structure varies: sometimes nested, sometimes sibling
-  let $historyTable = $accountTable.find(IIQ_SELECTORS.paymentHistoryTable).first();
-  
-  if ($historyTable.length === 0) {
-    // Try finding as a sibling after the account table
-    $historyTable = $accountTable.nextAll(IIQ_SELECTORS.paymentHistoryTable).first();
-  }
-  
-  if ($historyTable.length === 0) {
-    return history;
-  }
-
-  // Parse payment history rows
-  // Row structure: 
-  //   Row 0: Month labels (headers)
-  //   Row 1: TransUnion payment codes
-  //   Row 2: Experian payment codes  
-  //   Row 3: Equifax payment codes
-  $historyTable.find('tr').each((rowIdx, row) => {
-    // Skip header row (months)
-    if (rowIdx === 0) return;
-    
-    // Map row index to bureau (rows 1-3 map to bureaus)
-    let bureau: 'transunion' | 'experian' | 'equifax';
-    if (rowIdx === 1) bureau = 'transunion';
-    else if (rowIdx === 2) bureau = 'experian';
-    else if (rowIdx === 3) bureau = 'equifax';
-    else return;
-
-    $(row).find('td.info').each((_, cell) => {
-      const $cell = $(cell);
-      const classes = $cell.attr('class') || '';
-      
-      // Check for each late status class
-      if (classes.includes(PAYMENT_HISTORY_CLASSES.late30)) {
-        history[bureau].lateCount30++;
-      }
-      if (classes.includes(PAYMENT_HISTORY_CLASSES.late60)) {
-        history[bureau].lateCount60++;
-      }
-      if (classes.includes(PAYMENT_HISTORY_CLASSES.late90)) {
-        history[bureau].lateCount90++;
-      }
-      if (classes.includes(PAYMENT_HISTORY_CLASSES.late120)) {
-        history[bureau].lateCount120++;
-      }
-      if (classes.includes(PAYMENT_HISTORY_CLASSES.late150)) {
-        history[bureau].lateCount150++;
-      }
-      if (classes.includes(PAYMENT_HISTORY_CLASSES.late180)) {
-        history[bureau].lateCount180++;
-      }
-      // hstry-other typically indicates chargeoff/collection
-      if (classes.includes(PAYMENT_HISTORY_CLASSES.chargeOff)) {
-        history[bureau].chargeOffCount++;
-      }
-    });
-    
-    // Compute max late days for this bureau
-    history[bureau].maxLateDays = computeMaxLateDays(history[bureau]);
-  });
-
-  return history;
-}
-
 export function parseIdentityIQReport(html: string): ExtendedParsedCreditData {
   const $ = cheerio.load(html);
   const text = $.text();
@@ -222,11 +288,11 @@ export function parseIdentityIQReport(html: string): ExtendedParsedCreditData {
   const bureauSummary = extractBureauSummary($);
   const bureauPersonalInfo = extractBureauPersonalInfo($);
   const consumerProfile = extractIIQConsumerProfile($);
-  const { accounts, derogatoryAccounts } = extractIIQAccounts($);
+  const { accounts, derogatoryAccounts, lateDaysByAccount } = extractIIQAccounts($);
   const creditUtilization = calculateCreditUtilization($);
   const publicRecords = extractPublicRecords($);
   const inquiries = extractIIQInquiries($);
-  const negativeItems = buildNegativeItems(derogatoryAccounts, accounts);
+  const negativeItems = buildNegativeItems(accounts, lateDaysByAccount);
   const personalInfoDisputes = buildPersonalInfoDisputes(bureauPersonalInfo);
   const inquiryDisputes = buildInquiryDisputes(inquiries);
   const summary = calculateIIQSummary(accounts, bureauSummary);
@@ -654,252 +720,127 @@ function extractIIQConsumerProfile($: cheerio.CheerioAPI): StandardizedConsumerP
 function extractIIQAccounts($: cheerio.CheerioAPI): {
   accounts: ParsedAccount[];
   derogatoryAccounts: DerogatoryAccount[];
+  /** Each bureau account's worst late (days) from its payment history, kept for item typing when the grid has no Year row. */
+  lateDaysByAccount: Map<ParsedAccount, number>;
 } {
   const accounts: ParsedAccount[] = [];
   const derogatoryAccounts: DerogatoryAccount[] = [];
-  const processedCreditors = new Set<string>();
+  const lateDaysByAccount = new Map<ParsedAccount, number>();
+  // Each account table is its own tradeline: one creditor often has several accounts (two cards, many student loans).
   let tradelineIndex = 0;
 
-  // Find all account tables within address-history elements
-  $(IIQ_SELECTORS.accountHistorySection).each((_, historyEl) => {
-    const $history = $(historyEl);
-    
-    // Find tables with class "crPrint ng-scope"
-    $history.find('table.crPrint.ng-scope, table.crPrint').each((_, accountTable) => {
-      const $accountTable = $(accountTable);
-      const accountSourceText = $accountTable.text();
-      
-      // Get account/creditor name from header
-      let creditorName = '';
-      $accountTable.find('div.sub_header').each((_, header) => {
-        const headerText = $(header).text().trim();
-        if (headerText && !headerText.toLowerCase().includes('account #')) {
-          creditorName = headerText;
-        }
-      });
-      
-      if (!creditorName) {
-        // Try alternative header location
-        creditorName = $accountTable.prev('div.sub_header').text().trim();
-      }
-      
-      if (!creditorName || processedCreditors.has(creditorName)) return;
-      processedCreditors.add(creditorName);
+  $(IIQ_SELECTORS.accountHistorySection).find('table.crPrint').each((_, accountTable) => {
+    const $accountTable = $(accountTable);
+    const accountSourceText = $accountTable.text();
+    // Free text for per-bureau fallbacks: the 4-column tables and the grid are structured data, and their bureau
+    // headers would make the last bureau's segment swallow the whole table.
+    const $freeText = $accountTable.clone();
+    $freeText.find('table.rpt_table4column').remove();
+    $freeText.find(IIQ_SELECTORS.paymentHistoryTable).remove();
+    const fallbackText = $freeText.text();
 
-      // Initialize account data for each bureau
-      const accountData: Record<string, Record<string, string>> = {
-        transunion: {},
-        experian: {},
-        equifax: {},
-      };
-
-      // Find the data table within this account
-      $accountTable.find('table.rpt_content_table.rpt_table4column').each((_, dataTable) => {
-        const $dataTable = $(dataTable);
-        
-        $dataTable.find('tr').each((_, row) => {
-          const $row = $(row);
-          const $cells = $row.find('td');
-          
-          if ($cells.length >= 4) {
-            const labelText = $($cells[0]).text().trim().toLowerCase();
-            
-            // Extract values for each bureau
-            const tuValue = $($cells[1]).text().trim();
-            const expValue = $($cells[2]).text().trim();
-            const eqValue = $($cells[3]).text().trim();
-            
-            // Map by label text
-            if (labelText.includes('account #')) {
-              accountData.transunion.accountNumber = tuValue;
-              accountData.experian.accountNumber = expValue;
-              accountData.equifax.accountNumber = eqValue;
-            } else if (labelText.includes('account type') && !labelText.includes('detail')) {
-              accountData.transunion.accountType = tuValue;
-              accountData.experian.accountType = expValue;
-              accountData.equifax.accountType = eqValue;
-            } else if (labelText.includes('account status')) {
-              accountData.transunion.accountStatus = tuValue;
-              accountData.experian.accountStatus = expValue;
-              accountData.equifax.accountStatus = eqValue;
-            } else if (labelText === 'balance:') {
-              accountData.transunion.balance = tuValue;
-              accountData.experian.balance = expValue;
-              accountData.equifax.balance = eqValue;
-            } else if (labelText.includes('credit limit')) {
-              accountData.transunion.creditLimit = tuValue;
-              accountData.experian.creditLimit = expValue;
-              accountData.equifax.creditLimit = eqValue;
-            } else if (labelText.includes('high credit')) {
-              accountData.transunion.highCredit = tuValue;
-              accountData.experian.highCredit = expValue;
-              accountData.equifax.highCredit = eqValue;
-            } else if (labelText.includes('date opened')) {
-              accountData.transunion.dateOpened = tuValue;
-              accountData.experian.dateOpened = expValue;
-              accountData.equifax.dateOpened = eqValue;
-            } else if (labelText.includes('payment status')) {
-              accountData.transunion.paymentStatus = tuValue;
-              accountData.experian.paymentStatus = expValue;
-              accountData.equifax.paymentStatus = eqValue;
-            } else if (labelText.includes('monthly payment')) {
-              accountData.transunion.monthlyPayment = tuValue;
-              accountData.experian.monthlyPayment = expValue;
-              accountData.equifax.monthlyPayment = eqValue;
-            } else if (labelText.includes('past due')) {
-              accountData.transunion.pastDue = tuValue;
-              accountData.experian.pastDue = expValue;
-              accountData.equifax.pastDue = eqValue;
-            } else if (labelText.includes('last reported')) {
-              accountData.transunion.lastReported = tuValue;
-              accountData.experian.lastReported = expValue;
-              accountData.equifax.lastReported = eqValue;
-            } else if (labelText.includes('date last active')) {
-              accountData.transunion.lastActive = tuValue;
-              accountData.experian.lastActive = expValue;
-              accountData.equifax.lastActive = eqValue;
-            } else if (labelText.includes('last payment')) {
-              accountData.transunion.lastPayment = tuValue;
-              accountData.experian.lastPayment = expValue;
-              accountData.equifax.lastPayment = eqValue;
-            } else if (labelText.includes('comments')) {
-              accountData.transunion.comments = tuValue;
-              accountData.experian.comments = expValue;
-              accountData.equifax.comments = eqValue;
-            }
-          }
-        });
-      });
-
-      // Extract two-year payment history for this account
-      const paymentHistory = extractPaymentHistory($, $accountTable);
-
-      // Check if this is a derogatory account (now includes payment history)
-      const isDerogatoryAccount = checkIfDerogatory(accountData, paymentHistory);
-      
-      if (isDerogatoryAccount) {
-        const derogatoryAccount: DerogatoryAccount = {
-          creditorName,
-          uniqueStatus: buildUniqueStatus(accountData),
-          transunion: {
-            accountStatus: accountData.transunion.accountStatus,
-            accountDate: accountData.transunion.dateOpened,
-            paymentStatus: accountData.transunion.paymentStatus,
-            paymentHistory: paymentHistory.transunion,
-            dateOfFirstDelinquency: extractBureauDateFromText(accountSourceText, 'transunion', IDENTITYIQ_PATTERNS.dofd),
-            bureauStatedRemovalDate: extractBureauFlexibleDateFromText(accountSourceText, 'transunion', IDENTITYIQ_PATTERNS.removalDate),
-          },
-          experian: {
-            accountStatus: accountData.experian.accountStatus,
-            accountDate: accountData.experian.dateOpened,
-            paymentStatus: accountData.experian.paymentStatus,
-            paymentHistory: paymentHistory.experian,
-            dateOfFirstDelinquency: extractBureauDateFromText(accountSourceText, 'experian', IDENTITYIQ_PATTERNS.dofd),
-            bureauStatedRemovalDate: extractBureauFlexibleDateFromText(accountSourceText, 'experian', IDENTITYIQ_PATTERNS.removalDate),
-          },
-          equifax: {
-            accountStatus: accountData.equifax.accountStatus,
-            accountDate: accountData.equifax.dateOpened,
-            paymentStatus: accountData.equifax.paymentStatus,
-            paymentHistory: paymentHistory.equifax,
-            dateOfFirstDelinquency: extractBureauDateFromText(accountSourceText, 'equifax', IDENTITYIQ_PATTERNS.dofd),
-            bureauStatedRemovalDate: extractBureauFlexibleDateFromText(accountSourceText, 'equifax', IDENTITYIQ_PATTERNS.removalDate),
-          },
-        };
-        derogatoryAccounts.push(derogatoryAccount);
-      }
-
-      // Extract clean creditor name and original creditor before creating accounts
-      const { creditorName: cleanCreditorName, originalCreditor } = extractOriginalCreditor(creditorName);
-
-      // Create parsed accounts for each bureau that has data
-      const tradelineGroup = `identityiq-${tradelineIndex++}`;
-      for (const bureau of ['transunion', 'experian', 'equifax'] as const) {
-        const data = accountData[bureau];
-        // A bureau column of dashes means the account is not on that bureau.
-        if (Object.values(data).some(value => cleanText(value) !== undefined)) {
-          const account = createParsedAccount(cleanCreditorName, data, bureau, accountSourceText);
-          account.tradelineGroup = tradelineGroup;
-          account.bureauEvidence = {
-            [bureau]: buildBureauEvidence(data, accountSourceText),
-          };
-          account.paymentHistoryGrid = {
-            [bureau]: paymentHistoryToGrid(paymentHistory[bureau]),
-          };
-          // Store original creditor in remarks for now (could be added to ParsedAccount interface)
-          if (originalCreditor) {
-            account.originalCreditor = originalCreditor;
-          }
-          if (originalCreditor && account.remarks) {
-            account.remarks += ` | Original Creditor: ${originalCreditor}`;
-          } else if (originalCreditor) {
-            account.remarks = `Original Creditor: ${originalCreditor}`;
-          }
-          // Each bureau reports its own dates; reading the whole block would give every bureau the first one found.
-          applyExtractedAccountFields(account, extractBureauSegment(accountSourceText, bureau));
-          accounts.push(account);
-        }
-      }
+    let creditorName = '';
+    $accountTable.find('div.sub_header').each((_, header) => {
+      const headerText = $(header).text().trim();
+      if (headerText && !headerText.toLowerCase().includes('account #')) creditorName = headerText;
     });
+    if (!creditorName) creditorName = $accountTable.prev('div.sub_header').text().trim();
+    if (!creditorName) return;
+
+    const accountData: Record<Bureau, Record<string, string>> = { transunion: {}, experian: {}, equifax: {} };
+    // Fields the table has a row for. A row is authoritative: a blank cell means that bureau has no value.
+    const tableFields = new Set<string>();
+    $accountTable.find('table.rpt_content_table.rpt_table4column tr').each((_, row) => {
+      const $cells = $(row).find('td');
+      if ($cells.length < 4) return;
+      const field = accountFieldForLabel($($cells[0]).text().trim());
+      if (!field) return;
+      tableFields.add(field);
+      BUREAUS.forEach(bureau => {
+        const value = cellValue($($cells[BUREAU_COLUMNS[bureau]]).text());
+        if (value) accountData[bureau][field] = value;
+      });
+    });
+
+    const { grid, summary: paymentHistory } = extractPaymentHistoryRows($, $accountTable);
+    const derogatoryByBureau = Object.fromEntries(
+      BUREAUS.map(bureau => [bureau, Object.keys(accountData[bureau]).length > 0 && isBureauDerogatory(accountData[bureau], paymentHistory[bureau])]),
+    ) as Record<Bureau, boolean>;
+    const { creditorName: cleanCreditorName, originalCreditor: headerOriginalCreditor } = extractOriginalCreditor(creditorName);
+
+    const bureauAccounts: Partial<Record<Bureau, ParsedAccount>> = {};
+    const tradelineGroup = `identityiq-${tradelineIndex++}`;
+    for (const bureau of BUREAUS) {
+      const data = accountData[bureau];
+      // A bureau column of blanks or dashes means the account is not on that bureau.
+      if (Object.keys(data).length === 0) continue;
+      const account = createParsedAccount(cleanCreditorName, data, bureau, accountSourceText);
+      account.tradelineGroup = tradelineGroup;
+      account.bureauEvidence = { [bureau]: buildBureauEvidence(data, accountSourceText) };
+      if (grid?.[bureau]) account.paymentHistoryGrid = { [bureau]: grid[bureau] };
+      // Older layouts print these as labelled text instead of table rows. Read the text only for a field the table
+      // lacks, and only this bureau's segment of it, so one bureau's date never fills another bureau's blank cell.
+      const segment = extractBureauSegment(fallbackText, bureau);
+      const fromText = extractAccountFields(segment);
+      if (!tableFields.has('dateOfFirstDelinquency')) {
+        account.dateOfFirstDelinquency = extractBureauDateFromText(fallbackText, bureau, IDENTITYIQ_PATTERNS.dofd) ?? fromText.dateOfFirstDelinquency;
+      }
+      if (!tableFields.has('removalDate')) {
+        account.bureauStatedRemovalDate = extractBureauFlexibleDateFromText(fallbackText, bureau, IDENTITYIQ_PATTERNS.removalDate) ?? fromText.bureauStatedRemovalDate;
+      }
+      const textOriginalCreditor = tableFields.has('originalCreditor') ? undefined : fromText.originalCreditor;
+      const originalCreditor = cleanOriginalCreditorCell(data.originalCreditor) ?? headerOriginalCreditor ?? textOriginalCreditor;
+      if (originalCreditor) {
+        account.originalCreditor = originalCreditor;
+        account.remarks = account.remarks ? `${account.remarks} | Original Creditor: ${originalCreditor}` : `Original Creditor: ${originalCreditor}`;
+      }
+      const dofd = parseDate(data.dateOfFirstDelinquency);
+      if (dofd) account.dateOfFirstDelinquency = dofd;
+      const removal = parseFlexibleDate(data.removalDate);
+      if (removal) account.bureauStatedRemovalDate = removal;
+      // The grid and statuses decide per bureau; a clean bureau must not inherit negativity from a raw status like "Unknown".
+      // Recognised parsed statuses count too ("Unknown" does not, so isAccountNegative is not used).
+      const recognisedNegative = account.accountStatus === 'collection' || account.accountStatus === 'charge_off'
+        || /^(collection|charge_off|\d+_days_late)$/.test(account.paymentStatus ?? '');
+      derogatoryByBureau[bureau] = derogatoryByBureau[bureau] || recognisedNegative;
+      account.isNegative = derogatoryByBureau[bureau];
+      lateDaysByAccount.set(account, paymentHistory[bureau].maxLateDays);
+      bureauAccounts[bureau] = account;
+      accounts.push(account);
+    }
+
+    if (BUREAUS.some(bureau => derogatoryByBureau[bureau])) {
+      const bureauView = (bureau: Bureau) => ({
+        accountNumber: accountData[bureau].accountNumber,
+        accountStatus: accountData[bureau].accountStatus,
+        accountDate: accountData[bureau].dateOpened,
+        paymentStatus: accountData[bureau].paymentStatus,
+        paymentHistory: paymentHistory[bureau],
+        dateOfFirstDelinquency: bureauAccounts[bureau]?.dateOfFirstDelinquency,
+        bureauStatedRemovalDate: bureauAccounts[bureau]?.bureauStatedRemovalDate,
+        isDerogatory: derogatoryByBureau[bureau],
+      });
+      derogatoryAccounts.push({
+        creditorName: cleanCreditorName,
+        tradelineGroup,
+        uniqueStatus: buildUniqueStatus(accountData),
+        transunion: bureauView('transunion'),
+        experian: bureauView('experian'),
+        equifax: bureauView('equifax'),
+      });
+    }
   });
 
-  return { accounts, derogatoryAccounts };
+  return { accounts, derogatoryAccounts, lateDaysByAccount };
 }
 
-function checkIfDerogatory(
-  accountData: Record<string, Record<string, string>>,
-  paymentHistory?: Record<'transunion' | 'experian' | 'equifax', PaymentHistorySummary>
-): boolean {
-  for (const bureau of ['transunion', 'experian', 'equifax'] as const) {
-    const data = accountData[bureau];
-    const status = (data.accountStatus || '').toLowerCase();
-    const paymentStatus = (data.paymentStatus || '').toLowerCase();
-    const maxLate = paymentHistory?.[bureau]?.maxLateDays ?? 0;
-    
-    // Check account status
-    if (status === 'derogatory') return true;
-    
-    // Check payment status patterns
-    for (const pattern of DEROGATORY_PATTERNS) {
-      if (paymentStatus.includes(pattern)) return true;
-    }
-    
-    // Check two-year payment history for lates
-    if (maxLate >= 30) return true;
-  }
-  return false;
+function cleanOriginalCreditorCell(value: string | undefined): string | undefined {
+  const cleaned = value?.replace(/^\d+\s+/, '').trim();
+  return cleaned || undefined;
 }
 
-function buildUniqueStatus(accountData: Record<string, Record<string, string>>): string {
-  const statuses = new Set<string>();
-  
-  for (const bureau of ['transunion', 'experian', 'equifax']) {
-    const paymentStatus = accountData[bureau].paymentStatus;
-    if (paymentStatus && paymentStatus !== '-') {
-      statuses.add(paymentStatus);
-    }
-  }
-  
-  return Array.from(statuses).join(', ');
-}
-
-function paymentHistoryToGrid(history: PaymentHistorySummary): Record<string, string> {
-  const grid: Record<string, string> = {};
-  const entries: Array<[string, number]> = [
-    ['30', history.lateCount30],
-    ['60', history.lateCount60],
-    ['90', history.lateCount90],
-    ['120', history.lateCount120],
-    ['150', history.lateCount150],
-    ['180', history.lateCount180],
-    ['CO', history.chargeOffCount],
-    ['COL', history.collectionCount],
-  ];
-  entries.forEach(([code, count]) => {
-    if (count > 0) grid[code] = String(count);
-  });
-  if (Object.keys(grid).length === 0) grid.OK = '1';
-  return grid;
+function buildUniqueStatus(accountData: Record<Bureau, Record<string, string>>): string {
+  return Array.from(new Set(BUREAUS.map(bureau => accountData[bureau].paymentStatus).filter(Boolean))).join(', ');
 }
 
 function buildBureauEvidence(data: Record<string, string>, sourceText?: string): NonNullable<ParsedAccount['bureauEvidence']>[keyof NonNullable<ParsedAccount['bureauEvidence']>] {
@@ -931,7 +872,8 @@ function createParsedAccount(
   
   let accountStatus = determineAccountStatus(data.accountStatus || '');
   let paymentStatus = determinePaymentStatus(data.paymentStatus || '');
-  const accountTypeLower = (data.accountType || '').toLowerCase();
+  // IdentityIQ often prints "Installment" or "Revolving" as the type and "Collection" only in the detail row.
+  const accountTypeLower = `${data.accountType || ''} ${data.accountTypeDetail || ''}`.toLowerCase();
 
   // Normalize collection/charge-off classification using both account type and payment status
   if (accountTypeLower.includes('collection')) {
@@ -1240,98 +1182,45 @@ function extractOriginalCreditor(creditorName: string): {
   };
 }
 
-function buildNegativeItems(
-  derogatoryAccounts: DerogatoryAccount[],
-  accounts: ParsedAccount[]
-): ParsedNegativeItem[] {
+/**
+ * One negative item per bureau that reports a tradeline as derogatory. Built from the per-bureau accounts alone,
+ * so a tradeline is never emitted twice and an account clean on a bureau never becomes an item there.
+ */
+function buildNegativeItems(accounts: ParsedAccount[], lateDaysByAccount: Map<ParsedAccount, number>): ParsedNegativeItem[] {
   const negativeItems: ParsedNegativeItem[] = [];
-  // Improved deduplication: use creditor + bureau + status instead of just creditor name
-  const addedKeys = new Set<string>();
+  const added = new Set<string>();
 
-  // Add from derogatory accounts
-  for (const derog of derogatoryAccounts) {
-    // Process each bureau separately to avoid collapsing multiple bad accounts
-    for (const bureau of ['transunion', 'experian', 'equifax'] as const) {
-      const bureauData = derog[bureau];
-      if (!bureauData.accountStatus && !bureauData.paymentStatus) continue;
-      
-      const status = derog.uniqueStatus.toLowerCase();
-      const paymentHistory = bureauData.paymentHistory;
-      const maxLate = paymentHistory?.maxLateDays ?? 0;
-      
-      // Determine item type with priority: collection > charge_off > late_payment > derogatory
-      let itemType = 'derogatory';
-      
-      if (status.includes('collection')) {
-        itemType = 'collection';
-      } else if (status.includes('chargeoff') || status.includes('charge off')) {
-        itemType = 'charge_off';
-      } else if (status.includes('late') || maxLate >= 30) {
-        itemType = 'late_payment'; // "Delinquent" bucket
-      }
-
-      // Create unique key using creditor + bureau + itemType
-      const { creditorName, originalCreditor } = extractOriginalCreditor(derog.creditorName);
-      const dedupKey = `${creditorName.toLowerCase()}|${bureau}|${itemType}`;
-      
-      if (addedKeys.has(dedupKey)) continue;
-      addedKeys.add(dedupKey);
-
-      // Calculate risk severity based on late history
-      let riskSeverity: string;
-      if (itemType === 'collection' || itemType === 'charge_off' || maxLate >= 90) {
-        riskSeverity = 'high';
-      } else if (maxLate >= 60) {
-        riskSeverity = 'medium';
-      } else {
-        riskSeverity = 'medium';
-      }
-
-      negativeItems.push({
-        itemType,
-        creditorName,
-        originalCreditor,
-        bureau,
-        dateOfFirstDelinquency: derog[bureau].dateOfFirstDelinquency,
-        bureauStatedRemovalDate: derog[bureau].bureauStatedRemovalDate,
-        riskSeverity,
-      });
-    }
-  }
-
-  // Add additional negative items from accounts (with improved deduplication)
   for (const account of accounts) {
     if (!account.isNegative) continue;
-    
-    const normalizedStatus = (account.accountStatus || '').toLowerCase();
-    const normalizedPayment = (account.paymentStatus || '').toLowerCase();
-    
-    // Determine item type
+    const key = `${account.tradelineGroup ?? `${account.creditorName.toLowerCase()}|${account.accountNumber ?? ''}`}|${account.bureau ?? ''}`;
+    if (added.has(key)) continue;
+    added.add(key);
+
+    const status = (account.accountStatus || '').toLowerCase();
+    const payment = (account.paymentStatus || '').toLowerCase();
+    const grid = account.bureau ? account.paymentHistoryGrid?.[account.bureau as Bureau] : undefined;
+    const gridCodes = Object.values(grid ?? {});
+    const hasLateMonth = gridCodes.some(code => ['30', '60', '90', '120', '150', '180'].includes(code));
+
     let itemType = 'derogatory';
-    
-    if (normalizedStatus === 'collection' || normalizedPayment.includes('collection')) {
-      itemType = 'collection';
-    } else if (normalizedStatus === 'charge_off' || normalizedPayment.includes('charge')) {
-      itemType = 'charge_off';
-    } else if (normalizedPayment.includes('late')) {
-      itemType = 'late_payment';
-    }
+    if (status === 'collection' || payment === 'collection' || (account.accountType || '').toLowerCase().includes('collection')) itemType = 'collection';
+    else if (status === 'charge_off' || payment === 'charge_off') itemType = 'charge_off';
+    else if (payment.includes('late') || hasLateMonth || (lateDaysByAccount.get(account) ?? 0) >= 30) itemType = 'late_payment';
 
-    // Create unique key using creditor + bureau + account number (if available)
-    const { creditorName, originalCreditor } = extractOriginalCreditor(account.creditorName);
-    const dedupKey = `${creditorName.toLowerCase()}|${account.bureau || ''}|${account.accountNumber || itemType}`;
-    
-    if (addedKeys.has(dedupKey)) continue;
-    addedKeys.add(dedupKey);
-
+    const severe = itemType === 'collection' || itemType === 'charge_off' || (lateDaysByAccount.get(account) ?? 0) >= 90 || /^(90|120|150|180)_days_late$/.test(payment) || gridCodes.some(code => ['90', '120', '150', '180', 'CO', 'COL'].includes(code));
     negativeItems.push({
       itemType,
-      creditorName,
-      originalCreditor,
+      creditorName: account.creditorName,
+      originalCreditor: account.originalCreditor,
       accountNumber: account.accountNumber,
       amount: account.balance,
       bureau: account.bureau,
-      riskSeverity: account.riskLevel || 'medium',
+      tradelineGroup: account.tradelineGroup,
+      dateReported: account.dateReported,
+      dateOfLastActivity: account.dateOfLastActivity,
+      dateOfFirstDelinquency: account.dateOfFirstDelinquency,
+      bureauStatedRemovalDate: account.bureauStatedRemovalDate,
+      riskSeverity: severe ? 'high' : 'medium',
     });
   }
 
@@ -1465,7 +1354,8 @@ function calculateIIQSummary(
   // Fallback to calculating from accounts
   const uniqueAccounts = new Map<string, ParsedAccount>();
   for (const account of accounts) {
-    const key = account.creditorName.toLowerCase();
+    // One tradeline is several per-bureau rows; different accounts at one creditor are separate tradelines.
+    const key = account.tradelineGroup ?? `${account.creditorName.toLowerCase()}|${account.accountNumber ?? ''}`;
     if (!uniqueAccounts.has(key)) {
       uniqueAccounts.set(key, account);
     }
@@ -1539,11 +1429,8 @@ function parseFlexibleDate(dateStr: string | undefined | null): Date | undefined
   if (!dateStr || dateStr === '-') return undefined;
   const trimmed = dateStr.trim();
 
-  if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(trimmed)) {
-    const [month, day, yearRaw] = trimmed.split(/[\/\-]/);
-    const year = yearRaw.length === 2 ? Number(`20${yearRaw}`) : Number(yearRaw);
-    return new Date(Date.UTC(year, Number(month) - 1, Number(day)));
-  }
+  // Validating parsers: an impossible day such as 02/30/2030 is no date, not a rolled-over one.
+  if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(trimmed)) return parseMonthDayYearDate(trimmed);
 
   if (/^\d{1,2}[\/\-]\d{4}$/.test(trimmed)) {
     return parseMonthYearDate(trimmed);
@@ -1569,8 +1456,9 @@ function extractBureauSegment(text: string, bureau: 'transunion' | 'experian' | 
     }
   }
 
+  // Only positively identified bureau text counts: with no label found there is no segment, never the whole block.
   if (startIndex === -1) {
-    return normalized;
+    return '';
   }
 
   const afterLabel = normalized.slice(startIndex + matchedLabel.length);
@@ -1736,9 +1624,10 @@ function determineAccountStatus(text: string): string | undefined {
   if (!cleaned || cleaned === '-') return undefined;
   
   const lower = cleaned.toLowerCase();
-  if (lower.includes('closed')) return 'closed';
+  // "Closed - Charge Off" and "Closed - Collection" are charge-offs and collections, not plain closed accounts.
+  if ((lower.includes('charge') && lower.includes('off')) || lower.includes('chargeoff')) return 'charge_off';
   if (lower.includes('collection')) return 'collection';
-  if (lower.includes('charge') && lower.includes('off')) return 'charge_off';
+  if (lower.includes('closed')) return 'closed';
   if (lower.includes('derogatory')) return 'derogatory';
   if (lower.includes('paid')) return 'paid';
   if (lower.includes('transferred')) return 'transferred';

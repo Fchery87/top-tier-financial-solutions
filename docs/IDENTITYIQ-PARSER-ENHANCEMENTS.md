@@ -58,19 +58,20 @@ const PAYMENT_HISTORY_CLASSES = {
 };
 ```
 
-### New Function: `extractPaymentHistory()`
+### New Function: `extractPaymentHistoryRows()`
 ```typescript
-function extractPaymentHistory(
+function extractPaymentHistoryRows(
   $: cheerio.CheerioAPI,
   $accountTable: cheerio.Cheerio<AnyNode>
-): Record<'transunion' | 'experian' | 'equifax', PaymentHistorySummary>
+): { summary: Record<'transunion' | 'experian' | 'equifax', PaymentHistorySummary>; grid?: Partial<Record<'transunion' | 'experian' | 'equifax', PaymentHistoryGrid>> }
 ```
 
 **How it works:**
 1. Finds the `.addr_hsrty` table within or after each account table
-2. Parses rows by bureau (Row 1 = TransUnion, Row 2 = Experian, Row 3 = Equifax)
+2. Reads the Month and Year rows and each bureau row by its label (real exports print Month, Year, TransUnion, Experian, Equifax) and emits a month-keyed grid per bureau (`{ transunion: { "2023-01": "60" } }`). No grid is stored when the table is missing or empty.
 3. Counts cells with late status classes (`hstry-30`, `hstry-60`, etc.)
 4. Computes `maxLateDays` for each bureau (0, 30, 60, 90, 120, 150, or 180)
+5. A non-empty table without a Year row still yields `summary` counts (so late counts and `maxLateDays` flag the bureau) but no month-keyed `grid`.
 
 ### Helper Functions
 ```typescript
@@ -142,7 +143,7 @@ for (const bureau of ['transunion', 'experian', 'equifax'] as const) {
 In `extractIIQAccounts()`:
 ```typescript
 // Extract two-year payment history for this account
-const paymentHistory = extractPaymentHistory($, $accountTable);
+const { grid, summary: paymentHistory } = extractPaymentHistoryRows($, $accountTable);
 
 // Check if this is a derogatory account (now includes payment history)
 const isDerogatoryAccount = checkIfDerogatory(accountData, paymentHistory);

@@ -209,3 +209,6 @@ drizzle-kit.log
 .audit/
 .scans/
 .codex
+
+# Real client credit reports used for local parser testing. Never commit (real personal data).
+docs/sample-reports/

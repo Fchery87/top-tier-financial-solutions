@@ -1,5 +1,5 @@
 import { getAccountPresence } from './credit-account-bureau-presence';
-import type { ParsedAccount, ParsedAccountBureau, ParsedNegativeItem, DerogatoryAccount } from './parsers/pdf-parser';
+import type { ParsedAccount, ParsedAccountBureau, ParsedNegativeItem, DerogatoryAccount, DerogatoryBureauView } from './parsers/pdf-parser';
 
 const SPECIFIC_BUREAUS: ParsedAccountBureau[] = ['transunion', 'experian', 'equifax'];
 
@@ -19,6 +19,18 @@ function hasDerogatoryEvidence(value?: string): boolean {
   return !!value && value !== '-';
 }
 
+const DEROGATORY_STATUS = /derogatory|collection|charge\s*-?\s*off|chargeoff|repossess|foreclos|bankrupt|late\s*\d+|\d+\s*days?\s*late/i;
+
+/**
+ * Whether this bureau reports the tradeline as negative. A date opened only shows the account is on the bureau,
+ * not that it is derogatory there, so it never counts on its own.
+ */
+function isDerogatoryOnBureau(view: DerogatoryBureauView): boolean {
+  if (typeof view.isDerogatory === 'boolean') return view.isDerogatory;
+  if (DEROGATORY_STATUS.test(`${view.accountStatus ?? ''} ${view.paymentStatus ?? ''}`)) return true;
+  return (view.paymentHistory?.maxLateDays ?? 0) >= 30;
+}
+
 function parseBureauDate(dateStr: string | undefined): Date | undefined {
   if (!hasDerogatoryEvidence(dateStr)) return undefined;
   const parsed = new Date(dateStr as string);
@@ -35,13 +47,16 @@ export function getNegativeItemPresence(params: {
   const reportBureauLower = reportBureau?.toLowerCase();
 
   if (derogatoryMatch) {
+    const onTransunion = isDerogatoryOnBureau(derogatoryMatch.transunion);
+    const onExperian = isDerogatoryOnBureau(derogatoryMatch.experian);
+    const onEquifax = isDerogatoryOnBureau(derogatoryMatch.equifax);
     return {
-      onTransunion: hasDerogatoryEvidence(derogatoryMatch.transunion.accountDate),
-      onExperian: hasDerogatoryEvidence(derogatoryMatch.experian.accountDate),
-      onEquifax: hasDerogatoryEvidence(derogatoryMatch.equifax.accountDate),
-      transunionDate: parseBureauDate(derogatoryMatch.transunion.accountDate),
-      experianDate: parseBureauDate(derogatoryMatch.experian.accountDate),
-      equifaxDate: parseBureauDate(derogatoryMatch.equifax.accountDate),
+      onTransunion,
+      onExperian,
+      onEquifax,
+      transunionDate: onTransunion ? parseBureauDate(derogatoryMatch.transunion.accountDate) : undefined,
+      experianDate: onExperian ? parseBureauDate(derogatoryMatch.experian.accountDate) : undefined,
+      equifaxDate: onEquifax ? parseBureauDate(derogatoryMatch.equifax.accountDate) : undefined,
       transunionStatus: derogatoryMatch.transunion.accountStatus || derogatoryMatch.transunion.paymentStatus,
       experianStatus: derogatoryMatch.experian.accountStatus || derogatoryMatch.experian.paymentStatus,
       equifaxStatus: derogatoryMatch.equifax.accountStatus || derogatoryMatch.equifax.paymentStatus,
