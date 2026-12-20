@@ -22,6 +22,7 @@ import {
   type ParsedConsumerProfile,
   type ExtendedParsedCreditData,
   type DerogatoryAccount,
+  type ParsedNegativeItem,
 } from './parsers/pdf-parser';
 import { parseHtmlCreditReport } from './parsers/html-parser';
 import {
@@ -80,27 +81,36 @@ function isExtendedParsedData(data: ParsedCreditData): data is ExtendedParsedCre
   return 'derogatoryAccounts' in data && Array.isArray((data as ExtendedParsedCreditData).derogatoryAccounts);
 }
 
-// Helper to find matching derogatory account by creditor name
+// Helper to find matching derogatory account: by tradeline when the parser provides one, else by creditor and number
 function findDerogatoryMatch(
-  creditorName: string,
-  accountNumber: string | undefined,
-  amount: number | undefined,
+  item: Pick<ParsedNegativeItem, 'creditorName' | 'accountNumber' | 'amount' | 'bureau' | 'tradelineGroup'>,
   derogatoryAccounts: DerogatoryAccount[] | undefined,
 ): { match?: DerogatoryAccount; confidence: 'high' | 'medium' | 'low' } {
   if (!derogatoryAccounts) return { confidence: 'low' };
-  const normalizedName = creditorName.toLowerCase().replace(/[^a-z0-9]/g, '');
-  const last4 = accountNumber?.replace(/\D/g, '').slice(-4);
+  if (item.tradelineGroup) {
+    const linked = derogatoryAccounts.find(da => da.tradelineGroup === item.tradelineGroup);
+    if (linked) return { match: linked, confidence: 'high' };
+  }
+  const normalizedName = item.creditorName.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const normalizeNumber = (value: string | undefined) => value?.replace(/\s+/g, '').toUpperCase() || undefined;
+  const bureau = item.bureau?.toLowerCase();
+  const specificBureau = bureau === 'transunion' || bureau === 'experian' || bureau === 'equifax' ? bureau : undefined;
+  const itemNumber = normalizeNumber(item.accountNumber);
 
   const scored = derogatoryAccounts.map((da) => {
     const daNormalized = da.creditorName.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const daLast4 = da.creditorName.replace(/\D/g, '').slice(-4);
+    // Each bureau prints its own (masked) account number; a specific-bureau item is compared with that bureau's view only.
+    const views = specificBureau ? [da[specificBureau]] : [da.transunion, da.experian, da.equifax];
+    const daNumbers = views.map(view => normalizeNumber(view.accountNumber)).filter((value): value is string => !!value);
     let score = 0;
 
-    if (last4 && daLast4 && last4 === daLast4) score += 100;
+    if (itemNumber && daNumbers.includes(itemNumber)) score += 100;
+    // A different account number at the same creditor is a different account (only when both sides have one).
+    else if (itemNumber && daNumbers.length > 0) return { da, score: 0 };
     if (daNormalized === normalizedName) score += 45;
     else if (daNormalized.includes(normalizedName) || normalizedName.includes(daNormalized)) score += 20;
 
-    const itemAmount = amount ?? 0;
+    const itemAmount = item.amount ?? 0;
     if (itemAmount > 0 && /collection|chargeoff|charge_off|late/i.test(da.uniqueStatus)) {
       score += 5;
     }
@@ -393,39 +403,59 @@ async function persistParsedReport(
 
     const negativeItemDedup = new Set<string>();
 
+    // Bureaus of one tradeline only share a row when they agree on type and clock dates (ADR 0003): a row never carries another bureau's dates.
+    const tradelineGroupKey = (item: ParsedNegativeItem) =>
+      `tl:${item.tradelineGroup}|${item.itemType}|${item.dateOfFirstDelinquency?.toISOString() ?? ''}|${item.bureauStatedRemovalDate?.toISOString() ?? ''}`;
+    const groupBureaus = new Map<string, Set<string>>();
+    for (const { item } of normalization.negativeItems) {
+      const itemBureau = item.bureau?.toLowerCase();
+      if (!item.tradelineGroup || (itemBureau !== 'transunion' && itemBureau !== 'experian' && itemBureau !== 'equifax')) continue;
+      const key = tradelineGroupKey(item);
+      groupBureaus.set(key, (groupBureaus.get(key) ?? new Set()).add(itemBureau));
+    }
+
     for (const { item } of normalization.negativeItems) {
       const bureau = item.bureau?.toLowerCase();
-      const candidates = storedAccounts.filter(row =>
+      const byCreditor = (row: (typeof storedAccounts)[number]) =>
         row.account.creditorName.trim().toLowerCase() === item.creditorName.trim().toLowerCase()
         && (!item.accountNumber || row.number === item.accountNumber)
-        && (!bureau || bureau === 'combined' || row.bureau === bureau));
+        && (!bureau || bureau === 'combined' || row.bureau === bureau);
+      // A tradeline link beats creditor and number: masked numbers can repeat across cards or differ across bureaus.
+      const byTradeline = item.tradelineGroup
+        ? storedAccounts.filter(row => row.account.tradelineGroup === item.tradelineGroup
+          && (!bureau || bureau === 'combined' || row.bureau === bureau))
+        : [];
+      const candidates = byTradeline.length > 0 ? byTradeline : storedAccounts.filter(byCreditor);
       // Several views of one parser account are equivalent for a merged item.
       // Different accounts at the same creditor are never interchangeable.
       const match = new Set(candidates.map(row => row.account)).size === 1 ? candidates[0] : undefined;
       const matchedAccountId = match?.id ?? null;
       
       // Find matching derogatory account for per-bureau data
-      const derogatoryMatchResult = findDerogatoryMatch(item.creditorName, item.accountNumber, item.amount, derogatoryAccounts);
+      const derogatoryMatchResult = findDerogatoryMatch(item, derogatoryAccounts);
       const derogatoryMatch = derogatoryMatchResult.match;
       const matchedAccount = match?.account;
-      const {
-        onTransunion,
-        onExperian,
-        onEquifax,
-        transunionDate,
-        experianDate,
-        equifaxDate,
-        transunionStatus,
-        experianStatus,
-        equifaxStatus,
-      } = getNegativeItemPresence({
+      const presence = getNegativeItemPresence({
         item,
         reportBureau: report.bureau,
         derogatoryMatch,
         matchedAccount,
       });
+      const groupKey = item.tradelineGroup ? tradelineGroupKey(item) : undefined;
+      const inGroup = groupKey ? groupBureaus.get(groupKey) : undefined;
+      // Keep only the bureaus whose items share this row's type and dates; outside it nothing is shown.
+      const keep = (name: 'transunion' | 'experian' | 'equifax') => !inGroup || inGroup.has(name);
+      const onTransunion = presence.onTransunion && keep('transunion');
+      const onExperian = presence.onExperian && keep('experian');
+      const onEquifax = presence.onEquifax && keep('equifax');
+      const transunionDate = keep('transunion') ? presence.transunionDate : undefined;
+      const experianDate = keep('experian') ? presence.experianDate : undefined;
+      const equifaxDate = keep('equifax') ? presence.equifaxDate : undefined;
+      const transunionStatus = keep('transunion') ? presence.transunionStatus : undefined;
+      const experianStatus = keep('experian') ? presence.experianStatus : undefined;
+      const equifaxStatus = keep('equifax') ? presence.equifaxStatus : undefined;
 
-      // Deduplication: key by creditor + bureau + itemType + accountNumber
+      // Deduplication: one row per tradeline group; otherwise by creditor + bureau + itemType + accountNumber
       const buildDedupKey = (bureauKey: string) => `${(item.creditorName || '').toLowerCase()}|${bureauKey}|${item.itemType}|${item.accountNumber || ''}`;
       const bureauKeys: string[] = [];
       if (onTransunion) bureauKeys.push('transunion');
@@ -435,10 +465,15 @@ async function persistParsedReport(
         bureauKeys.push(item.bureau?.toLowerCase() || 'combined');
       }
 
-      if (bureauKeys.some(key => negativeItemDedup.has(buildDedupKey(key)))) {
-        continue; // Skip duplicate insert for the same bureau grouping
+      if (groupKey) {
+        if (negativeItemDedup.has(groupKey)) continue;
+        negativeItemDedup.add(groupKey);
+      } else {
+        if (bureauKeys.some(key => negativeItemDedup.has(buildDedupKey(key)))) {
+          continue; // Skip duplicate insert for the same bureau grouping
+        }
+        bureauKeys.forEach(key => negativeItemDedup.add(buildDedupKey(key)));
       }
-      bureauKeys.forEach(key => negativeItemDedup.add(buildDedupKey(key)));
       
       const negativeItemId = await reparse.saveItem({
         id: randomUUID(),

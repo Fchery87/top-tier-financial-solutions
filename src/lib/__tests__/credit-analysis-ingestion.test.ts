@@ -38,7 +38,7 @@ vi.mock('@/lib/r2-storage', () => ({ getFileFromR2: vi.fn(async () => Buffer.fro
 vi.mock('@/lib/parsers/html-parser', () => ({ parseHtmlCreditReport: (...args: unknown[]) => { parserSpy.parseHtmlCreditReport(...args); return parsed.value; } }));
 vi.mock('@/lib/credit-report-normalization/normalize-report', () => ({ normalizeCreditReport: vi.fn(() => normalized.value) }));
 vi.mock('@/lib/credit-account-ingest', () => ({ buildCreditAccountDerivedFields: vi.fn(() => ({ completenessScore: 100, missingFields: [], remarks: null })) }));
-vi.mock('@/lib/credit-account-bureau-presence', () => ({ getAccountBureaus: vi.fn(() => ['transunion']) }));
+vi.mock('@/lib/credit-account-bureau-presence', () => ({ getAccountBureaus: vi.fn((a: { bureau?: string }) => [a.bureau ?? 'transunion']) }));
 vi.mock('@/lib/cross-bureau-loader', () => loaderMock);
 vi.mock('@/lib/item-timeline-loader', () => timelineMock);
 vi.mock('@/lib/letter-findings', () => ({ collectItemFindings: vi.fn(async () => []) }));
@@ -46,9 +46,11 @@ vi.mock('@/lib/post-import-billing', () => billingMock);
 vi.mock('@/lib/server-logger', () => logMock);
 
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { creditAnalyses, creditReports, creditScoreHistory, inquiryDisputes, negativeItems, personalInfoDisputes, publicRecords } from '@/db/schema';
+import { creditAccounts, creditAnalyses, creditReports, creditScoreHistory, inquiryDisputes, negativeItems, personalInfoDisputes, publicRecords } from '@/db/schema';
 import { analyzeCreditReport } from '@/lib/credit-analysis';
 import { ReportBusyError } from '@/lib/credit-report-claim';
+import { parseIdentityIQReport } from '@/lib/parsers/identityiq-parser';
+import { identityIqReport, tradeline } from '@/lib/parsers/__tests__/identityiq-fixture';
 import { decryptPublicRecordData, decryptNegativeItemData } from '@/lib/db-encryption';
 
 const CLAIMED_AT = new Date('2026-12-01T10:00:00Z');
@@ -328,6 +330,133 @@ describe('analyzeCreditReport: persistence for both providers', () => {
     expect(rows.map((row) => row.bureau).sort()).toEqual(['equifax', 'transunion']);
     expect(rows[0]).toMatchObject({ clientId: 'c-1', creditReportId: 'rep-1', recordType: 'Civil Judgment', status: 'Satisfied', amount: null });
     expect(decryptPublicRecordData(rows[0] as Record<string, unknown>).courtName).toBeNull();
+  });
+
+  it('links each negative item to its own account when one creditor holds two accounts on a bureau', async () => {
+    const chaseA = { ...account, creditorName: 'Chase', accountNumber: '426600******1111', tradelineGroup: 'identityiq-0' };
+    const chaseB = { ...account, creditorName: 'Chase', accountNumber: '426600******2222', accountStatus: 'charge_off', paymentStatus: 'charge_off', tradelineGroup: 'identityiq-1' };
+    const chargeOff = { itemType: 'charge_off', creditorName: 'Chase', accountNumber: '426600******2222', amount: 250000, bureau: 'transunion', tradelineGroup: 'identityiq-1', riskSeverity: 'high' };
+    const view = (accountNumber: string, isDerogatory: boolean) => ({ accountNumber, isDerogatory, accountDate: '07/01/2018', accountStatus: isDerogatory ? 'Derogatory' : 'Open' });
+    setup({
+      parsedValue: parsedBase({
+        accounts: [chaseA, chaseB],
+        negativeItems: [chargeOff],
+        derogatoryAccounts: [
+          // Listed first and sharing the creditor name: a name-only match would pick this one.
+          { creditorName: 'Chase', tradelineGroup: 'identityiq-0', uniqueStatus: 'Late 30 Days', transunion: view('426600******1111', false), experian: view('426600******1111', true), equifax: view('426600******1111', false) },
+          { creditorName: 'Chase', tradelineGroup: 'identityiq-1', uniqueStatus: 'Collection/Chargeoff', transunion: view('426600******2222', true), experian: view('426600******2222', false), equifax: view('426600******2222', false) },
+        ],
+      }),
+      normalizedValue: { accounts: [{ account: chaseA }, { account: chaseB }], negativeItems: [{ item: chargeOff }], warnings: [] },
+    });
+    await analyzeCreditReport('rep-1');
+    const accountIds = inserted(creditAccounts).map((c) => (c.values as { id: string }).id);
+    expect(accountIds).toHaveLength(2);
+    const [item] = inserted(negativeItems).map((c) => c.values as Record<string, unknown>);
+    expect(item).toMatchObject({ creditAccountId: accountIds[1], onTransunion: true, onExperian: false, onEquifax: false });
+  });
+
+  /** Runs a real IdentityIQ parse through ingestion; only the DB, storage and normalization are stand-ins. */
+  const ingestParsed = async (html: string) => {
+    const parsedReport = parseIdentityIQReport(html);
+    setup({
+      parsedValue: { ...parsedBase(), ...parsedReport, detectedSource: goodSource },
+      normalizedValue: {
+        accounts: parsedReport.accounts.map(a => ({ account: a })),
+        negativeItems: parsedReport.negativeItems.map(i => ({ item: i })),
+        warnings: [],
+      },
+    });
+    await analyzeCreditReport('rep-1');
+    return parsedReport;
+  };
+  const storedAccounts = () => inserted(creditAccounts).map(c => c.values as { id: string; bureau: string; tradelineKey: string | null });
+  const row = (cells: [string, string, string]): [string, string, string] => cells;
+
+  it('stores one negative item for a tradeline whose bureaus print different masks', async () => {
+    const parsedReport = await ingestParsed(identityIqReport([
+      tradeline('CHASE CARD', [
+        ['Account #:', row(['426600******', '426600XXXXXX', '4266********'])],
+        ['Account Status:', row(['Closed - Charge Off', 'Closed - Charge Off', 'Closed - Charge Off'])],
+        ['Past Due:', row(['$500.00', '$500.00', '$500.00'])],
+        ['Payment Status:', row(['Collection/Chargeoff', 'Collection/Chargeoff', 'Collection/Chargeoff'])],
+      ]),
+    ]));
+    expect(parsedReport.negativeItems).toHaveLength(3);
+    const items = inserted(negativeItems).map(c => c.values as Record<string, unknown>);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ onTransunion: true, onExperian: true, onEquifax: true });
+    const transunion = storedAccounts().find(a => a.bureau === 'transunion');
+    expect(items[0].creditAccountId).toBe(transunion?.id);
+  });
+
+  it('stores one row per bureau group when one tradeline is late on one bureau and charged off on the others', async () => {
+    await ingestParsed(identityIqReport([
+      tradeline('CHASE CARD', [
+        ['Account #:', row(['4266****', '4266****', '4266****'])],
+        ['Account Status:', row(['Open', 'Closed - Charge Off', 'Closed - Charge Off'])],
+        ['Past Due:', row(['$0.00', '$500.00', '$500.00'])],
+        ['Payment Status:', row(['Late 30 Days', 'Collection/Chargeoff', 'Collection/Chargeoff'])],
+        ['Date of First Delinquency:', row(['01/01/2023', '01/01/2023', '01/01/2023'])],
+        ['Estimated Date of Removal:', row(['01/2030', '01/2030', '01/2030'])],
+      ], { newest: '2024-03', months: 6, transunion: { fill: true, codes: { '2024-01': '30' } }, experian: { fill: true }, equifax: { fill: true } }),
+    ]));
+    const items = inserted(negativeItems).map(c => c.values as Record<string, unknown>);
+    expect(items).toHaveLength(2);
+    const late = items.find(i => i.itemType === 'late_payment');
+    const chargeOff = items.find(i => i.itemType === 'charge_off');
+    expect(late).toMatchObject({ onTransunion: true, onExperian: false, onEquifax: false });
+    expect(chargeOff).toMatchObject({ onTransunion: false, onExperian: true, onEquifax: true });
+    expect(late?.experianDate).toBeUndefined();
+    expect(chargeOff?.transunionDate).toBeUndefined();
+    expect((late?.dateOfFirstDelinquency as Date).toISOString()).toBe('2023-01-01T00:00:00.000Z');
+    expect((chargeOff?.dateOfFirstDelinquency as Date).toISOString()).toBe('2023-01-01T00:00:00.000Z');
+  });
+
+  it('stores separate rows when one bureau reports a different DOFD for the same charge-off', async () => {
+    await ingestParsed(identityIqReport([
+      tradeline('CHASE CARD', [
+        ['Account #:', row(['4266****', '4266****', '4266****'])],
+        ['Account Status:', row(['Closed - Charge Off', 'Closed - Charge Off', 'Closed - Charge Off'])],
+        ['Past Due:', row(['$500.00', '$500.00', '$500.00'])],
+        ['Payment Status:', row(['Collection/Chargeoff', 'Collection/Chargeoff', 'Collection/Chargeoff'])],
+        ['Date of First Delinquency:', row(['01/01/2023', '03/01/2023', '01/01/2023'])],
+        ['Estimated Date of Removal:', row(['01/2030', '03/2030', '01/2030'])],
+      ]),
+    ]));
+    const items = inserted(negativeItems).map(c => c.values as Record<string, unknown>);
+    expect(items).toHaveLength(2);
+    const shared = items.find(i => i.onTransunion);
+    const odd = items.find(i => i.onExperian);
+    expect(shared).toMatchObject({ onTransunion: true, onExperian: false, onEquifax: true });
+    expect(odd).toMatchObject({ onTransunion: false, onExperian: true, onEquifax: false });
+    expect((shared?.dateOfFirstDelinquency as Date).toISOString()).toBe('2023-01-01T00:00:00.000Z');
+    expect((odd?.dateOfFirstDelinquency as Date).toISOString()).toBe('2023-03-01T00:00:00.000Z');
+    expect((odd?.bureauStatedRemovalDate as Date).toISOString()).toBe('2030-03-01T00:00:00.000Z');
+  });
+
+  it('links two same-issuer cards with identical masks to their own account and derogatory record', async () => {
+    await ingestParsed(identityIqReport([
+      tradeline('CHASE CARD', [
+        ['Account #:', row(['4266****', '4266****', '4266****'])],
+        ['Account Status:', row(['Open', 'Open', 'Open'])],
+        ['Past Due:', row(['$0.00', '$0.00', '$0.00'])],
+        ['Payment Status:', row(['Current', 'Current', 'Current'])],
+      ]),
+      tradeline('CHASE CARD', [
+        ['Account #:', row(['4266****', '4266****', '4266****'])],
+        ['Account Status:', row(['Closed - Charge Off', 'Open', 'Open'])],
+        ['Past Due:', row(['$900.00', '$0.00', '$0.00'])],
+        ['Payment Status:', row(['Collection/Chargeoff', 'Current', 'Current'])],
+      ]),
+    ]));
+    const items = inserted(negativeItems).map(c => c.values as Record<string, unknown>);
+    expect(items).toHaveLength(1);
+    const second = storedAccounts().filter(a => a.tradelineKey?.endsWith('identityiq-1'));
+    expect(items[0]).toMatchObject({
+      creditAccountId: second.find(a => a.bureau === 'transunion')?.id,
+      onTransunion: true, onExperian: false, onEquifax: false,
+    });
   });
 
   it('clears the previous public records when it parses again', async () => {

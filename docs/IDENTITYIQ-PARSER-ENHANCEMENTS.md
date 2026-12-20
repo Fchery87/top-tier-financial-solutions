@@ -68,7 +68,7 @@ function extractPaymentHistory(
 
 **How it works:**
 1. Finds the `.addr_hsrty` table within or after each account table
-2. Parses rows by bureau (Row 1 = TransUnion, Row 2 = Experian, Row 3 = Equifax)
+2. Reads the Month and Year rows and each bureau row by its label (real exports print Month, Year, TransUnion, Experian, Equifax) and emits a month-keyed grid per bureau (`{ transunion: { "2023-01": "60" } }`). No grid is stored when the table is missing or empty.
 3. Counts cells with late status classes (`hstry-30`, `hstry-60`, etc.)
 4. Computes `maxLateDays` for each bureau (0, 30, 60, 90, 120, 150, or 180)
 

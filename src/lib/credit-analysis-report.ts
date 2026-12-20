@@ -1346,9 +1346,9 @@ export function generateCreditAnalysisReportHTML(data: CreditAnalysisReportData)
         ${derogatoryAccounts.map(acc => `
         <tr>
           <td><strong>${escapeHtml(acc.creditorName)}</strong></td>
-          <td>${escapeHtml(acc.transunion.accountDate || '-')}</td>
-          <td>${escapeHtml(acc.experian.accountDate || '-')}</td>
-          <td>${escapeHtml(acc.equifax.accountDate || '-')}</td>
+          <td>${escapeHtml(acc.transunion.isDerogatory !== false ? acc.transunion.accountDate || '-' : '-')}</td>
+          <td>${escapeHtml(acc.experian.isDerogatory !== false ? acc.experian.accountDate || '-' : '-')}</td>
+          <td>${escapeHtml(acc.equifax.isDerogatory !== false ? acc.equifax.accountDate || '-' : '-')}</td>
           <td><span class="issue-tag ${acc.uniqueStatus.toLowerCase().includes('collection') ? 'issue-collection' : acc.uniqueStatus.toLowerCase().includes('late') ? 'issue-late' : 'issue-chargeoff'}">${escapeHtml(acc.uniqueStatus)}</span></td>
         </tr>
         `).join('')}

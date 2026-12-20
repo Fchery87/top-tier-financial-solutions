@@ -122,6 +122,8 @@ export interface ParsedNegativeItem {
   dateOfFirstDelinquency?: Date;
   bureauStatedRemovalDate?: Date;
   bureau?: string;
+  /** Parser tradeline this item came from (same value on every bureau's view). Links items to accounts when numbers are masked alike. */
+  tradelineGroup?: string;
   riskSeverity: string;
 }
 
@@ -185,33 +187,27 @@ export interface PaymentHistorySummary {
 }
 
 // Derogatory account with per-bureau details
+/** One bureau's view of a derogatory tradeline. */
+export interface DerogatoryBureauView {
+  accountNumber?: string;
+  accountStatus?: string;
+  accountDate?: string;
+  paymentStatus?: string;
+  paymentHistory?: PaymentHistorySummary;
+  dateOfFirstDelinquency?: Date;
+  bureauStatedRemovalDate?: Date;
+  /** Set by parsers that decide per bureau; when absent, presence falls back to the bureau's statuses. */
+  isDerogatory?: boolean;
+}
+
 export interface DerogatoryAccount {
   creditorName: string;
+  /** Parser tradeline this record describes; matches ParsedAccount.tradelineGroup and ParsedNegativeItem.tradelineGroup. */
+  tradelineGroup?: string;
   uniqueStatus: string;
-  transunion: {
-    accountStatus?: string;
-    accountDate?: string;
-    paymentStatus?: string;
-    paymentHistory?: PaymentHistorySummary;
-    dateOfFirstDelinquency?: Date;
-    bureauStatedRemovalDate?: Date;
-  };
-  experian: {
-    accountStatus?: string;
-    accountDate?: string;
-    paymentStatus?: string;
-    paymentHistory?: PaymentHistorySummary;
-    dateOfFirstDelinquency?: Date;
-    bureauStatedRemovalDate?: Date;
-  };
-  equifax: {
-    accountStatus?: string;
-    accountDate?: string;
-    paymentStatus?: string;
-    paymentHistory?: PaymentHistorySummary;
-    dateOfFirstDelinquency?: Date;
-    bureauStatedRemovalDate?: Date;
-  };
+  transunion: DerogatoryBureauView;
+  experian: DerogatoryBureauView;
+  equifax: DerogatoryBureauView;
 }
 
 // Public record item
