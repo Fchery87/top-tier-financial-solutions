@@ -166,10 +166,19 @@ describe('analyzeCreditReport: ticket 12 provider routing', () => {
   });
 
   it('marks an AnnualCreditReport file as an annual disclosure and holds it for review', async () => {
-    setup({ report: report({ isAnnualDisclosure: false }), parsedValue: parsedBase({ detectedSource: { source: 'annualcreditreport', confidence: 'medium', signatures: [] } }) });
+    setup({ report: report({ isAnnualDisclosure: false }), parsedValue: parsedBase({ detectedSource: { source: 'annualcreditreport', confidence: 'medium', signatures: [], specificSources: ['annualcreditreport'] } }) });
     await analyzeCreditReport('rep-1');
     expect(reportUpdates()).toContainEqual({ isAnnualDisclosure: true });
     expect(reportUpdates().at(-1)).toMatchObject({ parserReviewStatus: 'needs_review' });
+  });
+
+  it.each([
+    ['another provider also has specific marks (Privacy Guard with the legal line)', { source: 'annualcreditreport', confidence: 'high', signatures: [], specificSources: ['annualcreditreport', 'privacyguard'] }],
+    ['the detection is low confidence', { source: 'annualcreditreport', confidence: 'low', signatures: [], specificSources: ['annualcreditreport'] }],
+  ])('does not flag an annual disclosure when %s', async (_name, detectedSource) => {
+    setup({ report: report({ isAnnualDisclosure: false }), parsedValue: parsedBase({ detectedSource }) });
+    await analyzeCreditReport('rep-1');
+    expect(reportUpdates()).not.toContainEqual({ isAnnualDisclosure: true });
   });
 
   it('recomputes negativity when the provider was only a low-confidence guess (generic reader fallback)', async () => {

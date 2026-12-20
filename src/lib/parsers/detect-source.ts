@@ -24,6 +24,8 @@ export interface SourceDetectionResult {
   confidence: 'high' | 'medium' | 'low';
   detectedBureau?: 'transunion' | 'experian' | 'equifax' | 'combined';
   signatures: string[];
+  /** Sources with at least one provider-specific (weight above generic) mark. */
+  specificSources?: CreditReportSource[];
 }
 
 // Signature patterns for each source, with a weight. Provider-specific marks (a provider's own name
@@ -192,7 +194,19 @@ function detectWith(content: string, formatSignatures: Array<[CreditReportSource
     confidence,
     detectedBureau: detectBureau(content),
     signatures: matchedSignatures,
+    specificSources: [...specific.keys()],
   };
+}
+
+/**
+ * True only for evidence of a free annual disclosure: AnnualCreditReport above low confidence and no other
+ * provider with a provider-specific mark. (High confidence is unreachable for this source: its only strong mark
+ * is the annualcreditreport name, and the rest of its marks are loose or generic.) A monitoring service's report that merely carries the
+ * annualcreditreport.com legal line therefore does not qualify. Detection without per-provider data does not qualify.
+ */
+export function isConfidentAnnualDisclosure(detection: SourceDetectionResult | undefined): boolean {
+  if (!detection || detection.source !== 'annualcreditreport' || detection.confidence === 'low' || !detection.specificSources) return false;
+  return detection.specificSources.every((source) => source === 'annualcreditreport');
 }
 
 export function detectBureau(content: string): 'transunion' | 'experian' | 'equifax' | 'combined' | undefined {

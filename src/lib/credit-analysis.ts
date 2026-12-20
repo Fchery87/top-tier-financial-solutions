@@ -25,7 +25,7 @@ import {
   type ParsedNegativeItem,
 } from './parsers/pdf-parser';
 import { parseHtmlCreditReport } from './parsers/html-parser';
-import { hasDedicatedParser } from './parsers/detect-source';
+import { hasDedicatedParser, isConfidentAnnualDisclosure } from './parsers/detect-source';
 import { PdfTooLargeError, ScannedPdfError } from './parsers/pdf-text';
 import {
   isAccountNegative,
@@ -319,7 +319,7 @@ async function persistParsedReport(
     const detectedProvider = detected && detected.confidence !== 'low' ? detected.source : undefined;
     const reportFacts = {
       ...(!report.sourceProvider && (detectedProvider === 'identityiq' || detectedProvider === 'smartcredit') ? { sourceProvider: detectedProvider } : {}),
-      ...(!report.isAnnualDisclosure && detectedProvider === 'annualcreditreport' ? { isAnnualDisclosure: true } : {}),
+      ...(!report.isAnnualDisclosure && isConfidentAnnualDisclosure(detected) ? { isAnnualDisclosure: true } : {}),
     };
     if (Object.keys(reportFacts).length) {
       const updated = await db.update(creditReports).set(reportFacts).where(ownsLock).returning({ id: creditReports.id });

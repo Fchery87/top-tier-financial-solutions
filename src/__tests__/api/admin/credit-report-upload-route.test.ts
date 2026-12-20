@@ -141,6 +141,19 @@ describe('POST /api/workspace/credit-reports/upload', () => {
     expect(valuesMock).toHaveBeenCalledWith(expect.objectContaining({ isAnnualDisclosure: true }));
   });
 
+  it('does not flag a Privacy Guard report that only carries the annualcreditreport.com legal line', async () => {
+    const html = new File(['<html><body>PrivacyGuard Member Report. Get your Free Annual Credit Report at annualcreditreport.com</body></html>'], 'pg.html', { type: 'text/html' });
+    const response = await post(upload({ file: html, client_id: 'c1' }));
+    expect(response.status).toBe(201);
+    expect(valuesMock).toHaveBeenCalledWith(expect.objectContaining({ isAnnualDisclosure: false }));
+  });
+
+  it('still honours the upload checkbox for a Privacy Guard report', async () => {
+    const html = new File(['<html><body>PrivacyGuard Member Report. annualcreditreport.com</body></html>'], 'pg.html', { type: 'text/html' });
+    await post(upload({ file: html, client_id: 'c1', is_annual_disclosure: 'true' }));
+    expect(valuesMock).toHaveBeenCalledWith(expect.objectContaining({ isAnnualDisclosure: true }));
+  });
+
   it('marks an AnnualCreditReport HTML upload as an annual disclosure from source detection', async () => {
     const html = new File(['<html><body>AnnualCreditReport.com Free Annual Credit Report</body></html>'], 'acr.html', { type: 'text/html' });
     const response = await post(upload({ file: html, client_id: 'c1' }));

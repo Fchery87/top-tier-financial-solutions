@@ -1,4 +1,4 @@
-import { detectCreditReportSource } from '@/lib/parsers/detect-source';
+import { detectCreditReportSource, isConfidentAnnualDisclosure } from '@/lib/parsers/detect-source';
 import { contentMatchesDeclaredType } from '@/lib/client-documents/file-safety';
 import {
   ConnectorInputError,
@@ -79,10 +79,12 @@ export const fileUploadConnector: CreditReportConnector = {
     assertContentMatches(fileType, buffer);
 
     let sourceProvider: string | null = null;
+    let annualEvidence = false;
     if (fileType !== 'pdf') {
       // Detection is best effort: a detector failure must never fail a valid upload.
       try {
         const detected = detectCreditReportSource(buffer.toString('utf8'));
+        annualEvidence = isConfidentAnnualDisclosure(detected);
         // Generic bureau marks alone (low confidence) do not name a provider.
         if (detected.source !== 'unknown' && detected.confidence !== 'low') sourceProvider = detected.source;
       } catch {
@@ -97,7 +99,7 @@ export const fileUploadConnector: CreditReportConnector = {
       bureau: (bureau || 'combined') as CreditReportFile['bureau'],
       reportDate: parsedReportDate,
       sourceProvider,
-      isAnnualDisclosure: isAnnualDisclosure === true || sourceProvider === 'annualcreditreport',
+      isAnnualDisclosure: isAnnualDisclosure === true || annualEvidence,
     };
   },
 };

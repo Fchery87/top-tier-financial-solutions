@@ -184,13 +184,16 @@ function bureauOfSection($: cheerio.CheerioAPI, el: Element): ParsedAccountBurea
 const SCORE_VALUE = '.score-value, .score-num, [class*="scoreValue"]';
 const inScoreRange = (value: number) => value >= 300 && value <= 850;
 
+// A whole phone number (dotted, dashed, spaced or parenthesised, optional leading 1), bounded so it stays linear.
+const PHONE_NUMBER = /(?<!\d)(?:\+?1[\s.-]{0,2})?(?:\(\d{3}\)|\d{3})[\s.-]{0,2}\d{3}[\s.-]{0,2}\d{4}(?!\d)/g;
+
 /** The explicit score field first; only then the card text, skipping ranges such as "300-850". */
 function cardScore(card: cheerio.Cheerio<AnyNode>): number | undefined {
   for (const field of card.find(SCORE_VALUE).toArray()) {
     const match = cheerio.load(field).root().text().match(/\b(\d{3})\b/);
     if (match && inScoreRange(parseInt(match[1], 10))) return parseInt(match[1], 10);
   }
-  for (const match of card.text().matchAll(/(?<![\d(-])(\d{3})(?![\d)]|\s*-\s*\d)/g)) {
+  for (const match of card.text().replace(PHONE_NUMBER, ' ').matchAll(/(?<![\d(-])(\d{3})(?![\d)]|\s*-\s*\d)/g)) {
     if (inScoreRange(parseInt(match[1], 10))) return parseInt(match[1], 10);
   }
   return undefined;

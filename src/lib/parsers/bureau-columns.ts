@@ -89,6 +89,12 @@ const PAID = /\bpaid\b/i;
 // "Never delinquent", "no derogatory" and "not delinquent" are clean statuses, not derogatory ones.
 const DEROGATORY = /(?<!\b(?:never|no|not|non)[\s-]+)\b(?:derog(?:atory)?|delinquent|repossess(?:ion|ed)|foreclos(?:ure|ed)|bankruptcy|settled\s+for\s+less)\b/i;
 
+// A negated late or delinquent phrase as a whole: "never 30 days delinquent", "no delinquency", "not late 90".
+// Only day counts and a few filler words may sit between the negation and the term, and a "|" field break
+// ends the phrase, so a positive value in another status field is never removed.
+const NEGATED_LATE_PHRASE = /\b(?:never|no|not|non)[\s-]+(?:(?:\d{2,3}(?:\s*-\s*\d{2,3})?\s*days?|been|currently|in)\s+){0,3}(?:late|delinquen(?:t|cy)|derog(?:atory)?|past\s+due)\b(?:\s+\d{2,3}\b)?/gi;
+const withoutNegatedLate = (status: string) => status.replace(NEGATED_LATE_PHRASE, ' ');
+
 export interface StatusReading {
   accountStatus: 'open' | 'closed' | 'collection' | 'charge_off' | 'paid';
   /** current, collection, charge_off or N_days_late. */
@@ -104,7 +110,8 @@ export interface StatusReading {
 export function readStatus(fields: { accountStatus?: string; paymentStatus?: string; accountType?: string; accountTypeDetail?: string }): StatusReading {
   const status = [fields.accountStatus, fields.paymentStatus].filter(Boolean).join(' | ');
   const type = [fields.accountType, fields.accountTypeDetail].filter(Boolean).join(' ');
-  const lateMatch = status.match(LATE);
+  const positive = withoutNegatedLate(status);
+  const lateMatch = positive.match(LATE);
   const lateDays = lateMatch ? parseInt(lateMatch[1] ?? lateMatch[2], 10) : 0;
 
   let accountStatus: StatusReading['accountStatus'] = 'open';
@@ -120,7 +127,7 @@ export function readStatus(fields: { accountStatus?: string; paymentStatus?: str
   else if (accountStatus === 'charge_off') paymentStatus = 'charge_off';
   else if (lateDays) paymentStatus = `${lateDays}_days_late`;
 
-  const derogatory = accountStatus === 'collection' || accountStatus === 'charge_off' || lateDays >= 30 || DEROGATORY.test(status);
+  const derogatory = accountStatus === 'collection' || accountStatus === 'charge_off' || lateDays >= 30 || DEROGATORY.test(positive);
   return { accountStatus, paymentStatus, lateDays, derogatory };
 }
 

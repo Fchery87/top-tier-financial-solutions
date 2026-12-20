@@ -175,6 +175,21 @@ describe('SmartCredit score cards', () => {
     expect(parseSmartCreditReport(html).scores).toMatchObject({ transunion: 701, experian: 688 });
   });
 
+  it.each(['800.916.8800', '800 916 8800', '800-916-8800', '(800) 916-8800', '1-800-916-8800', '+1 800 916 8800', '1.800.916.8800'])(
+    'never reads the phone number %s as a score', (phone) => {
+      const html = `<html><body><div class="score-card" data-bureau="transunion">Call TransUnion support at ${phone}</div></body></html>`;
+      expect(parseSmartCreditReport(html).scores.transunion).toBeUndefined();
+    });
+
+  it('still reads a score printed next to a phone number, and a bare card', () => {
+    const html = `<html><body>
+      <div class="score-card" data-bureau="transunion">TransUnion 712</div>
+      <div class="score-card" data-bureau="experian">Experian call 800 916 8800 score 688</div>
+      <div class="score-card" data-bureau="equifax">Equifax <span class="score-value">702</span> support 800.916.8800</div>
+    </body></html>`;
+    expect(parseSmartCreditReport(html).scores).toMatchObject({ transunion: 712, experian: 688, equifax: 702 });
+  });
+
   it('falls back to the card text without reading a range as a score', () => {
     const html = '<html><body><div class="score-card" data-bureau="equifax">Equifax range 300-850 score 702</div></body></html>';
     expect(parseSmartCreditReport(html).scores.equifax).toBe(702);

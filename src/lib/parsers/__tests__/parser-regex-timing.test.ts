@@ -16,7 +16,7 @@ describe('parser patterns stay linear on adversarial input', () => {
   it.each(['TransUnion Score ', 'Experian ', 'Equifax FICO 8 ', 'Experian score 475 ', 'TransUnion score 1-'])(
     'scoresFromText on repeated %s', (unit) => under(3000, () => scoresFromText(repeat(unit))));
 
-  it.each(['never ', '30-', '30 - 59 ', 'derog ', ' ', 'late ', '$(-'])(
+  it.each(['never 30 days ', 'no been in ', 'never ', '30-', '30 - 59 ', 'derog ', ' ', 'late ', '$(-'])(
     'readStatus on repeated %j', (unit) => under(3000, () => readStatus({ accountStatus: repeat(unit), paymentStatus: repeat(unit) })));
 
   it('fieldForLabel and parseMoney on long labels and amounts', () => {

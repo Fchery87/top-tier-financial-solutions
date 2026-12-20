@@ -89,6 +89,23 @@ describe('readStatus: review round 3', () => {
   });
 });
 
+describe('readStatus: negated phrases as a whole', () => {
+  it.each(['Never 30 days delinquent', 'Never late', 'No delinquency', 'Not 60 days delinquent', 'Never 30-59 days late', 'No derogatory', 'Never delinquent'])(
+    '%s is not derogatory', (phrase) => {
+      expect(readStatus({ paymentStatus: phrase })).toMatchObject({ derogatory: false, lateDays: 0 });
+    });
+
+  it.each(['30 days delinquent', 'Derogatory', 'Delinquent', '60 Days Late', 'Late 90'])('%s is derogatory', (phrase) => {
+    expect(readStatus({ paymentStatus: phrase }).derogatory).toBe(true);
+  });
+
+  it('keeps an independent positive status field when the other field is negated', () => {
+    expect(readStatus({ accountStatus: 'Never delinquent', paymentStatus: 'Derogatory' }).derogatory).toBe(true);
+    expect(readStatus({ accountStatus: 'Never late', paymentStatus: '60 days late' })).toMatchObject({ derogatory: true, lateDays: 60 });
+    expect(readStatus({ accountStatus: 'Derogatory', paymentStatus: 'Never late' }).derogatory).toBe(true);
+  });
+});
+
 describe('parseMoney', () => {
   it('keeps the sign', () => {
     expect(parseMoney('-$50.00')).toBe(-5000);
