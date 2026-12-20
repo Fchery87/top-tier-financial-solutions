@@ -168,4 +168,17 @@ describe('POST /api/workspace/disputes/[id]/letter/rewrite', () => {
     expect(dbMock.insert).toHaveBeenCalledOnce();
     expect(recordLetterRevisionMock).not.toHaveBeenCalled();
   });
+
+  it('returns 503 without saving when no LLM API key is configured', async () => {
+    mockDisputeQueries();
+    rewriteLetterMock.mockResolvedValue({ letter: dispute.letterContent, blocked: false, findings: [], attempts: 0, unavailable: true });
+
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
+    const response = await POST(request({ mode: 'rewrite' }), { params: Promise.resolve({ id: 'dispute-1' }) });
+
+    expect(response.status).toBe(503);
+    expect((await response.json()).error).toContain('LLM');
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
 });

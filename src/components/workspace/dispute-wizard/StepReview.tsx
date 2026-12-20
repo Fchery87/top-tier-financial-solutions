@@ -18,7 +18,8 @@ export function StepReview() {
     generationMethod, aiAnalysisResults, aiAnalysisSummary, confidenceThreshold,
     generatedLetters,
     setGeneratedLetters,
-    bulkTrackingNumber, setBulkTrackingNumber, bulkSendDate, setBulkSendDate,
+    bulkTrackingNumber, trackingNumbersByBureau, setTrackingNumbersByBureau,
+    bulkSubmissionMethod, setBulkSubmissionMethod, bulkSendDate, setBulkSendDate,
     markingAsSent, bulkSentSuccess, handleBulkMarkAsSent,
     selectedEvidenceIds, evidenceDocuments,
     setShowEvidenceUploadModal,
@@ -119,15 +120,26 @@ export function StepReview() {
         <CardContent className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="text-sm font-medium mb-1 block">Tracking Number (Optional)</label>
-              <Input placeholder="e.g., 9400111899223100034012" value={bulkTrackingNumber} onChange={(e) => setBulkTrackingNumber(e.target.value)} />
-              <p className="text-xs text-muted-foreground mt-1">USPS Certified Mail tracking number</p>
+              <label className="text-sm font-medium mb-1 block">Submission method</label>
+              <select value={bulkSubmissionMethod ?? 'online'} onChange={(e) => setBulkSubmissionMethod?.(e.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+                <option value="online">Online portal</option>
+                <option value="certified_mail">Certified mail</option>
+                <option value="regular_mail">Regular mail</option>
+                <option value="email">Email</option>
+              </select>
+              <p className="text-xs text-muted-foreground mt-1">Stored with each bureau submission.</p>
             </div>
             <div>
               <label className="text-sm font-medium mb-1 block">Send Date</label>
               <Input type="date" value={bulkSendDate} onChange={(e) => setBulkSendDate(e.target.value)} />
               <p className="text-xs text-muted-foreground mt-1">Defaults to today if not set</p>
             </div>
+          </div>
+          <div className="space-y-2">
+            <label className="text-sm font-medium block">Tracking number by bureau (optional)</label>
+            {Array.from(new Set(generatedLetters.map((letter) => letter.bureau))).map((bureau) => (
+              <Input key={bureau} aria-label={`${bureau} tracking number`} placeholder={`${bureau} tracking number`} value={trackingNumbersByBureau?.[bureau.toLowerCase()] ?? bulkTrackingNumber} onChange={(event) => setTrackingNumbersByBureau?.({ ...(trackingNumbersByBureau ?? {}), [bureau.toLowerCase()]: event.target.value })} />
+            ))}
           </div>
           <Button className="w-full" onClick={handleBulkMarkAsSent} disabled={markingAsSent || generatedLetters.length === 0}>
             {markingAsSent ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Saving Disputes...</> : <><CheckCircle className="w-4 h-4 mr-2" />Mark All {generatedLetters.length} Disputes as Sent</>}
