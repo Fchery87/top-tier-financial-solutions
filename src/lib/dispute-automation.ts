@@ -11,7 +11,7 @@ export type EscalationPlanInput =
 export interface EscalationPlan {
   nextRound: number;
   targetRecipient: 'bureau' | 'cfpb';
-  disputeType: 'method_of_verification' | 'new_evidence' | 'fcra_violation_notice';
+  disputeType: 'method_of_verification' | 'new_evidence' | 'fcra_violation_notice' | 'demand_deletion';
   methodology: 'method_of_verification' | 'factual';
   reasonCodes: string[];
   customReason: string;
@@ -26,14 +26,14 @@ export interface EscalationHealthInput {
   staleAfterHours: number;
 }
 
-export function calculateDisputeDeadlines(sentAt: Date, escalationPath?: string | null): {
+export function calculateDisputeDeadlines(sentAt: Date, escalationPath?: string | null, isAnnualDisclosure = false): {
   responseDeadline: Date;
   escalationReadyAt: Date;
 } {
   const responseDeadline = new Date(sentAt);
-  responseDeadline.setDate(responseDeadline.getDate() + 30);
+  responseDeadline.setDate(responseDeadline.getDate() + (isAnnualDisclosure ? 45 : 30));
 
-  const escalationDays = escalationPath === 'creditor' || escalationPath === 'collector' ? 45 : 35;
+  const escalationDays = isAnnualDisclosure ? 50 : escalationPath === 'creditor' || escalationPath === 'collector' ? 45 : 35;
   const escalationReadyAt = new Date(sentAt);
   escalationReadyAt.setDate(escalationReadyAt.getDate() + escalationDays);
 
@@ -82,10 +82,10 @@ export function buildEscalationPlan(input: EscalationPlanInput): EscalationPlan 
     return {
       nextRound,
       targetRecipient: 'bureau',
-      disputeType: 'method_of_verification',
-      methodology: 'method_of_verification',
-      reasonCodes: ['no_response', 'request_verification_method'],
-      customReason: `No timely response to Round ${input.currentRound}. Requesting verification method and reinvestigation.`,
+        disputeType: 'demand_deletion',
+        methodology: 'factual',
+        reasonCodes: ['no_response', 'demand_deletion'],
+        customReason: `No timely response to Round ${input.currentRound}. Demanding deletion of information the bureau did not investigate.`,
     };
   }
 

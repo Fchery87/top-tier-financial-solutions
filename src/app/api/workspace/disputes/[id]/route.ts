@@ -4,6 +4,7 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
 import { clients, disputes, negativeItems, disputeOutcomes } from '@/db/schema';
+import { creditReports } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
@@ -416,9 +417,16 @@ export async function PUT(
       // Set response deadline and escalationReadyAt when marked as sent
       if (effectiveSentAt) {
         const sendDate = new Date(effectiveSentAt);
+        const [report] = currentDispute.negativeItemId
+          ? await db.select({ isAnnualDisclosure: creditReports.isAnnualDisclosure })
+            .from(negativeItems)
+            .innerJoin(creditReports, eq(negativeItems.creditReportId, creditReports.id))
+            .where(eq(negativeItems.id, currentDispute.negativeItemId)).limit(1)
+          : [];
         const { responseDeadline, escalationReadyAt } = calculateDisputeDeadlines(
           sendDate,
-          currentDispute.escalationPath
+          currentDispute.escalationPath,
+          report?.isAnnualDisclosure === true,
         );
         updateData.responseDeadline = responseDeadline;
         updateData.escalationReadyAt = escalationReadyAt;

@@ -46,6 +46,14 @@ export interface LetterGenerationResult {
   failureReason?: LetterFallbackReason;
 }
 
+export class LetterLintBlockedError extends Error {
+  readonly code = 'LETTER_LINT_BLOCKED';
+  constructor(message: string) {
+    super(message);
+    this.name = 'LetterLintBlockedError';
+  }
+}
+
 function providerFailureReason(error: unknown): LetterFallbackReason {
   return error instanceof LetterDraftError ? error.reason : 'provider_error';
 }
@@ -56,7 +64,7 @@ function providerFailureReason(error: unknown): LetterFallbackReason {
  */
 async function renderWithFallback(options: {
   llmConfig: LLMConfig;
-  buildPrompt: () => string;
+  buildPrompt: (feedback?: string) => string;
   render: (draft: string) => string;
   fallback: () => string;
   lint: (letter: string) => void;
@@ -65,7 +73,11 @@ async function renderWithFallback(options: {
   const fallbackResult = (failureReason: LetterFallbackReason, error?: unknown): LetterGenerationResult => {
     logServerEvent({ level: failureReason === 'missing_api_key' ? 'warn' : 'error', event: 'server.lib.ai.letter.generator.template_fallback', error: error ?? failureReason });
     const letter = options.fallback();
-    options.lint(letter);
+    try {
+      options.lint(letter);
+    } catch (lintError) {
+      throw new LetterLintBlockedError(lintError instanceof Error ? lintError.message : 'Deterministic fallback failed output linting.');
+    }
     return { letter, source: 'template_fallback', failureReason };
   };
 
@@ -75,25 +87,32 @@ async function renderWithFallback(options: {
 }
 
 async function generateOrFallBack(
-  options: { llmConfig: LLMConfig; buildPrompt: () => string; render: (draft: string) => string; lint: (letter: string) => void },
+  options: { llmConfig: LLMConfig; buildPrompt: (feedback?: string) => string; render: (draft: string) => string; lint: (letter: string) => void },
   fallbackResult: (failureReason: LetterFallbackReason, error?: unknown) => LetterGenerationResult,
 ): Promise<LetterGenerationResult> {
   if (!options.llmConfig.apiKey) return fallbackResult('missing_api_key');
 
-  let draft: string;
-  try {
-    draft = await generateWithLLM(options.buildPrompt(), options.llmConfig, 'text');
-  } catch (error) {
-    return fallbackResult(providerFailureReason(error), error);
+  let feedback: string | undefined;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let draft: string;
+    try {
+      draft = await generateWithLLM(options.buildPrompt(feedback), options.llmConfig, 'text');
+    } catch (error) {
+      return fallbackResult(providerFailureReason(error), error);
+    }
+    try {
+      const letter = options.render(draft);
+      options.lint(letter);
+      return { letter, source: 'ai' };
+    } catch (error) {
+      if (attempt === 0) {
+        feedback = `The previous draft failed deterministic linting. Correct these findings and do not add unsupported claims: ${error instanceof Error ? error.message : 'lint failure'}`;
+        continue;
+      }
+      return fallbackResult('lint_failed', error);
+    }
   }
-
-  try {
-    const letter = options.render(draft);
-    options.lint(letter);
-    return { letter, source: 'ai' };
-  } catch (error) {
-    return fallbackResult('lint_failed', error);
-  }
+  return fallbackResult('lint_failed');
 }
 
 /** The decrypted consumer a letter is from; see `loadLetterConsumerIdentity`. */
@@ -272,7 +291,7 @@ function buildMultiItemLetterLintContext(params: GenerateMultiItemLetterParams) 
 function assertLetterLint(letter: string, context: ReturnType<typeof buildLetterLintContext> | ReturnType<typeof buildMultiItemLetterLintContext>): void {
   const lintResult = lintGeneratedLetter(letter, context);
   if (lintResult.blocked) {
-    throw new Error(`Letter lint failed: ${lintResult.findings.filter(finding => finding.severity === 'block').map(finding => finding.message).join(' ')}`);
+    throw new LetterLintBlockedError(`Letter lint failed: ${lintResult.findings.filter(finding => finding.severity === 'block').map(finding => `${finding.code}: ${finding.message}`).join(' ')}`);
   }
 }
 
@@ -313,7 +332,7 @@ function appendEnclosures(letter: string, enclosures?: EvidenceEnclosure[]): str
 export async function generateUniqueDisputeLetter(params: GenerateLetterParams): Promise<LetterGenerationResult> {
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
-    buildPrompt: () => buildManualLetterPrompt(params),
+    buildPrompt: (feedback) => `${buildManualLetterPrompt(params)}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
     render: (draft) => renderSingleItemLetter(draft, params),
     fallback: () => renderSingleItemLetter(buildNeutralFallbackLetter(params), params),
     lint: (letter) => assertLetterLint(letter, buildLetterLintContext(params)),
@@ -343,7 +362,7 @@ interface GenerateMultiItemLetterParams {
 export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLetterParams): Promise<LetterGenerationResult> {
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
-    buildPrompt: () => buildMultiItemDisputeLetterPrompt({ ...params, clientData: { name: params.clientData.fullName } }),
+    buildPrompt: (feedback) => `${buildMultiItemDisputeLetterPrompt({ ...params, clientData: { name: params.clientData.fullName } })}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
     render: (draft) => renderMultiItemLetter(draft, params),
     fallback: () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params),
     lint: (letter) => assertLetterLint(letter, buildMultiItemLetterLintContext(params)),
@@ -471,6 +490,7 @@ interface AnalyzeItemParams {
   dateOfLastPayment?: string | null;
   /** The Client's current state of residence, for Medical Debt State Rules. */
   clientState?: string | null;
+  counselReviewed?: boolean;
 }
 
 const OBSOLESCENCE_SOURCE_LABELS: Record<ObsolescenceClockConfidence, string> = {
@@ -602,14 +622,10 @@ export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1, 
 
   if (paymentHistory && Object.keys(paymentHistory).length > 0) {
     const normalizedCodes = Object.values(paymentHistory).map((code) => String(code).toUpperCase());
-    const hasLateHistory = normalizedCodes.some((code) => ['30', '60', '90', '120', '150', '180', 'CO', 'COL'].includes(code));
     const allHistoryCurrent = normalizedCodes.every((code) => code === 'OK' || code === 'UNK');
 
-    if (hasLateHistory && (accountStatus === 'current' || paymentStatus === 'current')) {
-      metro2Violations.push('Payment history grid shows late or derogatory codes while the current status remains current.');
-      reasonCodes.push('status_inconsistency');
-      violationSeverities.push(0.7);
-    }
+    // Historical late codes can remain on an account whose current status is
+    // current. The grid alone does not establish a present inconsistency.
 
     if (allHistoryCurrent && ['charge_off', 'collection'].includes(accountStatus || '')) {
       metro2Violations.push('Payment history grid shows only current/unknown codes while the account status is reported as charge-off or collection.');
@@ -690,6 +706,7 @@ export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1, 
     amount,
     dateOfFirstDelinquency: item.dateOfFirstDelinquency,
     clientState: item.clientState,
+    counselReviewed: item.counselReviewed,
     now,
   });
   for (const finding of medicalDebt.findings) {

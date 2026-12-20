@@ -84,6 +84,7 @@ export async function POST(request: Request) {
     // Transform items for analysis with all available Metro 2 data
     const itemsForAnalysis = items.map(item => ({
       clientState,
+      counselReviewed: false,
       id: item.id,
       creditorName: item.creditorName,
       originalCreditor: item.originalCreditor,
@@ -103,6 +104,9 @@ export async function POST(request: Request) {
       highCredit: item.highCredit,
       pastDueAmount: item.pastDueAmount,
       paymentStatus: item.paymentStatus,
+      paymentHistoryGrid: item.account?.paymentHistoryGrid
+        ? (() => { try { return JSON.parse(item.account.paymentHistoryGrid) as Record<string, string>; } catch { return null; } })()
+        : null,
       dateOpened: item.dateOpened?.toISOString() || null,
       remarks: item.remarks,
       monthlyPayment: item.monthlyPayment,

@@ -31,7 +31,10 @@ export interface LetterLintResult {
   reasons: string[];
 }
 
-const OWNERSHIP_DENIAL_PATTERN = /\b(not mine|not my account|does not belong to me|never opened|never authorized|fraudulent account|unauthorized account)\b/i;
+const OWNERSHIP_DENIAL_PATTERN = /\b(not mine|not my account|does not belong to me|never opened|never authorized|fraudulent(?: account)?|unauthorized account)\b/i;
+const NEVER_LATE_PATTERN = /\bnever late\b/i;
+const UNAUTHORIZED_INQUIRY_PATTERN = /\b(?:unauthorized inquiry|did not authorize this inquiry|not authorized(?: this)? inquiry)\b/i;
+const DIRECT_DISPUTE_PATTERN = /(?:FCRA\s*(?:Section|§|\x15)\s*623\(a\)\(8\)|15\s+U\.S\.C\.\s*(?:§|\x15)\s*1681s-2\(a\)\(8\))/i;
 const IDENTITY_THEFT_PATTERN = /\b(identity theft|identity fraud|fraudulent account)\b/i;
 const THREAT_LANGUAGE_PATTERN = /\b(statutory damages|punitive damages|legal action|lawsuit|sue|willful non-compliance)\b/i;
 const ACCOUNT_NUMBER_PATTERN = /\*{2,}\d{4}/g;
@@ -104,10 +107,20 @@ export function lintGeneratedLetter(letter: string, context: LetterLintContext):
     if (!allowed) {
       findings.push({
         code: 'ownership_denial',
-        severity: 'warn',
+        severity: 'block',
         message: 'Letter includes ownership-denial language without an approved ownership-related reason code.',
       });
     }
+  }
+
+  if (NEVER_LATE_PATTERN.test(letter) && !normalizedReasonCodes.has('never_late')) {
+    findings.push({ code: 'unapproved_never_late', severity: 'block', message: 'Letter claims the account was never late without an approved never-late reason code.' });
+  }
+  if (UNAUTHORIZED_INQUIRY_PATTERN.test(letter) && !normalizedReasonCodes.has('unauthorized_inquiry')) {
+    findings.push({ code: 'unapproved_unauthorized_inquiry', severity: 'block', message: 'Letter claims an inquiry was unauthorized without an approved reason code.' });
+  }
+  if (DIRECT_DISPUTE_PATTERN.test(letter)) {
+    findings.push({ code: 'direct_dispute_investigation_demand', severity: 'block', message: 'Letters prepared by this business may not demand a furnisher investigation under FCRA 623(a)(8).' });
   }
 
   if (IDENTITY_THEFT_PATTERN.test(letter) && !context.identityTheftFlag && !normalizedReasonCodes.has('identity_theft') && !normalizedReasonCodes.has('fraud')) {

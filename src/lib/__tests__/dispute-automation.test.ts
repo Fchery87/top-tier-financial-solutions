@@ -7,6 +7,15 @@ import {
 } from '@/lib/dispute-automation';
 
 describe('dispute automation helpers', () => {
+  it('uses 45/50 days for annual disclosures', () => {
+    expect(calculateDisputeDeadlines(new Date('2026-01-01'), 'bureau', true)).toEqual({
+      responseDeadline: new Date('2026-02-15'), escalationReadyAt: new Date('2026-02-20'),
+    });
+  });
+
+  it('demands deletion after a missed first response', () => {
+    expect(buildEscalationPlan({ currentRound: 1, trigger: 'no_response', currentBureau: 'equifax' })).toMatchObject({ disputeType: 'demand_deletion', targetRecipient: 'bureau' });
+  });
   it('calculates bureau deadlines as 30-day response and 35-day escalation', () => {
     const sentAt = new Date('2026-01-01T00:00:00.000Z');
     const { responseDeadline, escalationReadyAt } = calculateDisputeDeadlines(sentAt, 'bureau');

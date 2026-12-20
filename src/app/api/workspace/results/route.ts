@@ -30,7 +30,7 @@ function toISOStringSafe(value: unknown): string | null {
 }
 
 export async function GET(request: NextRequest) {
-  const adminUser = await requireCapability('content:read');
+  const adminUser = await requireCapability('disputes:read');
   if (!adminUser) {
     return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 403 }));
   }
@@ -140,8 +140,9 @@ export async function GET(request: NextRequest) {
       );
 
     const resolvedDisputes = allDisputes.filter(d => d.outcome !== null);
+    const deletedInCohort = allDisputes.filter(d => d.outcome === 'deleted').length;
     const successRate = resolvedDisputes.length > 0
-      ? Math.round((filteredDisputes.length / resolvedDisputes.length) * 100)
+      ? Math.min(100, Math.round((deletedInCohort / resolvedDisputes.length) * 100))
       : 0;
 
     // Get score history to calculate average improvement

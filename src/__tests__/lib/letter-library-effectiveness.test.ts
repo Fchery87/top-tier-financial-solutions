@@ -11,6 +11,10 @@ import { calculateEffectivenessTransition, recordLibraryOutcome } from '@/lib/le
 beforeEach(() => vi.resetAllMocks());
 
 describe('calculateEffectivenessTransition', () => {
+  it('does not decrement success count for a first non-deletion outcome', () => {
+    expect(calculateEffectivenessTransition({ previousOutcome: null, nextOutcome: 'verified', timesUsed: 1, successCount: 0 }))
+      .toMatchObject({ successDelta: 0, successCount: 0 });
+  });
   it('increments success when an outcome becomes deleted', () => {
     expect(calculateEffectivenessTransition({
       previousOutcome: 'verified',

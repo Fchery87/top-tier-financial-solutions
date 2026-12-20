@@ -13,12 +13,16 @@ describe('lintGeneratedLetter', () => {
     identityTheftFlag: false,
   };
 
-  it('warns on ownership-denial language without an approved reason code', () => {
+  it.each(['not mine', 'never opened', 'fraudulent', 'I was never late', 'I did not authorize this inquiry', 'unauthorized inquiry', 'FCRA § 623(a)(8)', '15 U.S.C. § 1681s-2(a)(8)'])('blocks %s', text => {
+    expect(lintGeneratedLetter(text, baseContext).blocked).toBe(true);
+  });
+
+  it('blocks ownership-denial language without an approved reason code', () => {
     const result = lintGeneratedLetter('This account does not belong to me.', baseContext);
-    expect(result.blocked).toBe(false);
+    expect(result.blocked).toBe(true);
     expect(result.findings).toContainEqual(expect.objectContaining({
       code: 'ownership_denial',
-      severity: 'warn',
+      severity: 'block',
     }));
   });
 

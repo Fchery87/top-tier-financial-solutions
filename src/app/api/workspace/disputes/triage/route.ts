@@ -49,7 +49,7 @@ export async function POST(request: NextRequest) {
         id: item.id,
         creditorName: item.creditorName,
         originalCreditor: item.originalCreditor,
-        accountNumber: null,
+        accountNumber: item.accountNumber,
         itemType: item.itemType,
         accountType: item.accountType,
         paymentHistoryGrid,
