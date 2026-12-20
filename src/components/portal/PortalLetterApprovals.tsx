@@ -36,11 +36,10 @@ export default function PortalLetterApprovals() {
     setApproving(true);
     try {
       for (const letter of pending) {
-        if (!letter.approval_id) continue;
         const response = await fetch('/api/portal/letters/approve', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ approval_id: letter.approval_id, signature_text: signature.trim() }),
+          body: JSON.stringify({ approval_id: letter.approval_id, dispute_id: letter.dispute_id, signature_text: signature.trim() }),
         });
         if (!response.ok) {
           toast.error('We were unable to record your approval for all letters. Please try again or contact support.');

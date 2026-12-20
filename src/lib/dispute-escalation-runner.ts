@@ -24,6 +24,7 @@ export interface RunDisputeEscalationOptions {
 export type EscalationSkipReason =
   | { dispute_id: string; reason: 'letter_identity_incomplete'; missing: LetterIdentityField[] }
   | { dispute_id: string; reason: 'engagement_refused' }
+  | { dispute_id: string; reason: 'letter_generation_refused' }
   /** Staff marked the item not disputing, so no next-round draft is made for it. */
   | { dispute_id: string; reason: 'not_disputing' };
 
@@ -209,7 +210,18 @@ export async function runDisputeEscalationAutomation(
       methodology: letterParams.methodology,
     });
 
-    const generation = await generateUniqueDisputeLetter({ ...letterParams, ...letterReasons, librarySelection });
+    let generation;
+    try {
+      generation = await generateUniqueDisputeLetter({ ...letterParams, ...letterReasons, librarySelection });
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'LETTER_LINT_BLOCKED') {
+        skippedCount += 1;
+        skipReasons.push({ dispute_id: dispute.id, reason: 'letter_generation_refused' });
+        logServerEvent({ level: 'warn', event: 'server.lib.dispute.escalation.letter_generation_refused', resourceType: 'dispute', resourceId: dispute.id });
+        continue;
+      }
+      throw error;
+    }
 
     const createdAt = new Date();
     const drafted = await createDisputeDraft({

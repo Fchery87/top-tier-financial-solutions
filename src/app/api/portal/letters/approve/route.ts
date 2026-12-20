@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { findPortalClientId } from '@/lib/portal/client';
-import { letterApprovals } from '@/db/schema';
+import { disputes, letterApprovals } from '@/db/schema';
 import { headers } from 'next/headers';
 import { eq } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
@@ -19,9 +19,9 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
-    const { approval_id, signature_text } = body as { approval_id?: string; signature_text?: string };
+    const { approval_id, dispute_id, signature_text } = body as { approval_id?: string; dispute_id?: string; signature_text?: string };
 
-    if (!approval_id) {
+    if (!approval_id && !dispute_id) {
       return NextResponse.json({ error: 'Missing approval_id' }, { status: 400 });
     }
 
@@ -31,11 +31,28 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Client profile not found' }, { status: 404 });
     }
 
-    const [approval] = await db
+    let [approval] = approval_id ? await db
       .select()
       .from(letterApprovals)
       .where(eq(letterApprovals.id, approval_id))
-      .limit(1);
+      .limit(1) : [];
+
+    if (!approval && dispute_id) {
+      const [dispute] = await db.select({ id: disputes.id, clientId: disputes.clientId, round: disputes.round })
+        .from(disputes)
+        .where(eq(disputes.id, dispute_id))
+        .limit(1);
+      if (!dispute || dispute.clientId !== clientId) {
+        return NextResponse.json({ error: 'Letter approval not found' }, { status: 404 });
+      }
+      [approval] = await db.insert(letterApprovals).values({
+        id: crypto.randomUUID(),
+        clientId,
+        disputeId: dispute.id,
+        round: dispute.round,
+        status: 'pending',
+      }).returning();
+    }
 
     if (!approval || approval.clientId !== clientId) {
       return NextResponse.json({ error: 'Letter approval not found' }, { status: 404 });
