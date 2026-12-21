@@ -11,6 +11,8 @@ vi.mock('@/lib/admin-session', () => ({ requireCapability: vi.fn(async () => ({ 
 vi.mock('@/lib/email-service', () => ({ triggerAutomation: emailMock }));
 vi.mock('@/lib/portal-session', () => ({ getPortalSessionUser: vi.fn(async () => ({ id: 'user-1' })) }));
 vi.mock('@/lib/portal/client', () => ({ findPortalClientId: vi.fn(async () => 'client-1') }));
+vi.mock('@/lib/client-documents/evidence', () => ({ loadEvidenceDocuments: vi.fn() }));
+vi.mock('@/lib/evidence-documents', async (importOriginal) => ({ ...(await importOriginal<object>()), isControlledEvidenceDocumentKey: () => true }));
 
 const KEY = 'ab'.repeat(32);
 const previousKey = process.env.ENCRYPTION_KEY;
@@ -150,5 +152,54 @@ describe('encrypted disputes.creditor_name readers', () => {
     expect(response.status).toBe(200);
     expect(text).toContain('Acme Bank');
     expect(text).not.toContain('v3:');
+  });
+});
+
+describe('PUT /api/workspace/disputes/[id] decides emails and history from the locked row', () => {
+  const stale = () => ({
+    id: 'dispute-1', clientId: 'client-1', bureau: 'experian', round: 1, status: 'sent', outcome: null, responseReceivedAt: null,
+    sentAt: new Date('2026-09-01T00:00:00.000Z'), negativeItemId: null, creditorName: null, escalationHistory: null,
+  });
+  let written: Record<string, unknown>[];
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    written = [];
+    dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
+    dbMock.update.mockReturnValue({ set: (values: Record<string, unknown>) => ({ where: async () => { written.push(values); } }) });
+    dbMock.insert.mockReturnValue({ values: async () => undefined });
+  });
+
+  const put = async (body: Record<string, unknown>) => {
+    const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+    return PUT(
+      new NextRequest('http://localhost/api/workspace/disputes/dispute-1', { method: 'PUT', body: JSON.stringify(body) }),
+      { params: Promise.resolve({ id: 'dispute-1' }) },
+    );
+  };
+
+  it('sends no second response_received email when the response was recorded before the lock', async () => {
+    const locked = { outcome: 'verified', responseReceivedAt: new Date('2026-09-20T00:00:00.000Z'), sentAt: stale().sentAt, escalationHistory: null };
+    dbMock.select.mockReturnValueOnce(chain([stale()])).mockReturnValue(chain([locked]));
+    const { loadEvidenceDocuments } = await import('@/lib/client-documents/evidence');
+    vi.mocked(loadEvidenceDocuments).mockResolvedValue([{ id: 'doc-1', fileUrl: 'portal-documents/u/r.pdf' }] as never);
+
+    const response = await put({ outcome: 'verified', responseReceivedAt: '2026-09-20T00:00:00.000Z', responseDocumentId: 'doc-1' });
+
+    expect(response.status).toBe(200);
+    expect(emailMock).not.toHaveBeenCalled();
+  });
+
+  it('appends to the history as it is once locked', async () => {
+    const history = JSON.stringify([{ action: 'from_the_other_request' }]);
+    dbMock.select
+      .mockReturnValueOnce(chain([stale()]))
+      .mockReturnValueOnce(chain([{ outcome: null, responseReceivedAt: null, sentAt: stale().sentAt, escalationHistory: history }]))
+      .mockReturnValue(chain([stale()]));
+
+    expect((await put({ responseNotes: 'Called' })).status).toBe(200);
+
+    expect(JSON.parse(String(written[0].escalationHistory)).map((entry: { action: string }) => entry.action))
+      .toEqual(['from_the_other_request', 'updated']);
   });
 });

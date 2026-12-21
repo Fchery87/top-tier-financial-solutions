@@ -15,7 +15,7 @@ let found: Array<{ isAnnualDisclosure: boolean }>;
 let updates: Array<Record<string, unknown>>;
 let lookups: SQL[];
 const tx = {
-  select: () => ({ from: () => ({ where: (condition: SQL) => { lookups.push(condition); return { limit: () => ({ for: async () => found }) }; } }) }),
+  select: () => ({ from: () => ({ where: (condition: SQL) => { lookups.push(condition); return { limit: () => ({ for: async () => found }), orderBy: () => ({ for: async () => [] }) }; } }) }),
   update: () => ({ set: (values: Record<string, unknown>) => ({ where: async () => { updates.push(values); } }) }),
 };
 
@@ -72,7 +72,7 @@ describe('PATCH /api/workspace/credit-reports/[id] annual disclosure', () => {
       action: 'credit_report.annual_disclosure_changed',
       subjectType: 'credit_report',
       subjectId: 'report-1',
-      metadata: { clientId: 'client-1', from, to },
+      metadata: { clientId: 'client-1', from, to, extendedDisputes: 0 },
     });
   });
 

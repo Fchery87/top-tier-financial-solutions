@@ -184,10 +184,10 @@ interface WizardContextValue {
   generationProgress: number;
   setGenerationProgress: React.Dispatch<React.SetStateAction<number>>;
 
-  trackingNumbersByBureau: Record<string, string>;
-  setTrackingNumbersByBureau: React.Dispatch<React.SetStateAction<Record<string, string>>>;
-  submissionMethodsByBureau: Record<string, string>;
-  setSubmissionMethodsByBureau: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  trackingNumbersByLetter: Record<string, string>;
+  setTrackingNumbersByLetter: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  submissionMethodsByLetter: Record<string, string>;
+  setSubmissionMethodsByLetter: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   bulkSendDate: string;
   setBulkSendDate: React.Dispatch<React.SetStateAction<string>>;
   markingAsSent: boolean;
@@ -488,10 +488,10 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
   const getGeneratedLettersForSubmission = React.useCallback(() => generatedLetters, [generatedLetters]);
   const getTargetRecipientForSubmission = React.useCallback(() => targetRecipient, [targetRecipient]);
   const {
-    trackingNumbersByBureau,
-    setTrackingNumbersByBureau,
-    submissionMethodsByBureau,
-    setSubmissionMethodsByBureau,
+    trackingNumbersByLetter,
+    setTrackingNumbersByLetter,
+    submissionMethodsByLetter,
+    setSubmissionMethodsByLetter,
     bulkSendDate,
     setBulkSendDate,
     markingAsSent,
@@ -680,7 +680,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
      selectedReasonCodes, setSelectedReasonCodes, selectedDisputeType,
      recipientAddress, setRecipientAddress,
     generatedLetters, setGeneratedLetters, generating, setGenerating, generationProgress, setGenerationProgress,
-    trackingNumbersByBureau, setTrackingNumbersByBureau, submissionMethodsByBureau, setSubmissionMethodsByBureau, bulkSendDate, setBulkSendDate, markingAsSent, setMarkingAsSent, bulkSentSuccess, setBulkSentSuccess,
+    trackingNumbersByLetter, setTrackingNumbersByLetter, submissionMethodsByLetter, setSubmissionMethodsByLetter, bulkSendDate, setBulkSendDate, markingAsSent, setMarkingAsSent, bulkSentSuccess, setBulkSentSuccess,
     fetchClients, fetchNegativeItems, fetchDiscrepancies, fetchTriage, fetchEvidence, fetchMethodologies, fetchReasonCodes,
     analyzeItemsWithAI, autoSelectDisputableItems, generateLetters, generationFailure, handleSelectClient, handleToggleItem, handleToggleBureau,
     handleUploadEvidence, handleRemoveEvidence, handleBulkMarkAsSent,

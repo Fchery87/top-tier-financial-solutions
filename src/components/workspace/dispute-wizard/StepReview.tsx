@@ -14,14 +14,29 @@ import { formatCurrency, formatItemType } from '@/lib/format';
 import { LetterStudio } from '@/components/workspace/disputes/LetterStudio';
 import { PacketDownload } from '@/components/workspace/disputes/PacketDownload';
 
+/** One name per letter: who it goes to (the creditor, or the bureau), made unique when a recipient gets several. */
+function letterLabels(
+  letters: Array<{ id: string; bureau: string; items?: Array<{ creditorName?: string | null }> }>,
+  targetRecipient: string | undefined,
+) {
+  const toBureau = !targetRecipient || targetRecipient === 'bureau';
+  const names = letters.map((letter) => (toBureau ? letter.bureau : letter.items?.[0]?.creditorName || letter.bureau));
+  return letters.map((letter, index) => {
+    if (names.filter((name) => name === names[index]).length === 1) return { id: letter.id, label: names[index] };
+    const position = names.slice(0, index + 1).filter((name) => name === names[index]).length;
+    const creditor = toBureau ? letter.items?.[0]?.creditorName : null;
+    return { id: letter.id, label: `${names[index]} ${position}${creditor ? ` (${creditor})` : ''}` };
+  });
+}
+
 export function StepReview() {
   const ctx = useWizardContext();
   const {
     generationMethod, aiAnalysisResults, aiAnalysisSummary,
     generatedLetters,
     setGeneratedLetters,
-    trackingNumbersByBureau, setTrackingNumbersByBureau,
-    submissionMethodsByBureau, setSubmissionMethodsByBureau, bulkSendDate, setBulkSendDate,
+    trackingNumbersByLetter, setTrackingNumbersByLetter,
+    submissionMethodsByLetter, setSubmissionMethodsByLetter, bulkSendDate, setBulkSendDate,
     markingAsSent, bulkSentSuccess, handleBulkMarkAsSent,
     selectedEvidenceIds, evidenceDocuments,
     setShowEvidenceUploadModal,
@@ -122,22 +137,24 @@ export function StepReview() {
             <p className="text-xs text-muted-foreground mt-1">Defaults to today if not set</p>
           </div>
           <div className="space-y-2">
-            <p className="text-sm font-medium">Submission method and tracking number by bureau</p>
-            {Array.from(new Set(generatedLetters.map((letter) => letter.bureau))).map((bureau) => (
-              <div key={bureau} className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <select aria-label={`${bureau} submission method`} value={submissionMethodsByBureau?.[bureau.toLowerCase()] ?? 'online'} onChange={(event) => setSubmissionMethodsByBureau?.({ ...(submissionMethodsByBureau ?? {}), [bureau.toLowerCase()]: event.target.value })} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+            <p className="text-sm font-medium">Submission method and tracking number by letter</p>
+            {letterLabels(generatedLetters, ctx.targetRecipient).map(({ id, label }) => (
+              <div key={id} className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+                <span className="text-sm truncate">{label}</span>
+                <select aria-label={`${label} submission method`} value={submissionMethodsByLetter?.[id] ?? ''} onChange={(event) => setSubmissionMethodsByLetter?.({ ...(submissionMethodsByLetter ?? {}), [id]: event.target.value })} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+                  <option value="" disabled>Choose a method</option>
                   {SUBMISSION_METHODS.map((method) => <option key={method.value} value={method.value}>{method.label}</option>)}
                 </select>
-                <Input aria-label={`${bureau} tracking number`} placeholder={`${bureau} tracking number (optional)`} value={trackingNumbersByBureau?.[bureau.toLowerCase()] ?? ''} onChange={(event) => setTrackingNumbersByBureau?.({ ...(trackingNumbersByBureau ?? {}), [bureau.toLowerCase()]: event.target.value })} />
+                <Input aria-label={`${label} tracking number`} placeholder="Tracking number (optional)" value={trackingNumbersByLetter?.[id] ?? ''} onChange={(event) => setTrackingNumbersByLetter?.({ ...(trackingNumbersByLetter ?? {}), [id]: event.target.value })} />
               </div>
             ))}
           </div>
-          <Button className="w-full" onClick={handleBulkMarkAsSent} disabled={markingAsSent || generatedLetters.length === 0}>
+          <Button className="w-full" onClick={handleBulkMarkAsSent} disabled={markingAsSent || generatedLetters.length === 0 || generatedLetters.some((letter) => !submissionMethodsByLetter?.[letter.id])}>
             {markingAsSent ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Saving Disputes...</> : <><CheckCircle className="w-4 h-4 mr-2" />Mark All {generatedLetters.length} Disputes as Sent</>}
           </Button>
           {bulkSentSuccess && (
             <div className="p-3 rounded-lg bg-success/10 border border-success/30 text-success text-sm flex items-center gap-2">
-              <CheckCircle className="w-4 h-4" />Successfully saved {generatedLetters.length} disputes. Response deadline set for 30 days.
+              <CheckCircle className="w-4 h-4" />Successfully saved {generatedLetters.length} disputes. Response deadlines are set.
             </div>
           )}
         </CardContent>

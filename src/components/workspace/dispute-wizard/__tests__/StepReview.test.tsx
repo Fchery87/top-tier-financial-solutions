@@ -55,21 +55,36 @@ describe('StepReview Letter Studio integration', () => {
     });
   });
 
-  it('records a submission method for each bureau', () => {
-    const setSubmissionMethodsByBureau = vi.fn();
+  const twoLetters = () => {
     const context = buildContext();
-    useWizardContextMock.mockReturnValue({
+    const creditorLetter = (id: string, creditorName: string) => ({ ...context.generatedLetters[0], id, bureau: 'direct', items: [{ id, kind: 'tradeline', creditorName }] });
+    return {
       ...context,
-      generatedLetters: [context.generatedLetters[0], { ...context.generatedLetters[0], id: 'draft-2', bureau: 'transunion' }],
-      submissionMethodsByBureau: { experian: 'email' },
-      setSubmissionMethodsByBureau,
-    });
+      targetRecipient: 'collector',
+      generatedLetters: [creditorLetter('draft-a', 'Acme Collections'), creditorLetter('draft-b', 'Beta Recovery')],
+    };
+  };
+
+  it('labels each creditor letter by creditor, with its own method and tracking number', () => {
+    const setSubmissionMethodsByLetter = vi.fn();
+    const setTrackingNumbersByLetter = vi.fn();
+    useWizardContextMock.mockReturnValue({ ...twoLetters(), submissionMethodsByLetter: { 'draft-a': 'email' }, setSubmissionMethodsByLetter, setTrackingNumbersByLetter });
 
     render(<StepReview />);
-    expect(screen.getByLabelText('experian submission method')).toHaveValue('email');
-    fireEvent.change(screen.getByLabelText('transunion submission method'), { target: { value: 'certified_mail' } });
+    expect(screen.getByLabelText('Acme Collections submission method')).toHaveValue('email');
+    expect(screen.getByLabelText('Beta Recovery submission method')).toHaveValue('');
+    fireEvent.change(screen.getByLabelText('Beta Recovery submission method'), { target: { value: 'certified_mail' } });
+    fireEvent.change(screen.getByLabelText('Beta Recovery tracking number'), { target: { value: 'B-1' } });
 
-    expect(setSubmissionMethodsByBureau).toHaveBeenCalledWith({ experian: 'email', transunion: 'certified_mail' });
+    expect(setSubmissionMethodsByLetter).toHaveBeenCalledWith({ 'draft-a': 'email', 'draft-b': 'certified_mail' });
+    expect(setTrackingNumbersByLetter).toHaveBeenCalledWith({ 'draft-b': 'B-1' });
+    expect(screen.getByRole('button', { name: /mark all 2 disputes as sent/i })).toBeDisabled();
+  });
+
+  it('enables Mark All once every letter has a method', () => {
+    useWizardContextMock.mockReturnValue({ ...twoLetters(), submissionMethodsByLetter: { 'draft-a': 'email', 'draft-b': 'email' } });
+    render(<StepReview />);
+    expect(screen.getByRole('button', { name: /mark all 2 disputes as sent/i })).toBeEnabled();
   });
 
   it('goes back to the configuration step from the AI analysis summary', () => {

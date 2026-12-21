@@ -197,6 +197,7 @@ describe('DisputeDetailPanel Mark as Sent', () => {
     render(<DisputeDetailPanel open dispute={{ ...dispute, status: 'draft', target_recipient: 'collector' }} onClose={onClose} onResponseLogged={vi.fn()} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Mark as Sent' }));
+    fireEvent.change(screen.getByLabelText('Submission method'), { target: { value: 'certified_mail' } });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm sent' }));
 
     await waitFor(() => expect(onClose).toHaveBeenCalled());

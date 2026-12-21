@@ -29,8 +29,8 @@ describe('useBulkDisputeSubmission', () => {
   it('sends each bureau its own method, tracking number and recipient', async () => {
     const { result } = setup([letter('d-tu', 'transunion'), letter('d-ex', 'experian')]);
     act(() => {
-      result.current.setSubmissionMethodsByBureau({ transunion: 'certified_mail', experian: 'email' });
-      result.current.setTrackingNumbersByBureau({ transunion: 'TU-111', experian: 'EX-222' });
+      result.current.setSubmissionMethodsByLetter({ 'd-tu': 'certified_mail', 'd-ex': 'email' });
+      result.current.setTrackingNumbersByLetter({ 'd-tu': 'TU-111', 'd-ex': 'EX-222' });
       result.current.setBulkSendDate('2026-10-05');
     });
     await act(() => result.current.handleBulkMarkAsSent());
@@ -41,22 +41,32 @@ describe('useBulkDisputeSubmission', () => {
     ]);
   });
 
-  it('does not copy one bureau tracking number onto another', async () => {
-    const { result } = setup([letter('d-tu', 'transunion'), letter('d-ex', 'experian')]);
-    act(() => { result.current.setTrackingNumbersByBureau({ transunion: 'TU-111' }); });
+  it('keeps two creditor letters under one bureau apart', async () => {
+    const { result } = setup([letter('d-a', 'direct', 'Acme Collections'), letter('d-b', 'direct', 'Beta Recovery')], 'collector');
+    act(() => {
+      result.current.setSubmissionMethodsByLetter({ 'd-a': 'certified_mail', 'd-b': 'regular_mail' });
+      result.current.setTrackingNumbersByLetter({ 'd-a': 'ACME-1' });
+    });
     await act(() => result.current.handleBulkMarkAsSent());
-    expect(bodies().map((body) => body.trackingNumber)).toEqual(['TU-111', null]);
+
+    expect(bodies().map((body) => [body.submissionRecipient, body.submissionMethod, body.trackingNumber])).toEqual([
+      ['Acme Collections', 'certified_mail', 'ACME-1'],
+      ['Beta Recovery', 'regular_mail', null],
+    ]);
   });
 
-  it('names the creditor, not the recipient type, for a collector letter', async () => {
-    const { result } = setup([letter('d-1', 'experian', 'Acme Collections')], 'collector');
+  it('sends nothing until every letter has a chosen method', async () => {
+    const { result } = setup([letter('d-tu', 'transunion'), letter('d-ex', 'experian')]);
+    act(() => { result.current.setSubmissionMethodsByLetter({ 'd-tu': 'email' }); });
     await act(() => result.current.handleBulkMarkAsSent());
-    expect(bodies()[0].submissionRecipient).toBe('Acme Collections');
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith('Choose a submission method for every letter.');
   });
 
   it('shows the unmet blockers of a 409', async () => {
     vi.mocked(global.fetch).mockResolvedValue(new Response(JSON.stringify({ error: 'Compliance Gate must pass before a dispute is sent', blocking_checks: ['service_agreement_signed'] }), { status: 409 }));
     const { result } = setup([letter('d-1', 'experian')]);
+    act(() => { result.current.setSubmissionMethodsByLetter({ 'd-1': 'email' }); });
     await act(() => result.current.handleBulkMarkAsSent());
     expect(toastError).toHaveBeenCalledWith('Compliance Gate must pass before a dispute is sent: Service agreement signed');
   });

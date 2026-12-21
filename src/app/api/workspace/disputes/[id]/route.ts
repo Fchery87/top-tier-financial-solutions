@@ -4,11 +4,11 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
 import { clients, disputes, negativeItems, disputeOutcomes } from '@/db/schema';
-import { creditReports } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
-import { decryptDisputeData, decryptNegativeItemData, DECRYPTION_FAILED, readableCreditorName } from '@/lib/db-encryption';
+import { decryptNegativeItemData, DECRYPTION_FAILED, readableCreditorName } from '@/lib/db-encryption';
+import { isAnnualDisclosureDispute } from '@/lib/disputes/annual-disclosure';
 import { recordLibraryOutcome } from '@/lib/letter-library-effectiveness';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { triggerAutomation } from '@/lib/email-service';
@@ -114,7 +114,7 @@ export async function GET(
     }
 
     // creditorName is an encrypted column: decrypt both copies before they leave the server.
-    const disputeCreditorName = (decryptDisputeData({ creditorName: dispute.creditorName }).creditorName as string | null) || null;
+    const disputeCreditorName = readableCreditorName(dispute.creditorName);
     const negativeItemCreditorName = negativeItem
       ? (decryptNegativeItemData({ creditorName: negativeItem.creditorName }).creditorName as string | null)
       : null;
@@ -323,17 +323,11 @@ export async function PUT(
     if (outcome !== undefined) {
       if (outcome === 'no_response') {
         let deadline = currentDispute.responseDeadline;
-        if (currentDispute.sentAt && currentDispute.negativeItemId) {
-          const [report] = await db.select({ isAnnualDisclosure: creditReports.isAnnualDisclosure })
-            .from(negativeItems)
-            .innerJoin(creditReports, eq(negativeItems.creditReportId, creditReports.id))
-            .where(eq(negativeItems.id, currentDispute.negativeItemId)).limit(1);
-          if (report?.isAnnualDisclosure) {
-            const recalculated = calculateDisputeDeadlines(currentDispute.sentAt, currentDispute.escalationPath, true);
-            if (!deadline || deadline < recalculated.responseDeadline) {
-              deadline = recalculated.responseDeadline;
-              reconciledDeadlines = recalculated;
-            }
+        if (currentDispute.sentAt && await isAnnualDisclosureDispute(db, currentDispute)) {
+          const recalculated = calculateDisputeDeadlines(currentDispute.sentAt, currentDispute.escalationPath, true);
+          if (!deadline || deadline < recalculated.responseDeadline) {
+            deadline = recalculated.responseDeadline;
+            reconciledDeadlines = recalculated;
           }
         }
         if (!deadline || deadline > new Date()) {
@@ -444,16 +438,10 @@ export async function PUT(
       // Set response deadline and escalationReadyAt when marked as sent
       if (effectiveSentAt) {
         const sendDate = new Date(effectiveSentAt);
-        const [report] = currentDispute.negativeItemId
-          ? await db.select({ isAnnualDisclosure: creditReports.isAnnualDisclosure })
-            .from(negativeItems)
-            .innerJoin(creditReports, eq(negativeItems.creditReportId, creditReports.id))
-            .where(eq(negativeItems.id, currentDispute.negativeItemId)).limit(1)
-          : [];
         const { responseDeadline, escalationReadyAt } = calculateDisputeDeadlines(
           sendDate,
           currentDispute.escalationPath,
-          report?.isAnnualDisclosure === true,
+          await isAnnualDisclosureDispute(db, currentDispute),
         );
         updateData.responseDeadline = responseDeadline;
         updateData.escalationReadyAt = escalationReadyAt;
@@ -468,11 +456,8 @@ export async function PUT(
       updateData.escalationReason = escalationReason;
     }
 
-    // Add admin audit entry to escalation history
-    const existingHistory = currentDispute.escalationHistory 
-      ? JSON.parse(currentDispute.escalationHistory) 
-      : [];
-    existingHistory.push({
+    // Admin audit entry for the escalation history, appended to the history as it is once the row is locked.
+    const historyEntry = {
       action: status !== undefined ? `status_changed_to_${status}` : 'updated',
       timestamp: new Date().toISOString(),
       adminId: adminUser.id,
@@ -485,23 +470,28 @@ export async function PUT(
         ...(responseChannel !== undefined && { responseChannel }),
         ...(scoreImpact !== undefined && { scoreImpact }),
       },
-    });
-    updateData.escalationHistory = JSON.stringify(existingHistory);
-    
-    // The outcome row is decided inside the write transaction, from the dispute row as it is once locked: a concurrent
-    // request that recorded the same outcome first has committed by then, so only one dispute_outcomes row is written.
-    let previousOutcome = currentDispute.outcome;
+    };
+
+    // Decided inside the write transaction from the dispute row as it is once locked: a concurrent request that got
+    // there first has committed by then, so only one outcome row and one email of each kind come from the two.
+    let previous: Pick<typeof currentDispute, 'outcome' | 'responseReceivedAt' | 'sentAt'> = currentDispute;
     let outcomeRecorded = false;
-    const recordOutcome = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
-      if (!outcome) return;
+    const underDisputeLock = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
       const [locked] = await tx
-        .select({ outcome: disputes.outcome })
+        .select({
+          outcome: disputes.outcome,
+          responseReceivedAt: disputes.responseReceivedAt,
+          sentAt: disputes.sentAt,
+          escalationHistory: disputes.escalationHistory,
+        })
         .from(disputes)
         .where(eq(disputes.id, id))
         .limit(1)
         .for('update');
-      previousOutcome = locked?.outcome ?? null;
-      if (previousOutcome === outcome) return;
+      if (locked) previous = locked;
+      const history = locked?.escalationHistory ? JSON.parse(locked.escalationHistory) : [];
+      updateData.escalationHistory = JSON.stringify([...history, historyEntry]);
+      if (!outcome || previous.outcome === outcome) return;
 
       await tx.insert(disputeOutcomes).values({
         id: randomUUID(),
@@ -548,7 +538,7 @@ export async function PUT(
         updateData,
         actorUserId: adminUser.id,
         preflight,
-        withinTransaction: recordOutcome,
+        withinTransaction: underDisputeLock,
         letter: sendingNow && typeof letterContent === 'string' ? {
           disputeId: id,
           content: letterContent,
@@ -558,16 +548,11 @@ export async function PUT(
           expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined,
         } : undefined,
       });
-    } else if (outcome) {
+    } else {
       await db.transaction(async (tx) => {
-        await recordOutcome(tx);
+        await underDisputeLock(tx);
         await tx.update(disputes).set(updateData).where(eq(disputes.id, id));
       });
-    } else {
-      await db
-        .update(disputes)
-        .set(updateData)
-        .where(eq(disputes.id, id));
     }
 
     logServerEvent({ level: 'info', event: 'server.app.api.admin.disputes.id.log', error: `[AUDIT] Dispute ${id} updated by admin ${adminUser.email}` });
@@ -579,7 +564,7 @@ export async function PUT(
     if (outcomeRecorded) {
       await recordLibraryOutcome({
         libraryId: currentDispute.letterTemplateId,
-        previousOutcome,
+        previousOutcome: previous.outcome,
         nextOutcome: outcome,
       });
     }
@@ -594,7 +579,7 @@ export async function PUT(
     // Trigger email automations based on status/outcome changes
     try {
       // Dispute marked as sent
-       if (sendingNow && effectiveSentAt && currentDispute.sentAt === null) {
+       if (sendingNow && effectiveSentAt && !previous.sentAt) {
         const responseDeadlineDate = updatedDispute.responseDeadline 
           ? formatLetterDate(new Date(updatedDispute.responseDeadline))
           : 'within 30 days';
@@ -610,7 +595,7 @@ export async function PUT(
       }
 
       // Response received
-      if (responseReceivedAt && currentDispute.responseReceivedAt === null) {
+      if (responseReceivedAt && !previous.responseReceivedAt) {
         await triggerAutomation('response_received', currentDispute.clientId, {
           bureau_name: currentDispute.bureau.charAt(0).toUpperCase() + currentDispute.bureau.slice(1),
           creditor_name: readableCreditorName(updatedDispute.creditorName) || 'the disputed item',
@@ -621,7 +606,7 @@ export async function PUT(
       }
 
       // Item deleted - celebration email
-      if (outcome === 'deleted' && previousOutcome !== 'deleted') {
+      if (outcome === 'deleted' && previous.outcome !== 'deleted') {
         await triggerAutomation('item_deleted', currentDispute.clientId, {
           creditor_name: readableCreditorName(updatedDispute.creditorName) || 'Negative Item',
           bureau_name: currentDispute.bureau.charAt(0).toUpperCase() + currentDispute.bureau.slice(1),

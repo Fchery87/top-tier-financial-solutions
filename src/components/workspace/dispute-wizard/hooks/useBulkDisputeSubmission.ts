@@ -14,8 +14,8 @@ export function useBulkDisputeSubmission({
   getGeneratedLetters,
   getTargetRecipient,
 }: UseBulkDisputeSubmissionOptions) {
-  const [trackingNumbersByBureau, setTrackingNumbersByBureau] = React.useState<Record<string, string>>({});
-  const [submissionMethodsByBureau, setSubmissionMethodsByBureau] = React.useState<Record<string, string>>({});
+  const [trackingNumbersByLetter, setTrackingNumbersByLetter] = React.useState<Record<string, string>>({});
+  const [submissionMethodsByLetter, setSubmissionMethodsByLetter] = React.useState<Record<string, string>>({});
   const [bulkSendDate, setBulkSendDate] = React.useState('');
   const [markingAsSent, setMarkingAsSent] = React.useState(false);
   const [bulkSentSuccess, setBulkSentSuccess] = React.useState(false);
@@ -24,6 +24,10 @@ export function useBulkDisputeSubmission({
     const selectedClient = getSelectedClient();
     const generatedLetters = getGeneratedLetters();
     if (!selectedClient || generatedLetters.length === 0) return;
+    if (generatedLetters.some((letter) => !submissionMethodsByLetter[letter.id])) {
+      toast.error('Choose a submission method for every letter.');
+      return;
+    }
 
     setMarkingAsSent(true);
     setBulkSentSuccess(false);
@@ -33,7 +37,6 @@ export function useBulkDisputeSubmission({
       responseDeadline.setDate(responseDeadline.getDate() + 30);
 
       for (const letter of generatedLetters) {
-        const bureau = letter.bureau.trim().toLowerCase();
         const targetRecipient = getTargetRecipient();
         const submissionRecipient = defaultSubmissionRecipient({
           targetRecipient,
@@ -45,10 +48,10 @@ export function useBulkDisputeSubmission({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             status: 'sent',
-            trackingNumber: trackingNumbersByBureau[bureau] || null,
+            trackingNumber: trackingNumbersByLetter[letter.id] || null,
             sentAt: sendDate.toISOString(),
             responseDeadline: responseDeadline.toISOString(),
-            submissionMethod: submissionMethodsByBureau[bureau] ?? 'online',
+            submissionMethod: submissionMethodsByLetter[letter.id],
             submissionRecipient,
             submissionDate: sendDate.toISOString(),
           }),
@@ -69,18 +72,18 @@ export function useBulkDisputeSubmission({
     }
   }, [
     bulkSendDate,
-    submissionMethodsByBureau,
+    submissionMethodsByLetter,
     getGeneratedLetters,
     getSelectedClient,
     getTargetRecipient,
-    trackingNumbersByBureau,
+    trackingNumbersByLetter,
   ]);
 
   return {
-    trackingNumbersByBureau,
-    setTrackingNumbersByBureau,
-    submissionMethodsByBureau,
-    setSubmissionMethodsByBureau,
+    trackingNumbersByLetter,
+    setTrackingNumbersByLetter,
+    submissionMethodsByLetter,
+    setSubmissionMethodsByLetter,
     bulkSendDate,
     setBulkSendDate,
     markingAsSent,

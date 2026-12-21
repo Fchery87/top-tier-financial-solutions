@@ -34,7 +34,7 @@ const localToday = () => {
 };
 
 function MarkAsSentForm({ dispute, onClose, onSent }: { dispute: MarkAsSentDispute; onClose: () => void; onSent: () => void }) {
-  const [method, setMethod] = React.useState('online');
+  const [method, setMethod] = React.useState('');
   const [recipient, setRecipient] = React.useState(() => defaultSubmissionRecipient({
     targetRecipient: dispute.target_recipient,
     bureau: dispute.bureau,
@@ -87,7 +87,7 @@ function MarkAsSentForm({ dispute, onClose, onSent }: { dispute: MarkAsSentDispu
       footer={(
         <>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={saving || !recipient.trim()}>
+          <Button onClick={submit} disabled={saving || !method || !recipient.trim()}>
             {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
             Confirm sent
           </Button>
@@ -98,6 +98,7 @@ function MarkAsSentForm({ dispute, onClose, onSent }: { dispute: MarkAsSentDispu
         <label className="block text-sm font-medium">
           Submission method
           <select value={method} onChange={(event) => setMethod(event.target.value)} className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+            <option value="" disabled>Choose a method</option>
             {SUBMISSION_METHODS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
         </label>

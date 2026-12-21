@@ -5,6 +5,7 @@ vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 import { MarkAsSentDialog } from '@/components/workspace/disputes/MarkAsSentDialog';
 
+const chooseMethod = (value = 'certified_mail') => fireEvent.change(screen.getByLabelText('Submission method'), { target: { value } });
 const base = { id: 'dispute-1', bureau: 'experian', creditor_name: 'Acme Collections' };
 const ok = () => new Response(JSON.stringify({ dispute: {} }), { status: 200 });
 const sentBody = () => JSON.parse(String(vi.mocked(global.fetch).mock.calls[0][1]?.body));
@@ -23,7 +24,7 @@ describe('MarkAsSentDialog', () => {
     render(<MarkAsSentDialog dispute={{ ...base, target_recipient: target }} open onClose={vi.fn()} onSent={onSent} />);
 
     expect(screen.getByRole('dialog', { name: 'Mark as Sent' })).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Submission method'), { target: { value: 'certified_mail' } });
+    chooseMethod();
     fireEvent.change(screen.getByLabelText('Tracking number'), { target: { value: '9400-1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm sent' }));
 
@@ -33,8 +34,24 @@ describe('MarkAsSentDialog', () => {
     expect(sentBody().sentAt).toBe(sentBody().submissionDate);
   });
 
+  it('makes staff choose the submission method', () => {
+    render(<MarkAsSentDialog dispute={base} open onClose={vi.fn()} onSent={vi.fn()} />);
+    expect(screen.getByLabelText('Submission method')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Confirm sent' })).toBeDisabled();
+    chooseMethod();
+    expect(screen.getByRole('button', { name: 'Confirm sent' })).toBeEnabled();
+  });
+
+  it('starts the recipient empty, with Confirm disabled, when the creditor name cannot be read', () => {
+    render(<MarkAsSentDialog dispute={{ ...base, creditor_name: null, target_recipient: 'collector' }} open onClose={vi.fn()} onSent={vi.fn()} />);
+    chooseMethod();
+    expect(screen.getByLabelText('Recipient')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Confirm sent' })).toBeDisabled();
+  });
+
   it('records an earlier send date', async () => {
     render(<MarkAsSentDialog dispute={base} open onClose={vi.fn()} onSent={vi.fn()} />);
+    chooseMethod();
     fireEvent.change(screen.getByLabelText('Date sent'), { target: { value: '2026-10-05' } });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm sent' }));
     await waitFor(() => expect(global.fetch).toHaveBeenCalled());
@@ -50,6 +67,7 @@ describe('MarkAsSentDialog', () => {
     const onClose = vi.fn();
     const onSent = vi.fn();
     render(<MarkAsSentDialog dispute={base} open onClose={onClose} onSent={onSent} />);
+    chooseMethod();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm sent' }));
 
     const alert = await screen.findByRole('alert');

@@ -178,9 +178,10 @@ export function ReportsTab({
             ) : (
               <div className="space-y-3">
                 <p className="text-xs text-muted-foreground">
-                  Changing &ldquo;Free annual disclosure&rdquo; does not rewrite deadlines already set. When it is on, recording
-                  no response for a sent dispute on that report uses the 45-day deadline. Re-analyzing an
-                  AnnualCreditReport.com file turns it back on.
+                  Turning &ldquo;Free annual disclosure&rdquo; on moves sent, unanswered disputes with an item on the report to
+                  the 45-day deadline (day 50 before automatic escalation). Turning it off changes no dispute dates. Older
+                  combined letters that did not record their items keep 30 days. Re-analyzing an AnnualCreditReport.com file
+                  turns it back on without moving dates already set.
                 </p>
                 {creditReports.map((report) => (
                   <div key={report.id} className="p-4 rounded-lg bg-muted/50 space-y-2">
