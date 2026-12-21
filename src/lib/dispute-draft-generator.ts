@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
+import { z } from 'zod';
 import { db } from '@/db/client';
 import { disputeLetterRevisions, disputes, evidencePackets } from '@/db/schema';
 import type { NextResponse } from 'next/server';
@@ -67,6 +68,7 @@ export interface PersistGeneratedDisputeDraftInput {
   revisionSource?: LetterRevisionSource;
   /** Confirmed high-risk packets the letter relies on. Unlinked ones are linked to this dispute. */
   evidencePacketIds?: string[];
+  enclosureIds?: string[];
   /** The Finding sentences the letter cites; a later letter needs a New Fact beyond these. */
   citedFindings?: string[];
 }
@@ -129,6 +131,7 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
     reasonCodes: JSON.stringify(input.reasonCodes),
     citedFindings: input.citedFindings && input.citedFindings.length > 0 ? JSON.stringify(input.citedFindings) : null,
     policyDecision: JSON.stringify(input.policyDecision),
+    ...(input.enclosureIds && { evidenceDocumentIds: JSON.stringify(input.enclosureIds) }),
     escalationPath: input.escalationPath || null,
     letterContent: input.letterContent,
     letterContextSnapshot: buildLetterContextSnapshot({
@@ -210,6 +213,17 @@ export async function persistGeneratedDisputeDraft(
         : { ...input, serviceEngagementId: existing ? existing.serviceEngagementId ?? defaultEngagement : defaultEngagement },
       now,
     );
+    // The packet belongs to its first dispute. Snapshot the confirmed files for every bureau.
+    if (input.evidencePacketIds?.length) {
+      const packets = await tx.select({ documentIds: evidencePackets.documentIds }).from(evidencePackets)
+        .where(and(eq(evidencePackets.clientId, input.clientId), inArray(evidencePackets.id, input.evidencePacketIds)));
+      if (packets.length !== new Set(input.evidencePacketIds).size) throw new Error('Evidence packet unavailable');
+      const ids = new Set(input.enclosureIds);
+      for (const packet of packets) {
+        for (const id of z.array(z.string().min(1)).parse(JSON.parse(packet.documentIds))) ids.add(id);
+      }
+      values.evidenceDocumentIds = JSON.stringify([...ids]);
+    }
     const boundEngagementId = values.serviceEngagementId;
     if (existing) {
       await tx.update(disputes).set(values).where(eq(disputes.id, disputeId));
@@ -236,7 +250,7 @@ export async function persistGeneratedDisputeDraft(
       await tx
         .update(evidencePackets)
         .set({ disputeId, updatedAt: now })
-        .where(and(inArray(evidencePackets.id, input.evidencePacketIds), isNull(evidencePackets.disputeId)));
+        .where(and(eq(evidencePackets.clientId, input.clientId), inArray(evidencePackets.id, input.evidencePacketIds), isNull(evidencePackets.disputeId)));
     }
 
     return { disputeId, revision, serviceEngagementId: boundEngagementId };

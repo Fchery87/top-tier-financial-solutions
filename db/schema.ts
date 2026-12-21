@@ -919,6 +919,8 @@ export const itemCorrections = pgTable('item_corrections', {
 export type ItemCorrection = typeof itemCorrections.$inferSelect;
 
 // Disputes (action plan / tracking)
+export const deliveryStatusEnum = pgEnum('delivery_status', ['ready_to_mail', 'mailed', 'in_transit', 'delivered', 'returned']);
+
 export const disputes = pgTable('disputes', {
   id: text('id').primaryKey(),
   clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
@@ -968,6 +970,9 @@ export const disputes = pgTable('disputes', {
   escalationReadyAt: timestamp('escalation_ready_at'), // When escalation becomes available (30/45 days after sent)
   evidenceDocumentIds: text('evidence_document_ids'), // JSON array of client_identity_documents IDs attached as evidence
   citedFindings: text('cited_findings'), // JSON array of the Finding sentences this letter cited, for New Fact checks
+  mailConnectorId: text('mail_connector_id'),
+  externalMailId: text('external_mail_id'),
+  deliveryStatus: deliveryStatusEnum('delivery_status'),
   submissionMethod: text('submission_method'), // certified_mail | online | fax | manual
   submissionRecipient: text('submission_recipient'),
   submissionProofDocumentUrl: text('submission_proof_document_url'),

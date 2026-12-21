@@ -28,6 +28,17 @@ describe('persistGeneratedDisputeDraft', () => {
     dbMock.transaction.mockImplementation(async (callback: (tx: typeof txMock) => Promise<unknown>) => callback(txMock));
   });
 
+  it('keeps the confirmed claim files on a second bureau letter alongside selected enclosures', async () => {
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    txMock.select.mockReturnValueOnce({ from: () => ({ where: async () => [{ documentIds: '["proof","shared"]' }] }) });
+    await persistGeneratedDisputeDraft({
+      clientId: 'client-1', bureau: 'equifax', disputeReason: 'verification_required', disputeType: 'standard',
+      round: 1, reasonCodes: ['verification_required'], policyDecision: APPROVED_DECISION, generatedByAi: false,
+      letterContent: 'Please investigate', items: [{ kind: 'tradeline' }], evidencePacketIds: ['claim'], enclosureIds: ['shared'],
+    });
+    expect(txMock.insert.mock.results[0].value.values.mock.calls[0][0].evidenceDocumentIds).toBe('["shared","proof"]');
+  });
+
   it('masks item account numbers and persists the first letter revision atomically', async () => {
     const { buildLetterContextSnapshot, persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
 

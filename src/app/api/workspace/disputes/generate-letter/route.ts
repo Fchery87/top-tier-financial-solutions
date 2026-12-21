@@ -482,6 +482,7 @@ async function postHandler(request: NextRequest) {
         selection: combinedSelection,
         actorUserId: adminUser.id,
         evidencePacketIds,
+        enclosureIds,
         disputeCycleId: disputeCycle?.id,
       });
       await markRoundLettersGenerated(disputeCycle, adminUser.id);
@@ -582,6 +583,7 @@ async function postHandler(request: NextRequest) {
       selection,
       actorUserId: adminUser.id,
       evidencePacketIds,
+      enclosureIds,
       disputeCycleId: disputeCycle?.id,
     });
     await markRoundLettersGenerated(disputeCycle, adminUser.id);

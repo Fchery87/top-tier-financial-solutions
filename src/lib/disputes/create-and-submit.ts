@@ -117,7 +117,7 @@ export interface SubmitDisputeResult {
 }
 
 /** Refuses with the typed errors unless the engagement's Compliance Gate is cleared and its Cancellation Window is over. */
-async function refuseUnlessGateCleared(engagementId: string, executor: GateExecutor = db, now = new Date()): Promise<void> {
+export async function refuseUnlessGateCleared(engagementId: string, executor: GateExecutor = db, now = new Date()): Promise<void> {
   const gate = await syncComplianceGateStatus(engagementId, now, executor);
   if (!gate) {
     throw new DisputeEngagementRefusedError(NextResponse.json(
@@ -214,7 +214,8 @@ export async function submitDispute(input: SubmitDisputeInput): Promise<SubmitDi
       : undefined;
     if (letter && letter.kind !== 'saved') throw new DisputeLetterSaveRefusedError(letter);
     const bind = dispute.serviceEngagementId ? {} : { serviceEngagementId: engagementId };
-    await tx.update(disputes).set({ ...updateData, ...bind }).where(eq(disputes.id, dispute.id));
+    const mailed = updateData.submissionMethod === 'certified_mail' || updateData.submissionMethod === 'manual';
+    await tx.update(disputes).set({ ...updateData, ...bind, deliveryStatus: mailed ? 'mailed' : null }).where(eq(disputes.id, dispute.id));
     return { ...outcome, letter };
   });
 
