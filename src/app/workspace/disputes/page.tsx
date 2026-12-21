@@ -42,6 +42,10 @@ const STATUS_OPTIONS = [
 const BUREAU_OPTIONS = [
   { value: 'all', label: 'All Bureaus' }, { value: 'transunion', label: 'TransUnion' },
   { value: 'experian', label: 'Experian' }, { value: 'equifax', label: 'Equifax' },
+  { value: 'lexisnexis', label: 'LexisNexis' }, { value: 'innovis', label: 'Innovis' },
+  { value: 'sagestream', label: 'SageStream' }, { value: 'ars', label: 'ARS' },
+  { value: 'corelogic', label: 'CoreLogic' }, { value: 'chexsystems', label: 'ChexSystems' },
+  { value: 'ews', label: 'Early Warning Services' },
 ];
 
 function readPref<T>(key: string, prefKey: string, field: string, fallback: T): T {

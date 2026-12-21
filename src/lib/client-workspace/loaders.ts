@@ -448,6 +448,8 @@ export async function loadClientCreditDataFor(clientId: string) {
 
       return {
         id: d.id,
+        item_kind: d.itemKind,
+        item_id: d.itemId,
         bureau: d.bureau,
         dispute_reason: d.disputeReason,
         dispute_type: d.disputeType,

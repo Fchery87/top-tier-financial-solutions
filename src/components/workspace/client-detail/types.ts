@@ -56,6 +56,8 @@ export interface CreditAnalysis {
 
 export interface Dispute {
   id: string;
+  item_kind?: 'tradeline' | 'personal_info' | 'inquiry' | 'secondary_bureau' | null;
+  item_id?: string | null;
   bureau: string;
   dispute_reason: string;
   dispute_type: string;

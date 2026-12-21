@@ -17,6 +17,8 @@ export const negativeItemSourceEnum = pgEnum('negative_item_source', ['parsed', 
 export const negativeItemDispositionEnum = pgEnum('negative_item_disposition', ['disputable', 'not_disputing']);
 export const disputeCycleStatusEnum = pgEnum('dispute_cycle_status', ['draft', 'ready', 'sent', 'closed']);
 export const disputeOutcomeEnum = pgEnum('dispute_outcome', ['deleted', 'verified', 'updated', 'no_response', 'frivolous']);
+export const disputeItemKindEnum = pgEnum('dispute_item_kind', ['tradeline', 'personal_info', 'inquiry', 'secondary_bureau']);
+export const secondaryBureauFreezeStatusEnum = pgEnum('secondary_bureau_freeze_status', ['not_requested', 'requested', 'active', 'lifted', 'declined']);
 // 'converted': the lead became a client (POST /api/workspace/leads/[id]/convert); a converted lead cannot convert again.
 export const consultationStatusEnum = pgEnum('consultationstatus', ['new', 'contacted', 'qualified', 'archived', 'converted']);
 
@@ -898,6 +900,22 @@ export const disputeCycles = pgTable('dispute_cycles', {
   uniqueIndex(DISPUTE_CYCLE_ONE_DRAFT_INDEX).on(table.serviceEngagementId).where(sql`${table.status} = 'draft'`),
 ]);
 
+export const clientSecondaryBureauFreezes = pgTable('client_secondary_bureau_freezes', {
+  id: text('id').primaryKey(),
+  clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
+  bureau: text('bureau').notNull(),
+  freezeStatus: secondaryBureauFreezeStatusEnum('freeze_status').default('not_requested').notNull(),
+  optOutRequested: boolean('opt_out_requested').default(false).notNull(),
+  requestedAt: timestamp('requested_at'),
+  confirmedAt: timestamp('confirmed_at'),
+  notes: text('notes'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('client_secondary_bureau_freezes_client_idx').on(table.clientId),
+  uniqueIndex('client_secondary_bureau_freezes_client_bureau').on(table.clientId, table.bureau),
+]);
+
 export const itemCorrections = pgTable('item_corrections', {
   id: text('id').primaryKey(),
   clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
@@ -926,6 +944,8 @@ export const disputes = pgTable('disputes', {
   clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
   serviceEngagementId: text('service_engagement_id').references(() => serviceEngagements.id, { onDelete: 'set null' }),
   negativeItemId: text('negative_item_id').references(() => negativeItems.id, { onDelete: 'set null' }),
+  itemKind: disputeItemKindEnum('item_kind').default('tradeline').notNull(),
+  itemId: text('item_id'),
   disputeCycleId: text('dispute_cycle_id').references(() => disputeCycles.id, { onDelete: 'set null' }),
   bureau: text('bureau').notNull(), // 'transunion' | 'experian' | 'equifax' | secondary CRAs: 'lexisnexis' | 'innovis' | 'chexsystems' | 'ews'
   disputeReason: text('dispute_reason').notNull(),
@@ -982,6 +1002,7 @@ export const disputes = pgTable('disputes', {
   index("disputes_clientId_idx").on(table.clientId),
   index("disputes_serviceEngagementId_idx").on(table.serviceEngagementId),
   index("disputes_negativeItemId_idx").on(table.negativeItemId),
+  index('disputes_item_idx').on(table.itemKind, table.itemId),
   index("disputes_status_idx").on(table.status),
   index("disputes_responseDocumentId_idx").on(table.responseDocumentId),
   index("disputes_responseDeadline_idx").on(table.responseDeadline),

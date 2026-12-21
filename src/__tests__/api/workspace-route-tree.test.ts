@@ -52,6 +52,7 @@ clients/[id]/round-invoices/route.ts
 clients/[id]/route.ts
 clients/[id]/scores/[entryId]/route.ts
 clients/[id]/scores/route.ts
+clients/[id]/secondary-bureau-freezes/route.ts
 clients/route.ts
 credit-report-pulls/route.ts
 credit-reports/[id]/parse/route.ts

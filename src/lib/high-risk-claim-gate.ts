@@ -111,7 +111,8 @@ export function disputeItemRefs(payloads: unknown): DisputeItemRef[] {
     if (!payload || typeof payload !== 'object') return [];
     const { id, kind } = payload as { id?: unknown; kind?: unknown };
     if (typeof id !== 'string' || !id) return [];
-    return [{ kind: isDisputeItemKind(kind) ? kind : 'tradeline', id }];
+    const normalizedKind = kind === 'personal_info' ? 'personal' : kind;
+    return [{ kind: isDisputeItemKind(normalizedKind) ? normalizedKind : 'tradeline', id }];
   });
 }
 

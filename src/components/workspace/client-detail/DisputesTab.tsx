@@ -160,7 +160,8 @@ export function DisputesTab({
                     <div>
                       <p className="text-sm font-medium">{dispute.dispute_reason}</p>
                       <p className="text-xs text-muted-foreground">
-                        {dispute.bureau.toUpperCase()} • Round {dispute.round} • {dispute.dispute_type}
+                        {dispute.bureau.toUpperCase()} • Round {dispute.round === 0 ? '0 (initial)' : dispute.round} • {dispute.dispute_type}
+                        {dispute.item_kind && ` • ${dispute.item_kind.replace('_', ' ')}`}
                       </p>
                     </div>
                     <StatusBadge status={dispute.status} variant={getStatusVariant(dispute.status)} />

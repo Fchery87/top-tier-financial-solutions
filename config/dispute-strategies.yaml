@@ -252,6 +252,54 @@ bureaus:
     investigation_methods:
       - "Furnisher verification"
 
+  sagestream:
+    name: "SageStream"
+    address: |
+      SageStream, LLC
+      Consumer Support
+      P.O. Box 503793
+      San Diego, CA 92150
+    phone: "1-888-395-0277"
+    online_dispute: "https://www.sagestreamllc.com/"
+    fax: ""
+    specific_requirements:
+      - "Request a consumer disclosure before disputing file information"
+    response_timeframe_days: 30
+    investigation_methods:
+      - "Consumer file review"
+
+  ars:
+    name: "ARS"
+    address: |
+      Advanced Resolution Services, Inc.
+      Consumer Relations
+      P.O. Box 2808
+      Allen, TX 75013
+    phone: "1-800-392-3916"
+    online_dispute: "https://www.arscredit.com/"
+    fax: ""
+    specific_requirements:
+      - "Include identifying information from the consumer disclosure"
+    response_timeframe_days: 30
+    investigation_methods:
+      - "Furnisher verification"
+
+  corelogic:
+    name: "CoreLogic Teletrack"
+    address: |
+      CoreLogic Teletrack
+      Consumer Assistance
+      P.O. Box 509124
+      San Diego, CA 92150
+    phone: "1-877-309-5226"
+    online_dispute: "https://www.corelogic.com/teletrack/"
+    fax: ""
+    specific_requirements:
+      - "Include the consumer report reference number when available"
+    response_timeframe_days: 30
+    investigation_methods:
+      - "Consumer file review"
+
   chexsystems:
     name: "ChexSystems"
     address: |

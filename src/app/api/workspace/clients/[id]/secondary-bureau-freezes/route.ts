@@ -1,0 +1,94 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { randomUUID } from 'crypto';
+import { z } from 'zod';
+import { and, eq } from 'drizzle-orm';
+import { db } from '@/db/client';
+import { clientSecondaryBureauFreezes, clients } from '@/db/schema';
+import { requireCapability } from '@/lib/admin-session';
+import { capabilityDeniedResponse } from '@/lib/capability-denial';
+import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
+import { logServerEvent } from '@/lib/server-logger';
+import { SECONDARY_BUREAU_IDS } from '@/lib/typed-dispute-items';
+
+const bureauSchema = z.enum(SECONDARY_BUREAU_IDS);
+const freezeSchema = z.object({
+  bureau: bureauSchema,
+  freeze_status: z.enum(['not_requested', 'requested', 'active', 'lifted', 'declined']).optional(),
+  opt_out_requested: z.boolean().optional(),
+  notes: z.string().trim().max(2000).nullable().optional(),
+}).strict();
+
+function serialize(row: typeof clientSecondaryBureauFreezes.$inferSelect) {
+  return {
+    id: row.id,
+    client_id: row.clientId,
+    bureau: row.bureau,
+    freeze_status: row.freezeStatus,
+    opt_out_requested: row.optOutRequested,
+    requested_at: row.requestedAt?.toISOString() ?? null,
+    confirmed_at: row.confirmedAt?.toISOString() ?? null,
+    notes: row.notes,
+    created_at: row.createdAt?.toISOString() ?? null,
+    updated_at: row.updatedAt?.toISOString() ?? null,
+  };
+}
+
+export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const adminUser = await requireCapability('disputes:read');
+  if (!adminUser) return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
+  const { id: clientId } = await params;
+  try {
+    const [client] = await db.select({ id: clients.id }).from(clients).where(eq(clients.id, clientId)).limit(1);
+    if (!client) return NextResponse.json({ error: 'Client not found' }, { status: 404 });
+    const rows = await db.select().from(clientSecondaryBureauFreezes)
+      .where(eq(clientSecondaryBureauFreezes.clientId, clientId));
+    return NextResponse.json({ freezes: rows.map(serialize) });
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'workspace.secondary_bureau_freezes.read_failed', actorUserId: adminUser.id, resourceId: clientId, error });
+    return NextResponse.json({ error: 'Failed to fetch secondary-bureau freeze settings' }, { status: 500 });
+  }
+}
+
+export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const adminUser = await requireCapability('disputes:write');
+  if (!adminUser) return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
+  const { id: clientId } = await params;
+  try {
+    const parsed = await readJsonBody(request, freezeSchema);
+    if (parsed.kind !== 'valid') return validationErrorResponse(parsed);
+    const body = parsed.data;
+    const [client] = await db.select({ id: clients.id }).from(clients).where(eq(clients.id, clientId)).limit(1);
+    if (!client) return NextResponse.json({ error: 'Client not found' }, { status: 404 });
+    const now = new Date();
+    const [existing] = await db.select().from(clientSecondaryBureauFreezes)
+      .where(and(eq(clientSecondaryBureauFreezes.clientId, clientId), eq(clientSecondaryBureauFreezes.bureau, body.bureau)))
+      .limit(1);
+    const status = body.freeze_status ?? existing?.freezeStatus ?? (body.opt_out_requested ? 'requested' : 'not_requested');
+    const optOutRequested = body.opt_out_requested ?? existing?.optOutRequested ?? false;
+    const requestedAt = body.freeze_status !== undefined || body.opt_out_requested !== undefined
+      ? (status === 'requested' || optOutRequested ? existing?.requestedAt ?? now : null)
+      : existing?.requestedAt ?? null;
+    const confirmedAt = body.freeze_status !== undefined
+      ? (status === 'active' ? existing?.confirmedAt ?? now : null)
+      : existing?.confirmedAt ?? null;
+    const [row] = await db.insert(clientSecondaryBureauFreezes).values({
+      id: randomUUID(),
+      clientId,
+      bureau: body.bureau,
+      freezeStatus: status,
+       optOutRequested,
+      requestedAt,
+      confirmedAt,
+      notes: body.notes ?? null,
+      createdAt: now,
+      updatedAt: now,
+    }).onConflictDoUpdate({
+      target: [clientSecondaryBureauFreezes.clientId, clientSecondaryBureauFreezes.bureau],
+      set: { freezeStatus: status, optOutRequested: body.opt_out_requested ?? false, requestedAt, confirmedAt, notes: body.notes ?? null, updatedAt: now },
+    }).returning();
+    return NextResponse.json({ freeze: serialize(row) }, { status: 201 });
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'workspace.secondary_bureau_freezes.write_failed', actorUserId: adminUser.id, resourceId: clientId, error });
+    return NextResponse.json({ error: 'Failed to save secondary-bureau freeze settings' }, { status: 500 });
+  }
+}

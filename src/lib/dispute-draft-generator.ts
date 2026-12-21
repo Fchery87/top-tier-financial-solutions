@@ -11,7 +11,7 @@ import type { LetterRevisionSource } from '@/lib/dispute-letter-workflow';
 import type { DisputePolicyDecision } from '@/lib/dispute-policy-decision';
 
 export interface DraftItemSnapshotInput {
-  kind: 'tradeline' | 'personal' | 'inquiry';
+  kind: 'tradeline' | 'personal' | 'personal_info' | 'inquiry' | 'secondary_bureau';
   bureau?: string | null;
   creditorName?: string | null;
   originalCreditor?: string | null;
@@ -42,6 +42,8 @@ export interface PersistGeneratedDisputeDraftInput {
   /** The next-round list (dispute cycle) the letter was generated from; omitted leaves it unchanged. */
   disputeCycleId?: string | null;
   negativeItemId?: string | null;
+  itemKind?: 'tradeline' | 'personal_info' | 'inquiry' | 'secondary_bureau';
+  itemId?: string | null;
   bureau: string;
   disputeReason: string;
   disputeType: string;
@@ -123,6 +125,8 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
     // Only when given: a regeneration without a cycle must not detach the dispute from its round.
     ...(input.disputeCycleId !== undefined ? { disputeCycleId: input.disputeCycleId } : {}),
     negativeItemId: input.negativeItemId || null,
+    itemKind: input.itemKind || 'tradeline',
+    itemId: input.itemId || input.negativeItemId || null,
     bureau: input.bureau,
     disputeReason: input.disputeReason,
     disputeType: input.disputeType,

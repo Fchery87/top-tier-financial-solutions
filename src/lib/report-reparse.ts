@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import type { db } from '@/db/client';
-import { creditAccounts, negativeItems, disputes, disputeCycles, deletionCharges, findingReviews, itemCorrections, fcraComplianceItems, serviceEngagements } from '@/db/schema';
+import { creditAccounts, negativeItems, disputes, disputeCycles, deletionCharges, findingReviews, itemCorrections, fcraComplianceItems, serviceEngagements, personalInfoDisputes, inquiryDisputes } from '@/db/schema';
 import { decryptCreditAccountData, decryptNegativeItemData, encryptCreditAccountData, encryptNegativeItemData } from '@/lib/db-encryption';
 import { parseSelection } from '@/lib/next-round';
 import { canonicalBureau, normalizeCreditor } from '@/lib/tradeline-matching';
@@ -124,6 +124,21 @@ export async function beginReparse(tx: Tx, reportId: string, clientId: string) {
         }
         await tx.delete(fcraComplianceItems).where(inArray(fcraComplianceItems.negativeItemId, itemIds));
         await tx.delete(negativeItems).where(and(itemScope, inArray(negativeItems.id, itemIds)));
+      }
+      const drafts = await tx.select({ selection: disputeCycles.itemSelection }).from(disputeCycles)
+        .where(and(eq(disputeCycles.clientId, clientId), eq(disputeCycles.status, 'draft'))).for('update');
+      const draftSelections = drafts.flatMap(draft => parseSelection(draft.selection));
+      const personalIds = draftSelections.filter(entry => entry.itemKind === 'personal_info').map(entry => entry.itemId || entry.negativeItemId);
+      const inquiryIds = draftSelections.filter(entry => entry.itemKind === 'inquiry').map(entry => entry.itemId || entry.negativeItemId);
+      if (personalIds.length) {
+        const referenced = await tx.select({ id: personalInfoDisputes.id }).from(personalInfoDisputes)
+          .where(and(eq(personalInfoDisputes.clientId, clientId), eq(personalInfoDisputes.creditReportId, reportId), inArray(personalInfoDisputes.id, personalIds))).limit(1);
+        if (referenced.length) throw new ReparseConflict();
+      }
+      if (inquiryIds.length) {
+        const referenced = await tx.select({ id: inquiryDisputes.id }).from(inquiryDisputes)
+          .where(and(eq(inquiryDisputes.clientId, clientId), eq(inquiryDisputes.creditReportId, reportId), inArray(inquiryDisputes.id, inquiryIds))).limit(1);
+        if (referenced.length) throw new ReparseConflict();
       }
       if (accountIds.length) {
         const linked = await tx.select({ id: negativeItems.id }).from(negativeItems).where(inArray(negativeItems.creditAccountId, accountIds)).limit(1);

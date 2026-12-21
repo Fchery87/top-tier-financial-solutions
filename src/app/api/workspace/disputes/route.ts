@@ -1,14 +1,14 @@
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { disputes, clients } from '@/db/schema';
+import { disputes, clients, inquiryDisputes, personalInfoDisputes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq, and } from 'drizzle-orm';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { sensitiveLimiter } from '@/lib/rate-limit';
-import { decryptDisputeData, decryptClientData } from '@/lib/db-encryption';
+import { decryptDisputeData, decryptClientData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import type { Capability } from '@/lib/capabilities';
@@ -20,6 +20,7 @@ import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-dec
 import { logServerEvent } from '@/lib/server-logger';
 import { loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity, type LetterConsumerIdentity } from '@/lib/letter-consumer-identity';
+import { isKnownBureauId, isSecondaryBureauId, typedDisputeItemSchema } from '@/lib/typed-dispute-items';
 
 async function validateAdmin(capability: Capability) {
   return requireCapability(capability);
@@ -67,6 +68,8 @@ async function postHandler(request: NextRequest) {
       clientId, 
       serviceEngagementId,
       negativeItemId, 
+      itemKind,
+      itemId,
       bureau, 
       disputeReason, 
       disputeType,
@@ -89,11 +92,28 @@ async function postHandler(request: NextRequest) {
       priorDisputeId,
     } = body;
 
+    const canonicalItemKind = itemKind || 'tradeline';
+    const canonicalItemId = itemId || negativeItemId;
     if (!clientId || !bureau || !disputeReason) {
       return NextResponse.json(
         { error: 'Client ID, bureau, and dispute reason are required' },
         { status: 400 }
       );
+    }
+    if (!isKnownBureauId(bureau) || !typedDisputeItemSchema.shape.item_kind.safeParse(canonicalItemKind).success) {
+      return NextResponse.json({ error: 'Invalid dispute item or bureau' }, { status: 400 });
+    }
+    if (canonicalItemKind === 'tradeline' && itemKind && !negativeItemId) {
+      return NextResponse.json({ error: 'Tradeline disputes require negative_item_id' }, { status: 400 });
+    }
+    if (canonicalItemKind === 'secondary_bureau' && (!isSecondaryBureauId(canonicalItemId) || bureau !== canonicalItemId)) {
+      return NextResponse.json({ error: 'Secondary-bureau disputes require a matching bureau ID' }, { status: 400 });
+    }
+    if (itemId && negativeItemId && itemId !== negativeItemId) {
+      return NextResponse.json({ error: 'item_id and negative_item_id must identify the same item' }, { status: 400 });
+    }
+    if (canonicalItemKind !== 'tradeline' && negativeItemId) {
+      return NextResponse.json({ error: 'negative_item_id is only valid for tradeline disputes' }, { status: 400 });
     }
 
     // A dispute is created as a draft. Marking it sent is external execution and goes through PUT /disputes/[id]
@@ -133,7 +153,7 @@ async function postHandler(request: NextRequest) {
     const claimDecision = await decideHighRiskClaims({
       clientId,
       reasonCodes: normalizedReasonCodes,
-      items: typeof negativeItemId === 'string' && negativeItemId ? [{ kind: 'tradeline', id: negativeItemId }] : [],
+      items: [{ kind: canonicalItemKind === 'personal_info' ? 'personal' : canonicalItemKind, id: canonicalItemId }],
       recipient: { targetRecipient, escalationPath, disputeType, methodology },
     });
     if (claimDecision.kind === 'confirmation_required') {
@@ -173,7 +193,8 @@ async function postHandler(request: NextRequest) {
     // Get negative item info if provided
     // Effective values (staff corrections applied, decrypted).
     let negativeItem: EffectiveNegativeItem | null = null;
-    if (negativeItemId) {
+    let typedItemData: { creditorName: string | null; accountNumber?: string | null; itemType: string; amount?: number | null; dateReported?: Date | null } | null = null;
+    if (canonicalItemKind === 'tradeline' && negativeItemId) {
       // Only this client's item: another client's id is refused as not found.
       negativeItem = (await loadClientNegativeItems(clientId, [negativeItemId]))?.get(negativeItemId) ?? null;
       if (!negativeItem) {
@@ -181,6 +202,24 @@ async function postHandler(request: NextRequest) {
       }
       if (negativeItem.disposition === 'not_disputing') {
         return NextResponse.json(NOT_DISPUTABLE_BODY, { status: 409 });
+      }
+    }
+    if (canonicalItemKind === 'personal_info' || canonicalItemKind === 'inquiry') {
+      const table = canonicalItemKind === 'personal_info' ? personalInfoDisputes : inquiryDisputes;
+      const [owned] = await db.select().from(table)
+        .where(and(eq(table.clientId, clientId), eq(table.id, canonicalItemId))).limit(1);
+      if (!owned) return NextResponse.json({ error: 'Dispute item not found' }, { status: 404 });
+      if (canonicalItemKind === 'personal_info') {
+        const [personal] = await db.select().from(personalInfoDisputes)
+          .where(and(eq(personalInfoDisputes.clientId, clientId), eq(personalInfoDisputes.id, canonicalItemId))).limit(1);
+        if (!personal) return NextResponse.json({ error: 'Dispute item not found' }, { status: 404 });
+        const decrypted = decryptPersonalInfoDisputeData(personal);
+        typedItemData = { creditorName: 'Personal Information', accountNumber: decrypted.value, itemType: decrypted.type };
+      } else {
+        const [inquiry] = await db.select().from(inquiryDisputes)
+          .where(and(eq(inquiryDisputes.clientId, clientId), eq(inquiryDisputes.id, canonicalItemId))).limit(1);
+        if (!inquiry) return NextResponse.json({ error: 'Dispute item not found' }, { status: 404 });
+        typedItemData = { creditorName: String(decryptDisputeData({ creditorName: inquiry.creditorName }).creditorName || inquiry.creditorName), itemType: inquiry.inquiryType || 'inquiry', dateReported: inquiry.inquiryDate };
       }
     }
 
@@ -195,7 +234,7 @@ async function postHandler(request: NextRequest) {
       const decision = decideEscalation({
         history,
         plan: {
-          nextRound: round || 1,
+          nextRound: round ?? 1,
           targetRecipient: 'cfpb',
           disputeType: 'fcra_violation_notice',
           methodology: 'factual',
@@ -233,7 +272,7 @@ async function postHandler(request: NextRequest) {
     const generationSelection = letterContent
       ? { chosen: null, score: 0, rationale: [], runnersUp: [] }
       : await selectLibraryForGeneration({
-        round: round || 1,
+        round: round ?? 1,
         targetRecipient: resolvedRecipient,
         bureau,
         itemType: negativeItem?.itemType || 'unknown',
@@ -243,20 +282,20 @@ async function postHandler(request: NextRequest) {
 
     // The account number the letter states is the Effective Value of the linked credit account (staff corrections
     // applied); an item without a linked account states none.
-    const effectiveAccountNumber = await loadEffectiveAccountNumber(negativeItemId);
+    const effectiveAccountNumber = canonicalItemKind === 'tradeline' ? await loadEffectiveAccountNumber(negativeItemId) : null;
 
     const generation = !consumer ? null : await generateUniqueDisputeLetter({
       disputeType: disputeType || 'standard',
-      round: round || 1,
+      round: round ?? 1,
       targetRecipient: resolvedRecipient,
       clientData: consumer,
       itemData: {
-        creditorName: negativeItem?.creditorName || 'Unknown Creditor',
+        creditorName: negativeItem?.creditorName || typedItemData?.creditorName || 'Unknown Creditor',
         originalCreditor: negativeItem?.originalCreditor || undefined,
-        accountNumber: effectiveAccountNumber || undefined,
-        itemType: negativeItem?.itemType || 'unknown',
-        amount: negativeItem?.amount || undefined,
-        dateReported: negativeItem?.dateReported?.toISOString() || undefined,
+        accountNumber: effectiveAccountNumber || typedItemData?.accountNumber || undefined,
+        itemType: negativeItem?.itemType || typedItemData?.itemType || 'unknown',
+        amount: negativeItem?.amount ?? typedItemData?.amount ?? undefined,
+        dateReported: negativeItem?.dateReported?.toISOString() || typedItemData?.dateReported?.toISOString() || undefined,
         bureau,
       },
       reasonCodes: normalizedReasonCodes,
@@ -290,10 +329,12 @@ async function postHandler(request: NextRequest) {
         // Named, or the client's sole active credit restoration engagement: persisted on the dispute either way.
         serviceEngagementId: typeof serviceEngagementId === 'string' && serviceEngagementId ? serviceEngagementId : null,
         negativeItemId,
+        itemKind: canonicalItemKind,
+        itemId: canonicalItemId,
         bureau,
         disputeReason,
         disputeType: disputeType || 'standard',
-        round: round || 1,
+        round: round ?? 1,
         reasonCodes: normalizedReasonCodes,
         policyDecision,
         escalationPath: resolvedRecipient,
@@ -305,14 +346,14 @@ async function postHandler(request: NextRequest) {
         creditorName: creditorNameValue,
         accountNumber: effectiveAccountNumber,
         items: [{
-          kind: 'tradeline',
+          kind: canonicalItemKind === 'personal_info' ? 'personal' : canonicalItemKind === 'secondary_bureau' ? 'secondary_bureau' : canonicalItemKind,
           bureau,
-          creditorName: negativeItem?.creditorName || null,
+          creditorName: negativeItem?.creditorName || typedItemData?.creditorName || null,
           originalCreditor: negativeItem?.originalCreditor || null,
-          accountNumber: effectiveAccountNumber,
-          itemType: negativeItem?.itemType || 'unknown',
-          amount: negativeItem?.amount || null,
-          dateReported: negativeItem?.dateReported?.toISOString() || null,
+          accountNumber: effectiveAccountNumber || typedItemData?.accountNumber || null,
+          itemType: negativeItem?.itemType || typedItemData?.itemType || 'unknown',
+          amount: negativeItem?.amount ?? typedItemData?.amount ?? null,
+          dateReported: negativeItem?.dateReported?.toISOString() || typedItemData?.dateReported?.toISOString() || null,
         }],
         actorUserId: adminUser.id,
         priorDisputeId,
@@ -351,6 +392,8 @@ async function postHandler(request: NextRequest) {
       id: createdDispute.id,
       client_id: createdDispute.clientId,
       negative_item_id: createdDispute.negativeItemId,
+      item_kind: createdDispute.itemKind,
+      item_id: createdDispute.itemId,
       bureau: createdDispute.bureau,
       dispute_reason: createdDispute.disputeReason,
       dispute_type: createdDispute.disputeType,
@@ -560,12 +603,15 @@ async function getHandler(request: NextRequest) {
     });
 
     return NextResponse.json({
-      disputes: filteredResults.map(({ dispute: d, client: c }) => {
+      disputes: filteredResults.map(({ dispute: rawDispute, client: c }) => {
+        const d = rawDispute as typeof disputes.$inferSelect;
         return {
           id: d.id,
           client_id: d.clientId,
           client_name: safeDecryptClientName(c),
           negative_item_id: d.negativeItemId,
+          item_kind: d.itemKind,
+          item_id: d.itemId,
           bureau: d.bureau,
           dispute_reason: d.disputeReason,
           dispute_type: d.disputeType,
