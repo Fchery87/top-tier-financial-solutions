@@ -25,6 +25,8 @@ interface EvidencePacket {
 interface EvidencePacketPanelProps {
   clientId: string;
   disputeId: string;
+  itemKind?: 'tradeline' | 'personal' | 'inquiry';
+  itemId?: string | null;
 }
 
 const CLAIM_TYPES = [
@@ -73,7 +75,7 @@ function formatDate(value: string | null): string {
   return value ? new Date(value).toLocaleDateString() : 'date unavailable';
 }
 
-export function EvidencePacketPanel({ clientId, disputeId }: EvidencePacketPanelProps) {
+export function EvidencePacketPanel({ clientId, disputeId, itemKind, itemId }: EvidencePacketPanelProps) {
   const [documents, setDocuments] = React.useState<EvidenceDocument[]>([]);
   const [packets, setPackets] = React.useState<EvidencePacket[]>([]);
   const [selectedDocumentIds, setSelectedDocumentIds] = React.useState<string[]>([]);
@@ -151,6 +153,8 @@ export function EvidencePacketPanel({ clientId, disputeId }: EvidencePacketPanel
         body: JSON.stringify({
           client_id: clientId,
           dispute_id: disputeId,
+          item_kind: itemKind,
+          item_id: itemId,
           claim_type: claimType,
           document_ids: selectedDocumentIds,
           confirmations: [{ key: 'client_authorized_review', confirmed: true }],

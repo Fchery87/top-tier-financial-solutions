@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
-import { bureauDiscrepancies } from '@/db/schema';
+import { bureauDiscrepancies, clients } from '@/db/schema';
 import { eq, and, isNull } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -61,9 +61,11 @@ export async function GET(request: NextRequest) {
     // Enhance each discrepancy with dispute recommendations
     const enhancedDiscrepancies: DiscrepancyWithRecommendation[] = discrepancies.map(d => {
       const bureausAffected: string[] = [];
-      if (d.valueTransunion) bureausAffected.push('transunion');
-      if (d.valueExperian) bureausAffected.push('experian');
-      if (d.valueEquifax) bureausAffected.push('equifax');
+      if (d.discrepancyType !== 'account_missing') {
+        if (d.valueTransunion) bureausAffected.push('transunion');
+        if (d.valueExperian) bureausAffected.push('experian');
+        if (d.valueEquifax) bureausAffected.push('equifax');
+      }
 
       // Determine suggested reason code based on discrepancy type
       let suggestedReasonCode = 'verification_required';
@@ -161,6 +163,18 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const clientId = typeof body.clientId === 'string' ? body.clientId : typeof body.client_id === 'string' ? body.client_id : '';
+    if (!clientId) return NextResponse.json({ error: 'clientId is required' }, { status: 400 });
+    const [ownedClient] = await db.select({ id: clients.id }).from(clients).where(eq(clients.id, clientId)).limit(1);
+    if (!ownedClient) return NextResponse.json({ error: 'Client not found' }, { status: 404 });
+
+    const [ownedDiscrepancy] = await db
+      .select({ id: bureauDiscrepancies.id })
+      .from(bureauDiscrepancies)
+      .where(and(eq(bureauDiscrepancies.id, discrepancyId), eq(bureauDiscrepancies.clientId, clientId)))
+      .limit(1);
+    if (!ownedDiscrepancy) return NextResponse.json({ error: 'Discrepancy not found' }, { status: 404 });
+
     // Mark discrepancy as resolved
     await db
       .update(bureauDiscrepancies)
@@ -168,7 +182,7 @@ export async function POST(request: NextRequest) {
         resolvedAt: new Date(),
         notes: resolution || 'Resolved via dispute wizard',
       })
-      .where(eq(bureauDiscrepancies.id, discrepancyId));
+      .where(and(eq(bureauDiscrepancies.id, discrepancyId), eq(bureauDiscrepancies.clientId, clientId)));
 
     return NextResponse.json({ success: true });
   } catch (error) {

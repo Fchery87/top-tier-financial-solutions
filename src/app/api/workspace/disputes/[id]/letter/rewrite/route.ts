@@ -136,6 +136,9 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       instruction,
       lintContext,
     });
+    if (result.unavailable) {
+      return NextResponse.json({ error: 'LLM letter rewriting is not configured' }, { status: 503 });
+    }
     if (result.blocked) {
       const findings = result.findings;
       return NextResponse.json({ error: 'This rewrite references data that is not in the client file.', findings, attempts: result.attempts }, { status: 422 });

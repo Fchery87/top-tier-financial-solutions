@@ -18,6 +18,7 @@ export interface RewriteResult {
   blocked: boolean;
   findings: LetterLintFinding[];
   attempts: number;
+  unavailable?: boolean;
 }
 
 const TONE_GUIDANCE: Record<LetterTone, string> = {
@@ -56,6 +57,7 @@ export async function rewriteLetter(params: RewriteParams): Promise<RewriteResul
       blocked: false,
       findings: [],
       attempts: 0,
+      unavailable: true,
     };
   }
 
