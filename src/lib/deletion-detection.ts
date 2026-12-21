@@ -271,6 +271,8 @@ async function loadCandidates(input: { engagementId: string; proofReportId?: str
       ...(input.disputeId ? [eq(disputes.id, input.disputeId)] : []),
       inArray(disputes.bureau, [...SPECIFIC]),
       inArray(disputes.status, DISPUTE_STATUSES),
+      // Second safeguard: a status alone never proves a dispute was sent; it must have a recorded send date.
+      isNotNull(disputes.sentAt),
       isNotNull(disputes.negativeItemId),
     ))
     .orderBy(asc(disputes.round), asc(disputes.createdAt));

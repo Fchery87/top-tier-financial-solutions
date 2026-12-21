@@ -354,6 +354,17 @@ describe('candidate loader', () => {
     expect(conditions).toContain('"disputes"."negative_item_id" = "negative_items"."id"');
     expect(conditions).toContain('"negative_items"."client_id" = "disputes"."client_id"');
   });
+
+  it('requires a recorded send date as well as a sent-looking status', async () => {
+    const chain = queryChain([]);
+    dbMock.select.mockReturnValueOnce(chain);
+    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
+    await loadDetectionCandidate('d-1', 'e-1');
+    const dialect = new PgDialect();
+    const where = chain.where.mock.calls.map((call) => dialect.sqlToQuery(call[0] as SQL).sql).join(' and ');
+    expect(where).toContain('"disputes"."status" in');
+    expect(where).toContain('"disputes"."sent_at" is not null');
+  });
 });
 
 describe('unreadable billing evidence', () => {

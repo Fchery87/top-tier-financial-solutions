@@ -60,7 +60,9 @@ export function CreditorAddressBook() {
       },
     );
     if (!response.ok) {
-      toast.error('Enter a complete, valid address');
+      if (response.status === 409) toast.error('An address for this name and type already exists. Edit that one instead.');
+      else if (response.status === 400 || response.status === 422) toast.error('Enter a complete, valid address');
+      else toast.error('Unable to save the address. Try again.');
       return;
     }
     toast.success(editing ? 'Address updated' : 'Address added');

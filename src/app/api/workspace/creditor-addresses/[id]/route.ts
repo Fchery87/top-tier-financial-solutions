@@ -3,7 +3,7 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
 import { creditorAddressSchema } from '@/lib/non-bureau-dispute';
-import { updateCreditorAddress } from '@/lib/creditor-address-store';
+import { DuplicateCreditorAddressError, updateCreditorAddress } from '@/lib/creditor-address-store';
 import { logServerEvent } from '@/lib/server-logger';
 import { db } from '@/db/client';
 import { creditorAddresses } from '@/db/schema';
@@ -20,6 +20,9 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       ? NextResponse.json({ address: row })
       : NextResponse.json({ error: 'Creditor address not found' }, { status: 404 });
   } catch (error) {
+    if (error instanceof DuplicateCreditorAddressError) {
+      return NextResponse.json({ error: 'An address for this name and entity type already exists', code: error.code }, { status: 409 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.workspace.creditor_addresses.error', error });
     return NextResponse.json({ error: 'Failed to update creditor address' }, { status: 500 });
   }
