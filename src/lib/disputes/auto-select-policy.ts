@@ -1,7 +1,7 @@
 import type { ItemAnalysisResult } from '@/lib/ai-letter-generator';
 
 /** Account or payment status words that mark an account as derogatory on its own. */
-const DEROGATORY_STATUS = /collection|charge[\s_-]?off|charged[\s_-]?off|past[\s_-]?due|delinquen|repossess|foreclos|judgment|bankruptcy|settled|default|write[\s_-]?off|\b(30|60|90|120|150|180)\b/i;
+const DEROGATORY_STATUS = /collection|charge[\s_-]?off|charged[\s_-]?off|past[\s_-]?due|delinquen|repossess|foreclos|judgment|bankruptcy|settled|default|write[\s_-]?off|\b(30|60|90|120|150|180)(?:_days_late)?\b|(?:^|[^0-9a-z])(30|60|90|120|150|180)_days_late(?![a-z0-9])/i;
 /** Payment-grid codes that mean a late or charged-off month (the IdentityIQ and SmartCredit grids use 30-180, CO and COL). */
 const DEROGATORY_GRID_CODES = new Set(['30', '60', '90', '120', '150', '180', 'CO', 'COL']);
 const DEROGATORY_ITEM_TYPES = new Set(['collection', 'charge_off', 'repossession', 'foreclosure', 'judgment', 'bankruptcy', 'tax_lien', 'public_record']);

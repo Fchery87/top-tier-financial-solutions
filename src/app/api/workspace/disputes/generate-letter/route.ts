@@ -609,7 +609,8 @@ async function postHandler(request: NextRequest) {
         methodology: methodology || null,
         letterContent: generation.letter,
         generatedByAi: generation.source === 'ai',
-        creditorName: validItems.length === 1 ? validItems[0]?.creditorName : null,
+        // A combined non-bureau letter is single-creditor, so its creditor identifies the recipient for later reuse.
+        creditorName: validItems.length === 1 || recipientNeedsAddress(resolvedRecipient) ? validItems[0]?.creditorName : null,
         accountNumber: validItems.length === 1 ? validItems[0]?.accountNumber : null,
         items: validItems.map(mapPayloadToSnapshot),
         selection: combinedSelection,

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { StepReview } from '../StepReview';
 
 const useWizardContextMock = vi.hoisted(() => vi.fn());
@@ -13,6 +13,7 @@ function buildContext() {
     generationMethod: 'ai',
     aiAnalysisResults: [],
     aiAnalysisSummary: null,
+    setCurrentStep: vi.fn(),
     generatedLetters: [{
       id: 'draft-1',
       content: 'Generated draft',
@@ -54,5 +55,18 @@ describe('StepReview Letter Studio integration', () => {
       disputeId: 'draft-1',
       initialLetter: 'Generated draft',
     });
+  });
+
+  it('goes back to the configuration step from the AI analysis summary', () => {
+    const context = {
+      ...buildContext(),
+      aiAnalysisSummary: { averageConfidence: 0.7, itemCount: 1, recommendedMethodology: 'factual', allReasonCodes: [], allMetro2Violations: [] },
+    };
+    useWizardContextMock.mockReturnValue(context);
+
+    render(<StepReview />);
+    fireEvent.click(screen.getByRole('button', { name: /back to configuration/i }));
+
+    expect(context.setCurrentStep).toHaveBeenCalledWith(3);
   });
 });

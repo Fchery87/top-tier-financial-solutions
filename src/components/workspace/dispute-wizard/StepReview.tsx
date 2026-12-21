@@ -94,8 +94,8 @@ export function StepReview() {
               </div>
             )}
             <div className="pt-3 border-t border-border/50 flex gap-2">
-              <Button variant="outline" size="sm" onClick={() => { ctx.setCurrentStep(3); setTimeout(() => { const el = document.querySelector('[data-analysis-settings]'); if (el) el.scrollIntoView({ behavior: 'smooth' }); }, 100); }} className="flex-1">
-                <Zap className="w-4 h-4 mr-2" />Re-analyze with Different Settings
+              <Button variant="outline" size="sm" onClick={() => ctx.setCurrentStep(3)} className="flex-1">
+                <Zap className="w-4 h-4 mr-2" />Back to configuration
               </Button>
             </div>
           </CardContent>

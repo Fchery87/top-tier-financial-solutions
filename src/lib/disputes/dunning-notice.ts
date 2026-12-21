@@ -1,9 +1,12 @@
-import { and, desc, eq, inArray, isNotNull, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { disputes } from '@/db/schema';
 import { decryptDisputeData, readableDecryptedValue } from '@/lib/db-encryption';
 import { normalizeCreditorName } from '@/lib/creditor-address-store';
 import { parseDunningNoticeDate } from '@/lib/non-bureau-dispute';
+
+const PAGE_SIZE = 25;
+const MAX_PAGES = 20;
 
 export interface ResolvedDunningNoticeDate {
   /** What the letter states its window from. */
@@ -32,20 +35,27 @@ export async function resolveDunningNoticeDate(input: {
   const ids = [...new Set(input.itemIds.filter(Boolean))];
   const recipient = input.creditorName ? normalizeCreditorName(input.creditorName) : '';
   if (ids.length === 0 || !recipient) return { letter: null, record: undefined };
-  const rows = await db
-    .select({ creditorName: disputes.creditorName, dunningNoticeDate: disputes.dunningNoticeDate })
-    .from(disputes)
-    .where(and(
-      eq(disputes.clientId, input.clientId),
-      isNotNull(disputes.dunningNoticeDate),
-      or(inArray(disputes.itemId, ids), inArray(disputes.negativeItemId, ids)),
-    ))
-    .orderBy(desc(disputes.updatedAt))
-    .limit(25);
-  // The stored name is encrypted at rest: compare the readable name, never the ciphertext.
-  const stored = rows.find((row) => {
-    const name = readableDecryptedValue(String(decryptDisputeData({ creditorName: row.creditorName }).creditorName ?? ''));
-    return name !== null && normalizeCreditorName(name) === recipient;
-  })?.dunningNoticeDate;
-  return stored ? { letter: stored, record: stored } : { letter: null, record: undefined };
+  // Newest first, in bounded pages, until a record for this recipient is found or the candidates run out. A combined
+  // letter records no item id (only its creditor), so those records are candidates too.
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const rows = await db
+      .select({ creditorName: disputes.creditorName, dunningNoticeDate: disputes.dunningNoticeDate })
+      .from(disputes)
+      .where(and(
+        eq(disputes.clientId, input.clientId),
+        isNotNull(disputes.dunningNoticeDate),
+        or(inArray(disputes.itemId, ids), inArray(disputes.negativeItemId, ids), and(isNull(disputes.itemId), isNull(disputes.negativeItemId))),
+      ))
+      .orderBy(desc(disputes.updatedAt), desc(disputes.id))
+      .limit(PAGE_SIZE)
+      .offset(page * PAGE_SIZE);
+    // The stored name is encrypted at rest: compare the readable name, never the ciphertext.
+    const stored = rows.find((row) => {
+      const name = readableDecryptedValue(String(decryptDisputeData({ creditorName: row.creditorName }).creditorName ?? ''));
+      return name !== null && normalizeCreditorName(name) === recipient;
+    })?.dunningNoticeDate;
+    if (stored) return { letter: stored, record: stored };
+    if (rows.length < PAGE_SIZE) break;
+  }
+  return { letter: null, record: undefined };
 }

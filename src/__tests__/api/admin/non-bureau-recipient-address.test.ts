@@ -314,6 +314,19 @@ describe('dunning notice date on generate-letter', () => {
     decryptDisputeMock.mockImplementation((data: unknown) => data);
   });
 
+  it('records the creditor on a combined non-bureau letter and reuses a date recorded by an earlier combined letter', async () => {
+    rowsByTable.set(disputes, [{ creditorName: 'Alpha Collections', itemId: null, negativeItemId: null, dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+
+    const response = await POST(post(url, {
+      ...BASE, combineItems: true, disputeItems: [entry('i-1', 'Alpha Collections'), entry('i-2', 'alpha collections')],
+    }));
+
+    expect(response.status).toBe(200);
+    expect(generateMultiItemDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toEqual(new Date('2026-10-01T00:00:00.000Z'));
+    expect(persistMock.mock.calls[0][0]).toMatchObject({ creditorName: 'Alpha Collections', dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') });
+  });
+
   it('never reuses a date recorded for a different creditor', async () => {
     rowsByTable.set(disputes, [{ creditorName: 'Beta Recovery', dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
     await generate({});

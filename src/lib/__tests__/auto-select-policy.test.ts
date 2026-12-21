@@ -32,6 +32,13 @@ describe('auto-select policy', () => {
     expect(pick({ itemType: 'late_payment', accountStatus: 'open', paymentStatus: 'current', currentBalance: 0, paymentHistoryGrid: { '2026-01': 'OK', '2026-02': 'UNK' } })).toBe(false);
   });
 
+  it('selects the canonical N_days_late payment statuses the parsers emit, and rejects current', () => {
+    for (const days of [30, 60, 90, 120, 150, 180]) {
+      expect(pick({ itemType: 'late_payment', accountStatus: 'open', paymentStatus: `${days}_days_late` })).toBe(true);
+    }
+    expect(pick({ itemType: 'late_payment', accountStatus: 'open', paymentStatus: 'current' })).toBe(false);
+  });
+
   it('selects an item whose data is objectively inconsistent', () => {
     expect(pick({ itemType: 'late_payment', accountStatus: 'paid', paymentStatus: 'current', currentBalance: 50000 })).toBe(true);
   });

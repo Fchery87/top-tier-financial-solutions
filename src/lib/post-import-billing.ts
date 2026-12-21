@@ -51,14 +51,8 @@ async function detectDeletions(reportId: string, report: ApprovedReport, now: Da
     engagementId = resolved.engagementId;
   }
   const outcome = await runDeletionDetection({ engagementId, proofReportId: reportId, now, claimedAt });
-  // A baseline held for review is skipped, and an approved baseline is never re-checked against this proof
-  // report afterwards: keep billing pending so a retry after approval detects it. Not an error.
-  if (outcome?.result === 'ran' && outcome.plan.skipped.some((skip) => skip.reason === 'baseline_report_under_review')) {
-    logServerEvent({ level: 'warn', event: 'post_import_billing_deferred', resourceType: 'credit_report', resourceId: reportId });
-    return 'deferred';
-  }
   // A disputed item with no send date cannot be checked and is not retried here (staff must record the date). Say so
-  // in the log, with a count only, so the skip is not silent on this path.
+  // in the log, with a count only, so the skip is not silent on this path, including when billing is also deferred.
   const missingSendDate = outcome?.result === 'ran' ? outcome.plan.skipped.filter((skip) => skip.reason === 'missing_send_date').length : 0;
   if (missingSendDate > 0) {
     logServerEvent({
@@ -68,6 +62,12 @@ async function detectDeletions(reportId: string, report: ApprovedReport, now: Da
       resourceId: reportId,
       metadata: { skippedItems: missingSendDate },
     });
+  }
+  // A baseline held for review is skipped, and an approved baseline is never re-checked against this proof
+  // report afterwards: keep billing pending so a retry after approval detects it. Not an error.
+  if (outcome?.result === 'ran' && outcome.plan.skipped.some((skip) => skip.reason === 'baseline_report_under_review')) {
+    logServerEvent({ level: 'warn', event: 'post_import_billing_deferred', resourceType: 'credit_report', resourceId: reportId });
+    return 'deferred';
   }
   return undefined;
 }

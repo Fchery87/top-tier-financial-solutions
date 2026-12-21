@@ -44,6 +44,7 @@ vi.mock('@/lib/letter-consumer-identity', async (importOriginal) => ({
 vi.mock('@/lib/letter-generation-library', () => ({ selectLibraryForGeneration: vi.fn(async () => ({ chosen: null, score: 0, rationale: [], runnersUp: [] })) }));
 vi.mock('@/lib/ai-letter-generator', () => ({
   DISPUTE_REASON_CODES: [],
+  analyzeNegativeItems: () => [],
   generateUniqueDisputeLetter: generateUniqueDisputeLetterMock,
   generateMultiItemDisputeLetter: generateMultiItemDisputeLetterMock,
 }));
