@@ -18,6 +18,8 @@ import { findNotDisputingItemIds, loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOU
 import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/lib/next-round-store';
+import { findCreditorAddress } from '@/lib/creditor-address-store';
+import { isCompleteRecipientAddress, isNonBureauMethodology, type RecipientAddress } from '@/lib/non-bureau-dispute';
 
 import type { DisputeItemKind } from '@/lib/high-risk-claim-registry';
 import { sensitiveLimiter } from '@/lib/rate-limit';
@@ -212,6 +214,8 @@ async function postHandler(request: NextRequest) {
       priorDisputeResult, // NEW: Result of prior dispute
       evidenceDocumentIds, // Optional: enclosures (evidence document ids, either table); never evidence of a claim
       priorDisputeId,
+      recipientAddress: inlineRecipientAddress,
+      dunningNoticeDate,
     } = body;
 
     if (!clientId || !bureau) {
@@ -272,6 +276,20 @@ async function postHandler(request: NextRequest) {
       );
     }
     const { policyDecision, evidencePacketIds } = claimDecision;
+
+    const needsRecipientAddress = targetRecipient && targetRecipient !== 'bureau' && targetRecipient !== 'cfpb'
+      && (isNonBureauMethodology(methodology) || methodology === 'direct_dispute' || disputeType === 'direct_dispute');
+    let recipientAddress: RecipientAddress | undefined;
+    if (needsRecipientAddress) {
+      const requestedName = Array.isArray(disputeItems) && typeof disputeItems[0]?.creditorName === 'string'
+        ? disputeItems[0].creditorName
+        : typeof body.recipientName === 'string' ? body.recipientName : '';
+      const candidate = isCompleteRecipientAddress(inlineRecipientAddress)
+        ? inlineRecipientAddress as RecipientAddress
+        : await findCreditorAddress(requestedName, targetRecipient === 'collector' ? 'collector' : 'furnisher');
+      if (!isCompleteRecipientAddress(candidate)) return NextResponse.json({ error: 'A complete recipient street, city, state, and ZIP is required', code: 'RECIPIENT_ADDRESS_REQUIRED' }, { status: 400 });
+      recipientAddress = candidate;
+    }
 
     if (targetRecipient === 'cfpb') {
       const requestedItemIds = [
@@ -436,6 +454,8 @@ async function postHandler(request: NextRequest) {
         customReason: customReason,
         methodology: methodology,
         metro2Violations: metro2Violations,
+        recipientAddress,
+        dunningNoticeDate: typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null,
         enclosures: enclosures,
         librarySelection: combinedSelection,
       });
@@ -461,6 +481,7 @@ async function postHandler(request: NextRequest) {
         selection: combinedSelection,
         actorUserId: adminUser.id,
         evidencePacketIds,
+        dunningNoticeDate: typeof dunningNoticeDate === 'string' ? new Date(dunningNoticeDate) : null,
         disputeCycleId: disputeCycle?.id,
       });
       await markRoundLettersGenerated(disputeCycle, adminUser.id);
@@ -525,6 +546,8 @@ async function postHandler(request: NextRequest) {
       },
       reasonCodes: reasonCodes,
       customReason: customReason,
+      recipientAddress,
+      dunningNoticeDate: typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null,
       librarySelection: selection,
     });
 
@@ -560,6 +583,7 @@ async function postHandler(request: NextRequest) {
       selection,
       actorUserId: adminUser.id,
       evidencePacketIds,
+      dunningNoticeDate: typeof dunningNoticeDate === 'string' ? new Date(dunningNoticeDate) : null,
       disputeCycleId: disputeCycle?.id,
     });
     await markRoundLettersGenerated(disputeCycle, adminUser.id);

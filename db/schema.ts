@@ -18,6 +18,7 @@ export const negativeItemDispositionEnum = pgEnum('negative_item_disposition', [
 export const disputeCycleStatusEnum = pgEnum('dispute_cycle_status', ['draft', 'ready', 'sent', 'closed']);
 export const disputeOutcomeEnum = pgEnum('dispute_outcome', ['deleted', 'verified', 'updated', 'no_response', 'frivolous']);
 export const consultationStatusEnum = pgEnum('consultationstatus', ['new', 'contacted', 'qualified', 'archived']);
+export const creditorAddressEntityTypeEnum = pgEnum('creditor_address_entity_type', ['furnisher', 'collector']);
 
 // Better Auth - User table
 export const user = pgTable("user", {
@@ -890,6 +891,7 @@ export const disputes = pgTable('disputes', {
   fcraSections: text('fcra_sections'), // JSON array of FCRA sections cited in letter
   escalationHistory: text('escalation_history'), // JSON array of round progression history
   priorDisputeId: text('prior_dispute_id'), // Reference to previous dispute in escalation chain
+  dunningNoticeDate: timestamp('dunning_notice_date'),
   // NEW: Response clock & evidence tracking
   escalationReadyAt: timestamp('escalation_ready_at'), // When escalation becomes available (30/45 days after sent)
   evidenceDocumentIds: text('evidence_document_ids'), // JSON array of client_identity_documents IDs attached as evidence
@@ -909,6 +911,23 @@ export const disputes = pgTable('disputes', {
   index("disputes_methodology_idx").on(table.methodology),
   index("disputes_escalationReadyAt_idx").on(table.escalationReadyAt),
 ]);
+
+export const creditorAddresses = pgTable('creditor_addresses', {
+  id: text('id').primaryKey(),
+  normalizedName: text('normalized_name').notNull(),
+  entityType: creditorAddressEntityTypeEnum('entity_type').notNull(),
+  street: text('street').notNull(),
+  city: text('city').notNull(),
+  state: text('state').notNull(),
+  zip: text('zip').notNull(),
+  notes: text('notes'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('creditor_addresses_name_entity_uidx').on(table.normalizedName, table.entityType),
+  index('creditor_addresses_name_idx').on(table.normalizedName),
+]);
+export type CreditorAddressRow = typeof creditorAddresses.$inferSelect;
 
 export const disputeLetterRevisions = pgTable('dispute_letter_revisions', {
   id: text('id').primaryKey(),

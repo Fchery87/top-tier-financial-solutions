@@ -12,6 +12,7 @@ import { generateLetterDraft, LetterDraftError } from './letter-rendering/provid
 import type { LetterConsumerIdentity, LetterResponseFormat } from './letter-rendering/types';
 import { buildMultiItemDisputeLetterPrompt } from './letter-rendering/build-multi-item-dispute-letter-prompt';
 import { formatCalendarDate, formatLetterDate } from './letter-rendering/letter-dates';
+import { formatRecipientAddress as formatFullRecipientAddress, nonBureauStrategy, type RecipientAddress } from './non-bureau-dispute';
 
 export { renderGeneratedLetter } from './letter-rendering/render-generated-letter';
 export { buildDisputeLetterPrompt } from './letter-rendering/build-dispute-letter-prompt';
@@ -61,6 +62,8 @@ async function renderWithFallback(options: {
   fallback: () => string;
   lint: (letter: string) => void;
   librarySelection?: Selection;
+  recipientAddress?: RecipientAddress;
+  dunningNoticeDate?: string | Date | null;
 }): Promise<LetterGenerationResult> {
   const fallbackResult = (failureReason: LetterFallbackReason, error?: unknown): LetterGenerationResult => {
     logServerEvent({ level: failureReason === 'missing_api_key' ? 'warn' : 'error', event: 'server.lib.ai.letter.generator.template_fallback', error: error ?? failureReason });
@@ -128,6 +131,8 @@ interface GenerateLetterParams {
   priorDisputeResult?: string;
   enclosures?: EvidenceEnclosure[];
   librarySelection?: Selection;
+  recipientAddress?: RecipientAddress;
+  dunningNoticeDate?: string | Date | null;
 }
 
 async function recordLibraryUsage(selection?: Selection): Promise<void> {
@@ -168,11 +173,11 @@ export function getReasonDescriptions(reasonCodes: string[]): string {
     .join(' Additionally, ');
 }
 
-function formatRecipientAddress(targetRecipient: GenerateLetterParams['targetRecipient'], bureau: string, creditorName: string): string {
+function formatRecipientAddress(targetRecipient: GenerateLetterParams['targetRecipient'], bureau: string, _creditorName: string): string {
   if (targetRecipient === 'bureau') {
     return BUREAU_ADDRESSES[bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion;
   }
-  return `${creditorName}\nCredit Dispute Department`;
+  throw new Error('Recipient address is required for non-bureau letters');
 }
 
 /** The template body; `renderLetter` adds the consumer header, date and recipient. */
@@ -184,26 +189,29 @@ function buildNeutralFallbackLetter(params: GenerateLetterParams): string {
   const maskedAccountNumber = params.itemData.accountNumber
     ? `****${params.itemData.accountNumber.slice(-4)}`
     : '';
-  const actionRequest = params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
+  const strategy = nonBureauStrategy(params.methodology, params.dunningNoticeDate);
+  const actionRequest = strategy || (params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
     ? 'Please review your reporting of this account and correct anything that is inaccurate or incomplete.'
     : params.round >= 3
     ? 'Please conduct a new reinvestigation that considers the information above, which my earlier disputes did not include, and send me the results in writing.'
     : params.round === 2
       ? 'Under FCRA Section 611(a)(7), please provide a description of the procedure used in the prior reinvestigation, including the business name, address, and telephone number of any furnisher you contacted.'
-      : 'Please investigate the disputed information and confirm whether each reported detail is complete and accurate.';
+      : 'Please investigate the disputed information and confirm whether each reported detail is complete and accurate.');
   let metro2ViolationsText = '';
   if (metro2ViolationsRaw.length > 0) {
     metro2ViolationsText = `\nSPECIFIC REPORTING CONCERNS IDENTIFIED:\n${metro2ViolationsRaw.map((v, i) => `${i + 1}. ${v}`).join('\n')}`;
   }
 
-  return `Re: FCRA Dispute - Request for Investigation and Verification
+  const subject = strategy ? `Re: ${params.disputeType.replaceAll('_', ' ')}` : 'Re: FCRA Dispute - Request for Investigation and Verification';
+  const legalIntro = strategy ? strategy : 'I am writing to dispute the accuracy and completeness of the account information listed below and to request a reasonable investigation under the Fair Credit Reporting Act.';
+  return `${subject}
 Account: ${params.itemData.creditorName}
 ${maskedAccountNumber ? `Account Number: ${maskedAccountNumber}` : ''}
 Dispute Round: ${params.round}
 
 To Whom It May Concern:
 
-I am writing to dispute the accuracy and completeness of the account information listed below and to request a reasonable investigation under the Fair Credit Reporting Act.
+${legalIntro}
 
 DISPUTED ACCOUNT INFORMATION:
 Creditor Name: ${params.itemData.creditorName}
@@ -220,14 +228,14 @@ ${params.customReason ? `Additional Information: ${params.customReason}` : ''}
 ${metro2ViolationsText}
 
 REQUEST FOR REVIEW:
-1. Investigate the disputed information with the furnisher or the records you maintain
+ 1. Review the account information and the specific concern described above
 2. Verify that the reported account details are complete and accurate
 3. Provide a written response describing the results of your review
 4. Correct or remove any information that cannot be verified as accurate
 
 ${actionRequest}
 
-Please respond within the time allowed by the Fair Credit Reporting Act.
+${strategy ? 'Please respond in writing regarding this request.' : 'Please respond within the time allowed by the Fair Credit Reporting Act.'}
 
 Sincerely,
 
@@ -299,7 +307,9 @@ function renderSingleItemLetter(body: string, params: GenerateLetterParams): str
     draftText: body,
     consumer: params.clientData,
     renderedOn: formatLetterDate(),
-    recipientAddress: formatRecipientAddress(params.targetRecipient, params.itemData.bureau, params.itemData.creditorName),
+    recipientAddress: params.targetRecipient === 'bureau'
+      ? formatRecipientAddress(params.targetRecipient, params.itemData.bureau, params.itemData.creditorName)
+      : formatFullRecipientAddress(params.itemData.creditorName, params.recipientAddress!),
   });
 }
 
@@ -331,6 +341,8 @@ interface GenerateMultiItemLetterParams {
   metro2Violations?: string[];
   enclosures?: EvidenceEnclosure[];
   librarySelection?: Selection;
+  recipientAddress?: RecipientAddress;
+  dunningNoticeDate?: string | Date | null;
 }
 
 export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLetterParams): Promise<LetterGenerationResult> {
@@ -347,7 +359,9 @@ export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLe
 function multiItemRecipientAddress(params: GenerateMultiItemLetterParams): string {
   return params.targetRecipient === 'bureau'
     ? BUREAU_ADDRESSES[params.bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion
-    : 'Credit Dispute Department';
+    : params.recipientAddress
+      ? formatFullRecipientAddress(params.items[0]?.creditorName || 'Recipient', params.recipientAddress)
+      : (() => { throw new Error('Recipient address is required for non-bureau letters'); })();
 }
 
 function renderMultiItemLetter(body: string, params: GenerateMultiItemLetterParams): string {
@@ -362,6 +376,7 @@ function renderMultiItemLetter(body: string, params: GenerateMultiItemLetterPara
 /** The template body; `renderMultiItemLetter` adds the consumer header, date and recipient. */
 function generateMultiItemFallbackLetter(params: GenerateMultiItemLetterParams): string {
   const reasonDescription = getReasonDescriptions(params.reasonCodes);
+  const nonBureauStrategyText = nonBureauStrategy(params.methodology, params.dunningNoticeDate);
   const metro2ViolationsRaw = params.metro2Violations && params.metro2Violations.length > 0 
     ? params.metro2Violations.filter(Boolean) 
     : [];
@@ -381,14 +396,21 @@ ${item.dateReported ? `Date Reported: ${formatCalendarDate(item.dateReported)}` 
   if (metro2ViolationsRaw.length > 0) {
     metro2ViolationsText = `\nSPECIFIC REPORTING CONCERNS IDENTIFIED:\n${metro2ViolationsRaw.map((v, i) => `${i + 1}. ${v}`).join('\n')}`;
   }
-  return `Re: FCRA Dispute - Request for Investigation and Verification of Multiple Accounts
+  const subject = nonBureauStrategyText ? `Re: ${params.disputeType.replaceAll('_', ' ')}` : 'Re: FCRA Dispute - Request for Investigation and Verification of Multiple Accounts';
+  const introduction = nonBureauStrategyText
+    || 'I am writing to dispute the accuracy and completeness of the following account information and to request a reasonable investigation under the Fair Credit Reporting Act.';
+  const review = nonBureauStrategyText
+    ? '1. Review each account and the specific concern described above\n2. Provide a written response regarding the request\n3. Correct any account detail that your records show to be inaccurate or incomplete'
+    : '1. Investigate each disputed account with the furnisher or the records you maintain\n2. Verify that the reported account details are complete and accurate\n3. Provide a written response describing the results of your review for each account\n4. Correct or remove any information that cannot be verified as accurate';
+  const followUp = nonBureauStrategyText ? 'Please respond in writing regarding this request.' : 'If this letter follows a prior dispute, please also provide the method of verification used in the earlier investigation.\n\nPlease respond within the time allowed by the Fair Credit Reporting Act.';
+  return `${subject}
 Disputed Accounts: ${creditorList}
 Number of Accounts: ${params.items.length}
 Dispute Round: ${params.round}
 
 To Whom It May Concern:
 
-I am writing to dispute the accuracy and completeness of the following account information and to request a reasonable investigation under the Fair Credit Reporting Act.
+${introduction}
 
 DISPUTED ACCOUNTS:
 ${itemsSection}
@@ -400,14 +422,9 @@ ${params.customReason ? `Additional Information: ${params.customReason}` : ''}
 ${metro2ViolationsText}
 
 REQUEST FOR REVIEW:
-1. Investigate each disputed account with the furnisher or the records you maintain
-2. Verify that the reported account details are complete and accurate
-3. Provide a written response describing the results of your review for each account
-4. Correct or remove any information that cannot be verified as accurate
+${review}
 
-If this letter follows a prior dispute, please also provide the method of verification used in the earlier investigation.
-
-Please respond within the time allowed by the Fair Credit Reporting Act.
+${followUp}
 
 Sincerely,
 

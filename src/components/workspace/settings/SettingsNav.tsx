@@ -16,6 +16,7 @@ export const SETTINGS_LINKS: SettingsLink[] = [
   { name: 'System', href: '/workspace/settings' },
   { name: 'Fee Schedules', href: '/workspace/settings/fee-schedules' },
   { name: 'Letter Library', href: '/workspace/settings/letter-library' },
+  { name: 'Creditor Addresses', href: '/workspace/settings/creditor-addresses' },
   { name: 'Email Templates', href: '/workspace/settings/email-templates' },
   { name: 'Team & Roles', href: '/workspace/settings/team', capability: 'team:manage' },
 ];

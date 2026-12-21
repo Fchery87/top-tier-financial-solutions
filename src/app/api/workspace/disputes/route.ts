@@ -19,6 +19,8 @@ import { calculateDisputeDeadlines } from '@/lib/dispute-automation';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity, type LetterConsumerIdentity } from '@/lib/letter-consumer-identity';
+import { findCreditorAddress } from '@/lib/creditor-address-store';
+import { isCompleteRecipientAddress, isNonBureauMethodology, type RecipientAddress } from '@/lib/non-bureau-dispute';
 
 async function validateAdmin(capability: Capability) {
   return requireCapability(capability);
@@ -87,6 +89,8 @@ async function postHandler(request: NextRequest) {
       analysisConfidence,
       autoSelected,
       priorDisputeId,
+      recipientAddress: inlineRecipientAddress,
+      dunningNoticeDate,
     } = body;
 
     if (!clientId || !bureau || !disputeReason) {
@@ -106,6 +110,20 @@ async function postHandler(request: NextRequest) {
         { error: 'At least one reason code is required' },
         { status: 400 }
       );
+    }
+
+    const needsRecipientAddress = targetRecipient && targetRecipient !== 'bureau' && targetRecipient !== 'cfpb'
+      && (isNonBureauMethodology(methodology) || methodology === 'direct_dispute' || disputeType === 'direct_dispute');
+    let recipientAddress: RecipientAddress | undefined;
+    if (needsRecipientAddress) {
+      const candidate = isCompleteRecipientAddress(inlineRecipientAddress)
+        ? inlineRecipientAddress as RecipientAddress
+        : await findCreditorAddress(
+          typeof body.recipientName === 'string' ? body.recipientName : typeof body.creditorName === 'string' ? body.creditorName : '',
+          targetRecipient === 'collector' ? 'collector' : 'furnisher',
+        );
+      if (!isCompleteRecipientAddress(candidate)) return NextResponse.json({ error: 'A complete recipient street, city, state, and ZIP is required', code: 'RECIPIENT_ADDRESS_REQUIRED' }, { status: 400 });
+      recipientAddress = candidate;
     }
 
     const reportGate = await requireLatestApprovedReportForClient(clientId);
@@ -243,6 +261,9 @@ async function postHandler(request: NextRequest) {
       },
       reasonCodes: normalizedReasonCodes,
       customReason: disputeReason,
+      methodology,
+      recipientAddress,
+      dunningNoticeDate: typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null,
       librarySelection: generationSelection,
     });
     const generatedLetterContent = manualLetterContent ?? generation?.letter ?? '';
@@ -306,6 +327,7 @@ async function postHandler(request: NextRequest) {
       analysisConfidence: normalizedConfidence,
       autoSelected: !!autoSelected,
       evidencePacketIds,
+      dunningNoticeDate: typeof dunningNoticeDate === 'string' ? new Date(dunningNoticeDate) : null,
     });
     const id = persistedDraft.disputeId;
 

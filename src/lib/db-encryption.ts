@@ -51,6 +51,8 @@ export const ENCRYPTED_FIELDS = {
   personalInfoDisputes: [
     'value',
   ] as const,
+
+  creditorAddresses: ['street'] as const,
 };
 
 type ClientEncryptedField = (typeof ENCRYPTED_FIELDS.clients)[number];

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { GenerationMethod, TargetRecipient } from '../types';
+import type { GenerationMethod, RecipientAddress, TargetRecipient } from '../types';
 
 export function useDisputeWizardOptions() {
   const [disputeRound, setDisputeRound] = React.useState(1);
@@ -12,6 +12,7 @@ export function useDisputeWizardOptions() {
   const [selectedReasonCodes, setSelectedReasonCodes] = React.useState<string[]>([]);
   const [selectedDisputeType, _setSelectedDisputeType] = React.useState('standard');
   const [customReason, _setCustomReason] = React.useState('');
+  const [recipientAddress, setRecipientAddress] = React.useState<RecipientAddress | null>(null);
 
   const handleToggleBureau = React.useCallback((bureau: string) => {
     setSelectedBureaus(prev => prev.includes(bureau) ? prev.filter(b => b !== bureau) : [...prev, bureau]);
@@ -36,6 +37,8 @@ export function useDisputeWizardOptions() {
     setSelectedReasonCodes,
     selectedDisputeType,
     customReason,
+    recipientAddress,
+    setRecipientAddress,
     handleToggleBureau,
   };
 }

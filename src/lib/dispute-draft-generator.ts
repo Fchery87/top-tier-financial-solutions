@@ -54,6 +54,7 @@ export interface PersistGeneratedDisputeDraftInput {
   evidencePacketIds?: string[];
   /** The Finding sentences the letter cites; a later letter needs a New Fact beyond these. */
   citedFindings?: string[];
+  dunningNoticeDate?: Date | null;
 }
 
 export interface PersistedDisputeDraft {
@@ -122,6 +123,7 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
     generatedByAi: input.generatedByAi,
     methodology: input.methodology || null,
     priorDisputeId: input.priorDisputeId || null,
+    dunningNoticeDate: input.dunningNoticeDate || null,
     analysisConfidence: input.analysisConfidence ?? null,
     autoSelected: input.autoSelected ?? false,
     creditorName: input.creditorName || null,

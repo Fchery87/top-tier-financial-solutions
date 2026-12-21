@@ -1,6 +1,7 @@
 import type { Selection } from '@/lib/letter-library-selector';
 import { BUREAU_ADDRESSES, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
 import { formatCalendarDate } from './letter-dates';
+import { formatRecipientAddress as formatFullRecipientAddress, nonBureauStrategy, type RecipientAddress } from '@/lib/non-bureau-dispute';
 
 export interface MultiItemDisputeLetterPromptInput {
   round: number;
@@ -19,6 +20,9 @@ export interface MultiItemDisputeLetterPromptInput {
   customReason?: string;
   metro2Violations?: string[];
   librarySelection?: Selection;
+  methodology?: string;
+  recipientAddress?: RecipientAddress;
+  dunningNoticeDate?: string | Date | null;
 }
 
 function formatCurrency(cents: number): string {
@@ -61,22 +65,25 @@ function buildMetro2ViolationsSection(violations?: string[]): string {
 export function buildMultiItemDisputeLetterPrompt(params: MultiItemDisputeLetterPromptInput): string {
   const reasonDescription = getReasonDescriptions(params.reasonCodes);
   const metro2Section = buildMetro2ViolationsSection(params.metro2Violations);
+  const nonBureau = params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb';
   const recipientAddress = params.targetRecipient === 'bureau'
     ? (BUREAU_ADDRESSES[params.bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion)
-    : 'Credit Dispute Department';
+    : params.recipientAddress
+      ? formatFullRecipientAddress(params.items[0]?.creditorName || 'Recipient', params.recipientAddress)
+      : (() => { throw new Error('Recipient address is required for non-bureau letters'); })();
   const itemsList = params.items.map((item, index) => {
     const maskedAccountNumber = item.accountNumber ? `****${item.accountNumber.slice(-4)}` : '';
     return `Account ${index + 1}:\n- Creditor: ${item.creditorName}\n${item.originalCreditor ? `- Original Creditor: ${item.originalCreditor}\n` : ''}${maskedAccountNumber ? `- Account Number: ${maskedAccountNumber}\n` : ''}- Type: ${formatItemType(item.itemType)}\n${item.amount ? `- Amount: ${formatCurrency(item.amount)}\n` : ''}${item.dateReported ? `- Date Reported: ${formatCalendarDate(item.dateReported)}` : ''}`.trim();
   }).join('\n\n');
-  const defaultStrategy = params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
+  const defaultStrategy = nonBureauStrategy(params.methodology, params.dunningNoticeDate) || (params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
     ? 'This is a courtesy request sent directly to the furnisher. Ask it to review and correct its reporting. Do not claim the furnisher is legally required to investigate.'
     : params.round >= 3
     ? 'This is a repeat bureau dispute that raises information the earlier disputes did not include. Lead with that new information and request a new reinvestigation that considers it.'
     : params.round === 2
       ? 'This is a method-of-verification follow-up. Request a description of the prior reinvestigation procedure under FCRA Section 611(a)(7).'
-      : 'This is an initial factual dispute. Request investigation and correction or removal if unverifiable.';
-  const strategy = params.librarySelection?.chosen?.promptContext || defaultStrategy;
-  const legalCitations = params.librarySelection?.chosen?.legalCitations?.filter(Boolean).slice(0, 2) || [];
+      : 'This is an initial factual dispute. Request investigation and correction or removal if unverifiable.');
+  const strategy = nonBureauStrategy(params.methodology, params.dunningNoticeDate) || params.librarySelection?.chosen?.promptContext || defaultStrategy;
+  const legalCitations = nonBureau ? [] : params.librarySelection?.chosen?.legalCitations?.filter(Boolean).slice(0, 2) || [];
 
   return `Write one factual credit dispute letter in plain text only for multiple disputed accounts.
 
@@ -87,7 +94,7 @@ RULES
 - Do not cite Metro 2 field numbers. Refer only to segment and field names when needed.
 - Keep the tone professional, specific, and factual.
 - For each disputed detail, name the reported value and why it is inaccurate or incomplete, using only values given in the account details, reasons, or violations above. Never state a reported value that is not provided. Do not fall back to a bare demand for verification when the data shows a specific problem.
-- Do not demand original contracts, ledgers, or other documents from a credit bureau. The FCRA requires a reasonable reinvestigation, not production of documents.
+- ${nonBureau ? 'Keep the request focused on the named creditor, collector, or furnisher and the selected strategy.' : 'Do not demand original contracts, ledgers, or other documents from a credit bureau. The FCRA requires a reasonable reinvestigation, not production of documents.'}
 - Begin at the "Re:" subject line or the salutation. Do not write a sender header, the client's address, a date line, or the recipient's address; those are added to the letter separately.
 - End with "Sincerely," followed by the client's name.
 
@@ -103,7 +110,7 @@ ${metro2Section || 'No specific Metro 2 issue list was provided. Request verific
 DISPUTED ACCOUNTS
 ${itemsList}
 
-If this is Round 2, request the method of verification. If this is Round 3 or later, lead with the information the earlier disputes did not include.
+${nonBureau ? 'Follow the selected non-bureau strategy exactly. Do not add bureau reinvestigation, method-of-verification, or FCRA furnisher-dispute claims.' : 'If this is Round 2, request the method of verification. If this is Round 3 or later, lead with the information the earlier disputes did not include.'}
 
 ROUND STRATEGY
 ${strategy}

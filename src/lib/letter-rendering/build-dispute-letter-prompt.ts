@@ -1,6 +1,7 @@
 import type { Selection } from '@/lib/letter-library-selector';
 import { BUREAU_ADDRESSES, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
 import { formatCalendarDate } from './letter-dates';
+import { formatRecipientAddress as formatFullRecipientAddress, nonBureauStrategy, type RecipientAddress } from '@/lib/non-bureau-dispute';
 
 export interface DisputeLetterPromptInput {
   round: number;
@@ -19,6 +20,9 @@ export interface DisputeLetterPromptInput {
   customReason?: string;
   metro2Violations?: string[];
   librarySelection?: Selection;
+  methodology?: string;
+  recipientAddress?: RecipientAddress;
+  dunningNoticeDate?: string | Date | null;
 }
 
 function formatCurrency(cents: number): string {
@@ -58,8 +62,8 @@ function formatRecipientAddress(input: DisputeLetterPromptInput): string {
   if (input.targetRecipient === 'bureau') {
     return BUREAU_ADDRESSES[input.itemData.bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion;
   }
-
-  return `${input.itemData.creditorName}\nCredit Dispute Department`;
+  if (!input.recipientAddress) throw new Error('Recipient address is required for non-bureau letters');
+  return formatFullRecipientAddress(input.itemData.creditorName, input.recipientAddress);
 }
 
 /**
@@ -70,18 +74,19 @@ export function buildDisputeLetterPrompt(params: DisputeLetterPromptInput): stri
   const reasonDescription = getReasonDescriptions(params.reasonCodes);
   const metro2Section = buildMetro2ViolationsSection(params.metro2Violations);
   const recipientAddress = formatRecipientAddress(params);
+  const nonBureau = params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb';
   const targetLabel = params.targetRecipient === 'bureau'
     ? params.itemData.bureau.toUpperCase()
     : params.itemData.creditorName;
-  const defaultStrategy = params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
+  const defaultStrategy = nonBureauStrategy(params.methodology, params.dunningNoticeDate) || (params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
     ? 'This is a courtesy request sent directly to the furnisher. Ask it to review and correct its reporting. Do not claim the furnisher is legally required to investigate.'
     : params.round >= 3
     ? 'This is a repeat bureau dispute that raises information the earlier disputes did not include. Lead with that new information and request a new reinvestigation that considers it.'
     : params.round === 2
       ? 'This is a method-of-verification follow-up. Request a description of the prior reinvestigation procedure under FCRA Section 611(a)(7).'
-      : 'This is an initial factual dispute. Request investigation and correction or removal if unverifiable.';
-  const strategy = params.librarySelection?.chosen?.promptContext ?? defaultStrategy;
-  const legalCitations = params.librarySelection?.chosen?.legalCitations?.filter(Boolean).slice(0, 2) || [];
+      : 'This is an initial factual dispute. Request investigation and correction or removal if unverifiable.');
+  const strategy = nonBureauStrategy(params.methodology, params.dunningNoticeDate) || params.librarySelection?.chosen?.promptContext || defaultStrategy;
+  const legalCitations = nonBureau ? [] : params.librarySelection?.chosen?.legalCitations?.filter(Boolean).slice(0, 2) || [];
   const libraryAuthority = legalCitations.length > 0
     ? `\nRELEVANT AUTHORITY\nGround the request in: ${legalCitations.join(', ')}.\nCite at most two, in plain language. Do not stack citations.\n`
     : '';
@@ -94,12 +99,12 @@ RULES
 - Do not cite Metro 2 field numbers. Refer only to segment and field names when needed.
 - Keep the tone professional, specific, and factual.
 - For each disputed detail, name the reported value and why it is inaccurate or incomplete, using only values given in the account details, reasons, or violations above. Never state a reported value that is not provided. Do not fall back to a bare demand for verification when the data shows a specific problem.
-- Do not demand original contracts, ledgers, or other documents from a credit bureau. The FCRA requires a reasonable reinvestigation, not production of documents.
+- ${nonBureau ? 'Keep the request focused on the named creditor, collector, or furnisher and the selected strategy.' : 'Do not demand original contracts, ledgers, or other documents from a credit bureau. The FCRA requires a reasonable reinvestigation, not production of documents.'}
 - Begin at the "Re:" subject line or the salutation. Do not write a sender header, the client's address, a date line, or the recipient's address; those are added to the letter separately.
 - End with "Sincerely," followed by the client's name.
-- Ask for investigation, verification, and correction or removal if the information cannot be verified.
-- If this is Round 2, include a request for the method of verification.
-- If this is Round 3 or later, lead with the information the earlier disputes did not include. Do not repeat earlier arguments on their own.
+ - ${nonBureau ? 'Follow the selected non-bureau strategy exactly.' : 'Ask for investigation, verification, and correction or removal if the information cannot be verified.'}
+- ${nonBureau ? 'Do not add bureau reinvestigation, method-of-verification, or FCRA furnisher-dispute claims.' : 'If this is Round 2, include a request for the method of verification.'}
+- ${nonBureau ? 'Do not add round-based bureau escalation language.' : 'If this is Round 3 or later, lead with the information the earlier disputes did not include. Do not repeat earlier arguments on their own.'}
 
 LETTER CONTEXT
 Recipient (for the salutation only):
