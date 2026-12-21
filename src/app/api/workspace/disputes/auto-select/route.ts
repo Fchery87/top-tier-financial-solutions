@@ -12,6 +12,7 @@ import { buildCreditorStrategyInsights, getRecommendedMethodologyForCreditor } f
 import { disputeOutcomes } from '@/db/schema';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadClientResidenceState } from '@/lib/letter-consumer-identity';
+import { isGenuinelyDisputable } from '@/lib/disputes/auto-select-policy';
 import { loadEffectiveNegativeItemsWithAccounts } from '@/lib/report-view/effective-items';
 
 export async function POST(request: Request) {
@@ -101,15 +102,9 @@ export async function POST(request: Request) {
       round,
     );
 
-    const isDisputable = (confidence: number, metro2Count: number, fcraCount: number, reasonCount: number) => {
-      if (confidence >= 0.6) return true;
-      if (metro2Count > 0 || fcraCount > 0) return true;
-      return reasonCount > 0;
-    };
-
-    const recommendedAnalyses = analyses.filter((a) =>
-      isDisputable(a.confidence, a.metro2Violations.length, a.fcraIssues.length, a.autoReasonCodes.length),
-    );
+    // Only objective reasons select an item: the bare verification_required every item type carries is not one.
+    const statusById = new Map(items.map((item) => [item.id, { accountStatus: item.accountStatus, paymentStatus: item.paymentStatus }]));
+    const recommendedAnalyses = analyses.filter((analysis) => isGenuinelyDisputable(analysis, statusById.get(analysis.itemId) ?? {}));
 
     const recommendedItemIds = recommendedAnalyses.map((a) => a.itemId);
     const recommendedReasonCodes = consolidateReasonCodes(recommendedAnalyses);
