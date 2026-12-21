@@ -32,6 +32,13 @@ function addTextPage(pdf: PDFDocument, font: PDFFont, heading: string, text: str
   }
 }
 
+/** An enclosure the bundle cannot embed (not a readable PDF, PNG or JPEG). */
+export class CfpbEnclosureFormatError extends Error {
+  constructor(readonly documentId: string, readonly fileName: string) {
+    super('An evidence file is not in a supported format');
+  }
+}
+
 export async function renderCfpbEvidenceBundle(input: {
   narrative: string;
   letters: Array<{ disputeId: string; text: string }>;
@@ -41,6 +48,12 @@ export async function renderCfpbEvidenceBundle(input: {
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   addTextPage(pdf, font, 'CFPB Regulator Complaint Packet', input.narrative);
   for (const letter of input.letters) addTextPage(pdf, font, `Prior Dispute Letter — ${letter.disputeId}`, letter.text);
-  for (const file of input.files) await appendPdfEnclosure(pdf, file);
+  for (const file of input.files) {
+    try {
+      await appendPdfEnclosure(pdf, file);
+    } catch {
+      throw new CfpbEnclosureFormatError(file.id, file.fileName);
+    }
+  }
   return pdf.save();
 }

@@ -22,7 +22,8 @@ import { findNotDisputingItemIds, loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOU
 import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/lib/next-round-store';
-import { buildCfpbPacket, CfpbPacketRefusedError } from '@/lib/cfpb-packets/store';
+import { buildCfpbPacket } from '@/lib/cfpb-packets/store';
+import { cfpbRefusalResponse } from '@/lib/cfpb-packets/refusal';
 import { decryptDisputeData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
 import { findCreditorAddress } from '@/lib/creditor-address-store';
 import { isCompleteRecipientAddress, isNonBureauMethodology, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
@@ -327,6 +328,10 @@ async function postHandler(request: NextRequest) {
     }
 
     if (resolvedRecipient === 'cfpb') {
+      // The packet carries the client's records: reading it needs clients:read as well, like the mail packet routes.
+      if (!await requireCapability('clients:read')) {
+        return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
+      }
       const requestedItemIds = [
         ...(Array.isArray(disputeItems) ? disputeItems.map(item => item?.id) : []),
         ...(Array.isArray(negativeItemIds) ? negativeItemIds : []),
@@ -373,7 +378,8 @@ async function postHandler(request: NextRequest) {
         }, { allowCraPredecessor: true });
         return NextResponse.json({ cfpb_packet: packet.packet });
       } catch (error) {
-        if (error instanceof CfpbPacketRefusedError) return NextResponse.json({ error: error.message, code: error.code, reason: error.reason }, { status: 409 });
+        const refusal = cfpbRefusalResponse(error);
+        if (refusal) return refusal;
         throw error;
       }
     }
