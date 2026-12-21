@@ -511,6 +511,7 @@ async function postHandler(request: NextRequest) {
     });
 
     const mapPayloadToSnapshot = (payload: DisputeItemPayload): DraftItemSnapshotInput => ({
+      id: payload.id,
       kind: canonicalItemKind(payload.kind),
       bureau: payload.bureau || bureau,
       creditorName: payload.creditorName,

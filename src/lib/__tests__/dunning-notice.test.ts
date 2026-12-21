@@ -1,15 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const pages = vi.hoisted(() => ({ rows: [] as Array<Array<{ creditorName: string | null; dunningNoticeDate: Date | null }>>, offsets: [] as number[] }));
+type Row = { creditorName: string | null; dunningNoticeDate: Date | null; letterContextSnapshot?: string | null };
+// Each select() call is one query: the item-specific one first, then the combined-letter one. Each holds its pages.
+const queries = vi.hoisted(() => ({ results: [] as Row[][][], calls: 0, offsets: [] as number[] }));
 
 vi.mock('@/db/client', () => ({
   db: {
     select: () => {
+      let call = 0;
       let offset = 0;
       const chain: Record<string, unknown> = {};
       for (const method of ['from', 'where', 'orderBy', 'limit']) chain[method] = () => chain;
-      chain.offset = (value: number) => { offset = value; pages.offsets.push(value); return chain; };
-      chain.then = (resolve: (rows: unknown) => unknown) => Promise.resolve(pages.rows[offset / 25] ?? []).then(resolve);
+      // A query's first page has offset 0: that is when a new query starts.
+      chain.offset = (value: number) => { if (value === 0) queries.calls++; call = queries.calls - 1; offset = value; queries.offsets.push(value); return chain; };
+      chain.then = (resolve: (rows: unknown) => unknown) => Promise.resolve(queries.results[call]?.[offset / 25] ?? []).then(resolve);
       return chain;
     },
   },
@@ -19,33 +23,54 @@ vi.mock('@/lib/db-encryption', () => ({
   decryptDisputeData: (data: Record<string, unknown>) => data,
 }));
 
-const other = (n: number) => ({ creditorName: `Other ${n}`, dunningNoticeDate: new Date('2026-09-01T00:00:00.000Z') });
-const MATCH = { creditorName: 'Alpha Collections', dunningNoticeDate: new Date('2026-08-01T00:00:00.000Z') };
+const D = (day: number) => new Date(`2026-10-${String(day).padStart(2, '0')}T00:00:00.000Z`);
+const other = (n: number): Row => ({ creditorName: `Other ${n}`, dunningNoticeDate: D(1), letterContextSnapshot: null });
+const alpha = (day: number, snapshotIds?: string[]): Row => ({
+  creditorName: 'Alpha Collections', dunningNoticeDate: D(day),
+  letterContextSnapshot: snapshotIds ? JSON.stringify({ items: snapshotIds.map(id => ({ id })) }) : null,
+});
 const ask = async (creditorName = 'alpha collections') => {
   const { resolveDunningNoticeDate } = await import('@/lib/disputes/dunning-notice');
-  return resolveDunningNoticeDate({ requested: undefined, clientId: 'c1', itemIds: ['i-1'], creditorName });
+  return resolveDunningNoticeDate({ requested: undefined, clientId: 'c1', itemIds: ['item-a'], creditorName });
 };
 
-beforeEach(() => { pages.rows = []; pages.offsets = []; });
+beforeEach(() => { queries.results = []; queries.calls = 0; queries.offsets = []; });
 
 describe('resolveDunningNoticeDate', () => {
   it('pages past other recipients\' newer records to find a matching older date', async () => {
-    pages.rows = [Array.from({ length: 25 }, (_, n) => other(n)), [...Array.from({ length: 4 }, (_, n) => other(100 + n)), MATCH]];
+    queries.results = [[Array.from({ length: 25 }, (_, n) => other(n)), [...Array.from({ length: 4 }, (_, n) => other(100 + n)), alpha(5)]]];
 
-    await expect(ask()).resolves.toEqual({ letter: MATCH.dunningNoticeDate, record: MATCH.dunningNoticeDate });
-    expect(pages.offsets).toEqual([0, 25]);
+    await expect(ask()).resolves.toEqual({ letter: D(5), record: D(5) });
+    expect(queries.offsets).toEqual([0, 25]);
   });
 
-  it('stops when the candidates run out and reuses nothing from another recipient', async () => {
-    pages.rows = [Array.from({ length: 3 }, (_, n) => other(n))];
+  it('reuses nothing from another recipient', async () => {
+    queries.results = [[Array.from({ length: 3 }, (_, n) => other(n))], [[other(9)]]];
 
     await expect(ask()).resolves.toEqual({ letter: null, record: undefined });
-    expect(pages.offsets).toEqual([0]);
+  });
+
+  it('uses the item-specific date even when a newer combined letter for other items of the same creditor exists', async () => {
+    queries.results = [[[alpha(5)]], [[alpha(20, ['item-b', 'item-c'])]]];
+
+    await expect(ask()).resolves.toEqual({ letter: D(5), record: D(5) });
+  });
+
+  it('reuses a combined letter\'s date when that letter covers the item', async () => {
+    queries.results = [[[]], [[alpha(20, ['item-b', 'item-c']), alpha(12, ['item-a', 'item-b'])]]];
+
+    await expect(ask()).resolves.toEqual({ letter: D(12), record: D(12) });
+  });
+
+  it('never reuses a legacy combined record that recorded no item ids', async () => {
+    queries.results = [[[]], [[alpha(20), alpha(15, [])]]];
+
+    await expect(ask()).resolves.toEqual({ letter: null, record: undefined });
   });
 
   it('lets an explicit date or null take precedence without reading records', async () => {
     const { resolveDunningNoticeDate } = await import('@/lib/disputes/dunning-notice');
-    await expect(resolveDunningNoticeDate({ requested: null, clientId: 'c1', itemIds: ['i-1'], creditorName: 'Alpha Collections' })).resolves.toEqual({ letter: null, record: null });
-    expect(pages.offsets).toEqual([]);
+    await expect(resolveDunningNoticeDate({ requested: null, clientId: 'c1', itemIds: ['item-a'], creditorName: 'Alpha Collections' })).resolves.toEqual({ letter: null, record: null });
+    expect(queries.calls).toBe(0);
   });
 });

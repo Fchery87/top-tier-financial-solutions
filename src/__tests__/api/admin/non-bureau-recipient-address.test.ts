@@ -315,7 +315,7 @@ describe('dunning notice date on generate-letter', () => {
   });
 
   it('records the creditor on a combined non-bureau letter and reuses a date recorded by an earlier combined letter', async () => {
-    rowsByTable.set(disputes, [{ creditorName: 'Alpha Collections', itemId: null, negativeItemId: null, dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
+    rowsByTable.set(disputes, [{ creditorName: 'Alpha Collections', itemId: null, negativeItemId: null, letterContextSnapshot: JSON.stringify({ items: [{ id: 'i-1' }, { id: 'i-2' }] }), dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
     const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
 
     const response = await POST(post(url, {
@@ -324,6 +324,7 @@ describe('dunning notice date on generate-letter', () => {
 
     expect(response.status).toBe(200);
     expect(generateMultiItemDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toEqual(new Date('2026-10-01T00:00:00.000Z'));
+    expect(persistMock.mock.calls[0][0].items.map((item: { id: string }) => item.id)).toEqual(['i-1', 'i-2']);
     expect(persistMock.mock.calls[0][0]).toMatchObject({ creditorName: 'Alpha Collections', dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') });
   });
 

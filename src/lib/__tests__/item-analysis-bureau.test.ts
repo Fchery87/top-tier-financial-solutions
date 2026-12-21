@@ -44,6 +44,15 @@ describe('analyzeItemsForBureau presence', () => {
   });
 });
 
+describe('analyzeItemsForBureau a single corrected presence flag', () => {
+  it('keeps an item with no presence evidence in the one bureau staff set, and drops it from the others', async () => {
+    loadItems.mockResolvedValue([item({ bureau: 'combined', onExperian: true, correctedFields: ['on_experian'] })]);
+    await expect(run('experian')).resolves.toHaveLength(1);
+    await expect(run('transunion')).resolves.toEqual([]);
+    await expect(run('equifax')).resolves.toEqual([]);
+  });
+});
+
 describe('analyzeItemsForBureau account fields', () => {
   it('uses the requested bureau\'s sibling account instead of another bureau\'s row', async () => {
     const tuRow = account({ id: 'acc-tu', bureau: 'transunion', accountStatus: 'paid', balance: 100 });

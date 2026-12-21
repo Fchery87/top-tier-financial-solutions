@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, or, type SQL } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { disputes } from '@/db/schema';
 import { decryptDisputeData, readableDecryptedValue } from '@/lib/db-encryption';
@@ -35,27 +35,53 @@ export async function resolveDunningNoticeDate(input: {
   const ids = [...new Set(input.itemIds.filter(Boolean))];
   const recipient = input.creditorName ? normalizeCreditorName(input.creditorName) : '';
   if (ids.length === 0 || !recipient) return { letter: null, record: undefined };
-  // Newest first, in bounded pages, until a record for this recipient is found or the candidates run out. A combined
-  // letter records no item id (only its creditor), so those records are candidates too.
+  // Only a record for one of these items qualifies, never another item's date: the date asserts a per-debt window. An
+  // exact item-specific record wins; a combined letter's record (no item id of its own) qualifies only when the item
+  // ids it recorded include a requested item. A legacy combined record with no recorded ids never qualifies.
+  const wanted = new Set(ids);
+  const exact = await findDate(input.clientId, recipient, or(inArray(disputes.itemId, ids), inArray(disputes.negativeItemId, ids)), () => true);
+  const covered = exact ?? await findDate(
+    input.clientId,
+    recipient,
+    and(isNull(disputes.itemId), isNull(disputes.negativeItemId)),
+    row => snapshotItemIds(row.letterContextSnapshot).some(id => wanted.has(id)),
+  );
+  return covered ? { letter: covered, record: covered } : { letter: null, record: undefined };
+}
+
+function snapshotItemIds(snapshot: string | null): string[] {
+  if (!snapshot) return [];
+  try {
+    const items = (JSON.parse(snapshot) as { items?: Array<{ id?: unknown }> }).items;
+    return Array.isArray(items) ? items.flatMap(item => (typeof item?.id === 'string' ? [item.id] : [])) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The newest recorded date for this recipient among rows the filter and the check accept, read in bounded pages. */
+async function findDate(
+  clientId: string,
+  recipient: string,
+  scope: SQL | undefined,
+  qualifies: (row: { letterContextSnapshot: string | null }) => boolean,
+): Promise<Date | null> {
   for (let page = 0; page < MAX_PAGES; page++) {
     const rows = await db
-      .select({ creditorName: disputes.creditorName, dunningNoticeDate: disputes.dunningNoticeDate })
+      .select({ creditorName: disputes.creditorName, dunningNoticeDate: disputes.dunningNoticeDate, letterContextSnapshot: disputes.letterContextSnapshot })
       .from(disputes)
-      .where(and(
-        eq(disputes.clientId, input.clientId),
-        isNotNull(disputes.dunningNoticeDate),
-        or(inArray(disputes.itemId, ids), inArray(disputes.negativeItemId, ids), and(isNull(disputes.itemId), isNull(disputes.negativeItemId))),
-      ))
+      .where(and(eq(disputes.clientId, clientId), isNotNull(disputes.dunningNoticeDate), scope))
       .orderBy(desc(disputes.updatedAt), desc(disputes.id))
       .limit(PAGE_SIZE)
       .offset(page * PAGE_SIZE);
     // The stored name is encrypted at rest: compare the readable name, never the ciphertext.
-    const stored = rows.find((row) => {
+    const match = rows.find((row) => {
+      if (!qualifies(row)) return false;
       const name = readableDecryptedValue(String(decryptDisputeData({ creditorName: row.creditorName }).creditorName ?? ''));
       return name !== null && normalizeCreditorName(name) === recipient;
-    })?.dunningNoticeDate;
-    if (stored) return { letter: stored, record: stored };
+    });
+    if (match?.dunningNoticeDate) return match.dunningNoticeDate;
     if (rows.length < PAGE_SIZE) break;
   }
-  return { letter: null, record: undefined };
+  return null;
 }
