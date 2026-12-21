@@ -18,6 +18,7 @@ import type {
   NegativeItem,
   PersonalInfoItem,
   TargetRecipient,
+  RecipientAddress,
 } from '../types';
 import type { LetterGenerationBuilderInput, LetterGenerationRequestPlan } from '../types/letter-generation';
 
@@ -51,6 +52,7 @@ interface UseGenerateDisputeLettersOptions {
   itemBureaus?: Record<string, string[]>;
   /** Round list prefill: the dispute cycle sent with each letter request. */
   disputeCycleId?: string | null;
+  recipientAddress?: RecipientAddress | null;
   generateLettersFromPlan: (
     requests: LetterGenerationRequestPlan[],
     options?: { onError?: (error: unknown, request: LetterGenerationRequestPlan) => void },
@@ -94,6 +96,7 @@ export function useGenerateDisputeLetters({
   itemAppearsOnBureau,
   itemBureaus,
   disputeCycleId,
+  recipientAddress,
   generateLettersFromPlan,
   setCurrentStep,
   reviewStepId,
@@ -130,6 +133,7 @@ export function useGenerateDisputeLetters({
       itemAppearsOnBureau,
       itemBureaus,
       disputeCycleId,
+      recipientAddress,
     };
   }, [
     selectedClient,
@@ -159,6 +163,7 @@ export function useGenerateDisputeLetters({
     itemAppearsOnBureau,
     itemBureaus,
     disputeCycleId,
+    recipientAddress,
   ]);
 
   const highRiskTargets = React.useMemo(() => (builderInput ? highRiskClaimTargets(builderInput) : []), [builderInput]);

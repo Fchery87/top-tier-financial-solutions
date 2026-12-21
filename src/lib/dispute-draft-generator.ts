@@ -73,6 +73,7 @@ export interface PersistGeneratedDisputeDraftInput {
   enclosureIds?: string[];
   /** The Finding sentences the letter cites; a later letter needs a New Fact beyond these. */
   citedFindings?: string[];
+  dunningNoticeDate?: Date | null;
 }
 
 export interface PersistedDisputeDraft {

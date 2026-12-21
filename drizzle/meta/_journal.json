@@ -519,6 +519,13 @@
       "when": 1797823941136,
       "tag": "0073_parallel_wildside",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797831784136,
+      "tag": "0074_creditor_address_book",
+      "breakpoints": true
     }
   ]
 }

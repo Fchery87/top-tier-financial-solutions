@@ -8,6 +8,7 @@ import type {
   NegativeItem,
   PersonalInfoItem,
   TargetRecipient,
+  RecipientAddress,
 } from '../types';
 
 export interface SelectedDisputeItemEntry {
@@ -52,6 +53,7 @@ export interface LetterGenerationBuilderInput {
   itemBureaus?: Record<string, string[]>;
   /** Round list prefill: the dispute cycle the letters are generated from. */
   disputeCycleId?: string | null;
+  recipientAddress?: RecipientAddress | null;
 }
 
 export interface LetterGenerationRequestBody {
@@ -76,6 +78,7 @@ export interface LetterGenerationRequestBody {
   disputeInstruction?: string;
   /** The round list (dispute cycle) the letter comes from; the server re-checks it. */
   disputeCycleId?: string;
+  recipientAddress?: RecipientAddress;
 }
 
 export interface LetterGenerationRequestPlan {

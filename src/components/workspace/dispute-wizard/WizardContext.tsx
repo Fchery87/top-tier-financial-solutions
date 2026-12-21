@@ -39,6 +39,7 @@ import {
   type GeneratedLetter,
   type ItemTab,
   type TargetRecipient,
+  type RecipientAddress,
   type GenerationMethod,
   type AnalysisAggressiveness,
   type HighRiskItemClaim,
@@ -182,6 +183,8 @@ interface WizardContextValue {
   selectedReasonCodes: string[];
   setSelectedReasonCodes: React.Dispatch<React.SetStateAction<string[]>>;
   selectedDisputeType: string;
+  recipientAddress: RecipientAddress | null;
+  setRecipientAddress: React.Dispatch<React.SetStateAction<RecipientAddress | null>>;
 
   generatedLetters: GeneratedLetter[];
   setGeneratedLetters: React.Dispatch<React.SetStateAction<GeneratedLetter[]>>;
@@ -305,6 +308,8 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     setSelectedReasonCodes,
     selectedDisputeType,
     customReason,
+    recipientAddress,
+    setRecipientAddress,
     handleToggleBureau,
   } = useDisputeWizardOptions();
 
@@ -557,6 +562,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     itemAppearsOnBureau,
     itemBureaus,
     disputeCycleId,
+    recipientAddress,
     generateLettersFromPlan,
     setCurrentStep,
     reviewStepId,
@@ -693,7 +699,8 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     highRiskClaims, readyItemCount, requestingConfirmationKey, requestClientConfirmation, refreshClientConfirmation,
     operationError, setOperationError, showErrorModal, setShowErrorModal,
     showDraftRecovery, setShowDraftRecovery, draftMetadata, setDraftMetadata,
-    selectedReasonCodes, setSelectedReasonCodes, selectedDisputeType,
+     selectedReasonCodes, setSelectedReasonCodes, selectedDisputeType,
+     recipientAddress, setRecipientAddress,
     generatedLetters, setGeneratedLetters, generating, setGenerating, generationProgress, setGenerationProgress,
     bulkTrackingNumber, setBulkTrackingNumber, trackingNumbersByBureau, setTrackingNumbersByBureau, bulkSubmissionMethod, setBulkSubmissionMethod, bulkSendDate, setBulkSendDate, markingAsSent, setMarkingAsSent, bulkSentSuccess, setBulkSentSuccess,
     fetchClients, fetchNegativeItems, fetchDiscrepancies, fetchTriage, fetchEvidence, fetchMethodologies, fetchReasonCodes,

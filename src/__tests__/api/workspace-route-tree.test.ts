@@ -59,6 +59,8 @@ credit-reports/[id]/parse/route.ts
 credit-reports/[id]/parser-review/route.ts
 credit-reports/[id]/route.ts
 credit-reports/upload/route.ts
+creditor-addresses/[id]/route.ts
+creditor-addresses/route.ts
 dashboard/calendar/route.ts
 dashboard/pipeline/route.ts
 dashboard/trends/route.ts
