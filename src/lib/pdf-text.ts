@@ -17,7 +17,8 @@ const LATIN_FALLBACKS: Record<string, string> = {
 export function winAnsiSafe(font: PDFFont, text: string): string {
   const supported = new Set(font.getCharacterSet());
   let safe = '';
-  for (const char of text) {
+  // Compose first so a decomposed accent ("e" + U+0301) becomes one WinAnsi character where one exists.
+  for (const char of text.normalize('NFC')) {
     const codePoint = char.codePointAt(0) as number;
     if (char === '\n' || char === '\r' || char === '\t' || supported.has(codePoint)) {
       safe += char;
@@ -29,6 +30,8 @@ export function winAnsiSafe(font: PDFFont, text: string): string {
       continue;
     }
     const base = char.normalize('NFKD').replace(/\p{M}/gu, '');
+    // A lone combining mark with no base letter is dropped rather than printed as "?".
+    if (!base && /^\p{M}+$/u.test(char)) continue;
     safe += base && [...base].every(part => supported.has(part.codePointAt(0) as number)) ? base : '?';
   }
   return safe;

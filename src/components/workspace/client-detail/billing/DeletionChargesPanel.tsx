@@ -47,6 +47,7 @@ const BACKFILL_SKIP_LABEL: Record<string, string> = {
   proof_report_undated: 'report has no date',
   baseline_undated: 'original report has no date',
   dispute_not_sent: 'dispute was never sent',
+  missing_send_date: 'dispute has no recorded send date',
   proof_not_newer: 'report is not newer than the dispute',
   superseded_by_newer_report: 'a newer report decides it',
   baseline_row_not_found: 'original account not found',

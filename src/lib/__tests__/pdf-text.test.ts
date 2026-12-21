@@ -18,6 +18,13 @@ describe('winAnsiSafe', () => {
     expect(winAnsiSafe(font, 'Bank 銀行 ✓')).toBe('Bank ?? ?');
   });
 
+  it('composes decomposed accents instead of printing a question mark', async () => {
+    const font = await helvetica();
+    expect(winAnsiSafe(font, 'Jose\u0301 Mun\u0303oz')).toBe('José Muñoz');
+    expect(winAnsiSafe(font, 'L\u0301o\u0301dz\u0301')).toBe('Lódz');
+    expect(winAnsiSafe(font, 'a\u0301\u0328')).not.toContain('?');
+  });
+
   it('keeps line breaks and ordinary text, and its output is always drawable and measurable', async () => {
     const font = await helvetica();
     const text = 'Line one\nŁódź — “quoted” €5\t∑ 𝒳';

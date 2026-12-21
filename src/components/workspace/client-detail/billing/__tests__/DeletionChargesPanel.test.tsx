@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { DeletionChargesPanel } from '@/components/workspace/client-detail/billing/DeletionChargesPanel';
+import { DeletionChargesPanel, summarizeBackfill } from '@/components/workspace/client-detail/billing/DeletionChargesPanel';
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 
@@ -278,5 +278,12 @@ describe('DeletionChargesPanel', () => {
       expect(within(dialog).getByRole('button', { name: 'Verify deletion' })).toBeDisabled();
       expect(within(dialog).getByRole('button', { name: 'Reject' })).toBeEnabled();
     });
+  });
+});
+
+describe('summarizeBackfill', () => {
+  it('explains a dispute skipped for having no recorded send date', () => {
+    expect(summarizeBackfill({ created: 0, skipped: [{ reason: 'missing_send_date' }] }))
+      .toBe('No past deletions to add. Skipped 1: 1 dispute has no recorded send date.');
   });
 });
