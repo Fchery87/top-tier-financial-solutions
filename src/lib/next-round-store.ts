@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, max, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clientIdentityDocuments, clients, creditReports, disputeCycles, disputes, negativeItems, serviceEngagements } from '@/db/schema';
+import { clientIdentityDocuments, clients, creditReports, disputeCycles, disputes, inquiryDisputes, negativeItems, personalInfoDisputes, serviceEngagements } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { selectPrimaryEngagement } from '@/lib/client-workspace/stage-steps';
@@ -9,18 +9,25 @@ import { decideAddToRound, parseSelection, removeFromRound, trayCounts, type Rou
 import { loadEffectiveNegativeItems } from '@/lib/report-view/effective-items';
 import { logServerEvent } from '@/lib/server-logger';
 import type { SpecificBureau } from '@/lib/tradeline-matching';
+import { isSecondaryBureauId, isKnownBureauId, normalizeTypedDisputeItem } from '@/lib/typed-dispute-items';
 
 /** Hold the same ordered item locks as re-parse through the JSON selection write. */
 export async function createSelectedDraft(input: { clientId: string; serviceEngagementId: string; cycleNumber: number; itemSelection: SelectionEntry[] }) {
-  const ids = [...new Set(input.itemSelection.map(entry => entry.negativeItemId))];
   return db.transaction(async tx => {
-    const items = await tx.select({ id: negativeItems.id }).from(negativeItems)
-      .where(and(eq(negativeItems.clientId, input.clientId), inArray(negativeItems.id, ids)))
-      .orderBy(negativeItems.id).for('update');
-    const owned = new Set(items.map(item => item.id));
-    if (ids.some(id => !owned.has(id))) return null;
+    const selections = input.itemSelection.map((entry) => normalizeTypedDisputeItem(entry)).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    if (selections.length !== input.itemSelection.length) return null;
+    const tradelineIds = [...new Set(selections.filter((entry) => entry.item_kind === 'tradeline').map((entry) => entry.item_id))];
+    const personalIds = [...new Set(selections.filter((entry) => entry.item_kind === 'personal_info').map((entry) => entry.item_id))];
+    const inquiryIds = [...new Set(selections.filter((entry) => entry.item_kind === 'inquiry').map((entry) => entry.item_id))];
+    const [items, personal, inquiries] = await Promise.all([
+      tradelineIds.length ? tx.select({ id: negativeItems.id }).from(negativeItems).where(and(eq(negativeItems.clientId, input.clientId), inArray(negativeItems.id, tradelineIds))).orderBy(negativeItems.id).for('update') : [],
+      personalIds.length ? tx.select({ id: personalInfoDisputes.id }).from(personalInfoDisputes).where(and(eq(personalInfoDisputes.clientId, input.clientId), inArray(personalInfoDisputes.id, personalIds))) : [],
+      inquiryIds.length ? tx.select({ id: inquiryDisputes.id }).from(inquiryDisputes).where(and(eq(inquiryDisputes.clientId, input.clientId), inArray(inquiryDisputes.id, inquiryIds))) : [],
+    ]);
+    const owned = new Set([...items, ...personal, ...inquiries].map(item => item.id));
+    if (selections.some((entry) => !isKnownBureauId(entry.bureau) || (entry.item_kind !== 'secondary_bureau' && !owned.has(entry.item_id)) || (entry.item_kind === 'secondary_bureau' && (!isSecondaryBureauId(entry.item_id) || entry.bureau !== entry.item_id)))) return null;
     const now = new Date();
-    const [created] = await tx.insert(disputeCycles).values({ ...input, id: randomUUID(), status: 'draft',
+    const [created] = await tx.insert(disputeCycles).values({ clientId: input.clientId, serviceEngagementId: input.serviceEngagementId, cycleNumber: input.cycleNumber, id: randomUUID(), status: 'draft',
       itemSelection: JSON.stringify(input.itemSelection), createdAt: now, updatedAt: now }).returning();
     return created;
   });

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { SpecificBureau } from '@/lib/tradeline-matching';
+import { normalizeTypedDisputeItem } from '@/lib/typed-dispute-items';
 
 /**
  * The next-round list: the negative items and bureaus staff picked for the engagement's next
@@ -18,6 +19,8 @@ export const selectionEntrySchema = z.object({
   evidenceDocumentIds: z.array(z.string()),
   addedById: z.string().min(1),
   addedAt: z.iso.datetime(),
+  itemKind: z.enum(['tradeline', 'personal_info', 'inquiry', 'secondary_bureau']).optional(),
+  itemId: z.string().min(1).optional(),
 });
 export type SelectionEntry = z.infer<typeof selectionEntrySchema>;
 
@@ -27,6 +30,26 @@ export function parseSelection(json: string): SelectionEntry[] {
     const parsed: unknown = JSON.parse(json);
     if (!Array.isArray(parsed)) return [];
     return parsed.flatMap((value) => {
+      const rawValue = value && typeof value === 'object' ? value as Record<string, unknown> : null;
+      const hasCanonicalFields = rawValue && (rawValue.item_kind !== undefined || rawValue.item_id !== undefined);
+      const typed = normalizeTypedDisputeItem(value);
+      if (typed && hasCanonicalFields) {
+        const raw = value as Record<string, unknown>;
+        const addedById = typeof raw.addedById === 'string' ? raw.addedById : 'system';
+        const addedAt = typeof raw.addedAt === 'string' ? raw.addedAt : new Date(0).toISOString();
+        const legacy = selectionEntrySchema.safeParse({
+          negativeItemId: typed.item_id,
+          bureaus: [typed.bureau],
+          reasonCode: typed.reason_code,
+          reasonText: typed.reason_text,
+          evidenceDocumentIds: typed.evidence_document_ids,
+          addedById,
+          addedAt,
+          itemKind: typed.item_kind,
+          itemId: typed.item_id,
+        });
+        return legacy.success ? [legacy.data] : [];
+      }
       const result = selectionEntrySchema.safeParse(value);
       return result.success ? [result.data] : [];
     });

@@ -9,6 +9,7 @@ import { decryptClientName } from '@/lib/client-display-identity';
 import { decryptDisputeData, decryptNegativeItemData, DECRYPTION_FAILED } from '@/lib/db-encryption';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { withLiveCorrections } from '@/lib/report-view/effective-items';
+import { ALL_BUREAU_IDS } from '@/lib/typed-dispute-items';
 
 /** creditorName is an encrypted column on both rows: decrypt before it leaves the server. */
 function decryptedCreditorName(
@@ -116,16 +117,20 @@ export async function GET(request: NextRequest) {
     }, 0);
 
     // Group by bureau
-    const byBureau = {
-      transunion: filteredDisputes.filter(d => d.dispute.bureau === 'transunion').length,
-      experian: filteredDisputes.filter(d => d.dispute.bureau === 'experian').length,
-      equifax: filteredDisputes.filter(d => d.dispute.bureau === 'equifax').length,
-    };
+    const byBureau: Record<string, number> = Object.fromEntries(
+      ALL_BUREAU_IDS.map((bureau) => [bureau, filteredDisputes.filter(d => d.dispute.bureau === bureau).length]),
+    );
 
     // Group by item type
     const byItemType: Record<string, number> = {};
     for (const d of filteredDisputes) {
-      const itemType = d.negativeItem?.itemType || 'unknown';
+      const itemType = d.dispute.itemKind === 'personal_info'
+        ? 'personal_info'
+        : d.dispute.itemKind === 'inquiry'
+          ? 'inquiry'
+          : d.dispute.itemKind === 'secondary_bureau'
+            ? 'secondary_bureau'
+            : d.negativeItem?.itemType || 'unknown';
       byItemType[itemType] = (byItemType[itemType] || 0) + 1;
     }
 
@@ -191,6 +196,8 @@ export async function GET(request: NextRequest) {
       deleted_at: toISOStringSafe(d.dispute.responseReceivedAt) || toISOStringSafe(d.dispute.updatedAt) || '',
       dispute_id: d.dispute.id,
       dispute_round: d.dispute.round,
+      item_kind: d.dispute.itemKind,
+      item_id: d.dispute.itemId,
     }));
 
     // Top performers (clients with most deletions)
