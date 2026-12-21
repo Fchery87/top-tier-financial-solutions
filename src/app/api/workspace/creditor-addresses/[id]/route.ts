@@ -16,15 +16,28 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
   if (parsed.kind !== 'valid') return validationErrorResponse(parsed);
   try {
     const row = await updateCreditorAddress((await params).id, parsed.data);
-    return row ? NextResponse.json({ address: row }) : NextResponse.json({ error: 'Creditor address not found' }, { status: 404 });
-  } catch (error) { logServerEvent({ level: 'error', event: 'server.app.api.workspace.creditor_addresses.error', error }); return NextResponse.json({ error: 'Failed to update creditor address' }, { status: 500 }); }
+    return row
+      ? NextResponse.json({ address: row })
+      : NextResponse.json({ error: 'Creditor address not found' }, { status: 404 });
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'server.app.api.workspace.creditor_addresses.error', error });
+    return NextResponse.json({ error: 'Failed to update creditor address' }, { status: 500 });
+  }
 }
 
 export async function DELETE(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await requireCapability('settings:write');
   if (!user) return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
   try {
-    const deleted = await db.delete(creditorAddresses).where(eq(creditorAddresses.id, (await params).id)).returning({ id: creditorAddresses.id });
-    return deleted.length > 0 ? NextResponse.json({ success: true }) : NextResponse.json({ error: 'Creditor address not found' }, { status: 404 });
-  } catch (error) { logServerEvent({ level: 'error', event: 'server.app.api.workspace.creditor_addresses.error', error }); return NextResponse.json({ error: 'Failed to delete creditor address' }, { status: 500 }); }
+    const deleted = await db
+      .delete(creditorAddresses)
+      .where(eq(creditorAddresses.id, (await params).id))
+      .returning({ id: creditorAddresses.id });
+    return deleted.length > 0
+      ? NextResponse.json({ success: true })
+      : NextResponse.json({ error: 'Creditor address not found' }, { status: 404 });
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'server.app.api.workspace.creditor_addresses.error', error });
+    return NextResponse.json({ error: 'Failed to delete creditor address' }, { status: 500 });
+  }
 }
