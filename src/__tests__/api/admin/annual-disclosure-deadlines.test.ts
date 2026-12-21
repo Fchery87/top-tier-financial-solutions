@@ -145,6 +145,19 @@ describe('turning annual disclosure on or off', () => {
     expect(auditMock.mock.calls[0][1].metadata).toEqual({ clientId: 'client-1', from: true, to: false, extendedDisputes: 0 });
   });
 
+  it('repairs a report that was already flagged, and extends nothing the next time', async () => {
+    seed([dispute('single')], true);
+
+    await turn(true);
+    expect(row('single').escalationReadyAt).toEqual(day(50));
+    expect(auditMock.mock.calls[0][1].metadata).toEqual({ clientId: 'client-1', from: true, to: true, extendedDisputes: 1 });
+
+    const written = store.updates.length;
+    await turn(true);
+    expect(store.updates).toHaveLength(written);
+    expect(auditMock).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the escalation runner off an extended dispute at day 36', async () => {
     // A combined letter the runner counts (as skipped) whenever it selects it.
     seed([combined('combined', [{ kind: 'tradeline', id: 'item-1' }])]);

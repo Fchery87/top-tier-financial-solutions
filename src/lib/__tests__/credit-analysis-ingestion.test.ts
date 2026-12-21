@@ -5,6 +5,7 @@ type Call = { kind: 'insert' | 'update' | 'delete'; table: unknown; values?: unk
 const calls = vi.hoisted(() => ({ log: [] as Array<{ kind: string; table: unknown; values?: unknown; where?: unknown }>, order: [] as string[] }));
 const logMock = vi.hoisted(() => ({ logServerEvent: vi.fn() }));
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn(), delete: vi.fn(), transaction: vi.fn() }));
+const annualMock = vi.hoisted(() => ({ extendDisputesForAnnualReport: vi.fn(async () => 2) }));
 const hooksMock = vi.hoisted(() => ({ onCreditReportImported: vi.fn() }));
 const billingMock = vi.hoisted(() => ({ runPostImportBilling: vi.fn(async () => undefined) }));
 const loaderMock = vi.hoisted(() => ({ loadComparableTradelines: vi.fn(async () => []) }));
@@ -34,6 +35,8 @@ const selectChain = (result: unknown = []) => recording('insert', 'select', resu
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/client-requests/hooks', () => hooksMock);
+// The extension itself is covered in annual-disclosure-deadlines.test.ts; here, when analysis runs it.
+vi.mock('@/lib/disputes/annual-disclosure', () => annualMock);
 vi.mock('@/lib/r2-storage', () => ({ getFileFromR2: vi.fn(async () => Buffer.from(storedFile.text)) }));
 vi.mock('@/lib/parsers/html-parser', () => ({ parseHtmlCreditReport: (...args: unknown[]) => { parserSpy.parseHtmlCreditReport(...args); return parsed.value; } }));
 vi.mock('@/lib/credit-report-normalization/normalize-report', () => ({ normalizeCreditReport: vi.fn(() => normalized.value) }));
@@ -170,6 +173,27 @@ describe('analyzeCreditReport: ticket 12 provider routing', () => {
     await analyzeCreditReport('rep-1');
     expect(reportUpdates()).toContainEqual({ isAnnualDisclosure: true });
     expect(reportUpdates().at(-1)).toMatchObject({ parserReviewStatus: 'needs_review' });
+  });
+
+  const annualSource = { source: 'annualcreditreport', confidence: 'medium', signatures: [], specificSources: ['annualcreditreport'] };
+
+  it('extends the sent disputes in the flag write transaction when analysis turns annual disclosure on', async () => {
+    setup({ report: report({ isAnnualDisclosure: false }), parsedValue: parsedBase({ detectedSource: annualSource }) });
+    await analyzeCreditReport('rep-1');
+    expect(annualMock.extendDisputesForAnnualReport).toHaveBeenCalledTimes(1);
+    const [executor, clientId, reportId] = annualMock.extendDisputesForAnnualReport.mock.calls[0] as unknown[];
+    expect([clientId, reportId]).toEqual(['c-1', 'rep-1']);
+    expect(executor).not.toBe(dbMock);
+    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'server.lib.credit.analysis.annual.disclosure.extended', metadata: { extendedDisputes: 2 } }));
+  });
+
+  it.each([
+    ['the report is already an annual disclosure', true, annualSource],
+    ['the file is not an annual disclosure', false, goodSource],
+  ])('moves no dispute date when %s', async (_name, isAnnualDisclosure, detectedSource) => {
+    setup({ report: report({ isAnnualDisclosure }), parsedValue: parsedBase({ detectedSource }) });
+    await analyzeCreditReport('rep-1');
+    expect(annualMock.extendDisputesForAnnualReport).not.toHaveBeenCalled();
   });
 
   it.each([

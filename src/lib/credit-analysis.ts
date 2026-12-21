@@ -45,6 +45,7 @@ import { loadComparableTradelines } from './cross-bureau-loader';
 import { normalizeCreditReport } from './credit-report-normalization/normalize-report';
 import { requiresNormalizationReview } from './credit-report-normalization/review-gate';
 import { logServerEvent } from '@/lib/server-logger';
+import { extendDisputesForAnnualReport } from '@/lib/disputes/annual-disclosure';
 import { toNegativeItemType } from '@/lib/enum-precheck';
 import { onCreditReportImported } from '@/lib/client-requests/hooks';
 import { encryptConsumerProfileData, encryptPersonalInfoDisputeData } from '@/lib/db-encryption';
@@ -324,6 +325,11 @@ async function persistParsedReport(
     if (Object.keys(reportFacts).length) {
       const updated = await db.update(creditReports).set(reportFacts).where(ownsLock).returning({ id: creditReports.id });
       if (!updated.length) throw new ReportBusyError();
+      // Disputes already sent on this report get the 45-day dates in the transaction that sets the flag.
+      if (reportFacts.isAnnualDisclosure) {
+        const extendedDisputes = await extendDisputesForAnnualReport(db, report.clientId, reportId);
+        logServerEvent({ level: 'info', event: 'server.lib.credit.analysis.annual.disclosure.extended', resourceType: 'credit_report', resourceId: reportId, metadata: { extendedDisputes } });
+      }
       Object.assign(report, reportFacts);
     }
 

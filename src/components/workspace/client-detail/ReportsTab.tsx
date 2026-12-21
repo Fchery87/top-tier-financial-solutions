@@ -181,7 +181,7 @@ export function ReportsTab({
                   Turning &ldquo;Free annual disclosure&rdquo; on moves sent, unanswered disputes with an item on the report to
                   the 45-day deadline (day 50 before automatic escalation). Turning it off changes no dispute dates. Older
                   combined letters that did not record their items keep 30 days. Re-analyzing an AnnualCreditReport.com file
-                  turns it back on without moving dates already set.
+                  turns it back on and moves those deadlines again.
                 </p>
                 {creditReports.map((report) => (
                   <div key={report.id} className="p-4 rounded-lg bg-muted/50 space-y-2">

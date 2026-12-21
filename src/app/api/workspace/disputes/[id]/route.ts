@@ -8,7 +8,7 @@ import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { decryptNegativeItemData, DECRYPTION_FAILED, readableCreditorName } from '@/lib/db-encryption';
-import { isAnnualDisclosureDispute } from '@/lib/disputes/annual-disclosure';
+import { isAnnualDisclosureDispute, lockAnnualDisclosureForSend } from '@/lib/disputes/annual-disclosure';
 import { recordLibraryOutcome } from '@/lib/letter-library-effectiveness';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { triggerAutomation } from '@/lib/email-service';
@@ -435,17 +435,6 @@ export async function PUT(
 
     if (effectiveSentAt !== undefined) {
       updateData.sentAt = effectiveSentAt ? new Date(effectiveSentAt) : null;
-      // Set response deadline and escalationReadyAt when marked as sent
-      if (effectiveSentAt) {
-        const sendDate = new Date(effectiveSentAt);
-        const { responseDeadline, escalationReadyAt } = calculateDisputeDeadlines(
-          sendDate,
-          currentDispute.escalationPath,
-          await isAnnualDisclosureDispute(db, currentDispute),
-        );
-        updateData.responseDeadline = responseDeadline;
-        updateData.escalationReadyAt = escalationReadyAt;
-      }
     }
 
     if (responseReceivedAt !== undefined) {
@@ -524,6 +513,18 @@ export async function PUT(
       outcomeRecorded = true;
     };
 
+    // A send dates the dispute inside its transaction, from the report flag read under a lock.
+    const setSendDeadlines = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
+      if (!effectiveSentAt) return;
+      const { responseDeadline, escalationReadyAt } = calculateDisputeDeadlines(
+        new Date(effectiveSentAt),
+        currentDispute.escalationPath,
+        await lockAnnualDisclosureForSend(tx, currentDispute),
+      );
+      updateData.responseDeadline = responseDeadline;
+      updateData.escalationReadyAt = escalationReadyAt;
+    };
+
     // Marking it sent goes through the submission gate: engagement, Compliance Gate and Cancellation Window checks, then
     // the first-package event and the dispute update in ONE transaction that holds the engagement row.
     if (markingSent) {
@@ -538,6 +539,7 @@ export async function PUT(
         updateData,
         actorUserId: adminUser.id,
         preflight,
+        beforeLocks: setSendDeadlines,
         withinTransaction: underDisputeLock,
         letter: sendingNow && typeof letterContent === 'string' ? {
           disputeId: id,

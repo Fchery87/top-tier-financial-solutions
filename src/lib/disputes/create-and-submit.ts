@@ -103,6 +103,8 @@ export interface SubmitDisputeInput {
   /** Set when the route already ran `assertSubmissionAllowed` (before saving a letter), so it is not repeated up front. */
   preflight?: SubmissionPreflight;
   letter?: SaveLetterInput;
+  /** Run first in the transaction, before the engagement and dispute rows are locked (credit report locks go here). */
+  beforeLocks?: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<void>;
   /** Extra writes in the same transaction, run just before the dispute update (the engagement row is locked first). */
   withinTransaction?: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<void>;
 }
@@ -181,6 +183,7 @@ export async function submitDispute(input: SubmitDisputeInput): Promise<SubmitDi
     if (resolved.response) throw new DisputeEngagementRefusedError(resolved.response);
     const engagementId = resolved.engagementId;
     await db.transaction(async (tx) => {
+      await input.beforeLocks?.(tx);
       const refusal = await lockRestorationEngagementShared(tx, engagementId, dispute.clientId);
       if (refusal) throw new DisputeEngagementRefusedError(refusal);
       const bind = dispute.serviceEngagementId ? {} : { serviceEngagementId: engagementId };
@@ -197,6 +200,7 @@ export async function submitDispute(input: SubmitDisputeInput): Promise<SubmitDi
     throw new SubmissionRefusedError('CANCELLATION_WINDOW_OPEN', ['submission_date'], 'A dispute cannot be recorded with a future submission date');
   }
   const firstPackage = await db.transaction(async (tx) => {
+    await input.beforeLocks?.(tx);
     // The helper's lock is the first statement: it re-checks the engagement (active, restoration, the client's own)
     // and serialises concurrent sends, so only one writes the event. The gate is re-evaluated once it is held.
     const outcome = await recordFirstDisputePackage(tx, {
