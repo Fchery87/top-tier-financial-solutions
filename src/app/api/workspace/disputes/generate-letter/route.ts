@@ -24,6 +24,8 @@ import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/l
 import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/lib/next-round-store';
 import { buildCfpbPacket, CfpbPacketRefusedError } from '@/lib/cfpb-packets/store';
 import { decryptDisputeData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
+import { findCreditorAddress } from '@/lib/creditor-address-store';
+import { isCompleteRecipientAddress, isNonBureauMethodology, type RecipientAddress } from '@/lib/non-bureau-dispute';
 
 import type { DisputeItemKind } from '@/lib/high-risk-claim-registry';
 import { sensitiveLimiter } from '@/lib/rate-limit';
@@ -224,6 +226,8 @@ async function postHandler(request: NextRequest) {
       priorDisputeResult, // NEW: Result of prior dispute
       evidenceDocumentIds, // Optional: enclosures (evidence document ids, either table); never evidence of a claim
       priorDisputeId,
+      recipientAddress: inlineRecipientAddress,
+      dunningNoticeDate,
     } = body;
     const engagementIdFromBody: string | null = typeof body.serviceEngagementId === 'string' && body.serviceEngagementId ? body.serviceEngagementId : null;
     const resolvedRequestedRecipient = deriveTargetRecipient({ targetRecipient, disputeType, methodology });
@@ -300,6 +304,20 @@ async function postHandler(request: NextRequest) {
     }
     const { policyDecision, evidencePacketIds } = claimDecision;
     const resolvedRecipient = policyDecision.targetRecipient;
+
+    const needsRecipientAddress = targetRecipient && targetRecipient !== 'bureau' && targetRecipient !== 'cfpb'
+      && (isNonBureauMethodology(methodology) || methodology === 'direct_dispute' || disputeType === 'direct_dispute');
+    let recipientAddress: RecipientAddress | undefined;
+    if (needsRecipientAddress) {
+      const requestedName = Array.isArray(disputeItems) && typeof disputeItems[0]?.creditorName === 'string'
+        ? disputeItems[0].creditorName
+        : typeof body.recipientName === 'string' ? body.recipientName : '';
+      const candidate = isCompleteRecipientAddress(inlineRecipientAddress)
+        ? inlineRecipientAddress as RecipientAddress
+        : await findCreditorAddress(requestedName, targetRecipient === 'collector' ? 'collector' : 'furnisher');
+      if (!isCompleteRecipientAddress(candidate)) return NextResponse.json({ error: 'A complete recipient street, city, state, and ZIP is required', code: 'RECIPIENT_ADDRESS_REQUIRED' }, { status: 400 });
+      recipientAddress = candidate;
+    }
 
     if (resolvedRecipient === 'cfpb') {
       const requestedItemIds = [
@@ -473,7 +491,9 @@ async function postHandler(request: NextRequest) {
         bureau: bureau,
         reasonCodes: reasonCodes,
         customReason: customReason,
-        methodology: methodology,
+         methodology: methodology,
+         recipientAddress,
+         dunningNoticeDate: typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null,
         metro2Violations: metro2Violations,
         enclosures: enclosures,
         librarySelection: combinedSelection,
@@ -502,8 +522,9 @@ async function postHandler(request: NextRequest) {
         items: validItems.map(mapPayloadToSnapshot),
         selection: combinedSelection,
         actorUserId: adminUser.id,
-        evidencePacketIds,
-        enclosureIds,
+         evidencePacketIds,
+         enclosureIds,
+         dunningNoticeDate: typeof dunningNoticeDate === 'string' ? new Date(dunningNoticeDate) : null,
         disputeCycleId: disputeCycle?.id,
       });
       await markRoundLettersGenerated(disputeCycle, adminUser.id);
@@ -582,8 +603,10 @@ async function postHandler(request: NextRequest) {
         bureau: bureau,
       },
       reasonCodes: reasonCodes,
-      customReason: customReason,
-      librarySelection: selection,
+       customReason: customReason,
+       recipientAddress,
+       dunningNoticeDate: typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null,
+       librarySelection: selection,
     });
 
     const snapshotItem: DisputeItemPayload = itemPayload || {
@@ -620,8 +643,9 @@ async function postHandler(request: NextRequest) {
       items: [mapPayloadToSnapshot(snapshotItem)],
       selection,
       actorUserId: adminUser.id,
-      evidencePacketIds,
-      enclosureIds,
+       evidencePacketIds,
+       enclosureIds,
+       dunningNoticeDate: typeof dunningNoticeDate === 'string' ? new Date(dunningNoticeDate) : null,
       disputeCycleId: disputeCycle?.id,
     });
     await markRoundLettersGenerated(disputeCycle, adminUser.id);

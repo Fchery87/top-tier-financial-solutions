@@ -5,10 +5,11 @@ import { Check, Loader2, Sparkles, FileText, Paperclip, Upload } from 'lucide-re
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { toast } from 'sonner';
 import { useWizardContext } from './WizardContext';
 import { EvidenceDocumentPicker } from './EvidenceDocumentPicker';
 import { HighRiskConfirmationPanel } from './HighRiskConfirmationPanel';
-import { BUREAUS, SECONDARY_BUREAUS } from './types';
+import { BUREAUS, SECONDARY_BUREAUS, type RecipientAddress } from './types';
 
 interface CfpbEligibilityPreview {
   eligible: boolean;
@@ -47,6 +48,7 @@ export function StepConfigure() {
     analysisAggressiveness, setAnalysisAggressiveness,
     analysisPreferencesSaved, saveAnalysisPreferences,
     renderValidationMessages,
+    recipientAddress, setRecipientAddress,
   } = ctx;
 
   const totalSelected = selectedItems.length + selectedPersonalItems.length + selectedInquiryItems.length;
@@ -56,6 +58,29 @@ export function StepConfigure() {
   );
   const [cfpbEligibility, setCfpbEligibility] = React.useState<CfpbEligibilityPreview | null>(null);
   const [loadingCfpbEligibility, setLoadingCfpbEligibility] = React.useState(false);
+  const [recipientAddresses, setRecipientAddresses] = React.useState<RecipientAddress[]>([]);
+  const [showNewRecipient, setShowNewRecipient] = React.useState(false);
+  const [newRecipient, setNewRecipient] = React.useState<RecipientAddress>({ normalizedName: '', entityType: 'furnisher', street: '', city: '', state: '', zip: '' });
+
+  React.useEffect(() => {
+    if (targetRecipient === 'bureau' || targetRecipient === 'cfpb') return;
+    void fetch('/api/workspace/creditor-addresses')
+      .then(response => response.ok ? response.json() : Promise.reject(new Error('Unable to load addresses')))
+      .then(data => setRecipientAddresses(Array.isArray(data.addresses) ? data.addresses : []))
+      .catch(() => { setRecipientAddresses([]); toast.error('Unable to load creditor addresses'); });
+  }, [targetRecipient]);
+
+  async function createInlineRecipient(event: React.FormEvent) {
+    event.preventDefault();
+    const response = await fetch('/api/workspace/creditor-addresses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newRecipient) });
+    if (!response.ok) { toast.error('Enter a complete, valid recipient address'); return; }
+    const data = await response.json();
+    setRecipientAddress(data.address);
+    setRecipientAddresses(current => [...current, data.address]);
+    setShowNewRecipient(false);
+    setNewRecipient({ normalizedName: '', entityType: 'furnisher', street: '', city: '', state: '', zip: '' });
+    toast.success('Address saved and selected');
+  }
 
   React.useEffect(() => {
     if (targetRecipient !== 'cfpb') {
@@ -196,6 +221,23 @@ export function StepConfigure() {
           <div data-testid="direct-dispute-advisory" className="p-3 rounded-lg bg-secondary/10 border border-secondary/20 text-sm text-foreground">
             Courtesy letter to the furnisher. It asks the furnisher to review its reporting and does not claim a duty to investigate.
             <p className="mt-2 text-xs text-muted-foreground">Under Regulation V, a furnisher may ignore a direct dispute that a credit repair organization prepared or supplied, so this letter creates no duty to investigate. A bureau dispute is the path that does.</p>
+            <div className="mt-4 space-y-2">
+              <label className="block text-sm font-medium" htmlFor="recipient-address">Recipient address</label>
+              <select id="recipient-address" className="w-full rounded-md border border-border bg-background px-3 py-2" value={recipientAddress?.normalizedName || ''} onChange={event => setRecipientAddress(recipientAddresses.find(address => address.normalizedName === event.target.value) || null)}>
+                <option value="">Select a saved address</option>
+                {recipientAddresses.filter(address => address.entityType === (targetRecipient === 'collector' ? 'collector' : 'furnisher')).map(address => <option key={`${address.normalizedName}-${address.street}`} value={address.normalizedName}>{address.normalizedName} — {address.city}, {address.state}</option>)}
+              </select>
+              {recipientAddress && <p className="text-xs text-muted-foreground">{recipientAddress.street}, {recipientAddress.city}, {recipientAddress.state} {recipientAddress.zip}</p>}
+              <button type="button" className="text-xs text-secondary hover:underline" onClick={() => setShowNewRecipient(value => !value)}>{showNewRecipient ? 'Cancel' : 'Add address inline'}</button>
+              {showNewRecipient && <form onSubmit={createInlineRecipient} className="grid gap-2 rounded-md border border-border p-3 md:grid-cols-2">
+                <Input aria-label="Inline recipient name" placeholder="Recipient name" value={newRecipient.normalizedName} onChange={event => setNewRecipient({ ...newRecipient, normalizedName: event.target.value, entityType: targetRecipient === 'collector' ? 'collector' : 'furnisher' })} />
+                <Input aria-label="Inline recipient street" placeholder="Street" value={newRecipient.street} onChange={event => setNewRecipient({ ...newRecipient, street: event.target.value })} />
+                <Input aria-label="Inline recipient city" placeholder="City" value={newRecipient.city} onChange={event => setNewRecipient({ ...newRecipient, city: event.target.value })} />
+                <Input aria-label="Inline recipient state" placeholder="State" value={newRecipient.state} onChange={event => setNewRecipient({ ...newRecipient, state: event.target.value.toUpperCase() })} />
+                <Input aria-label="Inline recipient ZIP" placeholder="ZIP or ZIP+4" value={newRecipient.zip} onChange={event => setNewRecipient({ ...newRecipient, zip: event.target.value })} />
+                <Button type="submit" variant="outline">Save and use address</Button>
+              </form>}
+            </div>
           </div>
         ) : null}
 

@@ -12,6 +12,7 @@ import { generateLetterDraft, LetterDraftError } from './letter-rendering/provid
 import type { LetterConsumerIdentity, LetterResponseFormat } from './letter-rendering/types';
 import { buildMultiItemDisputeLetterPrompt } from './letter-rendering/build-multi-item-dispute-letter-prompt';
 import { formatCalendarDate, formatLetterDate } from './letter-rendering/letter-dates';
+import type { RecipientAddress } from './non-bureau-dispute';
 
 export { renderGeneratedLetter } from './letter-rendering/render-generated-letter';
 export { buildDisputeLetterPrompt } from './letter-rendering/build-dispute-letter-prompt';
@@ -69,6 +70,8 @@ async function renderWithFallback(options: {
   fallback: () => string;
   lint: (letter: string) => void;
   librarySelection?: Selection;
+  recipientAddress?: RecipientAddress;
+  dunningNoticeDate?: string | Date | null;
 }): Promise<LetterGenerationResult> {
   const fallbackResult = (failureReason: LetterFallbackReason, error?: unknown): LetterGenerationResult => {
     logServerEvent({ level: failureReason === 'missing_api_key' ? 'warn' : 'error', event: 'server.lib.ai.letter.generator.template_fallback', error: error ?? failureReason });
@@ -148,6 +151,8 @@ interface GenerateLetterParams {
   priorDisputeResult?: string;
   enclosures?: EvidenceEnclosure[];
   librarySelection?: Selection;
+  recipientAddress?: RecipientAddress;
+  dunningNoticeDate?: string | Date | null;
 }
 
 async function recordLibraryUsage(selection?: Selection): Promise<void> {
@@ -364,6 +369,8 @@ interface GenerateMultiItemLetterParams {
   metro2Violations?: string[];
   enclosures?: EvidenceEnclosure[];
   librarySelection?: Selection;
+  recipientAddress?: RecipientAddress;
+  dunningNoticeDate?: string | Date | null;
 }
 
 export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLetterParams): Promise<LetterGenerationResult> {

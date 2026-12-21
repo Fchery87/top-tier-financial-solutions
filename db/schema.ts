@@ -21,6 +21,7 @@ export const disputeItemKindEnum = pgEnum('dispute_item_kind', ['tradeline', 'pe
 export const secondaryBureauFreezeStatusEnum = pgEnum('secondary_bureau_freeze_status', ['not_requested', 'requested', 'active', 'lifted', 'declined']);
 // 'converted': the lead became a client (POST /api/workspace/leads/[id]/convert); a converted lead cannot convert again.
 export const consultationStatusEnum = pgEnum('consultationstatus', ['new', 'contacted', 'qualified', 'archived', 'converted']);
+export const creditorAddressEntityTypeEnum = pgEnum('creditor_address_entity_type', ['furnisher', 'collector']);
 
 // Better Auth - User table
 export const user = pgTable("user", {
@@ -277,6 +278,23 @@ export const blogCategories = pgTable('blog_categories', {
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
 });
+
+export const creditorAddresses = pgTable('creditor_addresses', {
+  id: text('id').primaryKey(),
+  normalizedName: text('normalized_name').notNull(),
+  entityType: creditorAddressEntityTypeEnum('entity_type').notNull(),
+  street: text('street').notNull(),
+  city: text('city').notNull(),
+  state: text('state').notNull(),
+  zip: text('zip').notNull(),
+  notes: text('notes'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('creditor_addresses_name_entity_uidx').on(table.normalizedName, table.entityType),
+  index('creditor_addresses_name_idx').on(table.normalizedName),
+]);
+export type CreditorAddressRow = typeof creditorAddresses.$inferSelect;
 
 // Blog posts
 export const blogPosts = pgTable('blog_posts', {
@@ -986,6 +1004,7 @@ export const disputes = pgTable('disputes', {
   fcraSections: text('fcra_sections'), // JSON array of FCRA sections cited in letter
   escalationHistory: text('escalation_history'), // JSON array of round progression history
   priorDisputeId: text('prior_dispute_id'), // Reference to previous dispute in escalation chain
+  dunningNoticeDate: timestamp('dunning_notice_date'),
   // NEW: Response clock & evidence tracking
   escalationReadyAt: timestamp('escalation_ready_at'), // When escalation becomes available (30/45 days after sent)
   evidenceDocumentIds: text('evidence_document_ids'), // JSON array of client_identity_documents IDs attached as evidence

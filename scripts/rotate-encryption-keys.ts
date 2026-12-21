@@ -5,6 +5,7 @@ import {
   bankAuthorizations,
   clients,
   consumerProfiles,
+  creditorAddresses,
   creditAccounts,
   disputes,
   encryptionRotationRuns,
@@ -216,6 +217,14 @@ class DrizzleEncryptionRotationRepository implements EncryptionRotationRepositor
           values: { courtName: row.courtName, referenceNumber: row.referenceNumber, plaintiff: row.plaintiff },
         }));
       }
+      case 'creditor_addresses': {
+        const rows = await db.select({ id: creditorAddresses.id, street: creditorAddresses.street })
+          .from(creditorAddresses)
+          .where(input.afterId ? gt(creditorAddresses.id, input.afterId) : undefined)
+          .orderBy(asc(creditorAddresses.id))
+          .limit(input.limit);
+        return rows.map(row => ({ id: row.id, values: { street: row.street } }));
+      }
     }
   }
 
@@ -363,6 +372,9 @@ async function updateRotationRow(
       return;
     case 'public_records':
       await transaction.update(publicRecords).set(publicRecordRotationValues(input.values)).where(eq(publicRecords.id, input.rowId));
+      return;
+    case 'creditor_addresses':
+      await transaction.update(creditorAddresses).set({ street: input.values.street }).where(eq(creditorAddresses.id, input.rowId));
       return;
   }
 }

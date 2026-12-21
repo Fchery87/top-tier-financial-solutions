@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildLetterGenerationPayload } from '../buildLetterGenerationPayload';
-import type { AIAnalysisResult, AIAnalysisSummary, InquiryItem, NegativeItem, PersonalInfoItem } from '../../types';
+import type { AIAnalysisResult, AIAnalysisSummary, InquiryItem, NegativeItem, PersonalInfoItem, RecipientAddress } from '../../types';
 import type { LetterGenerationBuilderInput } from '../../types/letter-generation';
 
 const tradeline: NegativeItem = {
@@ -175,6 +175,14 @@ describe('buildLetterGenerationPayload', () => {
       amount: 500,
       metro2Violations: ['Missing DOFD'],
     });
+  });
+
+  it('carries the selected recipient address on direct-recipient requests', () => {
+    const recipientAddress: RecipientAddress = {
+      normalizedName: 'Bank One', entityType: 'furnisher', street: '1 Main St', city: 'Albany', state: 'NY', zip: '12207',
+    };
+    const plan = buildLetterGenerationPayload(baseInput({ targetRecipient: 'creditor', combineItemsPerBureau: false, recipientAddress }));
+    expect(plan.requests[0].body.recipientAddress).toEqual(recipientAddress);
   });
 
   it('uses template instructions and selected methodology for template generation', () => {

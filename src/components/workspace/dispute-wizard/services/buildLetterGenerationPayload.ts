@@ -186,6 +186,7 @@ function combinedRequests(
         metro2Violations: input.generationMethod === 'ai' ? input.effectiveSummary?.allMetro2Violations : undefined,
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
+        recipientAddress: input.recipientAddress || undefined,
         ...cycleField(input, entriesForThisBureau),
       },
     };
@@ -234,6 +235,7 @@ function singleRequests(
           : undefined,
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
+        recipientAddress: input.recipientAddress || undefined,
         ...cycleField(input, [entry]),
       },
     };

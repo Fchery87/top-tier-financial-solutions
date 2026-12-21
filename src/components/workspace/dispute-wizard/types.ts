@@ -181,6 +181,15 @@ export interface GeneratedLetter {
 
 export type ItemTab = 'tradelines' | 'personal' | 'inquiries';
 export type TargetRecipient = 'bureau' | 'creditor' | 'collector' | 'cfpb';
+export interface RecipientAddress {
+  normalizedName: string;
+  entityType: 'furnisher' | 'collector';
+  street: string;
+  city: string;
+  state: string;
+  zip: string;
+  notes?: string | null;
+}
 export type GenerationMethod = 'ai' | 'template';
 export type AnalysisAggressiveness = 'conservative' | 'balanced' | 'aggressive';
 
