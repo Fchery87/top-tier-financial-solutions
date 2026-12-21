@@ -12,6 +12,7 @@ import {
   assertPayPerDeleteEngagement,
   assertProofReportApproved,
   baselineUnderReview,
+  disputeMissingSendDate,
   loadDetectionCandidate,
   loadNewestCoveringReport,
   type DetectionCandidate,
@@ -336,6 +337,9 @@ export async function recordLetterProof(input: {
     const candidate = await loadDetectionCandidate(disputeId, input.engagementId);
     if (!candidate && await baselineUnderReview(disputeId, input.engagementId)) {
       return refuse(409, 'BASELINE_REPORT_UNDER_REVIEW', 'The original report for a selected item is awaiting review. Approve or reject it, then try again.');
+    }
+    if (!candidate && await disputeMissingSendDate(disputeId, input.engagementId)) {
+      return refuse(409, 'MISSING_SEND_DATE', 'A selected item\'s dispute has no recorded send date. Record when it was sent, then try again.');
     }
     if (!candidate) return refuse(404, 'DISPUTE_NOT_FOUND', 'A selected item is not a disputed item in this client\'s engagement');
     const amountCents = deletionPriceFor(prices, candidate.itemType);

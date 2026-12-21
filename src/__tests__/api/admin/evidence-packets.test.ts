@@ -303,6 +303,20 @@ describe('POST /api/workspace/evidence-packets', () => {
     expect(values).toHaveBeenCalledWith(expect.objectContaining({ itemKind: null, itemId: null, disputeId: 'dispute-1' }));
   });
 
+  it('refuses a secondary-bureau link with no dispute_id, instead of silently dropping the association', async () => {
+    const { POST } = await import('@/app/api/workspace/evidence-packets/route');
+    const response = await POST(new NextRequest('http://localhost/api/workspace/evidence-packets', {
+      method: 'POST',
+      body: JSON.stringify({
+        client_id: 'client-1', item_kind: 'secondary_bureau', item_id: 'lexisnexis',
+        claim_type: 'verification_required', document_ids: ['doc-1'], confirmations: [{ key: 'client_authorized_review', confirmed: true }],
+      }),
+    }));
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: expect.stringContaining('dispute_id') });
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
   it('refuses a secondary-bureau link naming an unknown bureau', async () => {
     const { POST } = await import('@/app/api/workspace/evidence-packets/route');
     const response = await POST(new NextRequest('http://localhost/api/workspace/evidence-packets', {

@@ -24,7 +24,8 @@ import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/l
 import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/lib/next-round-store';
 import { buildCfpbPacket } from '@/lib/cfpb-packets/store';
 import { cfpbRefusalResponse } from '@/lib/cfpb-packets/refusal';
-import { decryptDisputeData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
+import { decryptDisputeData, decryptPersonalInfoDisputeData, readableDecryptedValue } from '@/lib/db-encryption';
+import { PERSONAL_INFO_UNREADABLE_BODY } from '@/lib/disputes/personal-info-refusal';
 import { isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
 import { RECIPIENT_ADDRESS_REQUIRED_BODY, RECIPIENT_NAME_MISMATCH_BODY, recipientNameMismatch, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
 import { normalizeCreditorName } from '@/lib/creditor-address-store';
@@ -306,7 +307,8 @@ async function postHandler(request: NextRequest) {
     // Every stored item the request names, whichever field carries it, must be this client's own: a
     // wizard entry or a stray negativeItemId must not tie a letter to another client's item.
     const namedItemIds = requestedNegativeItemIds(body);
-    if (namedItemIds.length > 0 && !(await loadClientNegativeItems(clientId, namedItemIds))) {
+    const namedItems = namedItemIds.length > 0 ? await loadClientNegativeItems(clientId, namedItemIds) : new Map<string, EffectiveNegativeItem>();
+    if (!namedItems) {
       return NextResponse.json(NEGATIVE_ITEM_NOT_FOUND_BODY, { status: 404 });
     }
 
@@ -316,17 +318,27 @@ async function postHandler(request: NextRequest) {
     const withEffectiveAccountNumber = (payload: DisputeItemPayload): DisputeItemPayload => {
       const stored = [(payload as { negativeItemId?: string }).negativeItemId, payload.kind === undefined || payload.kind === 'tradeline' ? payload.id : undefined]
         .find((id): id is string => typeof id === 'string' && effectiveAccountNumbers.has(id));
-      return stored ? { ...payload, accountNumber: effectiveAccountNumbers.get(stored) ?? null } : payload;
+      if (!stored) return payload;
+      // The names come from the same Effective Value item as the account number: a stored tradeline's creditor is never
+      // the name the request carried, so the address lookup and the letter agree with the corrected record.
+      const effective = namedItems.get(stored);
+      return {
+        ...payload,
+        ...(effective ? { creditorName: effective.creditorName, originalCreditor: effective.originalCreditor } : {}),
+        accountNumber: effectiveAccountNumbers.get(stored) ?? null,
+      };
     };
 
     // A personal-information item is read from the client's own stored row, never from what the request carried:
     // a missing row or another client's id is a 404. The decrypted read is audited.
-    const withStoredPersonalInfo = async (payload: DisputeItemPayload): Promise<DisputeItemPayload | null> => {
+    const withStoredPersonalInfo = async (payload: DisputeItemPayload): Promise<DisputeItemPayload | null | 'unreadable'> => {
       if (canonicalItemKind(payload.kind) !== 'personal_info') return payload;
       const [row] = await db.select().from(personalInfoDisputes)
         .where(and(eq(personalInfoDisputes.id, payload.id), eq(personalInfoDisputes.clientId, clientId))).limit(1);
       if (!row || row.clientId !== clientId) return null;
       const personal = decryptPersonalInfoDisputeData(row);
+      const value = readableDecryptedValue(personal.value);
+      if (!value) return 'unreadable';
       await recordSensitiveRead(db, {
         actorUserId: adminUser.id,
         route: '/api/workspace/disputes/generate-letter',
@@ -334,7 +346,7 @@ async function postHandler(request: NextRequest) {
         kind: 'client_record',
         clientId,
       });
-      return { ...payload, kind: 'personal_info', creditorName: 'Personal Information', value: personal.value, itemType: personal.type };
+      return { ...payload, kind: 'personal_info', creditorName: 'Personal Information', value, itemType: personal.type };
     };
 
     const cycleCheck = await checkDisputeCycle({ ...body, targetRecipient: resolvedRequestedRecipient }, clientId, bureau);
@@ -527,6 +539,7 @@ async function postHandler(request: NextRequest) {
       const withStoredValues: DisputeItemPayload[] = [];
       for (const payload of itemPayloads.filter(Boolean) as DisputeItemPayload[]) {
         const loaded = await withStoredPersonalInfo(payload);
+        if (loaded === 'unreadable') return NextResponse.json(PERSONAL_INFO_UNREADABLE_BODY, { status: 422 });
         if (!loaded) return NextResponse.json({ error: 'Dispute item not found' }, { status: 404 });
         withStoredValues.push(loaded);
       }
@@ -627,6 +640,7 @@ async function postHandler(request: NextRequest) {
       itemPayload = withEffectiveAccountNumber(disputeItems[0]);
       if (canonicalItemKind(itemPayload.kind) === 'personal_info') {
         const loaded = await withStoredPersonalInfo(itemPayload);
+        if (loaded === 'unreadable') return NextResponse.json(PERSONAL_INFO_UNREADABLE_BODY, { status: 422 });
         if (!loaded) return NextResponse.json({ error: 'Dispute item not found' }, { status: 404 });
         itemPayload = loaded;
       } else if (itemPayload.kind === 'inquiry') {

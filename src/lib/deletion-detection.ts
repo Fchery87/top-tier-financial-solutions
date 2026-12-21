@@ -75,7 +75,8 @@ export type SkipReason =
   | 'bureau_not_covered' | 'report_not_approved' | 'still_present' | 'already_charged' | 'fee_terms_not_locked'
   | 'proof_report_undated' | 'baseline_undated' | 'dispute_not_sent' | 'proof_not_newer'
   | 'superseded_by_newer_report' | 'baseline_row_not_found' | 'proof_report_not_approved'
-  | 'covered_by_legacy_invoice' | 'before_terms_locked' | 'engagement_cancelled' | 'baseline_report_under_review';
+  | 'covered_by_legacy_invoice' | 'before_terms_locked' | 'engagement_cancelled' | 'baseline_report_under_review'
+  | 'missing_send_date';
 
 export type DetectionSkip = { negativeItemId: string; bureau: SpecificBureau; reason: SkipReason };
 
@@ -271,8 +272,6 @@ async function loadCandidates(input: { engagementId: string; proofReportId?: str
       ...(input.disputeId ? [eq(disputes.id, input.disputeId)] : []),
       inArray(disputes.bureau, [...SPECIFIC]),
       inArray(disputes.status, DISPUTE_STATUSES),
-      // Second safeguard: a status alone never proves a dispute was sent; it must have a recorded send date.
-      isNotNull(disputes.sentAt),
       isNotNull(disputes.negativeItemId),
     ))
     .orderBy(asc(disputes.round), asc(disputes.createdAt));
@@ -292,6 +291,13 @@ async function loadCandidates(input: { engagementId: string; proofReportId?: str
     if (isHeldReparse({ parserReviewStatus: row.baselineReviewStatus, rawData: row.baselineRawData })) {
       logServerEvent({ level: 'warn', event: 'deletion_detection.baseline_report_under_review', resourceType: 'credit_report', resourceId: row.baselineReportId });
       skipped.push({ negativeItemId: row.negativeItemId, bureau, reason: 'baseline_report_under_review' });
+      continue;
+    }
+
+    // A status alone never proves a dispute was sent: it must have a recorded send date. Checked after the held-baseline
+    // test so that retry signal is kept, and reported on its own so staff are told what is missing. Never a candidate.
+    if (!row.sentAt) {
+      skipped.push({ negativeItemId: row.negativeItemId, bureau, reason: 'missing_send_date' });
       continue;
     }
 
@@ -435,6 +441,12 @@ export async function loadReportMatchRows(reportId: string): Promise<MatchRow[]>
 export async function baselineUnderReview(disputeId: string, engagementId: string): Promise<boolean> {
   const { skipped } = await loadCandidates({ engagementId, disputeId });
   return skipped.some((skip) => skip.reason === 'baseline_report_under_review');
+}
+
+/** True when a dispute is not checkable only because it has a sent status but no recorded send date. */
+export async function disputeMissingSendDate(disputeId: string, engagementId: string): Promise<boolean> {
+  const { skipped } = await loadCandidates({ engagementId, disputeId });
+  return skipped.some((skip) => skip.reason === 'missing_send_date');
 }
 
 /**
@@ -941,7 +953,9 @@ export async function runBackfillDetection(input: {
     // Answered before the latest legacy invoice: already billed under the flat-fee model.
     if (legacy.cutoff && dispute.responseReceivedAt.getTime() <= legacy.cutoff.getTime()) { skip('covered_by_legacy_invoice'); continue; }
     const candidate = await loadDetectionCandidate(dispute.id, input.engagementId);
-    if (!candidate) { skip(await baselineUnderReview(dispute.id, input.engagementId) ? 'baseline_report_under_review' : 'not_a_checkable_item'); continue; }
+    if (!candidate) { skip(await baselineUnderReview(dispute.id, input.engagementId)
+      ? 'baseline_report_under_review'
+      : await disputeMissingSendDate(dispute.id, input.engagementId) ? 'missing_send_date' : 'not_a_checkable_item'); continue; }
     const corrections = await loadBaselineCorrections([candidate]);
 
     if (!reports.has(candidate.bureau)) reports.set(candidate.bureau, await loadNewestCoveringReport(clientId, candidate.bureau));

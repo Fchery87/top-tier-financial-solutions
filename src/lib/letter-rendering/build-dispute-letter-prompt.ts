@@ -1,5 +1,5 @@
 import type { Selection } from '@/lib/letter-library-selector';
-import { BUREAU_ADDRESSES, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
+import { BUREAU_ADDRESSES, getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
 import { formatCalendarDate } from './letter-dates';
 import { nonBureauStrategy, type RecipientAddress } from '@/lib/non-bureau-dispute';
 import { nonBureauMethodologyFor, renderNonBureauRecipient, reportedInfoToken } from './non-bureau-letter';
@@ -77,6 +77,7 @@ function formatRecipientAddress(input: DisputeLetterPromptInput): string {
 export function buildDisputeLetterPrompt(params: DisputeLetterPromptInput): string {
   const reasonDescription = getReasonDescriptions(params.reasonCodes);
   const nonBureauMethodology = nonBureauMethodologyFor(params.targetRecipient, params.methodology);
+  const nonBureauReason = nonBureauMethodology ? getNonBureauReasonDescriptions(params.reasonCodes) : '';
   // Metro 2 findings are bureau-dispute material; a furnisher or collector letter does not carry them.
   const metro2Section = nonBureauMethodology ? '' : buildMetro2ViolationsSection(params.metro2Violations);
   const recipientAddress = formatRecipientAddress(params);
@@ -134,7 +135,7 @@ ${params.itemData.disputedValue ? `Reported information: ${reportedInfoToken(0)}
 Item Type: ${formatItemType(params.itemData.itemType)}
 ${params.itemData.amount ? `Reported Amount: ${formatCurrency(params.itemData.amount)}` : ''}
 ${params.itemData.dateReported ? `Date Reported: ${formatCalendarDate(params.itemData.dateReported)}` : ''}
-${nonBureauMethodology ? '' : `Reason Description: ${reasonDescription}`}
+${nonBureauMethodology ? (nonBureauReason ? `Reason Description: ${nonBureauReason}` : '') : `Reason Description: ${reasonDescription}`}
 ${params.customReason ? `Additional Context: ${params.customReason}` : ''}
 ${metro2Section || (nonBureauMethodology ? '' : 'No specific Metro 2 issue list was provided. Request verification of the reported data for accuracy and completeness.')}
 

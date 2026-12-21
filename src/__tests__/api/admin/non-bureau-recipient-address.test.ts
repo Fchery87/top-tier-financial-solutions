@@ -20,7 +20,7 @@ vi.mock('@/lib/rate-limit-middleware', () => ({ rateLimited: () => (handler: unk
 vi.mock('@/lib/rate-limit', () => ({ sensitiveLimiter: {} }));
 vi.mock('@/lib/db-encryption', () => {
   const same = (data: unknown) => data;
-  return { DECRYPTION_FAILED: '[decryption-failed]', decryptNegativeItemData: same, decryptCreditAccountData: same, decryptClientData: same, decryptDisputeData: same, decryptPersonalInfoDisputeData: same };
+  return { DECRYPTION_FAILED: '[decryption-failed]', readableDecryptedValue: (value: string | null | undefined) => (typeof value === 'string' && value.trim() && value.trim() !== '[decryption-failed]' ? value : null), decryptNegativeItemData: same, decryptCreditAccountData: same, decryptClientData: same, decryptDisputeData: same, decryptPersonalInfoDisputeData: same };
 });
 vi.mock('@/lib/letter-findings', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/letter-findings')>()),
@@ -229,6 +229,28 @@ describe('POST /api/workspace/disputes: recipient address', () => {
     }));
 
     expect(recordSensitiveReadMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'client_record', clientId: 'client-1', actorUserId: 'admin-1' }));
+  });
+
+  it('refuses with 422 PERSONAL_INFO_UNREADABLE when the stored personal value cannot be decrypted', async () => {
+    rowsByTable.set(personalInfoDisputes, [{ id: 'pi-1', clientId: 'client-1', type: 'address', value: '[decryption-failed]', bureau: 'experian' }]);
+    const { POST } = await import('@/app/api/workspace/disputes/route');
+
+    const response = await POST(post(createUrl, {
+      clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'], disputeReason: 'Not mine',
+      itemKind: 'personal_info', itemId: 'pi-1',
+    }));
+
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toMatchObject({ code: 'PERSONAL_INFO_UNREADABLE' });
+    expect(persistMock).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the saved address when the request address has a non-string name', async () => {
+    const { POST } = await import('@/app/api/workspace/disputes/route');
+
+    await POST(create({ recipientAddress: { ...BOOK['beta recovery'], normalizedName: 42 } }));
+
+    expect(addressOf(generateUniqueDisputeLetterMock)).toMatchObject({ street: '2 Beta Road' });
   });
 
   it('refuses a recipientName that is not the item\'s creditor', async () => {

@@ -12,6 +12,7 @@ import { generateMultiItemDisputeLetter, generateUniqueDisputeLetter } from '@/l
 import { buildDisputeLetterPrompt } from '@/lib/letter-rendering/build-dispute-letter-prompt';
 import { buildMultiItemDisputeLetterPrompt } from '@/lib/letter-rendering/build-multi-item-dispute-letter-prompt';
 import { lintGeneratedLetter } from '@/lib/letter-lint';
+import { NON_BUREAU_REASON_DESCRIPTIONS } from '@/lib/letter-rendering/letter-prompt-data';
 import { NON_BUREAU_METHODOLOGIES } from '@/lib/non-bureau-dispute';
 import { substituteReportedInfo } from '@/lib/letter-rendering/non-bureau-letter';
 
@@ -292,3 +293,157 @@ describe('ADR 0004: no bureau language anywhere in a non-bureau prompt', () => {
 function single_(extra: Record<string, unknown>) {
   return single('x', extra);
 }
+
+describe('recipient-safe reasons on non-bureau letters', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    getLLMConfigMock.mockResolvedValue({ provider: 'custom', model: 'm', apiKey: '', maxTokens: 1000 });
+  });
+  const FORBIDDEN_TERMS = [/reinvestigat/i, /method of verification/i, /investigation/i, /unverifiable/i, /Bureau:/, /1681i/, /623\(a\)\(8\)/];
+
+  it('states a factual reason from the reason code in the single-item fallback, with no customReason', async () => {
+    const result = await generateUniqueDisputeLetter(single('direct_dispute', { reasonCodes: ['wrong_balance'] }));
+    expect(result.source).toBe('template_fallback');
+    expect(result.letter).toContain('The reported balance and/or payment amounts are incorrect');
+    for (const pattern of FORBIDDEN_TERMS) expect(result.letter).not.toMatch(pattern);
+  });
+
+  it('states a factual reason from the reason code in the multi-item fallback', async () => {
+    const result = await generateMultiItemDisputeLetter({
+      disputeType: 'standard', round: 1, targetRecipient: 'collector', clientData: CLIENT, items: [ITEM], bureau: 'experian',
+      reasonCodes: ['wrong_balance'], methodology: 'goodwill', recipientAddress: ADDRESS,
+    });
+    expect(result.letter).toContain('The reported balance and/or payment amounts are incorrect');
+    for (const pattern of FORBIDDEN_TERMS) expect(result.letter).not.toMatch(pattern);
+  });
+
+  it('puts the reason in both non-bureau prompts', () => {
+    const prompt = buildDisputeLetterPrompt({ ...single('direct_dispute', { reasonCodes: ['wrong_balance'] }), clientData: { name: 'Jane Sample' } });
+    const multi = buildMultiItemDisputeLetterPrompt({
+      round: 1, targetRecipient: 'collector', clientData: { name: 'Jane Sample' }, items: [ITEM], bureau: 'experian',
+      reasonCodes: ['wrong_balance'], methodology: 'direct_dispute', recipientAddress: ADDRESS,
+    });
+    for (const text of [prompt, multi]) expect(text).toContain('The reported balance and/or payment amounts are incorrect');
+  });
+
+  it('keeps every non-bureau reason description free of bureau demands, in prompts and letters', async () => {
+    const codes = Object.keys(NON_BUREAU_REASON_DESCRIPTIONS);
+    expect(codes.length).toBeGreaterThan(5);
+    const prompt = buildDisputeLetterPrompt({ ...single('direct_dispute', { reasonCodes: codes }), clientData: { name: 'Jane Sample' } });
+    const letter = (await generateUniqueDisputeLetter(single('direct_dispute', { reasonCodes: codes }))).letter;
+    for (const text of [prompt, letter]) for (const pattern of FORBIDDEN_TERMS) expect(text).not.toMatch(pattern);
+  });
+
+  it('leaves a bureau-only code (such as a reinvestigation request) out of a non-bureau letter', async () => {
+    const result = await generateUniqueDisputeLetter(single('direct_dispute', { reasonCodes: ['verification_required'] }));
+    expect(result.letter).not.toMatch(/reinvestigat/i);
+  });
+});
+
+describe('retry feedback carries no letter text', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    getLLMConfigMock.mockResolvedValue({ provider: 'custom', model: 'm', apiKey: 'key', maxTokens: 1000 });
+  });
+  const body = (token: string, extra = '') => [
+    'Re: Dispute of personal information', '', 'To Whom It May Concern:', '',
+    `Your file lists the following information that I am disputing: ${token}.`, '', 'Please correct it if it is inaccurate.', '',
+    'Sincerely,', 'Jane Sample', extra,
+  ].join('\n');
+  const personal = (value: string) => ({ creditorName: 'Personal Information', itemType: 'personal_info_address', bureau: 'experian', disputedValue: value });
+  const params = (value: string) => ({
+    disputeType: 'standard', round: 1, targetRecipient: 'bureau' as const, clientData: CLIENT, itemData: personal(value), reasonCodes: ['verification_required'],
+  });
+
+  it('does not leak the first line of a multi-line value that lint quotes on its own', async () => {
+    generateLetterDraftMock.mockResolvedValue(body('[[REPORTED_INFO_1]]', 'Creditor Name: 742 Evergreen Terrace'));
+
+    await generateUniqueDisputeLetter(params('742 Evergreen Terrace\nAlbany, NY 12207'));
+
+    expect(generateLetterDraftMock).toHaveBeenCalledTimes(2);
+    const retry = String(generateLetterDraftMock.mock.calls[1][0].prompt).toLowerCase();
+    expect(retry).toContain('lint feedback');
+    expect(retry).not.toContain('742 evergreen');
+    expect(retry).not.toContain('albany');
+  });
+
+  it('does not leak a value whose lower-cased form differs from a case-insensitive match (dotted capital I)', async () => {
+    generateLetterDraftMock.mockResolvedValue(body('[[REPORTED_INFO_1]]', 'Creditor Name: İstanbul Street 5'));
+
+    await generateUniqueDisputeLetter(params('İstanbul Street 5'));
+
+    expect(generateLetterDraftMock).toHaveBeenCalledTimes(2);
+    const retry = String(generateLetterDraftMock.mock.calls[1][0].prompt).toLowerCase();
+    expect(retry).not.toContain('stanbul');
+  });
+
+  it('names the lint finding by a static description, never by quoting the letter', async () => {
+    generateLetterDraftMock.mockResolvedValue(body('[[REPORTED_INFO_1]]', 'Creditor Name: Totally Other Bank'));
+
+    await generateUniqueDisputeLetter(params('742 Evergreen Terrace'));
+
+    const retry = String(generateLetterDraftMock.mock.calls[1][0].prompt);
+    expect(retry).not.toMatch(/totally other bank/i);
+    expect(retry).toMatch(/creditor/i);
+  });
+
+  it('sends value-free feedback from the multi-item entry point too', async () => {
+    generateLetterDraftMock.mockResolvedValue(body('[[REPORTED_INFO_1]]', 'Creditor Name: 742 Evergreen Terrace'));
+
+    await generateMultiItemDisputeLetter({
+      disputeType: 'standard', round: 1, targetRecipient: 'bureau', clientData: CLIENT, items: [personal('742 Evergreen Terrace\nAlbany, NY 12207')], bureau: 'experian', reasonCodes: ['verification_required'],
+    });
+
+    expect(generateLetterDraftMock).toHaveBeenCalledTimes(2);
+    expect(String(generateLetterDraftMock.mock.calls[1][0].prompt).toLowerCase()).not.toContain('742 evergreen');
+  });
+});
+
+describe('placeholders are checked after the letter is rendered', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    getLLMConfigMock.mockResolvedValue({ provider: 'custom', model: 'm', apiKey: 'key', maxTokens: 1000 });
+  });
+  const enclosures = [{ documentType: 'id_document', documentName: 'Driver license' }];
+  const personal = { creditorName: 'Personal Information', itemType: 'personal_info_address', bureau: 'experian', disputedValue: '742 Evergreen Terrace' };
+  const draft = (inBody: boolean, inEnclosures: boolean) => [
+    'Re: Dispute of personal information', '', 'To Whom It May Concern:', '',
+    inBody ? 'Your file lists the following information that I am disputing: [[REPORTED_INFO_1]].' : 'Your file lists information that I am disputing.', '',
+    'Please correct it if it is inaccurate.', '', 'Sincerely,', 'Jane Sample',
+    ...(inEnclosures ? ['', 'Enclosures:', '- [[REPORTED_INFO_1]]'] : []),
+  ].join('\n');
+  const params = {
+    disputeType: 'standard', round: 1, targetRecipient: 'bureau' as const, clientData: CLIENT, itemData: personal, reasonCodes: ['verification_required'], enclosures,
+  };
+
+  it('does not count a placeholder that only appears in the Enclosures section the renderer replaces', async () => {
+    generateLetterDraftMock.mockResolvedValue(draft(true, true));
+
+    const result = await generateUniqueDisputeLetter(params);
+
+    expect(result.source).toBe('ai');
+    expect(result.letter.split('742 Evergreen Terrace')).toHaveLength(2);
+    expect(result.letter).not.toContain('[[REPORTED_INFO');
+  });
+
+  it('does not accept a draft whose only placeholder is in the replaced Enclosures section', async () => {
+    generateLetterDraftMock.mockResolvedValue(draft(false, true));
+
+    const result = await generateUniqueDisputeLetter(params);
+
+    expect(generateLetterDraftMock).toHaveBeenCalledTimes(2);
+    expect(result.source).toBe('template_fallback');
+    expect(result.letter).toContain('742 Evergreen Terrace');
+  });
+
+  it('applies the same order on the multi-item path', async () => {
+    generateLetterDraftMock.mockResolvedValue(draft(true, true));
+
+    const result = await generateMultiItemDisputeLetter({
+      disputeType: 'standard', round: 1, targetRecipient: 'bureau', clientData: CLIENT, items: [personal], bureau: 'experian', reasonCodes: ['verification_required'], enclosures,
+    });
+
+    expect(result.source).toBe('ai');
+    expect(result.letter.split('742 Evergreen Terrace')).toHaveLength(2);
+  });
+});

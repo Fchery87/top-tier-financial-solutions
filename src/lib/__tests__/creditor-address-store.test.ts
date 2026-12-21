@@ -35,7 +35,12 @@ describe('creditor address store', () => {
   it('returns an empty street and logs a warning, never the ciphertext, when decryption fails', async () => {
     const { encrypt } = await import('@/lib/encryption');
     const stored = encrypt('350 Camino De La Reina') ?? '';
-    const broken = `${stored.slice(0, -4)}AAAA`;
+    // Flip one bit of the last ciphertext hex digit: a different digit, still valid hex, so the format is intact and
+    // only authentication fails.
+    const flipped = (Number.parseInt(stored.slice(-1), 16) ^ 1).toString(16);
+    const broken = `${stored.slice(0, -1)}${flipped}`;
+    expect(broken).not.toBe(stored);
+    expect(broken).toMatch(/^v3:[^:]+:[0-9a-f]+:[0-9a-f]+:[0-9a-f]+$/);
     const events: Array<Record<string, unknown>> = [];
     setServerLogSinkForTests((event) => events.push(event as unknown as Record<string, unknown>));
     dbMock.select.mockReturnValueOnce(queryChain([{ id: 'addr-1', normalizedName: 'midland funding', entityType: 'collector', street: broken, city: 'San Diego', state: 'CA', zip: '92108' }]));

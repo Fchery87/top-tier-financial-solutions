@@ -20,8 +20,9 @@ export async function resolveRecipientAddress(input: {
   const wanted = normalizeCreditorName(input.name);
   if (isCompleteRecipientAddress(input.inline)) {
     // An address must say whose it is: one with no name cannot be shown to belong to this recipient.
-    const inlineName = input.inline.normalizedName?.trim();
-    if (inlineName && normalizeCreditorName(inlineName) === wanted) return input.inline;
+    // The request is untrusted: a name that is not a string is no name, and the saved address is used instead.
+    const inlineName: unknown = input.inline.normalizedName;
+    if (typeof inlineName === 'string' && inlineName.trim() && normalizeCreditorName(inlineName) === wanted) return input.inline;
   }
   if (!wanted) return null;
   const found = await findCreditorAddress(input.name, input.entityType);

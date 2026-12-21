@@ -64,16 +64,6 @@ export function substituteReportedInfo(draft: string, values: Array<string | und
   return draft.replace(TOKEN_PATTERN, (_token, number: string) => values[Number(number) - 1] as string);
 }
 
-/** Puts each reported value back behind its placeholder, so text that goes to the provider never carries a value. */
-export function redactReportedInfo(text: string, values: Array<string | undefined>): string {
-  let redacted = text;
-  values.forEach((value, index) => {
-    // Case-insensitive: lint messages quote lower-cased letter text.
-    if (value) redacted = redacted.replace(new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), () => reportedInfoToken(index));
-  });
-  return redacted;
-}
-
 /** The recipient block: the name and, when resolved, the full street address. */
 export function renderNonBureauRecipient(name: string, address?: RecipientAddress): string {
   return address ? formatRecipientAddress(name, address) : name;
@@ -150,6 +140,8 @@ export function buildNonBureauFallbackBody(input: {
   methodology: NonBureauMethodology;
   clientName: string;
   items: NonBureauLetterItem[];
+  /** The recipient-safe statement of the reason codes; see `getNonBureauReasonDescriptions`. */
+  reasonDescription?: string;
   customReason?: string;
   dunningNoticeDate?: string | Date | null;
   enclosures: string;
@@ -165,6 +157,7 @@ export function buildNonBureauFallbackBody(input: {
     ...methodologyParagraphs(input.methodology, input.dunningNoticeDate),
     blocks.join('\n\n'),
   ];
+  if (input.reasonDescription) sections.push(`Reason for this request: ${input.reasonDescription}`);
   if (input.customReason) sections.push(`Additional Information: ${input.customReason}`);
   sections.push('Thank you for your attention to this matter.', 'Sincerely,', input.clientName, input.enclosures);
   return sections.join('\n\n');

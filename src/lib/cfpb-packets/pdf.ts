@@ -12,11 +12,15 @@ import {
 } from 'pdf-lib';
 
 import { appendPdfEnclosure } from '@/lib/mail-dispatch/pdf';
+import { winAnsiSafe } from '@/lib/pdf-text';
 import type { Enclosure } from '@/lib/mail-dispatch';
 
 const LETTER: [number, number] = [612, 792];
 
-function addTextPage(pdf: PDFDocument, font: PDFFont, heading: string, text: string) {
+function addTextPage(pdf: PDFDocument, font: PDFFont, rawHeading: string, rawText: string) {
+  // Helvetica throws on a character outside WinAnsi (a creditor name such as "Łódź"); the packet JSON keeps the exact text.
+  const heading = winAnsiSafe(font, rawHeading);
+  const text = winAnsiSafe(font, rawText);
   const page = pdf.addPage(LETTER);
   page.drawText(heading, { x: 54, y: 738, size: 16, font });
   let y = 708;

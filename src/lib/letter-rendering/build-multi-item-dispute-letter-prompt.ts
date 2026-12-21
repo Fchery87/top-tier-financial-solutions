@@ -1,5 +1,5 @@
 import type { Selection } from '@/lib/letter-library-selector';
-import { BUREAU_ADDRESSES, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
+import { BUREAU_ADDRESSES, getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
 import { formatCalendarDate } from './letter-dates';
 import { nonBureauStrategy, type RecipientAddress } from '@/lib/non-bureau-dispute';
 import { nonBureauMethodologyFor, renderNonBureauRecipient, reportedInfoToken } from './non-bureau-letter';
@@ -68,6 +68,7 @@ function buildMetro2ViolationsSection(violations?: string[]): string {
 export function buildMultiItemDisputeLetterPrompt(params: MultiItemDisputeLetterPromptInput): string {
   const reasonDescription = getReasonDescriptions(params.reasonCodes);
   const nonBureauMethodology = nonBureauMethodologyFor(params.targetRecipient, params.methodology);
+  const nonBureauReason = nonBureauMethodology ? getNonBureauReasonDescriptions(params.reasonCodes) : '';
   const metro2Section = nonBureauMethodology ? '' : buildMetro2ViolationsSection(params.metro2Violations);
   const recipientAddress = params.targetRecipient === 'bureau'
     ? (BUREAU_ADDRESSES[params.bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion)
@@ -110,7 +111,7 @@ Recipient (for the salutation only):\n${recipientAddress}
 ${nonBureauMethodology ? '' : `Bureau: ${params.bureau.toUpperCase()}`}
 Round: ${params.round}
 Client Name: ${params.clientData.name}
-${nonBureauMethodology ? '' : `Reason Description: ${reasonDescription}`}
+${nonBureauMethodology ? (nonBureauReason ? `Reason Description: ${nonBureauReason}` : '') : `Reason Description: ${reasonDescription}`}
 ${params.customReason ? `Additional Context: ${params.customReason}` : ''}
 ${metro2Section || (nonBureauMethodology ? '' : 'No specific Metro 2 issue list was provided. Request verification of the reported data for accuracy and completeness.')}
 

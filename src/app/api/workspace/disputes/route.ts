@@ -8,7 +8,8 @@ import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { sensitiveLimiter } from '@/lib/rate-limit';
-import { decryptDisputeData, decryptClientData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
+import { decryptDisputeData, decryptClientData, decryptPersonalInfoDisputeData, readableDecryptedValue } from '@/lib/db-encryption';
+import { PERSONAL_INFO_UNREADABLE_BODY } from '@/lib/disputes/personal-info-refusal';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import type { Capability } from '@/lib/capabilities';
@@ -223,6 +224,8 @@ async function postHandler(request: NextRequest) {
           .where(and(eq(personalInfoDisputes.clientId, clientId), eq(personalInfoDisputes.id, canonicalItemId))).limit(1);
         if (!personal) return NextResponse.json({ error: 'Dispute item not found' }, { status: 404 });
         const decrypted = decryptPersonalInfoDisputeData(personal);
+        const readableValue = readableDecryptedValue(decrypted.value);
+        if (!readableValue) return NextResponse.json(PERSONAL_INFO_UNREADABLE_BODY, { status: 422 });
         await recordSensitiveRead(db, {
           actorUserId: adminUser.id,
           route: '/api/workspace/disputes',
@@ -231,7 +234,7 @@ async function postHandler(request: NextRequest) {
           clientId,
         });
         // The disputed value is not an account number: it gets its own field and is never masked or stored as one.
-        typedItemData = { creditorName: 'Personal Information', disputedValue: decrypted.value, itemType: decrypted.type };
+        typedItemData = { creditorName: 'Personal Information', disputedValue: readableValue, itemType: decrypted.type };
       } else {
         const [inquiry] = await db.select().from(inquiryDisputes)
           .where(and(eq(inquiryDisputes.clientId, clientId), eq(inquiryDisputes.id, canonicalItemId))).limit(1);

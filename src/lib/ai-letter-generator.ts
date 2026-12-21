@@ -7,13 +7,14 @@ import type { Selection } from './letter-library-selector';
 import { logServerEvent } from '@/lib/server-logger';
 import { renderGeneratedLetter as renderGeneratedLetterDeterministically } from './letter-rendering/render-generated-letter';
 import { buildDisputeLetterPrompt } from './letter-rendering/build-dispute-letter-prompt';
-import { BUREAU_ADDRESSES, REASON_CODE_DESCRIPTIONS } from './letter-rendering/letter-prompt-data';
+import { BUREAU_ADDRESSES, getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-rendering/letter-prompt-data';
 import { generateLetterDraft, LetterDraftError } from './letter-rendering/provider-adapter';
 import type { LetterConsumerIdentity, LetterResponseFormat } from './letter-rendering/types';
 import { buildMultiItemDisputeLetterPrompt } from './letter-rendering/build-multi-item-dispute-letter-prompt';
 import { formatCalendarDate, formatLetterDate } from './letter-rendering/letter-dates';
 import type { RecipientAddress } from './non-bureau-dispute';
-import { buildNonBureauFallbackBody, nonBureauMethodologyFor, redactReportedInfo, renderNonBureauRecipient, substituteReportedInfo } from './letter-rendering/non-bureau-letter';
+import { buildNonBureauFallbackBody, nonBureauMethodologyFor, ReportedInfoTokenError, renderNonBureauRecipient, substituteReportedInfo } from './letter-rendering/non-bureau-letter';
+import { GENERIC_DRAFT_FEEDBACK, lintFeedbackForCodes, PLACEHOLDER_FEEDBACK } from './letter-rendering/lint-feedback';
 
 export { renderGeneratedLetter } from './letter-rendering/render-generated-letter';
 export { buildDisputeLetterPrompt } from './letter-rendering/build-dispute-letter-prompt';
@@ -50,9 +51,12 @@ export interface LetterGenerationResult {
 
 export class LetterLintBlockedError extends Error {
   readonly code = 'LETTER_LINT_BLOCKED';
-  constructor(message: string) {
+  /** The blocking finding codes. The message carries only these: lint text quotes the letter and so its PII. */
+  readonly findingCodes: readonly string[];
+  constructor(message: string, findingCodes: readonly string[] = []) {
     super(message);
     this.name = 'LetterLintBlockedError';
+    this.findingCodes = findingCodes;
   }
 }
 
@@ -71,8 +75,6 @@ async function renderWithFallback(options: {
   fallback: () => string;
   lint: (letter: string) => void;
   librarySelection?: Selection;
-  /** Disputed personal values, by placeholder slot: they are redacted from any text sent back to the provider. */
-  reportedValues?: Array<string | undefined>;
   recipientAddress?: RecipientAddress;
   dunningNoticeDate?: string | Date | null;
 }): Promise<LetterGenerationResult> {
@@ -82,7 +84,7 @@ async function renderWithFallback(options: {
     try {
       options.lint(letter);
     } catch (lintError) {
-      throw new LetterLintBlockedError(lintError instanceof Error ? lintError.message : 'Deterministic fallback failed output linting.');
+      throw new LetterLintBlockedError(lintError instanceof LetterLintBlockedError ? lintError.message : 'Deterministic fallback failed output linting.', lintError instanceof LetterLintBlockedError ? lintError.findingCodes : []);
     }
     return { letter, source: 'template_fallback', failureReason };
   };
@@ -93,7 +95,7 @@ async function renderWithFallback(options: {
 }
 
 async function generateOrFallBack(
-  options: { llmConfig: LLMConfig; buildPrompt: (feedback?: string) => string; render: (draft: string) => string; lint: (letter: string) => void; reportedValues?: Array<string | undefined> },
+  options: { llmConfig: LLMConfig; buildPrompt: (feedback?: string) => string; render: (draft: string) => string; lint: (letter: string) => void },
   fallbackResult: (failureReason: LetterFallbackReason, error?: unknown) => LetterGenerationResult,
 ): Promise<LetterGenerationResult> {
   if (!options.llmConfig.apiKey) return fallbackResult('missing_api_key');
@@ -112,15 +114,21 @@ async function generateOrFallBack(
       return { letter, source: 'ai' };
     } catch (error) {
       if (attempt === 0) {
-        // Lint runs on the letter with real values in it; its messages may quote them, and the provider must not see them.
-        const message = redactReportedInfo(error instanceof Error ? error.message : 'lint failure', options.reportedValues ?? []);
-        feedback = `The previous draft failed deterministic linting. Correct these findings and do not add unsupported claims: ${message}`;
+        // The letter being linted has the real values in it. Nothing from it or from the error text goes back to the
+        // provider: the feedback is a fixed sentence per finding code.
+        feedback = feedbackFor(error);
         continue;
       }
       return fallbackResult('lint_failed', error);
     }
   }
   return fallbackResult('lint_failed');
+}
+
+function feedbackFor(error: unknown): string {
+  if (error instanceof LetterLintBlockedError) return lintFeedbackForCodes(error.findingCodes);
+  if (error instanceof ReportedInfoTokenError) return PLACEHOLDER_FEEDBACK;
+  return GENERIC_DRAFT_FEEDBACK;
 }
 
 /** The decrypted consumer a letter is from; see `loadLetterConsumerIdentity`. */
@@ -216,6 +224,7 @@ function buildNeutralFallbackLetter(params: GenerateLetterParams): string {
       methodology: nonBureauMethodology,
       clientName: params.clientData.fullName,
       items: [params.itemData],
+      reasonDescription: getNonBureauReasonDescriptions(params.reasonCodes),
       customReason: params.customReason,
       dunningNoticeDate: params.dunningNoticeDate,
       enclosures: buildEnclosuresSection(params.enclosures),
@@ -322,7 +331,9 @@ function buildMultiItemLetterLintContext(params: GenerateMultiItemLetterParams) 
 function assertLetterLint(letter: string, context: ReturnType<typeof buildLetterLintContext> | ReturnType<typeof buildMultiItemLetterLintContext>): void {
   const lintResult = lintGeneratedLetter(letter, context);
   if (lintResult.blocked) {
-    throw new LetterLintBlockedError(`Letter lint failed: ${lintResult.findings.filter(finding => finding.severity === 'block').map(finding => `${finding.code}: ${finding.message}`).join(' ')}`);
+    const codes = lintResult.findings.filter(finding => finding.severity === 'block').map(finding => finding.code);
+    // Finding messages quote the letter (names, numbers, personal values), so only the codes are kept.
+    throw new LetterLintBlockedError(`Letter lint failed: ${codes.join(', ')}`, codes);
   }
 }
 
@@ -364,11 +375,11 @@ export async function generateUniqueDisputeLetter(params: GenerateLetterParams):
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
     buildPrompt: (feedback) => `${buildManualLetterPrompt(params)}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
-    // The provider only ever sees a placeholder for a disputed personal value; the real one goes in here, before linting.
-    render: (draft) => renderSingleItemLetter(substituteReportedInfo(draft, [params.itemData.disputedValue]), params),
+    // The provider only ever sees a placeholder for a disputed personal value. The draft is rendered first (which can
+    // drop text such as a model-written Enclosures section), then the placeholders that remain are checked and filled.
+    render: (draft) => substituteReportedInfo(renderSingleItemLetter(draft, params), [params.itemData.disputedValue]),
     fallback: () => renderSingleItemLetter(buildNeutralFallbackLetter(params), params),
     lint: (letter) => assertLetterLint(letter, buildLetterLintContext(params)),
-    reportedValues: [params.itemData.disputedValue],
     librarySelection: params.librarySelection,
   });
 }
@@ -398,10 +409,9 @@ export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLe
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
     buildPrompt: (feedback) => `${buildMultiItemDisputeLetterPrompt({ ...params, clientData: { name: params.clientData.fullName } })}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
-    render: (draft) => renderMultiItemLetter(substituteReportedInfo(draft, params.items.map(item => item.disputedValue)), params),
+    render: (draft) => substituteReportedInfo(renderMultiItemLetter(draft, params), params.items.map(item => item.disputedValue)),
     fallback: () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params),
     lint: (letter) => assertLetterLint(letter, buildMultiItemLetterLintContext(params)),
-    reportedValues: params.items.map(item => item.disputedValue),
     librarySelection: params.librarySelection,
   });
 }
@@ -431,6 +441,7 @@ function generateMultiItemFallbackLetter(params: GenerateMultiItemLetterParams):
       methodology: nonBureauMethodology,
       clientName: params.clientData.fullName,
       items: params.items,
+      reasonDescription: getNonBureauReasonDescriptions(params.reasonCodes),
       customReason: params.customReason,
       dunningNoticeDate: params.dunningNoticeDate,
       enclosures: buildEnclosuresSection(params.enclosures),

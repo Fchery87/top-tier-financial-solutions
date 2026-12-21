@@ -138,6 +138,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'item_kind and item_id must be given together' }, { status: 400 });
     }
 
+    // A secondary-bureau packet has no item row to hang on: the dispute is its only link, so it cannot be left out.
+    if (itemLink.kind === 'dispute_only' && !disputeId) {
+      return NextResponse.json({ error: 'dispute_id is required for a secondary_bureau packet' }, { status: 400 });
+    }
+
     if (HIGH_RISK_CLAIM_TYPES.has(claimType) && staffSuppliedFactualConfirmation(confirmations)) {
       return NextResponse.json({ error: 'Staff cannot record the client factual confirmation' }, { status: 400 });
     }

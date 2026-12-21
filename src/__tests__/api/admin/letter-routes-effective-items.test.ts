@@ -18,7 +18,7 @@ vi.mock('@/lib/rate-limit-middleware', () => ({ rateLimited: () => (handler: unk
 vi.mock('@/lib/rate-limit', () => ({ sensitiveLimiter: {} }));
 vi.mock('@/lib/db-encryption', () => {
   const same = (data: unknown) => data;
-  return { DECRYPTION_FAILED: '[decryption-failed]', decryptNegativeItemData: same, decryptCreditAccountData: same, decryptClientData: same, decryptDisputeData: same, decryptPersonalInfoDisputeData: same };
+  return { DECRYPTION_FAILED: '[decryption-failed]', readableDecryptedValue: (value: string | null | undefined) => (typeof value === 'string' && value.trim() && value.trim() !== '[decryption-failed]' ? value : null), decryptNegativeItemData: same, decryptCreditAccountData: same, decryptClientData: same, decryptDisputeData: same, decryptPersonalInfoDisputeData: same };
 });
 vi.mock('@/lib/letter-findings', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/letter-findings')>()),
@@ -107,6 +107,42 @@ describe('POST /api/workspace/disputes/generate-letter', () => {
     expect(persisted.items[0].accountNumber).toBeUndefined();
     expect(persisted.items[0].kind).toBe('personal_info');
     expect(recordSensitiveReadMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'client_record', clientId: 'client-1', actorUserId: 'admin-1' }));
+  });
+
+  it('refuses a personal-information item whose stored value cannot be decrypted, with 422 and no letter', async () => {
+    arrange(item());
+    rowsByTable.set(personalInfoDisputes, [personalRow({ value: '[decryption-failed]' })]);
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    const single = await POST(post(url, {
+      clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'],
+      disputeItems: [{ id: 'pi-1', kind: 'personal_info' }],
+    }));
+    const combined = await POST(post(url, {
+      clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'], combineItems: true,
+      disputeItems: [{ id: 'pi-1', kind: 'personal_info' }],
+    }));
+    for (const response of [single, combined]) {
+      expect(response.status).toBe(422);
+      await expect(response.json()).resolves.toMatchObject({ code: 'PERSONAL_INFO_UNREADABLE' });
+    }
+    expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
+    expect(generateMultiItemDisputeLetterMock).not.toHaveBeenCalled();
+    expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+  });
+
+  it('writes the letter from the staff-corrected creditor name, not the name the wizard sent for a stored tradeline', async () => {
+    arrange(item());
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    await POST(post(url, {
+      clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'],
+      disputeItems: [{ id: 'item-1', kind: 'tradeline', creditorName: 'MIDLND', itemType: 'collection' }],
+    }));
+    expect(letterItemData()).toMatchObject({ creditorName: 'Midland Funding' });
+    await POST(post(url, {
+      clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'], combineItems: true,
+      disputeItems: [{ id: 'item-1', kind: 'tradeline', creditorName: 'MIDLND', itemType: 'collection' }],
+    }));
+    expect(generateMultiItemDisputeLetterMock.mock.calls[0][0].items[0]).toMatchObject({ creditorName: 'Midland Funding' });
   });
 
   it('answers 404 for a personal-information id that is missing or another client\'s, instead of using the request data', async () => {

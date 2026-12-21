@@ -3,7 +3,7 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
 const detectionMock = vi.hoisted(() => ({
-  assertProofReportApproved: vi.fn(), assertPayPerDeleteEngagement: vi.fn(), loadDetectionCandidate: vi.fn(), baselineUnderReview: vi.fn(), loadNewestCoveringReport: vi.fn(),
+  assertProofReportApproved: vi.fn(), assertPayPerDeleteEngagement: vi.fn(), loadDetectionCandidate: vi.fn(), baselineUnderReview: vi.fn(), disputeMissingSendDate: vi.fn(), loadNewestCoveringReport: vi.fn(),
 }));
 const uploadMock = vi.hoisted(() => vi.fn());
 const deleteMock = vi.hoisted(() => vi.fn());
@@ -203,6 +203,16 @@ describe('recordLetterProof', () => {
     const { recordLetterProof } = await import('@/lib/deletion-charge-store');
     await expect(recordLetterProof(base())).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'BASELINE_REPORT_UNDER_REVIEW' });
     expect(uploadMock).not.toHaveBeenCalled();
+  });
+
+  it('answers 409 MISSING_SEND_DATE, not 404, for a dispute with no recorded send date, and creates nothing', async () => {
+    detectionMock.loadDetectionCandidate.mockResolvedValue(null);
+    detectionMock.baselineUnderReview.mockResolvedValue(false);
+    detectionMock.disputeMissingSendDate.mockResolvedValue(true);
+    const { recordLetterProof } = await import('@/lib/deletion-charge-store');
+    await expect(recordLetterProof(base())).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'MISSING_SEND_DATE' });
+    expect(uploadMock).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
   });
 
   it('rejects an item that is not in the client engagement', async () => {
