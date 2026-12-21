@@ -6,7 +6,6 @@ import { normalizeCreditorName } from '@/lib/creditor-address-store';
 import { parseDunningNoticeDate } from '@/lib/non-bureau-dispute';
 
 const PAGE_SIZE = 25;
-const MAX_PAGES = 20;
 
 export interface ResolvedDunningNoticeDate {
   /** What the letter states its window from. */
@@ -59,14 +58,15 @@ function snapshotItemIds(snapshot: string | null): string[] {
   }
 }
 
-/** The newest recorded date for this recipient among rows the filter and the check accept, read in bounded pages. */
+/** The newest recorded date for this recipient among rows the filter and the check accept, read page by page until the candidates run out. */
 async function findDate(
   clientId: string,
   recipient: string,
   scope: SQL | undefined,
   qualifies: (row: { letterContextSnapshot: string | null }) => boolean,
 ): Promise<Date | null> {
-  for (let page = 0; page < MAX_PAGES; page++) {
+  // Reads until the candidates run out: the scope is one client's disputes for the requested items, so it stays small.
+  for (let page = 0; ; page++) {
     const rows = await db
       .select({ creditorName: disputes.creditorName, dunningNoticeDate: disputes.dunningNoticeDate, letterContextSnapshot: disputes.letterContextSnapshot })
       .from(disputes)

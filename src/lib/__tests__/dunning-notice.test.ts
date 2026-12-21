@@ -44,6 +44,14 @@ describe('resolveDunningNoticeDate', () => {
     expect(queries.offsets).toEqual([0, 25]);
   });
 
+  it('keeps paging past 20 full pages until the candidates run out', async () => {
+    const fullPages = Array.from({ length: 21 }, (_, page) => Array.from({ length: 25 }, (_, n) => other(page * 100 + n)));
+    queries.results = [[...fullPages, [alpha(5)]]];
+
+    await expect(ask()).resolves.toEqual({ letter: D(5), record: D(5) });
+    expect(queries.offsets.at(-1)).toBe(21 * 25);
+  });
+
   it('reuses nothing from another recipient', async () => {
     queries.results = [[Array.from({ length: 3 }, (_, n) => other(n))], [[other(9)]]];
 
