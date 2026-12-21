@@ -162,3 +162,30 @@ describe('GET /api/workspace/disputes/discrepancies', () => {
     expect(balance.suggestedReasonCode).toBe('balance_discrepancy');
   });
 });
+
+describe('POST /api/workspace/disputes/discrepancies resolve', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    authMock.api.getSession.mockResolvedValue({ user: { id: 'admin-1', email: 'admin@example.com' } });
+    adminAuthMock.getUserRole.mockResolvedValue('super_admin');
+  });
+
+  it("refuses another client's discrepancy with 404 and writes nothing", async () => {
+    const { POST } = await import('@/app/api/workspace/disputes/discrepancies/route');
+    const limitRows = (rows: unknown[]) => ({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue(rows) }) }) });
+    // The client exists, but the client-scoped lookup of another client's row finds nothing.
+    dbMock.select.mockReturnValueOnce(limitRows([{ id: 'client-2' }])).mockReturnValueOnce(limitRows([]));
+
+    const response = await POST(new NextRequest('http://localhost/api/workspace/disputes/discrepancies', {
+      method: 'POST',
+      body: JSON.stringify({ discrepancyId: 'disc-of-client-1', clientId: 'client-2' }),
+    }));
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Discrepancy not found' });
+    expect(drizzleOrmMock.eq).toHaveBeenCalledWith(expect.anything(), 'disc-of-client-1');
+    expect(drizzleOrmMock.eq).toHaveBeenCalledWith(expect.anything(), 'client-2');
+    expect(drizzleOrmMock.and).toHaveBeenCalled();
+    // No update mock exists on the db: a write would have thrown and answered 500.
+  }, 30000);
+});
