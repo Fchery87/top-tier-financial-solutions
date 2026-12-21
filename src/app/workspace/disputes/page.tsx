@@ -16,6 +16,7 @@ import { DisputeCalendar } from '@/components/workspace/DisputeCalendar';
 import { DisputeStatsCards } from '@/components/workspace/disputes/DisputeStatsCards';
 import { DisputeFilters } from '@/components/workspace/disputes/DisputeFilters';
 import { DisputeDetailPanel } from '@/components/workspace/disputes/DisputeDetailPanel';
+import { MarkAsSentDialog } from '@/components/workspace/disputes/MarkAsSentDialog';
 import { ResponseReviewQueue } from '@/components/workspace/disputes/ResponseReviewQueue';
 import { findDisputeFromQuery } from '@/lib/workspace-dispute-navigation';
 import { toast } from 'sonner';
@@ -31,6 +32,7 @@ interface Dispute {
   response_channel: string | null; score_impact: number | null;
   analysis_confidence?: number | null; auto_selected?: boolean;
   creditor_name: string | null; account_number: string | null; created_at: string;
+  target_recipient?: string | null;
 }
 
 const STATUS_OPTIONS = [
@@ -103,6 +105,7 @@ export default function DisputesPage() {
   });
   const [selectedDispute, setSelectedDispute] = React.useState<Dispute | null>(null);
   const [showResponseModal, setShowResponseModal] = React.useState(false);
+  const [disputeToSend, setDisputeToSend] = React.useState<Dispute | null>(null);
   const [quickEscalatingId, setQuickEscalatingId] = React.useState<string | null>(null);
 
   const fetchDisputes = React.useCallback(async () => {
@@ -301,6 +304,7 @@ export default function DisputesPage() {
                         </div>
                         <div className="flex items-center gap-2">
                           <StatusBadge status={dispute.status} variant={getStatusVariant(dispute.status)} />
+                          {['draft', 'ready'].includes(dispute.status) && <Button size="sm" onClick={(e) => { e.stopPropagation(); setDisputeToSend(dispute); }}>Mark as Sent</Button>}
                           {dispute.status === 'sent' && !dispute.outcome && <Button size="sm" onClick={(e) => { e.stopPropagation(); handleLogResponse(dispute); }}>Log Response</Button>}
                           {(dispute.outcome === 'verified' || dispute.outcome === 'no_response') && (
                             <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); handleQuickRedispute(dispute); }} disabled={quickEscalatingId === dispute.id}>
@@ -318,6 +322,7 @@ export default function DisputesPage() {
         </Card>
       </div>
 
+      <MarkAsSentDialog dispute={disputeToSend} open={disputeToSend !== null} onClose={() => setDisputeToSend(null)} onSent={() => { setDisputeToSend(null); fetchDisputes(); }} />
       <DisputeDetailPanel open={showResponseModal} dispute={selectedDispute} onClose={() => { setShowResponseModal(false); setSelectedDispute(null); }} onResponseLogged={fetchDisputes} />
     </div>
   );

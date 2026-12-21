@@ -1,0 +1,61 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+
+import { MarkAsSentDialog } from '@/components/workspace/disputes/MarkAsSentDialog';
+
+const base = { id: 'dispute-1', bureau: 'experian', creditor_name: 'Acme Collections' };
+const ok = () => new Response(JSON.stringify({ dispute: {} }), { status: 200 });
+const sentBody = () => JSON.parse(String(vi.mocked(global.fetch).mock.calls[0][1]?.body));
+
+describe('MarkAsSentDialog', () => {
+  beforeEach(() => vi.stubGlobal('fetch', vi.fn(async () => ok())));
+
+  it.each([
+    ['a bureau dispute', 'bureau', 'experian'],
+    ['a furnisher dispute', 'furnisher', 'Acme Collections'],
+    ['a collector dispute', 'collector', 'Acme Collections'],
+    ['a creditor dispute', 'creditor', 'Acme Collections'],
+    ['a CFPB complaint', 'cfpb', 'CFPB'],
+  ])('sends the actual recipient of %s', async (_label, target, recipient) => {
+    const onSent = vi.fn();
+    render(<MarkAsSentDialog dispute={{ ...base, target_recipient: target }} open onClose={vi.fn()} onSent={onSent} />);
+
+    expect(screen.getByRole('dialog', { name: 'Mark as Sent' })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Submission method'), { target: { value: 'certified_mail' } });
+    fireEvent.change(screen.getByLabelText('Tracking number'), { target: { value: '9400-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm sent' }));
+
+    await waitFor(() => expect(onSent).toHaveBeenCalled());
+    expect(global.fetch).toHaveBeenCalledWith('/api/workspace/disputes/dispute-1', expect.objectContaining({ method: 'PUT' }));
+    expect(sentBody()).toMatchObject({ status: 'sent', submissionRecipient: recipient, submissionMethod: 'certified_mail', trackingNumber: '9400-1' });
+    expect(sentBody().sentAt).toBe(sentBody().submissionDate);
+  });
+
+  it('records an earlier send date', async () => {
+    render(<MarkAsSentDialog dispute={base} open onClose={vi.fn()} onSent={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Date sent'), { target: { value: '2026-10-05' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm sent' }));
+    await waitFor(() => expect(global.fetch).toHaveBeenCalled());
+    expect(sentBody().sentAt).toBe('2026-10-05T12:00:00.000Z');
+  });
+
+  it('shows the unmet CROA blockers of a 409 in readable form and stays open', async () => {
+    vi.mocked(global.fetch).mockResolvedValue(new Response(JSON.stringify({
+      error: 'Compliance Gate must pass before a dispute is sent',
+      code: 'COMPLIANCE_GATE_BLOCKED',
+      blocking_checks: ['service_agreement_signed', 'cancellation_window_complete'],
+    }), { status: 409 }));
+    const onClose = vi.fn();
+    const onSent = vi.fn();
+    render(<MarkAsSentDialog dispute={base} open onClose={onClose} onSent={onSent} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm sent' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Compliance Gate must pass before a dispute is sent');
+    expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual(['Service agreement signed', 'Cancellation window complete']);
+    expect(onSent).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});

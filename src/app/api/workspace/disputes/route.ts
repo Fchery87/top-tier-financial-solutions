@@ -655,6 +655,8 @@ async function getHandler(request: NextRequest) {
           item_kind: d.itemKind,
           item_id: d.itemId,
           bureau: d.bureau,
+          // Who the letter is addressed to, so Mark as Sent records the actual recipient.
+          target_recipient: d.escalationPath ?? null,
           dispute_reason: d.disputeReason,
           dispute_type: d.disputeType,
           status: d.status,

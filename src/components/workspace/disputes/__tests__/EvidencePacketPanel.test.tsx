@@ -103,4 +103,23 @@ describe('EvidencePacketPanel', () => {
     expect(screen.getByText('Awaiting client confirmation')).toBeInTheDocument();
     expect(screen.getByText(/packet is saved and waiting for the client to confirm the factual claim/i)).toBeInTheDocument();
   });
+
+  it.each([
+    ['tradeline', 'item-1'],
+    ['inquiry', 'inquiry-9'],
+  ])('sends the %s item_kind and item_id with the packet', async (kind, itemId) => {
+    vi.mocked(global.fetch)
+      .mockResolvedValueOnce(jsonResponse({ documents: [{ id: 'doc-1', file_name: 'Proof.pdf', file_type: 'correspondence', created_at: '2026-02-01T00:00:00.000Z' }] }))
+      .mockResolvedValueOnce(jsonResponse({ packets: [] }))
+      .mockResolvedValueOnce(jsonResponse({ id: 'packet-1' }, 201))
+      .mockResolvedValueOnce(jsonResponse({ packets: [] }));
+
+    render(<EvidencePacketPanel clientId="client-1" disputeId="dispute-1" itemKind={kind as 'tradeline' | 'inquiry'} itemId={itemId} />);
+    fireEvent.click(await screen.findByLabelText(/proof.pdf/i));
+    fireEvent.click(screen.getByRole('button', { name: 'Create evidence packet' }));
+
+    await waitFor(() => expect(vi.mocked(global.fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true));
+    const post = vi.mocked(global.fetch).mock.calls.find(([, init]) => init?.method === 'POST')!;
+    expect(JSON.parse(String(post[1]?.body))).toMatchObject({ item_kind: kind, item_id: itemId });
+  });
 });

@@ -1,5 +1,6 @@
 'use client';
 
+import { SUBMISSION_METHODS } from '@/lib/disputes/submission-form';
 import * as React from 'react';
 import { motion } from 'framer-motion';
 import { Sparkles, CheckCircle, Loader2, Copy, Download, Paperclip, Upload, Zap, X, AlertTriangle } from 'lucide-react';
@@ -19,8 +20,8 @@ export function StepReview() {
     generationMethod, aiAnalysisResults, aiAnalysisSummary,
     generatedLetters,
     setGeneratedLetters,
-    bulkTrackingNumber, trackingNumbersByBureau, setTrackingNumbersByBureau,
-    bulkSubmissionMethod, setBulkSubmissionMethod, bulkSendDate, setBulkSendDate,
+    trackingNumbersByBureau, setTrackingNumbersByBureau,
+    submissionMethodsByBureau, setSubmissionMethodsByBureau, bulkSendDate, setBulkSendDate,
     markingAsSent, bulkSentSuccess, handleBulkMarkAsSent,
     selectedEvidenceIds, evidenceDocuments,
     setShowEvidenceUploadModal,
@@ -115,27 +116,20 @@ export function StepReview() {
           <CardDescription>After mailing your letters, enter tracking info to start the 30-day response deadline</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="text-sm font-medium mb-1 block">Submission method</label>
-              <select value={bulkSubmissionMethod ?? 'online'} onChange={(e) => setBulkSubmissionMethod?.(e.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
-                <option value="online">Online portal</option>
-                <option value="certified_mail">Certified mail</option>
-                <option value="regular_mail">Regular mail</option>
-                <option value="email">Email</option>
-              </select>
-              <p className="text-xs text-muted-foreground mt-1">Stored with each bureau submission.</p>
-            </div>
-            <div>
-              <label className="text-sm font-medium mb-1 block">Send Date</label>
-              <Input type="date" value={bulkSendDate} onChange={(e) => setBulkSendDate(e.target.value)} />
-              <p className="text-xs text-muted-foreground mt-1">Defaults to today if not set</p>
-            </div>
+          <div>
+            <label className="text-sm font-medium mb-1 block">Send Date</label>
+            <Input type="date" value={bulkSendDate} onChange={(e) => setBulkSendDate(e.target.value)} />
+            <p className="text-xs text-muted-foreground mt-1">Defaults to today if not set</p>
           </div>
           <div className="space-y-2">
-            <label className="text-sm font-medium block">Tracking number by bureau (optional)</label>
+            <p className="text-sm font-medium">Submission method and tracking number by bureau</p>
             {Array.from(new Set(generatedLetters.map((letter) => letter.bureau))).map((bureau) => (
-              <Input key={bureau} aria-label={`${bureau} tracking number`} placeholder={`${bureau} tracking number`} value={trackingNumbersByBureau?.[bureau.toLowerCase()] ?? bulkTrackingNumber} onChange={(event) => setTrackingNumbersByBureau?.({ ...(trackingNumbersByBureau ?? {}), [bureau.toLowerCase()]: event.target.value })} />
+              <div key={bureau} className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select aria-label={`${bureau} submission method`} value={submissionMethodsByBureau?.[bureau.toLowerCase()] ?? 'online'} onChange={(event) => setSubmissionMethodsByBureau?.({ ...(submissionMethodsByBureau ?? {}), [bureau.toLowerCase()]: event.target.value })} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+                  {SUBMISSION_METHODS.map((method) => <option key={method.value} value={method.value}>{method.label}</option>)}
+                </select>
+                <Input aria-label={`${bureau} tracking number`} placeholder={`${bureau} tracking number (optional)`} value={trackingNumbersByBureau?.[bureau.toLowerCase()] ?? ''} onChange={(event) => setTrackingNumbersByBureau?.({ ...(trackingNumbersByBureau ?? {}), [bureau.toLowerCase()]: event.target.value })} />
+              </div>
             ))}
           </div>
           <Button className="w-full" onClick={handleBulkMarkAsSent} disabled={markingAsSent || generatedLetters.length === 0}>

@@ -25,8 +25,6 @@ function buildContext() {
       combined: false,
     }],
     setGeneratedLetters: vi.fn(),
-    bulkTrackingNumber: '',
-    setBulkTrackingNumber: vi.fn(),
     bulkSendDate: '',
     setBulkSendDate: vi.fn(),
     markingAsSent: false,
@@ -55,6 +53,23 @@ describe('StepReview Letter Studio integration', () => {
       disputeId: 'draft-1',
       initialLetter: 'Generated draft',
     });
+  });
+
+  it('records a submission method for each bureau', () => {
+    const setSubmissionMethodsByBureau = vi.fn();
+    const context = buildContext();
+    useWizardContextMock.mockReturnValue({
+      ...context,
+      generatedLetters: [context.generatedLetters[0], { ...context.generatedLetters[0], id: 'draft-2', bureau: 'transunion' }],
+      submissionMethodsByBureau: { experian: 'email' },
+      setSubmissionMethodsByBureau,
+    });
+
+    render(<StepReview />);
+    expect(screen.getByLabelText('experian submission method')).toHaveValue('email');
+    fireEvent.change(screen.getByLabelText('transunion submission method'), { target: { value: 'certified_mail' } });
+
+    expect(setSubmissionMethodsByBureau).toHaveBeenCalledWith({ experian: 'email', transunion: 'certified_mail' });
   });
 
   it('goes back to the configuration step from the AI analysis summary', () => {
