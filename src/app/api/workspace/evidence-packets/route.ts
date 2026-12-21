@@ -8,7 +8,8 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { deriveEvidencePacketState, deriveItemClaimConfirmation, HIGH_RISK_CLAIM_TYPES, staffSuppliedFactualConfirmation, verifyEvidencePacket } from '@/lib/dispute-evidence';
 import { isItemOwnedByClient, type DisputeItemRef } from '@/lib/high-risk-claim-gate';
-import { isDisputeItemKind, type ItemClaimConfirmation } from '@/lib/high-risk-claim-registry';
+import { fromStoredPacketItemKind, normalizeDisputeItemKind, toStoredPacketItemKind, type ItemClaimConfirmation } from '@/lib/high-risk-claim-registry';
+import { isSecondaryBureauId } from '@/lib/typed-dispute-items';
 import { isControlledEvidenceDocumentKey } from '@/lib/evidence-documents';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -25,6 +26,8 @@ function parseJsonArray(value: string | null) {
 type ItemLinkParse =
   | { kind: 'none' }
   | { kind: 'item'; item: DisputeItemRef }
+  /** A secondary-bureau dispute has no claim-item row: its packet attaches to the dispute only. */
+  | { kind: 'dispute_only' }
   | { kind: 'invalid' };
 
 /** `item_kind` and `item_id` come together, or not at all. */
@@ -32,8 +35,14 @@ function parseItemLink(itemKind: unknown, itemId: unknown): ItemLinkParse {
   const hasKind = itemKind !== undefined && itemKind !== null && itemKind !== '';
   const hasId = itemId !== undefined && itemId !== null && itemId !== '';
   if (!hasKind && !hasId) return { kind: 'none' };
-  if (!isDisputeItemKind(itemKind) || typeof itemId !== 'string' || !itemId.trim()) return { kind: 'invalid' };
-  return { kind: 'item', item: { kind: itemKind, id: itemId.trim() } };
+  if (typeof itemId !== 'string' || !itemId.trim()) return { kind: 'invalid' };
+  if (itemKind === 'secondary_bureau') {
+    return isSecondaryBureauId(itemId.trim()) ? { kind: 'dispute_only' } : { kind: 'invalid' };
+  }
+  // The canonical kinds, plus the legacy `personal` for `personal_info`.
+  const kind = normalizeDisputeItemKind(itemKind);
+  if (!kind) return { kind: 'invalid' };
+  return { kind: 'item', item: { kind, id: itemId.trim() } };
 }
 
 function formatPacket(packet: typeof evidencePackets.$inferSelect) {
@@ -46,7 +55,7 @@ function formatPacket(packet: typeof evidencePackets.$inferSelect) {
     id: packet.id,
     client_id: packet.clientId,
     dispute_id: packet.disputeId,
-    item_kind: packet.itemKind,
+    item_kind: fromStoredPacketItemKind(packet.itemKind),
     item_id: packet.itemId,
     claim_type: packet.claimType,
     document_ids: parseJsonArray(packet.documentIds),
@@ -84,12 +93,12 @@ export async function GET(request: NextRequest) {
       .where(and(
         eq(evidencePackets.clientId, clientId),
         disputeId ? eq(evidencePackets.disputeId, disputeId) : undefined,
-        itemLink.kind === 'item' ? eq(evidencePackets.itemKind, itemLink.item.kind) : undefined,
+        itemLink.kind === 'item' ? eq(evidencePackets.itemKind, toStoredPacketItemKind(itemLink.item.kind)) : undefined,
         itemLink.kind === 'item' ? eq(evidencePackets.itemId, itemLink.item.id) : undefined,
       ))
       .orderBy(desc(evidencePackets.createdAt)))
       .filter((packet) => itemLink.kind !== 'item'
-        || (packet.itemKind === itemLink.item.kind && packet.itemId === itemLink.item.id));
+        || (fromStoredPacketItemKind(packet.itemKind) === itemLink.item.kind && packet.itemId === itemLink.item.id));
 
     if (itemLink.kind !== 'item') {
       return NextResponse.json({ packets: packets.map(formatPacket) });
@@ -173,7 +182,7 @@ export async function POST(request: NextRequest) {
       id: randomUUID(),
       clientId,
       disputeId,
-      itemKind: itemLink.kind === 'item' ? itemLink.item.kind : null,
+      itemKind: itemLink.kind === 'item' ? toStoredPacketItemKind(itemLink.item.kind) : null,
       itemId: itemLink.kind === 'item' ? itemLink.item.id : null,
       claimType,
       documentIds: JSON.stringify(documentIds),

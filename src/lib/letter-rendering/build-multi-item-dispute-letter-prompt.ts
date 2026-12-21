@@ -1,6 +1,8 @@
 import type { Selection } from '@/lib/letter-library-selector';
 import { BUREAU_ADDRESSES, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
 import { formatCalendarDate } from './letter-dates';
+import { nonBureauStrategy, type RecipientAddress } from '@/lib/non-bureau-dispute';
+import { nonBureauMethodologyFor, renderNonBureauRecipient } from './non-bureau-letter';
 
 export interface MultiItemDisputeLetterPromptInput {
   round: number;
@@ -13,12 +15,17 @@ export interface MultiItemDisputeLetterPromptInput {
     itemType: string;
     amount?: number;
     dateReported?: string;
+    /** A personal-information value under dispute. It is not an account number and is never masked as one. */
+    disputedValue?: string;
   }>;
   bureau: string;
   reasonCodes: string[];
   customReason?: string;
   metro2Violations?: string[];
   librarySelection?: Selection;
+  methodology?: string;
+  recipientAddress?: RecipientAddress;
+  dunningNoticeDate?: string | Date | null;
 }
 
 function formatCurrency(cents: number): string {
@@ -63,20 +70,29 @@ export function buildMultiItemDisputeLetterPrompt(params: MultiItemDisputeLetter
   const metro2Section = buildMetro2ViolationsSection(params.metro2Violations);
   const recipientAddress = params.targetRecipient === 'bureau'
     ? (BUREAU_ADDRESSES[params.bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion)
-    : 'Credit Dispute Department';
+    : renderNonBureauRecipient(params.items[0]?.creditorName ?? 'Credit Dispute Department', params.recipientAddress);
   const itemsList = params.items.map((item, index) => {
     const maskedAccountNumber = item.accountNumber ? `****${item.accountNumber.slice(-4)}` : '';
-    return `Account ${index + 1}:\n- Creditor: ${item.creditorName}\n${item.originalCreditor ? `- Original Creditor: ${item.originalCreditor}\n` : ''}${maskedAccountNumber ? `- Account Number: ${maskedAccountNumber}\n` : ''}- Type: ${formatItemType(item.itemType)}\n${item.amount ? `- Amount: ${formatCurrency(item.amount)}\n` : ''}${item.dateReported ? `- Date Reported: ${formatCalendarDate(item.dateReported)}` : ''}`.trim();
+    return `Account ${index + 1}:\n- Creditor: ${item.creditorName}\n${item.originalCreditor ? `- Original Creditor: ${item.originalCreditor}\n` : ''}${maskedAccountNumber ? `- Account Number: ${maskedAccountNumber}\n` : ''}${item.disputedValue ? `- Reported information: ${item.disputedValue}\n` : ''}- Type: ${formatItemType(item.itemType)}\n${item.amount ? `- Amount: ${formatCurrency(item.amount)}\n` : ''}${item.dateReported ? `- Date Reported: ${formatCalendarDate(item.dateReported)}` : ''}`.trim();
   }).join('\n\n');
-  const defaultStrategy = params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
+  const nonBureauMethodology = nonBureauMethodologyFor(params.targetRecipient, params.methodology);
+  const deterministicStrategy = nonBureauMethodology
+    ? nonBureauStrategy(nonBureauMethodology, params.dunningNoticeDate)
+    : null;
+  const defaultStrategy = deterministicStrategy ?? (params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
     ? 'This is a courtesy request sent directly to the furnisher. Ask it to review and correct its reporting. Do not claim the furnisher is legally required to investigate.'
     : params.round >= 3
     ? 'This is a repeat bureau dispute that raises information the earlier disputes did not include. Lead with that new information and request a new reinvestigation that considers it.'
     : params.round === 2
       ? 'This is a method-of-verification follow-up. Request a description of the prior reinvestigation procedure under FCRA Section 611(a)(7).'
-      : 'This is an initial factual dispute. Request investigation and correction or removal if unverifiable.';
-  const strategy = params.librarySelection?.chosen?.promptContext || defaultStrategy;
-  const legalCitations = params.librarySelection?.chosen?.legalCitations?.filter(Boolean).slice(0, 2) || [];
+      : 'This is an initial factual dispute. Request investigation and correction or removal if unverifiable.');
+  const strategy = deterministicStrategy ?? (params.librarySelection?.chosen?.promptContext || defaultStrategy);
+  const legalCitations = nonBureauMethodology
+    ? []
+    : params.librarySelection?.chosen?.legalCitations?.filter(Boolean).slice(0, 2) || [];
+  const roundGuidance = nonBureauMethodology
+    ? 'This letter is not a bureau dispute: do not demand a reinvestigation, a method of verification, or an investigation by the recipient, and do not cite FCRA Section 623(a)(8).'
+    : 'If this is Round 2, request the method of verification. If this is Round 3 or later, lead with the information the earlier disputes did not include.';
 
   return `Write one factual credit dispute letter in plain text only for multiple disputed accounts.
 
@@ -96,14 +112,14 @@ Recipient (for the salutation only):\n${recipientAddress}
 Bureau: ${params.bureau.toUpperCase()}
 Round: ${params.round}
 Client Name: ${params.clientData.name}
-Reason Description: ${reasonDescription}
+${nonBureauMethodology ? '' : `Reason Description: ${reasonDescription}`}
 ${params.customReason ? `Additional Context: ${params.customReason}` : ''}
 ${metro2Section || 'No specific Metro 2 issue list was provided. Request verification of the reported data for accuracy and completeness.'}
 
 DISPUTED ACCOUNTS
 ${itemsList}
 
-If this is Round 2, request the method of verification. If this is Round 3 or later, lead with the information the earlier disputes did not include.
+${roundGuidance}
 
 ROUND STRATEGY
 ${strategy}

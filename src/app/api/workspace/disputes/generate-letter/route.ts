@@ -25,15 +25,16 @@ import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/l
 import { buildCfpbPacket, CfpbPacketRefusedError } from '@/lib/cfpb-packets/store';
 import { decryptDisputeData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
 import { findCreditorAddress } from '@/lib/creditor-address-store';
-import { isCompleteRecipientAddress, isNonBureauMethodology, type RecipientAddress } from '@/lib/non-bureau-dispute';
+import { isCompleteRecipientAddress, isNonBureauMethodology, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
 
-import type { DisputeItemKind } from '@/lib/high-risk-claim-registry';
+import { normalizeDisputeItemKind, type DisputeItemKind } from '@/lib/high-risk-claim-registry';
 import { sensitiveLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 
 interface DisputeItemPayload {
   id: string;
-  kind?: DisputeItemKind | 'personal_info';
+  /** The wizard sends `personal` for personal information; `canonicalItemKind` reads either spelling. */
+  kind?: DisputeItemKind | 'personal' | 'secondary_bureau';
   bureau?: string | null;
   creditorName?: string;
   originalCreditor?: string | null;
@@ -44,6 +45,12 @@ interface DisputeItemPayload {
   inquiryDate?: string | null;
   dateReported?: string | null;
   riskSeverity?: string | null;
+}
+
+/** The canonical item kind (typed-dispute-items vocabulary) of a payload's `kind`. */
+function canonicalItemKind(kind: DisputeItemPayload['kind']): 'tradeline' | 'personal_info' | 'inquiry' | 'secondary_bureau' {
+  if (kind === 'secondary_bureau') return 'secondary_bureau';
+  return normalizeDisputeItemKind(kind) ?? 'tradeline';
 }
 
 /** A stored negative item as a letter item, from its effective (staff-corrected) values. */
@@ -144,7 +151,7 @@ async function checkDisputeCycle(body: Record<string, unknown>, clientId: string
   const roundRefs = refs.filter((ref) => {
     const entry = entries.get(ref.id);
     const entryKind = entry?.itemKind || 'tradeline';
-    return entry && entryKind === (ref.kind === 'personal' ? 'personal_info' : ref.kind) && entries.has(ref.id);
+    return entry && entryKind === ref.kind && entries.has(ref.id);
   });
   const roundIds = [...new Set(roundRefs.map((ref) => ref.id))];
   if (roundIds.length === 0) {
@@ -426,9 +433,11 @@ async function postHandler(request: NextRequest) {
     }
 
     const mapPayloadToItemData = (payload?: DisputeItemPayload | null) => ({
-      creditorName: payload?.creditorName || (payload?.kind === 'personal' ? 'Personal Information' : payload?.kind === 'inquiry' ? 'Inquiry' : 'Unknown Creditor'),
+      creditorName: payload?.creditorName || (canonicalItemKind(payload?.kind) === 'personal_info' ? 'Personal Information' : payload?.kind === 'inquiry' ? 'Inquiry' : 'Unknown Creditor'),
       originalCreditor: payload?.originalCreditor || undefined,
-      accountNumber: payload?.accountNumber || (payload?.kind === 'personal' ? payload?.value : undefined) || undefined,
+      accountNumber: payload?.accountNumber || undefined,
+      // The disputed personal value is not an account number: it is never masked as one.
+      disputedValue: canonicalItemKind(payload?.kind) === 'personal_info' ? payload?.value || undefined : undefined,
       itemType: payload?.itemType || 'unknown',
       amount: payload?.amount || undefined,
       dateReported: payload?.dateReported || payload?.inquiryDate || undefined,
@@ -440,7 +449,7 @@ async function postHandler(request: NextRequest) {
       bureau: payload.bureau || bureau,
       creditorName: payload.creditorName,
       originalCreditor: payload.originalCreditor,
-      accountNumber: payload.accountNumber || payload.value,
+      accountNumber: payload.accountNumber,
       itemType: payload.itemType,
       amount: payload.amount,
       dateReported: payload.dateReported,
@@ -505,7 +514,7 @@ async function postHandler(request: NextRequest) {
         serviceEngagementId: engagementIdFromBody,
         bureau,
         negativeItemId: validItems.length === 1 && validItems[0]?.kind === 'tradeline' ? validItems[0].id : null,
-        itemKind: validItems.length === 1 ? (validItems[0]?.kind === 'personal' ? 'personal_info' : validItems[0]?.kind) : undefined,
+        itemKind: validItems.length === 1 ? canonicalItemKind(validItems[0]?.kind) : undefined,
         itemId: validItems.length === 1 ? validItems[0]?.id : null,
         disputeReason: reasonCodes.join(', '),
         disputeType: disputeType || 'standard',
@@ -524,7 +533,7 @@ async function postHandler(request: NextRequest) {
         actorUserId: adminUser.id,
          evidencePacketIds,
          enclosureIds,
-         dunningNoticeDate: typeof dunningNoticeDate === 'string' ? new Date(dunningNoticeDate) : null,
+         dunningNoticeDate: parseDunningNoticeDate(dunningNoticeDate),
         disputeCycleId: disputeCycle?.id,
       });
       await markRoundLettersGenerated(disputeCycle, adminUser.id);
@@ -551,8 +560,8 @@ async function postHandler(request: NextRequest) {
     let itemPayload: DisputeItemPayload | null = null;
     if (disputeItems && disputeItems.length > 0) {
       itemPayload = withEffectiveAccountNumber(disputeItems[0]);
-      if (itemPayload.kind === 'personal_info' || itemPayload.kind === 'inquiry') {
-        if (itemPayload.kind === 'personal_info') {
+      if (canonicalItemKind(itemPayload.kind) === 'personal_info' || itemPayload.kind === 'inquiry') {
+        if (canonicalItemKind(itemPayload.kind) === 'personal_info') {
           const [row] = await db.select().from(personalInfoDisputes).where(eq(personalInfoDisputes.id, itemPayload.id)).limit(1);
           if (row && row.clientId === clientId) {
             const personal = decryptPersonalInfoDisputeData(row);
@@ -600,6 +609,7 @@ async function postHandler(request: NextRequest) {
         itemType: payloadData.itemType,
         amount: payloadData.amount,
         dateReported: payloadData.dateReported,
+        disputedValue: payloadData.disputedValue,
         bureau: bureau,
       },
       reasonCodes: reasonCodes,
@@ -629,7 +639,7 @@ async function postHandler(request: NextRequest) {
       disputeReason: reasonCodes.join(', '),
       disputeType: disputeType || 'standard',
       round: typeof round === 'number' ? round : 1,
-      itemKind: snapshotItem.kind === 'personal' ? 'personal_info' : snapshotItem.kind,
+      itemKind: canonicalItemKind(snapshotItem.kind),
       itemId: snapshotItem.id,
       reasonCodes,
       policyDecision,
@@ -645,7 +655,7 @@ async function postHandler(request: NextRequest) {
       actorUserId: adminUser.id,
        evidencePacketIds,
        enclosureIds,
-       dunningNoticeDate: typeof dunningNoticeDate === 'string' ? new Date(dunningNoticeDate) : null,
+       dunningNoticeDate: parseDunningNoticeDate(dunningNoticeDate),
       disputeCycleId: disputeCycle?.id,
     });
     await markRoundLettersGenerated(disputeCycle, adminUser.id);

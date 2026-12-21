@@ -25,7 +25,7 @@ interface EvidencePacket {
 interface EvidencePacketPanelProps {
   clientId: string;
   disputeId: string;
-  itemKind?: 'tradeline' | 'personal' | 'inquiry';
+  itemKind?: 'tradeline' | 'personal_info' | 'inquiry' | 'secondary_bureau';
   itemId?: string | null;
 }
 

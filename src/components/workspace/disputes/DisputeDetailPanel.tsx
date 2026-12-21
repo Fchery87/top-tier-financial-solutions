@@ -16,7 +16,8 @@ interface Dispute {
   id: string;
   client_id: string;
   negative_item_id?: string | null;
-  item_kind?: 'tradeline' | 'personal' | 'inquiry';
+  item_id?: string | null;
+  item_kind?: 'tradeline' | 'personal_info' | 'inquiry' | 'secondary_bureau' | null;
   client_name: string;
   bureau: string;
   dispute_reason: string;
@@ -570,7 +571,7 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged }:
                   </div>
                   {showEvidencePacket && (
                     <div className="mt-3">
-                      <EvidencePacketPanel clientId={dispute.client_id} disputeId={dispute.id} itemKind={dispute.item_kind ?? (dispute.negative_item_id ? 'tradeline' : undefined)} itemId={dispute.negative_item_id} />
+                      <EvidencePacketPanel clientId={dispute.client_id} disputeId={dispute.id} itemKind={dispute.item_kind ?? (dispute.negative_item_id ? 'tradeline' : undefined)} itemId={dispute.item_id ?? dispute.negative_item_id} />
                     </div>
                   )}
                 </div>

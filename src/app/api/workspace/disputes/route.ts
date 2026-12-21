@@ -22,7 +22,7 @@ import { loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_B
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity, type LetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 import { isKnownBureauId, isSecondaryBureauId, typedDisputeItemSchema } from '@/lib/typed-dispute-items';
 import { findCreditorAddress } from '@/lib/creditor-address-store';
-import { isCompleteRecipientAddress, isNonBureauMethodology, type RecipientAddress } from '@/lib/non-bureau-dispute';
+import { isCompleteRecipientAddress, isNonBureauMethodology, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
 
 async function validateAdmin(capability: Capability) {
   return requireCapability(capability);
@@ -168,7 +168,7 @@ async function postHandler(request: NextRequest) {
     const claimDecision = await decideHighRiskClaims({
       clientId,
       reasonCodes: normalizedReasonCodes,
-      items: [{ kind: canonicalItemKind === 'personal_info' ? 'personal' : canonicalItemKind, id: canonicalItemId }],
+      items: [{ kind: canonicalItemKind, id: canonicalItemId }],
       recipient: { targetRecipient, escalationPath, disputeType, methodology },
     });
     if (claimDecision.kind === 'confirmation_required') {
@@ -208,7 +208,7 @@ async function postHandler(request: NextRequest) {
     // Get negative item info if provided
     // Effective values (staff corrections applied, decrypted).
     let negativeItem: EffectiveNegativeItem | null = null;
-    let typedItemData: { creditorName: string | null; accountNumber?: string | null; itemType: string; amount?: number | null; dateReported?: Date | null } | null = null;
+    let typedItemData: { creditorName: string | null; disputedValue?: string | null; itemType: string; amount?: number | null; dateReported?: Date | null } | null = null;
     if (canonicalItemKind === 'tradeline' && negativeItemId) {
       // Only this client's item: another client's id is refused as not found.
       negativeItem = (await loadClientNegativeItems(clientId, [negativeItemId]))?.get(negativeItemId) ?? null;
@@ -229,7 +229,8 @@ async function postHandler(request: NextRequest) {
           .where(and(eq(personalInfoDisputes.clientId, clientId), eq(personalInfoDisputes.id, canonicalItemId))).limit(1);
         if (!personal) return NextResponse.json({ error: 'Dispute item not found' }, { status: 404 });
         const decrypted = decryptPersonalInfoDisputeData(personal);
-        typedItemData = { creditorName: 'Personal Information', accountNumber: decrypted.value, itemType: decrypted.type };
+        // The disputed value is not an account number: it gets its own field and is never masked or stored as one.
+        typedItemData = { creditorName: 'Personal Information', disputedValue: decrypted.value, itemType: decrypted.type };
       } else {
         const [inquiry] = await db.select().from(inquiryDisputes)
           .where(and(eq(inquiryDisputes.clientId, clientId), eq(inquiryDisputes.id, canonicalItemId))).limit(1);
@@ -307,10 +308,11 @@ async function postHandler(request: NextRequest) {
       itemData: {
         creditorName: negativeItem?.creditorName || typedItemData?.creditorName || 'Unknown Creditor',
         originalCreditor: negativeItem?.originalCreditor || undefined,
-        accountNumber: effectiveAccountNumber || typedItemData?.accountNumber || undefined,
+        accountNumber: effectiveAccountNumber || undefined,
         itemType: negativeItem?.itemType || typedItemData?.itemType || 'unknown',
         amount: negativeItem?.amount ?? typedItemData?.amount ?? undefined,
         dateReported: negativeItem?.dateReported?.toISOString() || typedItemData?.dateReported?.toISOString() || undefined,
+        disputedValue: typedItemData?.disputedValue || undefined,
         bureau,
       },
       reasonCodes: normalizedReasonCodes,
@@ -363,13 +365,13 @@ async function postHandler(request: NextRequest) {
         revisionSource: letterContent ? 'manual' : 'generated',
         creditorName: creditorNameValue,
         accountNumber: effectiveAccountNumber,
-        dunningNoticeDate: typeof dunningNoticeDate === 'string' ? new Date(dunningNoticeDate) : null,
+        dunningNoticeDate: parseDunningNoticeDate(dunningNoticeDate),
         items: [{
-          kind: canonicalItemKind === 'personal_info' ? 'personal' : canonicalItemKind === 'secondary_bureau' ? 'secondary_bureau' : canonicalItemKind,
+          kind: canonicalItemKind,
           bureau,
           creditorName: negativeItem?.creditorName || typedItemData?.creditorName || null,
           originalCreditor: negativeItem?.originalCreditor || null,
-          accountNumber: effectiveAccountNumber || typedItemData?.accountNumber || null,
+          accountNumber: effectiveAccountNumber || null,
           itemType: negativeItem?.itemType || typedItemData?.itemType || 'unknown',
           amount: negativeItem?.amount ?? typedItemData?.amount ?? null,
           dateReported: negativeItem?.dateReported?.toISOString() || typedItemData?.dateReported?.toISOString() || null,

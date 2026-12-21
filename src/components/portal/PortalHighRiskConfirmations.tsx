@@ -36,7 +36,7 @@ const BUREAU_NAMES: Record<string, string> = {
 const ITEM_KIND_NAMES: Record<DisputeItemKind, string> = {
   tradeline: 'Account',
   inquiry: 'Credit inquiry',
-  personal: 'Personal information',
+  personal_info: 'Personal information',
 };
 
 function parseClaimItem(value: unknown): ClaimItem | null {

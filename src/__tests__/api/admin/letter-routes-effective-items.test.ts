@@ -83,6 +83,23 @@ describe('POST /api/workspace/disputes/generate-letter', () => {
     expect(letterItemData()).toMatchObject({ creditorName: 'Midland Funding' });
   });
 
+  it('gives a personal-information item its own disputedValue, never an account number', async () => {
+    arrange(item());
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    const response = await POST(post(url, {
+      clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'],
+      disputeItems: [{ id: 'pi-1', kind: 'personal', value: '742 Evergreen Terrace', itemType: 'personal_info_address' }],
+    }));
+    expect(response.status).toBe(200);
+    const data = letterItemData();
+    expect(data).toMatchObject({ creditorName: 'Personal Information', disputedValue: '742 Evergreen Terrace' });
+    expect(data.accountNumber).toBeUndefined();
+    const persisted = persistGeneratedDisputeDraftMock.mock.calls[0][0];
+    expect(persisted.itemKind).toBe('personal_info');
+    expect(persisted.accountNumber).toBeFalsy();
+    expect(persisted.items[0].accountNumber).toBeUndefined();
+  });
+
   it('refuses an item staff marked not disputing', async () => {
     arrange(item({ disposition: 'not_disputing' }));
     const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');

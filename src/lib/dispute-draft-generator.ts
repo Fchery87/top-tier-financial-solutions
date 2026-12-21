@@ -151,6 +151,8 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
     autoSelected: input.autoSelected ?? false,
     creditorName: input.creditorName || null,
     accountNumber: maskAccountNumber(input.accountNumber) || null,
+    // Only when given: a regeneration without a notice date must not clear the recorded one.
+    ...(input.dunningNoticeDate !== undefined ? { dunningNoticeDate: input.dunningNoticeDate } : {}),
     createdAt: now,
     updatedAt: now,
   };

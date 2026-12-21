@@ -71,11 +71,8 @@ export function nonBureauStrategy(
   if (!isNonBureauMethodology(methodology)) return null;
   switch (methodology) {
     case 'debt_validation': {
-      const notice = dunningNoticeDate ? new Date(dunningNoticeDate) : null;
-      const elapsed = notice && !Number.isNaN(notice.valueOf())
-        ? Date.now() - notice.valueOf() > 30 * 24 * 60 * 60 * 1000
-        : false;
-      return `This is a debt-validation request under FDCPA 15 U.S.C. § 1692g. Request validation of the debt, the amount claimed, the name of the current creditor, and the authority to collect. Keep this request focused on collection validation.${elapsed ? ' INFORMATIONAL NOTICE: The initial 30-day FDCPA validation window has elapsed based on the recorded dunning notice date.' : ''}`;
+      const elapsed = dunningWindowNotice(dunningNoticeDate);
+      return `This is a debt-validation request under FDCPA 15 U.S.C. § 1692g. Request validation of the debt, the amount claimed, the name of the current creditor, and the authority to collect. Keep this request focused on collection validation.${elapsed ? ` INFORMATIONAL NOTICE: ${elapsed}` : ''}`;
     }
     case 'goodwill':
       return 'This is a goodwill request based on the account history and the consumer’s circumstances. Ask the creditor to consider a voluntary courtesy adjustment and keep the request focused on a voluntary accommodation.';
@@ -86,6 +83,13 @@ export function nonBureauStrategy(
     case 'direct_dispute':
       return 'This is a courtesy direct dispute sent to the creditor or furnisher. Identify the specific account detail that is inaccurate or incomplete and request voluntary review and correction. Keep the request focused on the specific account detail.';
   }
+}
+
+/** The stored dunning notice date: a valid date string, else null (never an Invalid Date). */
+export function parseDunningNoticeDate(value: unknown): Date | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.valueOf()) ? null : date;
 }
 
 export function dunningWindowNotice(dunningNoticeDate?: string | Date | null, now = new Date()): string | null {

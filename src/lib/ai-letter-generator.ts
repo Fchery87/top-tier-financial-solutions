@@ -13,6 +13,7 @@ import type { LetterConsumerIdentity, LetterResponseFormat } from './letter-rend
 import { buildMultiItemDisputeLetterPrompt } from './letter-rendering/build-multi-item-dispute-letter-prompt';
 import { formatCalendarDate, formatLetterDate } from './letter-rendering/letter-dates';
 import type { RecipientAddress } from './non-bureau-dispute';
+import { buildNonBureauFallbackBody, nonBureauMethodologyFor, renderNonBureauRecipient } from './letter-rendering/non-bureau-letter';
 
 export { renderGeneratedLetter } from './letter-rendering/render-generated-letter';
 export { buildDisputeLetterPrompt } from './letter-rendering/build-dispute-letter-prompt';
@@ -128,6 +129,8 @@ interface NegativeItemInfo {
   itemType: string;
   amount?: number;
   dateReported?: string;
+  /** A personal-information value under dispute; it is not an account number and is never masked as one. */
+  disputedValue?: string;
   bureau: string;
 }
 
@@ -193,16 +196,27 @@ export function getReasonDescriptions(reasonCodes: string[]): string {
     .join(' Additionally, ');
 }
 
-function formatRecipientAddress(targetRecipient: GenerateLetterParams['targetRecipient'], bureau: string, creditorName: string): string {
+function formatRecipientAddress(targetRecipient: GenerateLetterParams['targetRecipient'], bureau: string, creditorName: string, address?: RecipientAddress): string {
   if (targetRecipient === 'bureau') {
     return BUREAU_ADDRESSES[bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion;
   }
-  return `${creditorName}\nCredit Dispute Department`;
+  return renderNonBureauRecipient(creditorName, address);
 }
 
 /** The template body; `renderLetter` adds the consumer header, date and recipient. */
 function buildNeutralFallbackLetter(params: GenerateLetterParams): string {
   const reasonDescription = getReasonDescriptions(params.reasonCodes);
+  const nonBureauMethodology = nonBureauMethodologyFor(params.targetRecipient, params.methodology);
+  if (nonBureauMethodology) {
+    return buildNonBureauFallbackBody({
+      methodology: nonBureauMethodology,
+      clientName: params.clientData.fullName,
+      items: [params.itemData],
+      customReason: params.customReason,
+      dunningNoticeDate: params.dunningNoticeDate,
+      enclosures: buildEnclosuresSection(params.enclosures),
+    });
+  }
   const metro2ViolationsRaw = params.metro2Violations && params.metro2Violations.length > 0
     ? params.metro2Violations.filter(Boolean)
     : [];
@@ -236,6 +250,7 @@ DISPUTED ACCOUNT INFORMATION:
 Creditor Name: ${params.itemData.creditorName}
 ${params.itemData.originalCreditor ? `Original Creditor: ${params.itemData.originalCreditor}` : ''}
 ${maskedAccountNumber ? `Account Number: ${maskedAccountNumber}` : ''}
+${params.itemData.disputedValue ? `Reported information: ${params.itemData.disputedValue}` : ''}
 Item Type: ${formatItemType(params.itemData.itemType)}
 ${params.itemData.amount ? `Reported Amount: ${formatCurrency(params.itemData.amount)}` : ''}
 ${params.itemData.dateReported ? `Date Reported: ${formatCalendarDate(params.itemData.dateReported)}` : ''}
@@ -330,7 +345,7 @@ function renderSingleItemLetter(body: string, params: GenerateLetterParams): str
     draftText: body,
     consumer: params.clientData,
     renderedOn: formatLetterDate(),
-    recipientAddress: formatRecipientAddress(params.targetRecipient, params.itemData.bureau, params.itemData.creditorName),
+    recipientAddress: formatRecipientAddress(params.targetRecipient, params.itemData.bureau, params.itemData.creditorName, params.recipientAddress),
   });
   return appendEnclosures(letter, params.enclosures);
 }
@@ -387,7 +402,7 @@ export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLe
 function multiItemRecipientAddress(params: GenerateMultiItemLetterParams): string {
   return params.targetRecipient === 'bureau'
     ? BUREAU_ADDRESSES[params.bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion
-    : 'Credit Dispute Department';
+    : renderNonBureauRecipient(params.items[0]?.creditorName ?? 'Credit Dispute Department', params.recipientAddress);
 }
 
 function renderMultiItemLetter(body: string, params: GenerateMultiItemLetterParams): string {
@@ -403,6 +418,17 @@ function renderMultiItemLetter(body: string, params: GenerateMultiItemLetterPara
 /** The template body; `renderMultiItemLetter` adds the consumer header, date and recipient. */
 function generateMultiItemFallbackLetter(params: GenerateMultiItemLetterParams): string {
   const reasonDescription = getReasonDescriptions(params.reasonCodes);
+  const nonBureauMethodology = nonBureauMethodologyFor(params.targetRecipient, params.methodology);
+  if (nonBureauMethodology) {
+    return buildNonBureauFallbackBody({
+      methodology: nonBureauMethodology,
+      clientName: params.clientData.fullName,
+      items: params.items,
+      customReason: params.customReason,
+      dunningNoticeDate: params.dunningNoticeDate,
+      enclosures: buildEnclosuresSection(params.enclosures),
+    });
+  }
   const metro2ViolationsRaw = params.metro2Violations && params.metro2Violations.length > 0 
     ? params.metro2Violations.filter(Boolean) 
     : [];
@@ -413,6 +439,7 @@ ACCOUNT ${index + 1}:
 Creditor Name: ${item.creditorName}
 ${item.originalCreditor ? `Original Creditor: ${item.originalCreditor}` : ''}
 ${maskedAccountNumber ? `Account Number: ${maskedAccountNumber}` : ''}
+${item.disputedValue ? `Reported information: ${item.disputedValue}` : ''}
 Item Type: ${formatItemType(item.itemType)}
 ${item.amount ? `Reported Amount: ${formatCurrency(item.amount)}` : ''}
 ${item.dateReported ? `Date Reported: ${formatCalendarDate(item.dateReported)}` : ''}`;

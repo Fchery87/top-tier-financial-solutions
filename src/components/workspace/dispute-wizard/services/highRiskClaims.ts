@@ -2,6 +2,7 @@ import {
   HIGH_RISK_CLAIM_LABELS,
   HIGH_RISK_CONFIRMATION_REQUIRED,
   isHighRiskClaimType,
+  normalizeDisputeItemKind,
   type HighRiskClaimBlocker,
   type HighRiskClaimType,
   type ItemClaimConfirmation,
@@ -108,7 +109,7 @@ function parseBlocker(value: unknown): HighRiskClaimBlocker | null {
   if (state !== 'no_packet' && state !== 'missing_documents' && state !== 'awaiting_client_confirmation') return null;
   return {
     itemId: typeof itemId === 'string' ? itemId : null,
-    itemKind: itemKind === 'tradeline' || itemKind === 'personal' || itemKind === 'inquiry' ? itemKind : null,
+    itemKind: normalizeDisputeItemKind(itemKind),
     claimType,
     state,
   };

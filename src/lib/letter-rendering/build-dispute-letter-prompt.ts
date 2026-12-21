@@ -1,6 +1,8 @@
 import type { Selection } from '@/lib/letter-library-selector';
 import { BUREAU_ADDRESSES, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
 import { formatCalendarDate } from './letter-dates';
+import { nonBureauStrategy, type RecipientAddress } from '@/lib/non-bureau-dispute';
+import { nonBureauMethodologyFor, renderNonBureauRecipient } from './non-bureau-letter';
 
 export interface DisputeLetterPromptInput {
   round: number;
@@ -13,6 +15,8 @@ export interface DisputeLetterPromptInput {
     itemType: string;
     amount?: number;
     dateReported?: string;
+    /** A personal-information value under dispute. It is not an account number and is never masked as one. */
+    disputedValue?: string;
     bureau: string;
   };
   reasonCodes: string[];
@@ -20,6 +24,9 @@ export interface DisputeLetterPromptInput {
   metro2Violations?: string[];
   librarySelection?: Selection;
   demandDeletion?: boolean;
+  methodology?: string;
+  recipientAddress?: RecipientAddress;
+  dunningNoticeDate?: string | Date | null;
 }
 
 function formatCurrency(cents: number): string {
@@ -60,7 +67,7 @@ function formatRecipientAddress(input: DisputeLetterPromptInput): string {
     return BUREAU_ADDRESSES[input.itemData.bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion;
   }
 
-  return `${input.itemData.creditorName}\nCredit Dispute Department`;
+  return renderNonBureauRecipient(input.itemData.creditorName, input.recipientAddress);
 }
 
 /**
@@ -74,7 +81,11 @@ export function buildDisputeLetterPrompt(params: DisputeLetterPromptInput): stri
   const targetLabel = params.targetRecipient === 'bureau'
     ? params.itemData.bureau.toUpperCase()
     : params.itemData.creditorName;
-  const defaultStrategy = params.demandDeletion
+  const nonBureauMethodology = nonBureauMethodologyFor(params.targetRecipient, params.methodology);
+  const deterministicStrategy = nonBureauMethodology
+    ? nonBureauStrategy(nonBureauMethodology, params.dunningNoticeDate)
+    : null;
+  const defaultStrategy = deterministicStrategy ?? (params.demandDeletion
     ? 'No timely response was received. Request deletion of information that was not investigated and cannot be verified; do not request a method of verification.'
     : params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
     ? 'This is a courtesy request sent directly to the furnisher. Ask it to review and correct its reporting. Do not claim the furnisher is legally required to investigate.'
@@ -82,9 +93,17 @@ export function buildDisputeLetterPrompt(params: DisputeLetterPromptInput): stri
     ? 'This is a repeat bureau dispute that raises information the earlier disputes did not include. Lead with that new information and request a new reinvestigation that considers it.'
     : params.round === 2
       ? 'This is a method-of-verification follow-up. Request a description of the prior reinvestigation procedure under FCRA Section 611(a)(7).'
-      : 'This is an initial factual dispute. Request investigation and correction or removal if unverifiable.';
-  const strategy = params.librarySelection?.chosen?.promptContext ?? defaultStrategy;
-  const legalCitations = params.librarySelection?.chosen?.legalCitations?.filter(Boolean).slice(0, 2) || [];
+      : 'This is an initial factual dispute. Request investigation and correction or removal if unverifiable.');
+  // A furnisher or collector letter carries its own deterministic strategy; library bureau context never overrides it.
+  const strategy = deterministicStrategy ?? params.librarySelection?.chosen?.promptContext ?? defaultStrategy;
+  const legalCitations = nonBureauMethodology
+    ? []
+    : params.librarySelection?.chosen?.legalCitations?.filter(Boolean).slice(0, 2) || [];
+  const requestRules = nonBureauMethodology
+    ? `- Follow the ROUND STRATEGY exactly. This letter is not a bureau dispute: do not demand a reinvestigation, a method of verification, or an investigation by the recipient, and do not cite FCRA Section 623(a)(8).`
+    : `- Ask for investigation, verification, and correction or removal if the information cannot be verified.
+  - If this is Round 2 and the strategy is a method-of-verification follow-up, include a request for the method of verification.
+- If this is Round 3 or later, lead with the information the earlier disputes did not include. Do not repeat earlier arguments on their own.`;
   const libraryAuthority = legalCitations.length > 0
     ? `\nRELEVANT AUTHORITY\nGround the request in: ${legalCitations.join(', ')}.\nCite at most two, in plain language. Do not stack citations.\n`
     : '';
@@ -100,9 +119,7 @@ RULES
 - Do not demand original contracts, ledgers, or other documents from a credit bureau. The FCRA requires a reasonable reinvestigation, not production of documents.
 - Begin at the "Re:" subject line or the salutation. Do not write a sender header, the client's address, a date line, or the recipient's address; those are added to the letter separately.
 - End with "Sincerely," followed by the client's name.
-- Ask for investigation, verification, and correction or removal if the information cannot be verified.
-  - If this is Round 2 and the strategy is a method-of-verification follow-up, include a request for the method of verification.
-- If this is Round 3 or later, lead with the information the earlier disputes did not include. Do not repeat earlier arguments on their own.
+${requestRules}
 
 LETTER CONTEXT
 Recipient (for the salutation only):
@@ -113,10 +130,11 @@ Client Name: ${params.clientData.name}
 Account Name: ${params.itemData.creditorName}
 ${params.itemData.originalCreditor ? `Original Creditor: ${params.itemData.originalCreditor}` : ''}
 ${params.itemData.accountNumber ? `Account Number: ****${params.itemData.accountNumber.slice(-4)}` : ''}
+${params.itemData.disputedValue ? `Reported information: ${params.itemData.disputedValue}` : ''}
 Item Type: ${formatItemType(params.itemData.itemType)}
 ${params.itemData.amount ? `Reported Amount: ${formatCurrency(params.itemData.amount)}` : ''}
 ${params.itemData.dateReported ? `Date Reported: ${formatCalendarDate(params.itemData.dateReported)}` : ''}
-Reason Description: ${reasonDescription}
+${nonBureauMethodology ? '' : `Reason Description: ${reasonDescription}`}
 ${params.customReason ? `Additional Context: ${params.customReason}` : ''}
 ${metro2Section || 'No specific Metro 2 issue list was provided. Request verification of the reported data for accuracy and completeness.'}
 

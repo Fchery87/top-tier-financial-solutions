@@ -44,13 +44,35 @@ export const HIGH_RISK_CLAIM_STATEMENTS: Record<HighRiskClaimType, string> = {
 /** The high-risk claims that deny the consumer owns the item. */
 export const OWNERSHIP_CLAIM_TYPES: readonly HighRiskClaimType[] = ['identity_theft', 'fraud', 'not_mine', 'mixed_file'];
 
-export const DISPUTE_ITEM_KINDS = ['tradeline', 'personal', 'inquiry'] as const;
+/**
+ * The item kinds a high-risk claim can be about. The names follow `typed-dispute-items`, the canonical
+ * vocabulary: a personal-information item is `personal_info`. `evidence_packets.item_kind` still stores
+ * the older `personal`; `toStoredPacketItemKind` and `fromStoredPacketItemKind` convert at that boundary.
+ */
+export const DISPUTE_ITEM_KINDS = ['tradeline', 'personal_info', 'inquiry'] as const;
 
 /** Which table a disputed item lives in: negative_items, personal_info_disputes or inquiry_disputes. */
 export type DisputeItemKind = (typeof DISPUTE_ITEM_KINDS)[number];
 
 export function isDisputeItemKind(value: unknown): value is DisputeItemKind {
   return typeof value === 'string' && (DISPUTE_ITEM_KINDS as readonly string[]).includes(value);
+}
+
+/** Reads a kind from a request or a stored row, accepting the legacy `personal` for `personal_info`. */
+export function normalizeDisputeItemKind(value: unknown): DisputeItemKind | null {
+  if (value === 'personal') return 'personal_info';
+  return isDisputeItemKind(value) ? value : null;
+}
+
+export type StoredPacketItemKind = 'tradeline' | 'personal' | 'inquiry';
+
+/** The value `evidence_packets.item_kind` stores for a kind (the enum predates the canonical vocabulary). */
+export function toStoredPacketItemKind(kind: DisputeItemKind): StoredPacketItemKind {
+  return kind === 'personal_info' ? 'personal' : kind;
+}
+
+export function fromStoredPacketItemKind(stored: string | null | undefined): DisputeItemKind | null {
+  return normalizeDisputeItemKind(stored);
 }
 
 /** Where one (client, item, claim type) stands. Derived from evidence_packets rows only. */

@@ -5,7 +5,8 @@ import { deriveItemClaimConfirmation } from '@/lib/dispute-evidence';
 import { decideDisputePolicy, type DisputePolicyDecision, type DisputeRecipientHints } from '@/lib/dispute-policy-decision';
 import {
   HIGH_RISK_CONFIRMATION_REQUIRED,
-  isDisputeItemKind,
+  fromStoredPacketItemKind,
+  normalizeDisputeItemKind,
   isHighRiskClaimType,
   type DisputeItemKind,
   type HighRiskClaimBlocker,
@@ -64,7 +65,7 @@ export async function decideHighRiskClaims(params: {
       for (const claimType of highRiskCodes) {
         const confirmation = deriveItemClaimConfirmation(rows.filter((row) => (
           row.clientId === params.clientId
-          && row.itemKind === item.kind
+          && fromStoredPacketItemKind(row.itemKind) === item.kind
           && row.itemId === item.id
           && row.claimType === claimType
         )));
@@ -111,8 +112,7 @@ export function disputeItemRefs(payloads: unknown): DisputeItemRef[] {
     if (!payload || typeof payload !== 'object') return [];
     const { id, kind } = payload as { id?: unknown; kind?: unknown };
     if (typeof id !== 'string' || !id) return [];
-    const normalizedKind = kind === 'personal_info' ? 'personal' : kind;
-    return [{ kind: isDisputeItemKind(normalizedKind) ? normalizedKind : 'tradeline', id }];
+    return [{ kind: normalizeDisputeItemKind(kind) ?? 'tradeline', id }];
   });
 }
 

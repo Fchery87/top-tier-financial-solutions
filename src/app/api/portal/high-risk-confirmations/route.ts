@@ -4,7 +4,7 @@ import { findPortalClientId } from '@/lib/portal/client';
 import { db } from '@/db/client';
 import { evidencePackets, inquiryDisputes, negativeItems, personalInfoDisputes } from '@/db/schema';
 import { decryptNegativeItemData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
-import type { DisputeItemKind } from '@/lib/high-risk-claim-registry';
+import { fromStoredPacketItemKind, type DisputeItemKind } from '@/lib/high-risk-claim-registry';
 import { deriveEvidencePacketState, hasExplicitClientFactualConfirmation, HIGH_RISK_CLAIM_TYPES } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
 import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
@@ -86,7 +86,7 @@ async function loadClaimItems(clientId: string, refs: { kind: DisputeItemKind; i
     }
   }
 
-  const personalIds = idsOf('personal');
+  const personalIds = idsOf('personal_info');
   if (personalIds.length > 0) {
     const rows = await db
       .select({ id: personalInfoDisputes.id, clientId: personalInfoDisputes.clientId, type: personalInfoDisputes.type, value: personalInfoDisputes.value, bureau: personalInfoDisputes.bureau })
@@ -95,7 +95,7 @@ async function loadClaimItems(clientId: string, refs: { kind: DisputeItemKind; i
     for (const stored of rows) {
       const row = decryptPersonalInfoDisputeData(stored);
       if (row.clientId !== clientId) continue;
-      items.set(`personal:${row.id}`, { kind: 'personal', name: `${row.type.replaceAll('_', ' ')}: ${row.value}`, bureaus: [row.bureau] });
+      items.set(`personal_info:${row.id}`, { kind: 'personal_info', name: `${row.type.replaceAll('_', ' ')}: ${row.value}`, bureaus: [row.bureau] });
     }
   }
 
@@ -132,15 +132,23 @@ export async function GET() {
       claimType: row.claimType,
       confirmations: parseConfirmations(row.confirmations),
     }).kind === 'awaiting_client_confirmation');
-    const items = await loadClaimItems(clientId, awaiting.flatMap((row) => (
-      row.itemKind && row.itemId ? [{ kind: row.itemKind, id: row.itemId }] : []
-    )));
+    const itemRef = (row: { itemKind: string | null; itemId: string | null }) => {
+      const kind = fromStoredPacketItemKind(row.itemKind);
+      return kind && row.itemId ? { kind, id: row.itemId } : null;
+    };
+    const items = await loadClaimItems(clientId, awaiting.flatMap((row) => {
+      const ref = itemRef(row);
+      return ref ? [ref] : [];
+    }));
 
     const packets = awaiting.map((row) => ({
       id: row.id,
       claim_type: row.claimType,
       dispute_id: row.disputeId,
-      item: row.itemKind && row.itemId ? items.get(`${row.itemKind}:${row.itemId}`) ?? null : null,
+      item: (() => {
+        const ref = itemRef(row);
+        return ref ? items.get(`${ref.kind}:${ref.id}`) ?? null : null;
+      })(),
       created_at: row.createdAt?.toISOString() ?? null,
     }));
 
