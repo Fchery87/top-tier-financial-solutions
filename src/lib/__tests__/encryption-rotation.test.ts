@@ -1,5 +1,6 @@
 // @vitest-environment node
 
+import { readFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
 import {
   ENCRYPTION_ROTATION_TABLES,
@@ -29,6 +30,18 @@ describe('encryption rotation', () => {
     await runEncryptionRotation({ repository, cryptography: testCryptography, execute: true, runId: 'run-plain' });
 
     expect(repository.rows[0].values.value).toBe('v3:active-key:Jane Doe');
+  });
+
+  // disputes.creditor_name was written in plaintext before issue #86; rotation is what encrypts those rows.
+  it('covers existing plaintext disputes.creditor_name rows', async () => {
+    expect(ENCRYPTION_ROTATION_TABLES).toContain('disputes');
+    const script = readFileSync('scripts/rotate-encryption-keys.ts', 'utf8');
+    expect(script).toMatch(/case 'disputes': \{[\s\S]{0,120}creditorName: disputes\.creditorName/);
+    const repository = createRepository([{ id: 'd-1', values: { creditorName: 'Acme Bank' } }]);
+
+    await runEncryptionRotation({ repository, cryptography: testCryptography, execute: true, runId: 'run-disputes' });
+
+    expect(repository.rows[0].values.creditorName).toBe('v3:active-key:Acme Bank');
   });
 
   it('does not write a run, row, or checkpoint during a dry run', async () => {

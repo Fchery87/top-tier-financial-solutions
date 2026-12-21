@@ -5,6 +5,7 @@ const dbMock = vi.hoisted(() => ({
   select: vi.fn(),
   update: vi.fn(),
   insert: vi.fn(),
+  transaction: vi.fn(),
 }));
 
 const authMock = vi.hoisted(() => ({
@@ -40,6 +41,12 @@ vi.mock('@/lib/email-service', () => ({
 describe('PUT /api/workspace/disputes/[id] response review intake', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    // The outcome is decided in a transaction that re-reads the dispute FOR UPDATE; here no outcome is stored yet.
+    dbMock.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => callback({
+      select: () => ({ from: () => ({ where: () => ({ limit: () => ({ for: async () => [{ outcome: null }] }) }) }) }),
+      insert: dbMock.insert,
+      update: dbMock.update,
+    }));
     authMock.api.getSession.mockResolvedValue({ user: { id: 'admin-1', email: 'admin@example.com' } });
     getUserRoleMock.mockResolvedValue('super_admin');
   });

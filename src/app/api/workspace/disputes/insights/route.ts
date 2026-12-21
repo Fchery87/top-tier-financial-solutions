@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
+import { readableCreditorName } from '@/lib/db-encryption';
 import { disputes, disputeOutcomes } from '@/db/schema';
 import { and, gte } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
@@ -140,7 +141,8 @@ export async function GET(request: NextRequest) {
       round: entry.round,
       outcome: entry.outcome,
       reasonCodes: 'reasonCodes' in entry ? (entry as { reasonCodes?: string | null }).reasonCodes ?? null : null,
-      creditorName: 'creditorName' in entry ? (entry as { creditorName?: string | null }).creditorName ?? null : null,
+      // Dispute rows hold it encrypted; decrypt before grouping by name.
+      creditorName: 'creditorName' in entry ? readableCreditorName((entry as { creditorName?: string | null }).creditorName) : null,
     }));
 
     // Methodology effectiveness

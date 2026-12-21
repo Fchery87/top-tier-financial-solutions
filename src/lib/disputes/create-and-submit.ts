@@ -103,6 +103,8 @@ export interface SubmitDisputeInput {
   /** Set when the route already ran `assertSubmissionAllowed` (before saving a letter), so it is not repeated up front. */
   preflight?: SubmissionPreflight;
   letter?: SaveLetterInput;
+  /** Extra writes in the same transaction, run just before the dispute update (the engagement row is locked first). */
+  withinTransaction?: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<void>;
 }
 
 export interface SubmissionPreflight {
@@ -182,6 +184,7 @@ export async function submitDispute(input: SubmitDisputeInput): Promise<SubmitDi
       const refusal = await lockRestorationEngagementShared(tx, engagementId, dispute.clientId);
       if (refusal) throw new DisputeEngagementRefusedError(refusal);
       const bind = dispute.serviceEngagementId ? {} : { serviceEngagementId: engagementId };
+      await input.withinTransaction?.(tx);
       await tx.update(disputes).set({ ...updateData, ...bind }).where(eq(disputes.id, dispute.id));
     });
     return { serviceEngagementId: engagementId, firstPackage: null };
@@ -213,6 +216,7 @@ export async function submitDispute(input: SubmitDisputeInput): Promise<SubmitDi
       ? await saveDisputeLetterInTransaction(createDatabaseLetterTransaction(tx), input.letter)
       : undefined;
     if (letter && letter.kind !== 'saved') throw new DisputeLetterSaveRefusedError(letter);
+    await input.withinTransaction?.(tx);
     const bind = dispute.serviceEngagementId ? {} : { serviceEngagementId: engagementId };
     const mailed = updateData.submissionMethod === 'certified_mail' || updateData.submissionMethod === 'manual';
     await tx.update(disputes).set({ ...updateData, ...bind, deliveryStatus: mailed ? 'mailed' : null }).where(eq(disputes.id, dispute.id));

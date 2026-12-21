@@ -50,6 +50,8 @@ vi.mock('@/lib/rate-limit', () => ({
 
 vi.mock('@/lib/db-encryption', () => ({
   DECRYPTION_FAILED: '[decryption-failed]',
+  encryptCreditorName: (value: string | null | undefined) => value || null,
+  readableCreditorName: (value: string | null | undefined) => value || null,
   decryptDisputeData: (data: unknown) => data,
   decryptClientData: (data: unknown) => data,
 }));

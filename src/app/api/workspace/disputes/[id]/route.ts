@@ -8,7 +8,7 @@ import { creditReports } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
-import { decryptDisputeData, decryptNegativeItemData, DECRYPTION_FAILED } from '@/lib/db-encryption';
+import { decryptDisputeData, decryptNegativeItemData, DECRYPTION_FAILED, readableCreditorName } from '@/lib/db-encryption';
 import { recordLibraryOutcome } from '@/lib/letter-library-effectiveness';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { triggerAutomation } from '@/lib/email-service';
@@ -488,6 +488,52 @@ export async function PUT(
     });
     updateData.escalationHistory = JSON.stringify(existingHistory);
     
+    // The outcome row is decided inside the write transaction, from the dispute row as it is once locked: a concurrent
+    // request that recorded the same outcome first has committed by then, so only one dispute_outcomes row is written.
+    let previousOutcome = currentDispute.outcome;
+    let outcomeRecorded = false;
+    const recordOutcome = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
+      if (!outcome) return;
+      const [locked] = await tx
+        .select({ outcome: disputes.outcome })
+        .from(disputes)
+        .where(eq(disputes.id, id))
+        .limit(1)
+        .for('update');
+      previousOutcome = locked?.outcome ?? null;
+      if (previousOutcome === outcome) return;
+
+      await tx.insert(disputeOutcomes).values({
+        id: randomUUID(),
+        disputeId: currentDispute.id,
+        clientId: currentDispute.clientId,
+        bureau: currentDispute.bureau,
+        round: currentDispute.round,
+        outcome,
+        responseType: responseType || status || currentDispute.status,
+        responseChannel: responseChannel || currentDispute.responseChannel,
+        responseDate: responseReceivedAt ? new Date(responseReceivedAt) : new Date(),
+        scoreImpact: scoreImpact ?? currentDispute.scoreImpact ?? null,
+        reasonCodes: Array.isArray(reasonCodes)
+          ? JSON.stringify(reasonCodes)
+          : reasonCodes ?? currentDispute.reasonCodes ?? null,
+        methodology: currentDispute.methodology,
+        disputeType: currentDispute.disputeType,
+        itemType: negativeItem?.itemType || null,
+        creditorName: readableCreditorName(currentDispute.creditorName) || readableCreditorName(negativeItem?.creditorName),
+        analysisConfidence: analysisConfidence !== undefined
+          ? Math.round(analysisConfidence)
+          : currentDispute.analysisConfidence ?? null,
+        responseDocumentUrl: outcome === 'no_response'
+          ? null
+          : selectedResponseDocument?.fileUrl ?? currentDispute.responseDocumentUrl ?? null,
+        notes: responseNotes ?? null,
+        createdBy: adminUser.id,
+        createdAt: new Date(),
+      });
+      outcomeRecorded = true;
+    };
+
     // Marking it sent goes through the submission gate: engagement, Compliance Gate and Cancellation Window checks, then
     // the first-package event and the dispute update in ONE transaction that holds the engagement row.
     if (markingSent) {
@@ -502,6 +548,7 @@ export async function PUT(
         updateData,
         actorUserId: adminUser.id,
         preflight,
+        withinTransaction: recordOutcome,
         letter: sendingNow && typeof letterContent === 'string' ? {
           disputeId: id,
           content: letterContent,
@@ -510,6 +557,11 @@ export async function PUT(
           acknowledgeWarnings: acknowledgeWarnings === true,
           expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined,
         } : undefined,
+      });
+    } else if (outcome) {
+      await db.transaction(async (tx) => {
+        await recordOutcome(tx);
+        await tx.update(disputes).set(updateData).where(eq(disputes.id, id));
       });
     } else {
       await db
@@ -524,42 +576,10 @@ export async function PUT(
     // letters are. A failure leaves the dispute update in place; the next send retries the move.
     if (markingSent) await moveCycleAfterSentChange(currentDispute.disputeCycleId, adminUser.id);
 
-    if (outcome && currentDispute.outcome !== outcome) {
-      const outcomeId = randomUUID();
-      const responseDateValue = responseReceivedAt ? new Date(responseReceivedAt) : new Date();
-
-      await db.insert(disputeOutcomes).values({
-        id: outcomeId,
-        disputeId: currentDispute.id,
-        clientId: currentDispute.clientId,
-        bureau: currentDispute.bureau,
-        round: currentDispute.round,
-        outcome,
-        responseType: responseType || status || currentDispute.status,
-        responseChannel: responseChannel || currentDispute.responseChannel,
-        responseDate: responseDateValue,
-        scoreImpact: scoreImpact ?? currentDispute.scoreImpact ?? null,
-        reasonCodes: Array.isArray(reasonCodes)
-          ? JSON.stringify(reasonCodes)
-          : reasonCodes ?? currentDispute.reasonCodes ?? null,
-        methodology: currentDispute.methodology,
-        disputeType: currentDispute.disputeType,
-        itemType: negativeItem?.itemType || null,
-        creditorName: currentDispute.creditorName || negativeItem?.creditorName || null,
-        analysisConfidence: analysisConfidence !== undefined
-          ? Math.round(analysisConfidence)
-          : currentDispute.analysisConfidence ?? null,
-        responseDocumentUrl: outcome === 'no_response'
-          ? null
-          : selectedResponseDocument?.fileUrl ?? currentDispute.responseDocumentUrl ?? null,
-        notes: responseNotes ?? null,
-        createdBy: adminUser.id,
-        createdAt: new Date(),
-      });
-
+    if (outcomeRecorded) {
       await recordLibraryOutcome({
         libraryId: currentDispute.letterTemplateId,
-        previousOutcome: currentDispute.outcome,
+        previousOutcome,
         nextOutcome: outcome,
       });
     }
@@ -582,7 +602,7 @@ export async function PUT(
         await triggerAutomation('dispute_sent', currentDispute.clientId, {
           dispute_count: 1,
           bureau_name: currentDispute.bureau.charAt(0).toUpperCase() + currentDispute.bureau.slice(1),
-          creditor_name: updatedDispute.creditorName || 'the disputed item',
+          creditor_name: readableCreditorName(updatedDispute.creditorName) || 'the disputed item',
           dispute_round: updatedDispute.round || 1,
           response_deadline: responseDeadlineDate,
           dispute_id: id,
@@ -593,7 +613,7 @@ export async function PUT(
       if (responseReceivedAt && currentDispute.responseReceivedAt === null) {
         await triggerAutomation('response_received', currentDispute.clientId, {
           bureau_name: currentDispute.bureau.charAt(0).toUpperCase() + currentDispute.bureau.slice(1),
-          creditor_name: updatedDispute.creditorName || 'the disputed item',
+          creditor_name: readableCreditorName(updatedDispute.creditorName) || 'the disputed item',
           dispute_round: updatedDispute.round || 1,
           dispute_id: id,
           outcome,
@@ -601,9 +621,9 @@ export async function PUT(
       }
 
       // Item deleted - celebration email
-      if (outcome === 'deleted' && currentDispute.outcome !== 'deleted') {
+      if (outcome === 'deleted' && previousOutcome !== 'deleted') {
         await triggerAutomation('item_deleted', currentDispute.clientId, {
-          creditor_name: updatedDispute.creditorName || 'Negative Item',
+          creditor_name: readableCreditorName(updatedDispute.creditorName) || 'Negative Item',
           bureau_name: currentDispute.bureau.charAt(0).toUpperCase() + currentDispute.bureau.slice(1),
           dispute_id: id,
         });

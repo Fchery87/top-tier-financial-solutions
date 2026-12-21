@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { db } from '@/db/client';
+import { encryptCreditorName } from '@/lib/db-encryption';
 import { disputeLetterRevisions, disputes, evidencePackets } from '@/db/schema';
 import type { NextResponse } from 'next/server';
 import { lockRestorationEngagementShared, soleActiveRestorationEngagementId } from '@/lib/engagement-active';
@@ -153,7 +154,7 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
     priorDisputeId: input.priorDisputeId || null,
     analysisConfidence: input.analysisConfidence ?? null,
     autoSelected: input.autoSelected ?? false,
-    creditorName: input.creditorName || null,
+    creditorName: encryptCreditorName(input.creditorName),
     accountNumber: maskAccountNumber(input.accountNumber) || null,
     // Only when given: undefined keeps the recorded date (a regeneration), and only an explicit null clears it.
     ...(input.dunningNoticeDate !== undefined ? { dunningNoticeDate: input.dunningNoticeDate } : {}),

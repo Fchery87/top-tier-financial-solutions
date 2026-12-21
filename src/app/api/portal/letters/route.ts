@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/db/client';
+import { readableCreditorName } from '@/lib/db-encryption';
 import { findPortalClientId } from '@/lib/portal/client';
 import { disputes, letterApprovals } from '@/db/schema';
 import { eq, and, inArray, desc, isNotNull } from 'drizzle-orm';
@@ -72,7 +73,7 @@ export async function GET() {
         bureau: d.bureau,
         round: d.round,
         status: approval?.status || 'pending',
-        creditor_name: d.creditorName || 'Item under dispute',
+        creditor_name: readableCreditorName(d.creditorName) || 'Item under dispute',
         letter_content: d.letterContent,
         created_at: d.createdAt?.toISOString() || null,
         approved_at: approval?.approvedAt?.toISOString() || null,

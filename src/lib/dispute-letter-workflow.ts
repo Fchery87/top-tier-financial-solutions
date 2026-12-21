@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { desc, eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
+import { readableCreditorName } from '@/lib/db-encryption';
 import { disputes, disputeLetterRevisions } from '@/db/schema';
 import { buildLetterLintContextForDispute } from '@/lib/letter-lint-context';
 import { lintGeneratedLetter, type LetterLintFinding } from '@/lib/letter-lint';
@@ -104,7 +105,7 @@ function parseLockedDispute(value: unknown): DisputeWorkflowRow | null {
     sentAt: getDate(value.sent_at),
     letterContent: getString(value.letter_content),
     reasonCodes: getReasonCodes(value.reason_codes),
-    creditorName: getString(value.creditor_name),
+    creditorName: readableCreditorName(getString(value.creditor_name)),
     originalCreditor: getString(value.original_creditor),
     accountNumber: getString(value.account_number),
     bureau: getString(value.bureau),

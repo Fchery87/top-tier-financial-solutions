@@ -2,6 +2,7 @@ import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
+import { readableCreditorName } from '@/lib/db-encryption';
 import { disputes } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
@@ -92,7 +93,7 @@ async function postHandler(request: NextRequest, context: RouteContext) {
 
     const lintContext = buildLetterLintContextForDispute({
       reasonCodes: parseReasonCodes(dispute.reasonCodes),
-      creditorName: dispute.creditorName || negativeItem?.creditorName,
+      creditorName: readableCreditorName(dispute.creditorName) || negativeItem?.creditorName,
       originalCreditor: negativeItem?.originalCreditor,
       accountNumber: dispute.accountNumber || await loadEffectiveAccountNumber(dispute.negativeItemId),
       bureau: dispute.bureau,
