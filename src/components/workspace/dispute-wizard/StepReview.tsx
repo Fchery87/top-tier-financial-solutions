@@ -11,6 +11,7 @@ import { calculateLetterStrength } from '@/lib/letter-strength-calculator';
 import { type DisputeItemPayload, formatPersonalInfoType } from './types';
 import { formatCurrency, formatItemType } from '@/lib/format';
 import { LetterStudio } from '@/components/workspace/disputes/LetterStudio';
+import { PacketDownload } from '@/components/workspace/disputes/PacketDownload';
 
 export function StepReview() {
   const ctx = useWizardContext();
@@ -30,6 +31,10 @@ export function StepReview() {
   return (
     <div className="space-y-4">
       {renderValidationMessages()}
+      {generatedLetters.length > 0 && <div className="space-y-2">
+        <PacketDownload target={{ cycleId: ctx.disputeCycleId, ids: generatedLetters.map(letter => letter.id) }} disabled={markingAsSent} />
+        <p className="text-xs text-muted-foreground">The bundle includes the last saved version of each letter. Save edits before downloading.</p>
+      </div>}
 
       {/* AI Analysis Summary */}
       {generationMethod === 'ai' && aiAnalysisSummary && (

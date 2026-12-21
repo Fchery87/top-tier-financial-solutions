@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { AlertTriangle, Check, Loader2, Save, Wand2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { PacketDownload } from './PacketDownload';
 import { Textarea } from '@/components/ui/Textarea';
 import { LetterCompliancePanel, type LetterFinding } from './LetterCompliancePanel';
 import { LetterDiffView } from './LetterDiffView';
@@ -256,6 +257,7 @@ export function LetterStudio({ disputeId, initialLetter, readOnly = false, onSav
 
   return (
     <section ref={rootRef} data-letter-studio className="space-y-4 border-b border-border pb-5">
+      <PacketDownload target={{ disputeId }} disabled={!loaded || saving || blocked || !letter.trim() || letter !== savedLetter} />
       {immutableReason && <div className="rounded-md border border-warning/40 bg-warning/5 p-3 text-xs text-warning"><AlertTriangle className="mr-2 inline h-4 w-4" />{immutableReason}</div>}
       <div className="flex items-start justify-between gap-3">
         <div><h3 className="text-sm font-semibold">Letter Studio</h3><p className="text-xs text-muted-foreground">Edit the saved letter or rewrite it with a deliberate voice.</p></div>

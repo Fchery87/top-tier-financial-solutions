@@ -63,6 +63,7 @@ dashboard/pipeline/route.ts
 dashboard/trends/route.ts
 deletion-charges/[id]/reinsertion/route.ts
 deletion-charges/[id]/route.ts
+dispute-cycles/[id]/packets/route.ts
 dispute-cycles/[id]/route.ts
 dispute-cycles/route.ts
 disputes/[id]/cfpb-eligibility/route.ts
@@ -70,6 +71,7 @@ disputes/[id]/letter/lint/route.ts
 disputes/[id]/letter/revisions/[revisionId]/revert/route.ts
 disputes/[id]/letter/rewrite/route.ts
 disputes/[id]/letter/route.ts
+disputes/[id]/packet/route.ts
 disputes/[id]/quick-redispute/route.ts
 disputes/[id]/route.ts
 disputes/analyze-items/route.ts

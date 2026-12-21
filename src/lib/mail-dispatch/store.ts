@@ -1,0 +1,144 @@
+import 'server-only';
+import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '@/db/client';
+import { clients, clientIdentityDocuments, disputes, disputeCycles, evidencePackets } from '@/db/schema';
+import { decryptClientData, decryptDisputeData, DECRYPTION_FAILED } from '@/lib/db-encryption';
+import { assertSubmissionAllowed, disputeRefusalResponse, refuseUnlessGateCleared } from '@/lib/disputes/create-and-submit';
+import { lockRestorationEngagementShared } from '@/lib/engagement-active';
+import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
+import { deriveTargetRecipient } from '@/lib/dispute-policy-decision';
+import { isControlledEvidenceDocumentKey } from '@/lib/evidence-documents';
+import { BUREAU_ADDRESSES } from '@/lib/letter-rendering/letter-prompt-data';
+import { getFileFromR2 } from '@/lib/r2-storage';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
+import type { Issue, MailDispatchConnector, Packet } from './index';
+
+type Selection = { cycleId: string } | { ids: string[] };
+type Dispute = typeof disputes.$inferSelect;
+type Audit = { actorUserId: string; route: string; requestId: string };
+const missing = () => Response.json({ error: 'Dispute or round unavailable' }, { status: 404 });
+const conflict = (error: string) => Response.json({ error }, { status: 409 });
+
+async function loadRound(selection: Selection) {
+  if ('ids' in selection) {
+    const rows = await db.select().from(disputes).where(inArray(disputes.id, selection.ids)).orderBy(asc(disputes.id));
+    if (rows.length !== selection.ids.length || rows.some(d => d.clientId !== rows[0].clientId || d.serviceEngagementId !== rows[0].serviceEngagementId || d.disputeCycleId !== rows[0].disputeCycleId || d.round !== rows[0].round)) return [];
+    return rows;
+  }
+  const [cycle] = await db.select().from(disputeCycles).where(eq(disputeCycles.id, selection.cycleId));
+  if (!cycle) return [];
+  const rows = await db.select().from(disputes).where(eq(disputes.disputeCycleId, selection.cycleId)).orderBy(asc(disputes.id));
+  if (rows.some(d => d.clientId !== cycle.clientId || d.serviceEngagementId !== cycle.serviceEngagementId)) return [];
+  return rows;
+}
+
+function recipient(d: Dispute) {
+  const policy = d.policyDecision ? JSON.parse(d.policyDecision) : null;
+  if (policy && (!policy.approved || policy.targetRecipient !== 'bureau')) return null;
+  if (deriveTargetRecipient(d) !== 'bureau') return null;
+  const key = d.bureau.toLowerCase();
+  return Object.hasOwn(BUREAU_ADDRESSES, key) ? BUREAU_ADDRESSES[key] : null;
+}
+
+async function collect(rows: Dispute[], audit: Audit) {
+  const { clientId } = rows[0];
+  await recordSensitiveRead(db, { ...audit, kind: 'client_record', clientId });
+  const [client] = await db.select({ firstName: clients.firstName, lastName: clients.lastName, streetAddress: clients.streetAddress, city: clients.city, state: clients.state, zipCode: clients.zipCode }).from(clients).where(and(eq(clients.id, clientId), isNull(clients.archivedAt)));
+  if (!client) return missing();
+  const c = decryptClientData(client);
+  if (Object.values(c).some(v => typeof v !== 'string' || !v.trim() || v === DECRYPTION_FAILED || /[\r\n]/.test(v))) return conflict('Complete the client mailing address first');
+  const sender = `${c.firstName} ${c.lastName}\n${c.streetAddress}\n${c.city}, ${c.state} ${c.zipCode}`;
+  const docs = await db.select().from(clientIdentityDocuments).where(eq(clientIdentityDocuments.clientId, clientId)).orderBy(desc(clientIdentityDocuments.createdAt), asc(clientIdentityDocuments.id));
+  const owned = docs.filter(doc => doc.clientId === clientId && doc.reviewStatus !== 'rejected');
+  const links = await db.select().from(evidencePackets).where(and(eq(evidencePackets.clientId, clientId), inArray(evidencePackets.disputeId, rows.map(d => d.id)))).orderBy(asc(evidencePackets.id));
+  const cache = new Map<string, Uint8Array>();
+  const packets: Packet[] = [];
+  const issues: Issue[] = [];
+  let total = 0;
+  for (const d of rows) {
+    const address = recipient(d);
+    const letter = decryptDisputeData({ letterContent: d.letterContent }).letterContent;
+    if (!address || typeof letter !== 'string' || !letter.trim() || letter === DECRYPTION_FAILED) {
+      issues.push({ dispute_id: d.id, code: 'LETTER_OR_RECIPIENT_UNAVAILABLE' });
+      continue;
+    }
+    const packet: Packet = { id: d.id, sender, recipient: address, letter, files: [] };
+    const ids = new Set<string>();
+    for (const type of ['government_id','proof_of_address']) {
+      const doc = owned.find(item => item.documentType === type && item.reviewStatus === 'accepted');
+      if (doc) ids.add(doc.id);
+      else issues.push({ dispute_id: d.id, code: 'MISSING_ENCLOSURE', missing: type });
+    }
+    const references = links.filter(link => link.disputeId === d.id && link.clientId === clientId).map(link => link.documentIds);
+    for (const json of [d.evidenceDocumentIds ?? '[]', ...references]) {
+      try { for (const id of z.array(z.string().min(1)).parse(JSON.parse(json))) ids.add(id); }
+      catch { issues.push({ dispute_id: d.id, code: 'MISSING_ENCLOSURE', missing: 'linked evidence' }); }
+    }
+    for (const id of ids) {
+      const doc = owned.find(item => item.id === id);
+      if (!doc || !isControlledEvidenceDocumentKey(doc.fileUrl) || !doc.fileUrl.startsWith(`client-documents/${clientId}/`) || doc.fileUrl.split('/').includes('..')) {
+        issues.push({ dispute_id: d.id, code: 'MISSING_ENCLOSURE', missing: 'linked document', document_id: id });
+        continue;
+      }
+      let bytes = cache.get(id);
+      if (!bytes) {
+        await recordSensitiveRead(db, { ...audit, kind: 'client_document', clientId, documentId: id });
+        bytes = await getFileFromR2(doc.fileUrl);
+        cache.set(id, bytes);
+      }
+      total += bytes.byteLength;
+      if (total > 64 * 1024 * 1024) return Response.json({ error: 'Packet exceeds 64 MB. Download smaller rounds.' }, { status: 413 });
+      packet.files.push({ id, fileName: doc.fileName, bytes });
+    }
+    packets.push(packet);
+  }
+  return { packets, issues };
+}
+
+async function recordReady(rows: Dispute[], engagementId: string, connectorId: string) {
+  await db.transaction(async tx => {
+    const refusal = await lockRestorationEngagementShared(tx, engagementId, rows[0].clientId);
+    if (refusal) throw refusal;
+    await refuseUnlessGateCleared(engagementId, tx);
+    for (const d of rows) {
+      if (d.sentAt || !['draft','ready'].includes(d.status ?? '') || d.deliveryStatus || d.externalMailId) continue;
+      const [saved] = await tx.update(disputes).set({ mailConnectorId: connectorId, deliveryStatus: 'ready_to_mail' }).where(and(
+        eq(disputes.id, d.id), eq(disputes.clientId, d.clientId), isNull(disputes.sentAt), isNull(disputes.deliveryStatus),
+        eq(disputes.letterContent, d.letterContent!), isNull(disputes.externalMailId), inArray(disputes.status, ['draft','ready']),
+      )).returning({ id: disputes.id });
+      if (!saved) throw conflict('Dispute changed. Reload and retry.');
+    }
+  });
+}
+
+export async function downloadPackets(selection: Selection, connector: MailDispatchConnector, draft: boolean, audit: Audit) {
+  const rows = await loadRound(selection);
+  if (!rows.length) return missing();
+  let engagementId: string | undefined;
+  try { engagementId = (await assertSubmissionAllowed(rows[0])).engagementId; }
+  catch (error) {
+    const refusal = disputeRefusalResponse(error);
+    if (!refusal) throw error;
+    if (!draft || (await refusal.clone().json()).code !== 'CANCELLATION_WINDOW_OPEN') return refusal;
+  }
+  for (const d of rows) {
+    await recordSensitiveRead(db, { ...audit, kind: 'dispute_letter', disputeId: d.id });
+    if (!draft && await findAwaitingClientConfirmation(d.id)) return conflict('Client confirmation required');
+  }
+  const collected = await collect(rows, audit);
+  if (collected instanceof Response) return collected;
+  const { packets, issues } = collected;
+  const result = await connector.dispatch(packets, draft);
+  if ('issues' in result) issues.push(...result.issues);
+  if (issues.length || 'issues' in result) {
+    const invalid = issues.find(i => i.code === 'UNSUPPORTED_ENCLOSURE_FORMAT');
+    const first = invalid ?? issues[0];
+    return Response.json({ ...first, error: 'Review the dispute packet before downloading.', issues }, { status: invalid ? 422 : 409 });
+  }
+  if (!draft && engagementId) await recordReady(rows, engagementId, connector.id);
+  return new Response(Uint8Array.from(result.bytes), { headers: {
+    'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${draft ? 'draft-' : ''}dispute-packet.pdf"`,
+    'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+  } });
+}

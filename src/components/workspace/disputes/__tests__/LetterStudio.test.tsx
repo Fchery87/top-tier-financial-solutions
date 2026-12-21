@@ -25,8 +25,10 @@ describe('LetterStudio', () => {
     render(<LetterStudio disputeId="dispute-1" initialLetter="Original letter" />);
 
     expect(await screen.findByText('Verification strategy')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download PDF Packet' })).toBeEnabled();
     const textarea = screen.getByRole('textbox', { name: 'Dispute letter content' });
     fireEvent.change(textarea, { target: { value: 'Updated letter' } });
+    expect(screen.getByRole('button', { name: 'Download PDF Packet' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: /save letter/i }));
 
     await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('/api/workspace/disputes/dispute-1/letter', expect.objectContaining({ method: 'PUT' })));
