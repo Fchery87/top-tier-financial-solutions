@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
-import { clients, inquiryDisputes } from '@/db/schema';
+import { clients, inquiryDisputes, personalInfoDisputes } from '@/db/schema';
 
 // The database answers by table, so these tests do not depend on each route's query order.
 const rowsByTable = vi.hoisted(() => new Map<unknown, unknown[]>());
@@ -10,10 +10,12 @@ const findCreditorAddressMock = vi.hoisted(() => vi.fn());
 const generateUniqueDisputeLetterMock = vi.hoisted(() => vi.fn());
 const generateMultiItemDisputeLetterMock = vi.hoisted(() => vi.fn());
 const persistMock = vi.hoisted(() => vi.fn());
+const recordSensitiveReadMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/client-workspace/client-active', () => import('@/__tests__/fixtures/client-active-open'));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: vi.fn(async () => ({ id: 'admin-1', email: 'admin@example.com', role: 'super_admin' })) }));
+vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: recordSensitiveReadMock }));
 vi.mock('@/lib/rate-limit-middleware', () => ({ rateLimited: () => (handler: unknown) => handler }));
 vi.mock('@/lib/rate-limit', () => ({ sensitiveLimiter: {} }));
 vi.mock('@/lib/db-encryption', () => {
@@ -136,6 +138,33 @@ describe('POST /api/workspace/disputes/generate-letter: recipient address per cr
     }
   });
 
+  it('does not accept a request address that carries no creditor name', async () => {
+    const { normalizedName: _name, ...nameless } = ALPHA;
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+
+    const resolved = await POST(post(url, { ...BASE, disputeItems: [entry('i-b', 'Beta Recovery')], recipientAddress: nameless }));
+    expect(resolved.status).toBe(200);
+    expect(addressOf(generateUniqueDisputeLetterMock)).toMatchObject({ street: '2 Beta Road' });
+
+    findCreditorAddressMock.mockResolvedValue(null);
+    const refused = await POST(post(url, { ...BASE, disputeItems: [entry('i-b', 'Beta Recovery')], recipientAddress: nameless }));
+    expect(refused.status).toBe(400);
+    await expect(refused.json()).resolves.toMatchObject({ code: 'RECIPIENT_ADDRESS_REQUIRED' });
+  });
+
+  it('refuses a recipientName that is not the item\'s creditor instead of redirecting the letter', async () => {
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+
+    const response = await POST(post(url, { ...BASE, disputeItems: [entry('i-b', 'Beta Recovery')], recipientName: 'Alpha Collections' }));
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ code: 'RECIPIENT_NAME_MISMATCH' });
+    expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
+
+    const same = await POST(post(url, { ...BASE, disputeItems: [entry('i-b', 'Beta Recovery')], recipientName: ' beta   RECOVERY ' }));
+    expect(same.status).toBe(200);
+  });
+
   it('refuses a combined letter whose items have different creditors', async () => {
     const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
 
@@ -188,6 +217,27 @@ describe('POST /api/workspace/disputes: recipient address', () => {
     await POST(create({ recipientAddress: ALPHA }));
 
     expect(addressOf(generateUniqueDisputeLetterMock)).toMatchObject({ street: '2 Beta Road' });
+  });
+
+  it('audits the decrypted read of a personal-information value', async () => {
+    rowsByTable.set(personalInfoDisputes, [{ id: 'pi-1', clientId: 'client-1', type: 'address', value: '742 Evergreen Terrace', bureau: 'experian' }]);
+    const { POST } = await import('@/app/api/workspace/disputes/route');
+
+    await POST(post(createUrl, {
+      clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'], disputeReason: 'Not mine',
+      itemKind: 'personal_info', itemId: 'pi-1',
+    }));
+
+    expect(recordSensitiveReadMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'client_record', clientId: 'client-1', actorUserId: 'admin-1' }));
+  });
+
+  it('refuses a recipientName that is not the item\'s creditor', async () => {
+    const { POST } = await import('@/app/api/workspace/disputes/route');
+
+    const response = await POST(create({ recipientName: 'Alpha Collections' }));
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ code: 'RECIPIENT_NAME_MISMATCH' });
   });
 
   it('refuses with RECIPIENT_ADDRESS_REQUIRED when no address resolves', async () => {

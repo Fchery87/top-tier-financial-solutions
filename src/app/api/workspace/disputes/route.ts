@@ -22,7 +22,8 @@ import { loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_B
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity, type LetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 import { isKnownBureauId, isSecondaryBureauId, typedDisputeItemSchema } from '@/lib/typed-dispute-items';
 import { isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
-import { RECIPIENT_ADDRESS_REQUIRED_BODY, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
+import { RECIPIENT_ADDRESS_REQUIRED_BODY, RECIPIENT_NAME_MISMATCH_BODY, recipientNameMismatch, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
 
 async function validateAdmin(capability: Capability) {
   return requireCapability(capability);
@@ -222,6 +223,13 @@ async function postHandler(request: NextRequest) {
           .where(and(eq(personalInfoDisputes.clientId, clientId), eq(personalInfoDisputes.id, canonicalItemId))).limit(1);
         if (!personal) return NextResponse.json({ error: 'Dispute item not found' }, { status: 404 });
         const decrypted = decryptPersonalInfoDisputeData(personal);
+        await recordSensitiveRead(db, {
+          actorUserId: adminUser.id,
+          route: '/api/workspace/disputes',
+          requestId: request.headers.get('x-request-id') ?? crypto.randomUUID(),
+          kind: 'client_record',
+          clientId,
+        });
         // The disputed value is not an account number: it gets its own field and is never masked or stored as one.
         typedItemData = { creditorName: 'Personal Information', disputedValue: decrypted.value, itemType: decrypted.type };
       } else {
@@ -293,11 +301,12 @@ async function postHandler(request: NextRequest) {
     // address, and a request address naming another creditor is not used.
     let recipientAddress: RecipientAddress | undefined;
     if (recipientNeedsAddress(resolvedRecipient)) {
-      const recipientName = typeof body.recipientName === 'string' && body.recipientName.trim()
-        ? body.recipientName
-        : negativeItem?.creditorName || typedItemData?.creditorName || '';
+      const itemCreditor = negativeItem?.creditorName || typedItemData?.creditorName || '';
+      if (recipientNameMismatch(body.recipientName, itemCreditor)) {
+        return NextResponse.json(RECIPIENT_NAME_MISMATCH_BODY, { status: 400 });
+      }
       const resolved = await resolveRecipientAddress({
-        name: recipientName,
+        name: itemCreditor,
         entityType: resolvedRecipient === 'collector' ? 'collector' : 'furnisher',
         inline: inlineRecipientAddress,
       });

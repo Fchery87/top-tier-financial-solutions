@@ -43,17 +43,35 @@ export class ReportedInfoTokenError extends Error {
   }
 }
 
-/** Replaces each placeholder with its value. Throws when the draft dropped, repeated or invented a placeholder. */
+const TOKEN_PATTERN = /\[\[REPORTED_INFO_(\d+)\]\]/g;
+
+/**
+ * Replaces each placeholder with its value in one pass, so a value that itself looks like a placeholder is written
+ * out literally and never expanded into another slot. Throws when the draft dropped, repeated or invented one.
+ */
 export function substituteReportedInfo(draft: string, values: Array<string | undefined>): string {
-  let text = draft;
+  const seen = new Map<number, number>();
+  for (const match of draft.matchAll(TOKEN_PATTERN)) {
+    const index = Number(match[1]) - 1;
+    seen.set(index, (seen.get(index) ?? 0) + 1);
+  }
   values.forEach((value, index) => {
-    if (!value) return;
-    const token = reportedInfoToken(index);
-    if (text.split(token).length !== 2) throw new ReportedInfoTokenError();
-    text = text.split(token).join(value);
+    if (value && seen.get(index) !== 1) throw new ReportedInfoTokenError();
   });
-  if (/\[\[REPORTED_INFO_\d+\]\]/.test(text)) throw new ReportedInfoTokenError();
-  return text;
+  for (const index of seen.keys()) {
+    if (!values[index]) throw new ReportedInfoTokenError();
+  }
+  return draft.replace(TOKEN_PATTERN, (_token, number: string) => values[Number(number) - 1] as string);
+}
+
+/** Puts each reported value back behind its placeholder, so text that goes to the provider never carries a value. */
+export function redactReportedInfo(text: string, values: Array<string | undefined>): string {
+  let redacted = text;
+  values.forEach((value, index) => {
+    // Case-insensitive: lint messages quote lower-cased letter text.
+    if (value) redacted = redacted.replace(new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), () => reportedInfoToken(index));
+  });
+  return redacted;
 }
 
 /** The recipient block: the name and, when resolved, the full street address. */

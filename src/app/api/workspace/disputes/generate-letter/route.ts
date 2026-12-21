@@ -26,7 +26,7 @@ import { buildCfpbPacket } from '@/lib/cfpb-packets/store';
 import { cfpbRefusalResponse } from '@/lib/cfpb-packets/refusal';
 import { decryptDisputeData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
 import { isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
-import { RECIPIENT_ADDRESS_REQUIRED_BODY, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
+import { RECIPIENT_ADDRESS_REQUIRED_BODY, RECIPIENT_NAME_MISMATCH_BODY, recipientNameMismatch, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
 import { normalizeCreditorName } from '@/lib/creditor-address-store';
 
 import { normalizeDisputeItemKind, type DisputeItemKind } from '@/lib/high-risk-claim-registry';
@@ -227,9 +227,12 @@ async function resolveLetterRecipient(input: {
       ),
     };
   }
-  const override = typeof input.override === 'string' ? input.override.trim() : '';
+  const creditor = input.names[0] ?? '';
+  if (recipientNameMismatch(input.override, creditor)) {
+    return { ok: false, response: NextResponse.json(RECIPIENT_NAME_MISMATCH_BODY, { status: 400 }) };
+  }
   const address = await resolveRecipientAddress({
-    name: override || input.names[0] || '',
+    name: creditor,
     entityType: input.recipient === 'collector' ? 'collector' : 'furnisher',
     inline: input.inline,
   });

@@ -50,8 +50,9 @@ const FORMAT_MESSAGE = /^(Failed to parse PDF|Truncated PDF|Invalid (page|rotati
  * Whether embedding failed because the file is not a readable PDF, PNG or JPEG: our own format checks, pdf-lib's
  * PDF parse and structure errors, and the image decoders (the PNG decoder throws plain strings).
  */
-export function isEnclosureFormatError(error: unknown): boolean {
-  if (typeof error === 'string') return true;
+export function isEnclosureFormatError(error: unknown, fileName: string): boolean {
+  // The PNG decoder throws plain strings; any other thrown string is not a format error.
+  if (typeof error === 'string') return /\.png$/i.test(fileName);
   if (!(error instanceof Error)) return false;
   if (
     error instanceof PDFParsingError
@@ -87,7 +88,8 @@ export async function renderCfpbEvidenceBundle(input: {
       if (/\.pdf$/i.test(file.fileName)) {
         try {
           const source = await PDFDocument.load(file.bytes, { throwOnInvalidObject: true });
-          source.getPageCount();
+          // The same page limit as the embed step.
+          if (!source.getPageCount() || source.getPageCount() > 100) throw new Error('Invalid page count');
           source.getForm().getFields();
         } catch {
           throw new CfpbEnclosureFormatError(file.id, file.fileName);
@@ -97,7 +99,7 @@ export async function renderCfpbEvidenceBundle(input: {
     } catch (error) {
       // Only a file the bundle cannot read is the file's fault (422); anything else is ours and propagates.
       if (error instanceof CfpbEnclosureFormatError) throw error;
-      if (isEnclosureFormatError(error)) throw new CfpbEnclosureFormatError(file.id, file.fileName);
+      if (isEnclosureFormatError(error, file.fileName)) throw new CfpbEnclosureFormatError(file.id, file.fileName);
       throw error;
     }
   }

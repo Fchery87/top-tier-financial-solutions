@@ -13,6 +13,7 @@ import { buildDisputeLetterPrompt } from '@/lib/letter-rendering/build-dispute-l
 import { buildMultiItemDisputeLetterPrompt } from '@/lib/letter-rendering/build-multi-item-dispute-letter-prompt';
 import { lintGeneratedLetter } from '@/lib/letter-lint';
 import { NON_BUREAU_METHODOLOGIES } from '@/lib/non-bureau-dispute';
+import { substituteReportedInfo } from '@/lib/letter-rendering/non-bureau-letter';
 
 const ADDRESS = { street: '500 Collector Way', city: 'Buffalo', state: 'NY', zip: '14201' };
 const CLIENT = { fullName: 'Jane Sample', streetAddress: '100 Main St', city: 'Albany', state: 'NY', zip: '12207' };
@@ -218,6 +219,28 @@ describe('personal-information letter item', () => {
     expect(String(generateLetterDraftMock.mock.calls[1][0].prompt)).not.toContain('742 Evergreen Terrace');
     expect(result).toMatchObject({ source: 'template_fallback', failureReason: 'lint_failed' });
     expect(result.letter).toContain('Reported information: 742 Evergreen Terrace');
+  });
+
+  it('never sends a reported value back to the provider in retry feedback', async () => {
+    getLLMConfigMock.mockResolvedValue({ provider: 'custom', model: 'm', apiKey: 'key', maxTokens: 1000 });
+    // The first draft is substituted and then fails lint on an account number the source data does not have, and the
+    // lint message quotes letter text that contains the reported value as the creditor line.
+    generateLetterDraftMock.mockResolvedValue(`${AI_BODY('[[REPORTED_INFO_1]]')}\nCreditor Name: 742 Evergreen Terrace`);
+
+    const result = await generateUniqueDisputeLetter(personalParams);
+
+    expect(generateLetterDraftMock).toHaveBeenCalledTimes(2);
+    for (const call of generateLetterDraftMock.mock.calls) expect(String(call[0].prompt).toLowerCase()).not.toContain('742 evergreen terrace');
+    expect(String(generateLetterDraftMock.mock.calls[1][0].prompt)).toContain('[[REPORTED_INFO_1]]');
+    expect(result.source).toBe('template_fallback');
+  });
+
+  it('writes a value that looks like a placeholder out literally, never expanding it into another slot', () => {
+    const letter = substituteReportedInfo('A [[REPORTED_INFO_1]] and B [[REPORTED_INFO_2]]', ['see [[REPORTED_INFO_2]]', 'second']);
+    expect(letter).toBe('A see [[REPORTED_INFO_2]] and B second');
+    expect(() => substituteReportedInfo('only [[REPORTED_INFO_1]]', ['x', 'y'])).toThrow();
+    expect(() => substituteReportedInfo('[[REPORTED_INFO_1]] [[REPORTED_INFO_1]]', ['x'])).toThrow();
+    expect(() => substituteReportedInfo('[[REPORTED_INFO_1]] [[REPORTED_INFO_3]]', ['x'])).toThrow();
   });
 
   it('falls back for a multi-item letter that alters the placeholder', async () => {

@@ -19,13 +19,25 @@ export async function resolveRecipientAddress(input: {
 }): Promise<RecipientAddress | null> {
   const wanted = normalizeCreditorName(input.name);
   if (isCompleteRecipientAddress(input.inline)) {
+    // An address must say whose it is: one with no name cannot be shown to belong to this recipient.
     const inlineName = input.inline.normalizedName?.trim();
-    if (!inlineName || normalizeCreditorName(inlineName) === wanted) return input.inline;
+    if (inlineName && normalizeCreditorName(inlineName) === wanted) return input.inline;
   }
   if (!wanted) return null;
   const found = await findCreditorAddress(input.name, input.entityType);
   return isCompleteRecipientAddress(found) ? found : null;
 }
+
+/** True when a request names a recipient that is not the item's own creditor (it must not redirect the letter). */
+export function recipientNameMismatch(requested: unknown, itemCreditor: string): boolean {
+  if (typeof requested !== 'string' || !requested.trim()) return false;
+  return normalizeCreditorName(requested) !== normalizeCreditorName(itemCreditor);
+}
+
+export const RECIPIENT_NAME_MISMATCH_BODY = {
+  error: 'The recipient name does not match the item\'s creditor',
+  code: 'RECIPIENT_NAME_MISMATCH',
+} as const;
 
 /** Whether a letter to this recipient needs a mailing address: anyone but a bureau or the CFPB. */
 export function recipientNeedsAddress(recipient: string | null | undefined): boolean {

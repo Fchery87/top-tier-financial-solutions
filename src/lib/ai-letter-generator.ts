@@ -13,7 +13,7 @@ import type { LetterConsumerIdentity, LetterResponseFormat } from './letter-rend
 import { buildMultiItemDisputeLetterPrompt } from './letter-rendering/build-multi-item-dispute-letter-prompt';
 import { formatCalendarDate, formatLetterDate } from './letter-rendering/letter-dates';
 import type { RecipientAddress } from './non-bureau-dispute';
-import { buildNonBureauFallbackBody, nonBureauMethodologyFor, renderNonBureauRecipient, substituteReportedInfo } from './letter-rendering/non-bureau-letter';
+import { buildNonBureauFallbackBody, nonBureauMethodologyFor, redactReportedInfo, renderNonBureauRecipient, substituteReportedInfo } from './letter-rendering/non-bureau-letter';
 
 export { renderGeneratedLetter } from './letter-rendering/render-generated-letter';
 export { buildDisputeLetterPrompt } from './letter-rendering/build-dispute-letter-prompt';
@@ -71,6 +71,8 @@ async function renderWithFallback(options: {
   fallback: () => string;
   lint: (letter: string) => void;
   librarySelection?: Selection;
+  /** Disputed personal values, by placeholder slot: they are redacted from any text sent back to the provider. */
+  reportedValues?: Array<string | undefined>;
   recipientAddress?: RecipientAddress;
   dunningNoticeDate?: string | Date | null;
 }): Promise<LetterGenerationResult> {
@@ -91,7 +93,7 @@ async function renderWithFallback(options: {
 }
 
 async function generateOrFallBack(
-  options: { llmConfig: LLMConfig; buildPrompt: (feedback?: string) => string; render: (draft: string) => string; lint: (letter: string) => void },
+  options: { llmConfig: LLMConfig; buildPrompt: (feedback?: string) => string; render: (draft: string) => string; lint: (letter: string) => void; reportedValues?: Array<string | undefined> },
   fallbackResult: (failureReason: LetterFallbackReason, error?: unknown) => LetterGenerationResult,
 ): Promise<LetterGenerationResult> {
   if (!options.llmConfig.apiKey) return fallbackResult('missing_api_key');
@@ -110,7 +112,9 @@ async function generateOrFallBack(
       return { letter, source: 'ai' };
     } catch (error) {
       if (attempt === 0) {
-        feedback = `The previous draft failed deterministic linting. Correct these findings and do not add unsupported claims: ${error instanceof Error ? error.message : 'lint failure'}`;
+        // Lint runs on the letter with real values in it; its messages may quote them, and the provider must not see them.
+        const message = redactReportedInfo(error instanceof Error ? error.message : 'lint failure', options.reportedValues ?? []);
+        feedback = `The previous draft failed deterministic linting. Correct these findings and do not add unsupported claims: ${message}`;
         continue;
       }
       return fallbackResult('lint_failed', error);
@@ -364,6 +368,7 @@ export async function generateUniqueDisputeLetter(params: GenerateLetterParams):
     render: (draft) => renderSingleItemLetter(substituteReportedInfo(draft, [params.itemData.disputedValue]), params),
     fallback: () => renderSingleItemLetter(buildNeutralFallbackLetter(params), params),
     lint: (letter) => assertLetterLint(letter, buildLetterLintContext(params)),
+    reportedValues: [params.itemData.disputedValue],
     librarySelection: params.librarySelection,
   });
 }
@@ -396,6 +401,7 @@ export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLe
     render: (draft) => renderMultiItemLetter(substituteReportedInfo(draft, params.items.map(item => item.disputedValue)), params),
     fallback: () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params),
     lint: (letter) => assertLetterLint(letter, buildMultiItemLetterLintContext(params)),
+    reportedValues: params.items.map(item => item.disputedValue),
     librarySelection: params.librarySelection,
   });
 }

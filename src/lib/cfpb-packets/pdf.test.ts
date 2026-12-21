@@ -43,6 +43,15 @@ describe('renderCfpbEvidenceBundle enclosures', () => {
     expect(error).toMatchObject({ documentId: 'doc-1', fileName });
   });
 
+  it('refuses a PDF over the page limit before embedding it', async () => {
+    appendMock.fail = null;
+    const big = await PDFDocument.create();
+    for (let page = 0; page < 101; page += 1) big.addPage();
+    const error = await bundle({ id: 'big', fileName: 'big.pdf', bytes: await big.save() }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(CfpbEnclosureFormatError);
+  });
+
   it('rethrows an error that is not about the file, instead of blaming it', async () => {
     const unexpected = new TypeError('Cannot read properties of undefined');
     appendMock.fail = unexpected;
@@ -54,10 +63,11 @@ describe('renderCfpbEvidenceBundle enclosures', () => {
   });
 
   it('classifies only format failures', () => {
-    expect(isEnclosureFormatError('PNG decode failed')).toBe(true);
-    expect(isEnclosureFormatError(new Error('Unsupported file'))).toBe(true);
-    expect(isEnclosureFormatError(new Error('ECONNRESET'))).toBe(false);
-    expect(isEnclosureFormatError(new RangeError('Invalid array length'))).toBe(false);
-    expect(isEnclosureFormatError(undefined)).toBe(false);
+    expect(isEnclosureFormatError('PNG decode failed', 'scan.png')).toBe(true);
+    expect(isEnclosureFormatError('some thrown string', 'proof.pdf')).toBe(false);
+    expect(isEnclosureFormatError(new Error('Unsupported file'), 'a.gif')).toBe(true);
+    expect(isEnclosureFormatError(new Error('ECONNRESET'), 'a.pdf')).toBe(false);
+    expect(isEnclosureFormatError(new RangeError('Invalid array length'), 'a.pdf')).toBe(false);
+    expect(isEnclosureFormatError(undefined, 'a.pdf')).toBe(false);
   });
 });
