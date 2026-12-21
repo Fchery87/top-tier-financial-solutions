@@ -37,7 +37,7 @@ function renderLetter(pdf: PDFDocument, font: PDFFont, packet: Packet) {
   }
 }
 
-async function append(pdf: PDFDocument, file: Enclosure) {
+export async function appendPdfEnclosure(pdf: PDFDocument, file: Enclosure) {
   const { bytes, fileName } = file;
   if (/\.pdf$/i.test(fileName)) {
     if (!Buffer.from(bytes.subarray(-1024)).includes('%%EOF')) throw Error('Truncated PDF');
@@ -81,7 +81,7 @@ export async function renderPackets(packets: Packet[], draft: boolean) {
     try { renderLetter(pdf, font, packet); }
     catch { issues.push({ dispute_id: packet.id, code: 'LETTER_NOT_PRINTABLE' }); }
     for (const file of packet.files) {
-      try { await append(pdf, file); }
+      try { await appendPdfEnclosure(pdf, file); }
       catch {
         issues.push({ dispute_id: packet.id, code: 'UNSUPPORTED_ENCLOSURE_FORMAT', document_id: file.id, filename: file.fileName });
       }

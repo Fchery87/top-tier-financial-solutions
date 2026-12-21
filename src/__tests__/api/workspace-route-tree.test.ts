@@ -67,6 +67,8 @@ dispute-cycles/[id]/packets/route.ts
 dispute-cycles/[id]/route.ts
 dispute-cycles/route.ts
 disputes/[id]/cfpb-eligibility/route.ts
+disputes/[id]/cfpb-packet/pdf/route.ts
+disputes/[id]/cfpb-packet/route.ts
 disputes/[id]/letter/lint/route.ts
 disputes/[id]/letter/revisions/[revisionId]/revert/route.ts
 disputes/[id]/letter/rewrite/route.ts

@@ -129,6 +129,9 @@ export async function GET(
         bureau: dispute.bureau,
         dispute_reason: dispute.disputeReason,
         dispute_type: dispute.disputeType,
+        target_recipient: dispute.escalationPath || (() => {
+          try { return JSON.parse(dispute.policyDecision || '{}').targetRecipient || null; } catch { return null; }
+        })(),
         status: dispute.status,
         round: dispute.round,
         letter_content: dispute.letterContent,
