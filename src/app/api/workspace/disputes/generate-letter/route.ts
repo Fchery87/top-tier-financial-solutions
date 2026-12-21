@@ -382,10 +382,10 @@ async function postHandler(request: NextRequest) {
     }
     const { policyDecision, evidencePacketIds } = claimDecision;
     const resolvedRecipient = policyDecision.targetRecipient;
-    // A request that leaves the dunning notice date out keeps the one recorded for these items (a regeneration).
-    const letterDunningNoticeDate = recipientNeedsAddress(resolvedRecipient)
-      ? await resolveDunningNoticeDate({ requested: dunningNoticeDate, clientId, itemIds: letterItemRefs(body).map(ref => ref.id) })
-      : (typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null);
+    // A request that leaves the dunning notice date out reuses the one recorded for the same recipient (a regeneration).
+    const dunningFor = async (creditorName: string | null | undefined) => recipientNeedsAddress(resolvedRecipient)
+      ? resolveDunningNoticeDate({ requested: dunningNoticeDate, clientId, itemIds: letterItemRefs(body).map(ref => ref.id), creditorName })
+      : { letter: typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null, record: parseDunningNoticeDate(dunningNoticeDate) };
 
     if (resolvedRecipient === 'cfpb') {
       // The packet carries the client's records: reading it needs clients:read as well, like the mail packet routes.
@@ -561,6 +561,7 @@ async function postHandler(request: NextRequest) {
       });
       if (!combinedRecipient.ok) return combinedRecipient.response;
       const recipientAddress = combinedRecipient.address;
+      const dunning = await dunningFor(validItems[0] ? mapPayloadToItemData(validItems[0]).creditorName : null);
 
       // Generate combined letter
       const combinedSelection = await selectLibraryForGeneration({
@@ -584,7 +585,7 @@ async function postHandler(request: NextRequest) {
         customReason: customReason,
          methodology: methodology,
          recipientAddress,
-         dunningNoticeDate: letterDunningNoticeDate,
+         dunningNoticeDate: dunning.letter,
         metro2Violations: metro2Violations,
         enclosures: enclosures,
         librarySelection: combinedSelection,
@@ -615,7 +616,7 @@ async function postHandler(request: NextRequest) {
         actorUserId: adminUser.id,
          evidencePacketIds,
          enclosureIds,
-         dunningNoticeDate: parseDunningNoticeDate(dunningNoticeDate),
+         dunningNoticeDate: dunning.record,
         disputeCycleId: disputeCycle?.id,
       });
       await markRoundLettersGenerated(disputeCycle, adminUser.id);
@@ -670,6 +671,7 @@ async function postHandler(request: NextRequest) {
     });
     if (!singleRecipient.ok) return singleRecipient.response;
     const recipientAddress = singleRecipient.address;
+    const dunning = await dunningFor(payloadData.creditorName);
     const selection = await selectLibraryForGeneration({
       round: typeof round === 'number' ? round : 1,
       targetRecipient: resolvedRecipient,
@@ -702,7 +704,7 @@ async function postHandler(request: NextRequest) {
       reasonCodes: reasonCodes,
        customReason: customReason,
        recipientAddress,
-       dunningNoticeDate: letterDunningNoticeDate,
+       dunningNoticeDate: dunning.letter,
        librarySelection: selection,
     });
 
@@ -742,7 +744,7 @@ async function postHandler(request: NextRequest) {
       actorUserId: adminUser.id,
        evidencePacketIds,
        enclosureIds,
-       dunningNoticeDate: parseDunningNoticeDate(dunningNoticeDate),
+       dunningNoticeDate: dunning.record,
       disputeCycleId: disputeCycle?.id,
     });
     await markRoundLettersGenerated(disputeCycle, adminUser.id);

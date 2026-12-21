@@ -50,7 +50,8 @@ export function toAnalysisInput(item: EffectiveItemWithAccount, clientState: str
 
 /**
  * The analysis a letter to one bureau may cite, decided here from the database: only this client's items, only those
- * reported on that bureau (another bureau's findings never reach this letter), read from Effective Values. The
+ * reported on that bureau, plus legacy items stored as 'combined', which belong to every bureau letter (another
+ * bureau's findings never reach this letter), read from Effective Values. The
  * wizard's own analysis is never trusted for a letter.
  */
 export async function analyzeItemsForBureau(input: {
@@ -63,7 +64,7 @@ export async function analyzeItemsForBureau(input: {
   if (ids.length === 0) return [];
   const bureau = input.bureau.trim().toLowerCase();
   const items = (await loadEffectiveNegativeItemsWithAccounts({ ids }))
-    .filter(item => item.clientId === input.clientId && (item.bureau ?? '').toLowerCase() === bureau);
+    .filter(item => item.clientId === input.clientId && ['combined', bureau].includes((item.bureau ?? '').toLowerCase()));
   if (items.length === 0) return [];
   const clientState = await loadClientResidenceState(input.clientId);
   return analyzeNegativeItems(items.map(item => toAnalysisInput(item, clientState)), input.round);

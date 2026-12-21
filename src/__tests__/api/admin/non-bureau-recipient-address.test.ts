@@ -295,21 +295,31 @@ describe('dunning notice date on generate-letter', () => {
     expect(stored()).toBeNull();
   });
 
-  it('states the window from the stored date when the request omits it', async () => {
-    rowsByTable.set(disputes, [{ dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
+  it('states the window from the date recorded for the same recipient, and records that date on the dispute', async () => {
+    rowsByTable.set(disputes, [{ creditorName: 'ALPHA COLLECTIONS', dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
     await generate({});
     expect(generateUniqueDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toEqual(new Date('2026-10-01T00:00:00.000Z'));
+    expect(stored()).toEqual(new Date('2026-10-01T00:00:00.000Z'));
+  });
+
+  it('never reuses a date recorded for a different creditor', async () => {
+    rowsByTable.set(disputes, [{ creditorName: 'Beta Recovery', dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
+    await generate({});
+    expect(generateUniqueDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toBeNull();
     expect(stored()).toBeUndefined();
   });
 
-  it('prefers the date in the request, and an explicit null skips the stored date', async () => {
-    rowsByTable.set(disputes, [{ dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
+  it('prefers the date in the request, and an explicit null skips the recorded date', async () => {
+    rowsByTable.set(disputes, [{ creditorName: 'Alpha Collections', dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
     await generate({ dunningNoticeDate: '2026-11-01T00:00:00.000Z' });
     expect(generateUniqueDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toBe('2026-11-01T00:00:00.000Z');
+    expect(stored()).toEqual(new Date('2026-11-01T00:00:00.000Z'));
 
     generateUniqueDisputeLetterMock.mockClear();
+    persistMock.mockClear();
     await generate({ dunningNoticeDate: null });
     expect(generateUniqueDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toBeNull();
+    expect(stored()).toBeNull();
   });
 
   it('refuses a date that is not a date', async () => {

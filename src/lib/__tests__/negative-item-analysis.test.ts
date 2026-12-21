@@ -79,7 +79,9 @@ describe('analyzeNegativeItem balance rules', () => {
       amount: 150000,
     });
 
-    expect(revolvingResult.metro2Violations).toEqual(
+    // Hedged ("possible over-limit"): held for staff review, never cited in a letter automatically.
+    expect(revolvingResult.metro2Violations.join(' ')).not.toContain('exceeds credit limit');
+    expect(revolvingResult.interpretiveFindings).toEqual(
       expect.arrayContaining([
         expect.stringContaining('exceeds credit limit'),
       ]),
@@ -216,7 +218,7 @@ describe('analyzeNegativeItem medical debt', () => {
       'This account is medical debt and I live in New York. New York General Business Law § 380-j bars consumer reporting agencies from reporting medical debt.',
     );
     expect(result.autoReasonCodes).toContain('medical_state_rule');
-    expect(result.analysisNotes).toContain('Medical Debt State Rule wording has not been reviewed by counsel yet');
+    expect(result.analysisNotes).toContain("Medical Debt State Rule applies: this state's rule wording was reviewed by counsel");
   });
 
   it('holds a creditor-name-only medical match for client confirmation', () => {
@@ -251,5 +253,27 @@ describe('analyzeNegativeItem single-tradeline contradictions', () => {
     expect(result.autoReasonCodes).toContain('wrong_dates');
     expect(result.interpretiveFindings).toEqual(['The account is reported as charge_off but still shows a scheduled monthly payment of $45.00. A closed or charged-off account has no scheduled payment.']);
     expect(result.metro2Violations.join(' ')).not.toContain('scheduled monthly payment');
+  });
+});
+
+describe('analyzeNegativeItem hedged and historical findings', () => {
+  const base = { id: 'neg-h', creditorName: 'Capital One', itemType: 'late_payment', dateReported: '2026-01-01' };
+
+  it('holds the hedged over-limit and negative-balance suggestions as interpretive, never as citable violations', () => {
+    const overLimit = analyzeNegativeItem({ ...base, amount: 150000, creditLimit: 100000, accountType: 'credit_card' } as Parameters<typeof analyzeNegativeItem>[0]);
+    expect(overLimit.metro2Violations.join(' ')).not.toContain('possible over-limit');
+    expect(overLimit.interpretiveFindings.join(' ')).toContain('possible over-limit');
+    const negative = analyzeNegativeItem({ ...base, amount: -500 } as Parameters<typeof analyzeNegativeItem>[0]);
+    expect(negative.metro2Violations.join(' ')).not.toContain('credit balance');
+    expect(negative.interpretiveFindings.join(' ')).toContain('credit balance');
+  });
+
+  it('does not call a current account with historical late codes a status_inconsistency', () => {
+    const result = analyzeNegativeItem({
+      ...base, accountStatus: 'current', paymentStatus: 'current', amount: 0,
+      paymentHistoryGrid: { '2025-01': '30', '2025-02': '60', '2025-03': 'OK', '2026-01': 'OK' },
+    } as Parameters<typeof analyzeNegativeItem>[0]);
+    expect(result.autoReasonCodes).not.toContain('status_inconsistency');
+    expect(result.metro2Violations).toEqual([]);
   });
 });

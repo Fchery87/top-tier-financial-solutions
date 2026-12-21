@@ -59,6 +59,9 @@ export function useAIAnalysis({
   React.useEffect(() => { failedAnalysisItemsRef.current = failedAnalysisItems; }, [failedAnalysisItems]);
   React.useEffect(() => { analysisRetryCountRef.current = analysisRetryCount; }, [analysisRetryCount]);
 
+  // The removed analysis settings left a preferences key behind; clear it once.
+  React.useEffect(() => { try { localStorage.removeItem('dispute-analysis-preferences'); } catch { /* storage unavailable */ } }, []);
+
   const analyzeItemsWithAI = React.useCallback(async (retryFailedOnly: boolean = false): Promise<{ analyses: AIAnalysisResult[]; summary: AIAnalysisSummary } | null> => {
     const itemsToAnalyze = retryFailedOnly ? Array.from(failedAnalysisItemsRef.current) : getSelectedItems();
     if (itemsToAnalyze.length === 0) return null;

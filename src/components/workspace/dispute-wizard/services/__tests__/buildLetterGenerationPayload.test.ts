@@ -178,6 +178,12 @@ describe('buildLetterGenerationPayload', () => {
     });
   });
 
+  it('does not send metro2Violations on a single bureau letter, since the server decides them', () => {
+    const plan = buildLetterGenerationPayload(baseInput({ targetRecipient: 'bureau', combineItemsPerBureau: false }));
+    expect(plan.requests.length).toBeGreaterThan(0);
+    for (const request of plan.requests) expect(request.body.metro2Violations).toBeUndefined();
+  });
+
   it('never sends one shared recipient address: the server resolves each creditor\'s own', () => {
     const recipientAddress: RecipientAddress = {
       normalizedName: 'Bank One', entityType: 'furnisher', street: '1 Main St', city: 'Albany', state: 'NY', zip: '12207',

@@ -421,6 +421,15 @@ describe('findings on a combined bureau letter', () => {
     expect(text).not.toContain('Violation text the client sent');
   });
 
+  it('includes a legacy item stored with bureau combined in every bureau letter', async () => {
+    arrangeItems([collection('i-legacy', { bureau: 'combined', creditorName: 'Midland Credit' })]);
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+
+    await POST(combined(['i-legacy']));
+
+    expect((cited() ?? []).join('\n')).toContain('Midland Credit');
+  });
+
   it('writes findings from the corrected Effective Values, not the raw item or the wizard entry', async () => {
     arrangeItems([collection('item-1', { creditorName: 'MIDLND' })], [correction]);
     const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');

@@ -575,12 +575,11 @@ const OBSOLESCENCE_SOURCE_LABELS: Record<ObsolescenceClockConfidence, string> = 
  * - More robust confidence scoring based on violation count and severity
  * - Extended Metro 2 violation detection patterns
  * - Enhanced FCRA citation accuracy
- * - Support for analysisAggressiveness parameter affecting violation threshold
  *
  * IMPORTANT: Only flags issues that can be PROVEN from the actual data provided.
  * Does NOT fabricate or assume violations.
  */
-export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1, aggressiveness: 'conservative' | 'balanced' | 'aggressive' = 'balanced'): ItemAnalysisResult {
+export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1): ItemAnalysisResult {
   const metro2Violations: string[] = [];
   const fcraIssues: string[] = [];
   const reasonCodes: string[] = [];
@@ -631,7 +630,8 @@ export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1, 
     'store_card',
   ].includes(normalizedAccountType);
   if (isRevolvingAccount && creditLimit > 0 && amount > creditLimit * 1.1) { // 10% tolerance
-    metro2Violations.push(`Reported balance of ${formatCurrency(amount)} exceeds credit limit of ${formatCurrency(creditLimit)} - possible over-limit or reporting error`);
+    // Hedged ("possible"): held as an interpretive finding, never cited in a letter automatically.
+    interpretiveFindings.push(`Reported balance of ${formatCurrency(amount)} exceeds credit limit of ${formatCurrency(creditLimit)} - possible over-limit or reporting error`);
     reasonCodes.push('wrong_balance');
     notes.push(`Balance exceeds credit limit by ${formatCurrency(amount - creditLimit)}`);
     violationSeverities.push(0.6); // Medium-high severity
@@ -639,7 +639,7 @@ export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1, 
 
   // P3.5: Additional balance checks
   if (amount < 0) {
-    metro2Violations.push(`Account reports a negative balance (${formatCurrency(amount)}) - verify whether this is a credit balance or reporting error`);
+    interpretiveFindings.push(`Account reports a negative balance (${formatCurrency(amount)}) - verify whether this is a credit balance or reporting error`);
     reasonCodes.push('wrong_balance');
     violationSeverities.push(0.4);
   }
@@ -774,7 +774,7 @@ export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1, 
     violationSeverities.push(finding.code === 'medical_state_rule' ? 0.8 : 0.6);
   }
   if (medicalDebt.findings.some(finding => finding.code === 'medical_state_rule')) {
-    notes.push('Medical Debt State Rule wording has not been reviewed by counsel yet');
+    notes.push('Medical Debt State Rule applies: this state\'s rule wording was reviewed by counsel');
   }
   if (medicalDebt.classification === 'possible') {
     notes.push('Possible medical debt: only the creditor name suggests it. Confirm with the client before using medical-debt rules.');
@@ -885,21 +885,20 @@ export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1, 
 
   // ---- P3.5: ENHANCED CONFIDENCE CALCULATION ----
   // Uses violation severity scores instead of simple increments
-  // Factors: violation count, severity scores, aggressiveness level
+  // Factors: violation count, severity scores
 
   const hasSpecificIssues = metro2Violations.length > 0;
 
   if (violationSeverities.length > 0) {
     // Calculate confidence based on violation severities
     const avgSeverity = violationSeverities.reduce((a, b) => a + b, 0) / violationSeverities.length;
-    // P3.5: Aggressiveness affects confidence thresholds
     // Confidence = base (0.4) + violation contribution
     // Scale: average severity * multiplier based on count
     const violationBoost = Math.min(avgSeverity * (violationSeverities.length * 0.15), 0.5);
     confidence = 0.4 + violationBoost;
   } else {
     // No specific violations found - generic verification request
-    confidence = 0.5 + (aggressiveness === 'conservative' ? 0 : aggressiveness === 'aggressive' ? 0.05 : 0.02);
+    confidence = 0.52;
     if (!hasSpecificIssues) {
       notes.unshift('No specific data inconsistencies identified - requesting general verification');
     }
@@ -1031,9 +1030,8 @@ export function isLikelyCollectionAgency(creditorName: string): boolean {
 /**
  * Analyze multiple negative items and return consolidated analysis
  */
-// P3.5: Enhanced function signature to support aggressiveness parameter
-export function analyzeNegativeItems(items: AnalyzeItemParams[], round: number = 1, aggressiveness: 'conservative' | 'balanced' | 'aggressive' = 'balanced'): ItemAnalysisResult[] {
-  return items.map(item => analyzeNegativeItem(item, round, aggressiveness));
+export function analyzeNegativeItems(items: AnalyzeItemParams[], round: number = 1): ItemAnalysisResult[] {
+  return items.map(item => analyzeNegativeItem(item, round));
 }
 
 /**

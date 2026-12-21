@@ -54,7 +54,7 @@ export async function POST(request: Request) {
     const analyses = analyzeNegativeItems(items.map((item) => toAnalysisInput(item, clientState)), round);
 
     // Only objective reasons select an item: the bare verification_required every item type carries is not one.
-    const statusById = new Map(items.map((item) => [item.id, { accountStatus: item.account?.accountStatus, paymentStatus: item.account?.paymentStatus }]));
+    const statusById = new Map(items.map((item) => [item.id, { accountStatus: item.account?.accountStatus, paymentStatus: item.account?.paymentStatus, paymentHistoryGrid: toAnalysisInput(item, clientState).paymentHistoryGrid }]));
     const recommendedAnalyses = analyses.filter((analysis) => isGenuinelyDisputable(analysis, statusById.get(analysis.itemId) ?? {}));
 
     const recommendedItemIds = recommendedAnalyses.map((a) => a.itemId);
