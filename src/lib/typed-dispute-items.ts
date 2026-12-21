@@ -33,8 +33,8 @@ export function isKnownBureauId(value: string): boolean {
 export function normalizeTypedDisputeItem(value: unknown): TypedDisputeItem | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;
-  const itemKind = raw.item_kind ?? (raw.negativeItemId ? 'tradeline' : undefined);
-  const itemId = raw.item_id ?? raw.negativeItemId;
+  const itemKind = raw.item_kind ?? raw.itemKind ?? (raw.negativeItemId ? 'tradeline' : undefined);
+  const itemId = raw.item_id ?? raw.itemId ?? raw.negativeItemId;
   const bureau = raw.bureau ?? (Array.isArray(raw.bureaus) ? raw.bureaus[0] : undefined);
   const reasonCode = raw.reason_code ?? raw.reasonCode;
   const reasonText = raw.reason_text ?? raw.reasonText;

@@ -24,8 +24,16 @@ export async function createSelectedDraft(input: { clientId: string; serviceEnga
       personalIds.length ? tx.select({ id: personalInfoDisputes.id }).from(personalInfoDisputes).where(and(eq(personalInfoDisputes.clientId, input.clientId), inArray(personalInfoDisputes.id, personalIds))) : [],
       inquiryIds.length ? tx.select({ id: inquiryDisputes.id }).from(inquiryDisputes).where(and(eq(inquiryDisputes.clientId, input.clientId), inArray(inquiryDisputes.id, inquiryIds))) : [],
     ]);
-    const owned = new Set([...items, ...personal, ...inquiries].map(item => item.id));
-    if (selections.some((entry) => !isKnownBureauId(entry.bureau) || (entry.item_kind !== 'secondary_bureau' && !owned.has(entry.item_id)) || (entry.item_kind === 'secondary_bureau' && (!isSecondaryBureauId(entry.item_id) || entry.bureau !== entry.item_id)))) return null;
+    const tradelineOwned = new Set(items.map(item => item.id));
+    const personalOwned = new Set(personal.map(item => item.id));
+    const inquiryOwned = new Set(inquiries.map(item => item.id));
+    if (selections.some((entry) => {
+      if (!isKnownBureauId(entry.bureau)) return true;
+      if (entry.item_kind === 'secondary_bureau') return !isSecondaryBureauId(entry.item_id) || entry.bureau !== entry.item_id;
+      if (entry.item_kind === 'tradeline') return !tradelineOwned.has(entry.item_id);
+      if (entry.item_kind === 'personal_info') return !personalOwned.has(entry.item_id);
+      return !inquiryOwned.has(entry.item_id);
+    })) return null;
     const now = new Date();
     const [created] = await tx.insert(disputeCycles).values({ clientId: input.clientId, serviceEngagementId: input.serviceEngagementId, cycleNumber: input.cycleNumber, id: randomUUID(), status: 'draft',
       itemSelection: JSON.stringify(input.itemSelection), createdAt: now, updatedAt: now }).returning();
@@ -355,6 +363,8 @@ export type NextRoundView = {
   cycle_number: number | null;
   items: Array<{
     negative_item_id: string;
+    item_kind?: string;
+    item_id?: string;
     creditor_name: string | null;
     item_type: string | null;
     bureaus: SpecificBureau[];
@@ -370,21 +380,35 @@ export type NextRoundView = {
 async function buildView(clientId: string, engagementId: string | null, draft: DraftCycle | null): Promise<NextRoundView> {
   if (!draft) return { engagement_id: engagementId, cycle_id: null, cycle_number: null, items: [], counts: { items: 0, letters: 0 } };
   const { selection } = draft;
-  const effective = selection.length === 0
+  const tradelineIds = selection.filter((entry) => !entry.itemKind || entry.itemKind === 'tradeline').map((entry) => entry.itemId || entry.negativeItemId);
+  const personalIds = selection.filter((entry) => entry.itemKind === 'personal_info').map((entry) => entry.itemId || entry.negativeItemId);
+  const inquiryIds = selection.filter((entry) => entry.itemKind === 'inquiry').map((entry) => entry.itemId || entry.negativeItemId);
+  const effective = tradelineIds.length === 0
     ? []
-    : await loadEffectiveNegativeItems({ ids: selection.map((entry) => entry.negativeItemId) }, { includeNotDisputing: true });
+    : await loadEffectiveNegativeItems({ ids: tradelineIds }, { includeNotDisputing: true });
   // Only the client's own items lend their names; an entry naming another client's item shows none.
   const byId = new Map(effective.filter((item) => item.clientId === clientId).map((item) => [item.id, item]));
+  const [personalRows, inquiryRows] = await Promise.all([
+    personalIds.length ? db.select({ id: personalInfoDisputes.id, value: personalInfoDisputes.value, type: personalInfoDisputes.type }).from(personalInfoDisputes).where(and(eq(personalInfoDisputes.clientId, clientId), inArray(personalInfoDisputes.id, personalIds))) : [],
+    inquiryIds.length ? db.select({ id: inquiryDisputes.id, creditorName: inquiryDisputes.creditorName }).from(inquiryDisputes).where(and(eq(inquiryDisputes.clientId, clientId), inArray(inquiryDisputes.id, inquiryIds))) : [],
+  ]);
+  const personalById = new Map(personalRows.map(item => [item.id, item]));
+  const inquiryById = new Map(inquiryRows.map(item => [item.id, item]));
   return {
     engagement_id: engagementId,
     cycle_id: draft.id,
     cycle_number: draft.cycleNumber,
     items: selection.map((entry) => {
       const item = byId.get(entry.negativeItemId);
+      const itemId = entry.itemId || entry.negativeItemId;
+      const personal = personalById.get(itemId);
+      const inquiry = inquiryById.get(itemId);
       return {
         negative_item_id: entry.negativeItemId,
-        creditor_name: item?.creditorName ?? null,
-        item_type: item?.itemType ?? null,
+        item_kind: entry.itemKind,
+        item_id: entry.itemId,
+        creditor_name: item?.creditorName ?? inquiry?.creditorName ?? personal?.type ?? null,
+        item_type: item?.itemType ?? personal?.type ?? (inquiry ? 'inquiry' : null),
         bureaus: entry.bureaus,
         reason_code: entry.reasonCode,
         reason_text: entry.reasonText,

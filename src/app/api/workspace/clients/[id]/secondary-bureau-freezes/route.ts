@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { clientSecondaryBureauFreezes, clients } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
@@ -60,15 +60,23 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const [client] = await db.select({ id: clients.id }).from(clients).where(eq(clients.id, clientId)).limit(1);
     if (!client) return NextResponse.json({ error: 'Client not found' }, { status: 404 });
     const now = new Date();
-    const status = body.freeze_status ?? (body.opt_out_requested ? 'requested' : 'not_requested');
-    const requestedAt = status === 'requested' || body.opt_out_requested ? now : null;
-    const confirmedAt = status === 'active' ? now : null;
+    const [existing] = await db.select().from(clientSecondaryBureauFreezes)
+      .where(and(eq(clientSecondaryBureauFreezes.clientId, clientId), eq(clientSecondaryBureauFreezes.bureau, body.bureau)))
+      .limit(1);
+    const status = body.freeze_status ?? existing?.freezeStatus ?? (body.opt_out_requested ? 'requested' : 'not_requested');
+    const optOutRequested = body.opt_out_requested ?? existing?.optOutRequested ?? false;
+    const requestedAt = body.freeze_status !== undefined || body.opt_out_requested !== undefined
+      ? (status === 'requested' || optOutRequested ? existing?.requestedAt ?? now : null)
+      : existing?.requestedAt ?? null;
+    const confirmedAt = body.freeze_status !== undefined
+      ? (status === 'active' ? existing?.confirmedAt ?? now : null)
+      : existing?.confirmedAt ?? null;
     const [row] = await db.insert(clientSecondaryBureauFreezes).values({
       id: randomUUID(),
       clientId,
       bureau: body.bureau,
       freezeStatus: status,
-      optOutRequested: body.opt_out_requested ?? false,
+       optOutRequested,
       requestedAt,
       confirmedAt,
       notes: body.notes ?? null,

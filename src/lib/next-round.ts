@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { SpecificBureau } from '@/lib/tradeline-matching';
 import { normalizeTypedDisputeItem } from '@/lib/typed-dispute-items';
+import { BIG_THREE_BUREAU_IDS, isKnownBureauId } from '@/lib/typed-dispute-items';
 
 /**
  * The next-round list: the negative items and bureaus staff picked for the engagement's next
@@ -8,10 +9,10 @@ import { normalizeTypedDisputeItem } from '@/lib/typed-dispute-items';
  * (next-round-store.ts) loads and saves.
  */
 
-const BUREAUS = ['transunion', 'experian', 'equifax'] as const satisfies readonly SpecificBureau[];
+const BUREAUS = BIG_THREE_BUREAU_IDS;
 export const OPEN_DISPUTE_STATUSES = ['draft', 'ready', 'sent', 'in_progress'] as const;
 
-export const selectionEntrySchema = z.object({
+const legacySelectionEntrySchema = z.object({
   negativeItemId: z.string().min(1),
   bureaus: z.array(z.enum(BUREAUS)).min(1),
   reasonCode: z.string().min(1),
@@ -22,6 +23,28 @@ export const selectionEntrySchema = z.object({
   itemKind: z.enum(['tradeline', 'personal_info', 'inquiry', 'secondary_bureau']).optional(),
   itemId: z.string().min(1).optional(),
 });
+const normalizedTypedSelectionEntrySchema = legacySelectionEntrySchema.extend({
+  bureaus: z.array(z.string().refine(isKnownBureauId).transform((value) => value as SpecificBureau)).min(1),
+  itemId: z.string().min(1),
+});
+export const selectionEntrySchema = z.preprocess((value) => {
+  if (!value || typeof value !== 'object') return value;
+  const raw = value as Record<string, unknown>;
+  if (raw.item_kind === undefined || raw.item_id === undefined) return value;
+  const typed = normalizeTypedDisputeItem(value);
+  if (!typed) return value;
+  return {
+    negativeItemId: typed.item_id,
+    bureaus: [typed.bureau],
+    reasonCode: typed.reason_code,
+    reasonText: typed.reason_text,
+    evidenceDocumentIds: typed.evidence_document_ids,
+    addedById: typeof raw.addedById === 'string' ? raw.addedById : 'system',
+    addedAt: typeof raw.addedAt === 'string' ? raw.addedAt : new Date(0).toISOString(),
+    itemKind: typed.item_kind,
+    itemId: typed.item_id,
+  };
+}, z.union([legacySelectionEntrySchema, normalizedTypedSelectionEntrySchema]));
 export type SelectionEntry = z.infer<typeof selectionEntrySchema>;
 
 /** Stored selection entries; invalid entries (and unreadable JSON) are dropped. */
@@ -30,26 +53,6 @@ export function parseSelection(json: string): SelectionEntry[] {
     const parsed: unknown = JSON.parse(json);
     if (!Array.isArray(parsed)) return [];
     return parsed.flatMap((value) => {
-      const rawValue = value && typeof value === 'object' ? value as Record<string, unknown> : null;
-      const hasCanonicalFields = rawValue && (rawValue.item_kind !== undefined || rawValue.item_id !== undefined);
-      const typed = normalizeTypedDisputeItem(value);
-      if (typed && hasCanonicalFields) {
-        const raw = value as Record<string, unknown>;
-        const addedById = typeof raw.addedById === 'string' ? raw.addedById : 'system';
-        const addedAt = typeof raw.addedAt === 'string' ? raw.addedAt : new Date(0).toISOString();
-        const legacy = selectionEntrySchema.safeParse({
-          negativeItemId: typed.item_id,
-          bureaus: [typed.bureau],
-          reasonCode: typed.reason_code,
-          reasonText: typed.reason_text,
-          evidenceDocumentIds: typed.evidence_document_ids,
-          addedById,
-          addedAt,
-          itemKind: typed.item_kind,
-          itemId: typed.item_id,
-        });
-        return legacy.success ? [legacy.data] : [];
-      }
       const result = selectionEntrySchema.safeParse(value);
       return result.success ? [result.data] : [];
     });

@@ -11,7 +11,7 @@ import type { LetterRevisionSource } from '@/lib/dispute-letter-workflow';
 import type { DisputePolicyDecision } from '@/lib/dispute-policy-decision';
 
 export interface DraftItemSnapshotInput {
-  kind: 'tradeline' | 'personal' | 'inquiry' | 'secondary_bureau';
+  kind: 'tradeline' | 'personal' | 'personal_info' | 'inquiry' | 'secondary_bureau';
   bureau?: string | null;
   creditorName?: string | null;
   originalCreditor?: string | null;

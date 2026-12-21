@@ -1,7 +1,7 @@
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { clients } from '@/db/schema';
+import { clients, inquiryDisputes, personalInfoDisputes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
 import { generateUniqueDisputeLetter, generateMultiItemDisputeLetter, DISPUTE_REASON_CODES } from '@/lib/ai-letter-generator';
@@ -23,6 +23,7 @@ import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/lib/next-round-store';
 import { buildCfpbPacket, CfpbPacketRefusedError } from '@/lib/cfpb-packets/store';
+import { decryptDisputeData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
 
 import type { DisputeItemKind } from '@/lib/high-risk-claim-registry';
 import { sensitiveLimiter } from '@/lib/rate-limit';
@@ -30,7 +31,7 @@ import { rateLimited } from '@/lib/rate-limit-middleware';
 
 interface DisputeItemPayload {
   id: string;
-  kind?: DisputeItemKind;
+  kind?: DisputeItemKind | 'personal_info';
   bureau?: string | null;
   creditorName?: string;
   originalCreditor?: string | null;
@@ -136,13 +137,18 @@ async function checkDisputeCycle(body: Record<string, unknown>, clientId: string
   // The cycle covers only letters about its own items. A request with no round item would consume
   // the list or attach an unrelated letter to it; a request mixing round and other items would put
   // those other items in the round. The wizard sends round items in their own letters.
-  const entries = new Map(cycle.selection.map((entry) => [entry.negativeItemId, entry]));
+  const entries = new Map(cycle.selection.map((entry) => [entry.itemId || entry.negativeItemId, entry]));
   const refs = letterItemRefs(body);
-  const roundIds = [...new Set(refs.filter((ref) => ref.kind === 'tradeline' && entries.has(ref.id)).map((ref) => ref.id))];
+  const roundRefs = refs.filter((ref) => {
+    const entry = entries.get(ref.id);
+    const entryKind = entry?.itemKind || 'tradeline';
+    return entry && entryKind === (ref.kind === 'personal' ? 'personal_info' : ref.kind) && entries.has(ref.id);
+  });
+  const roundIds = [...new Set(roundRefs.map((ref) => ref.id))];
   if (roundIds.length === 0) {
     return { ok: false, response: NextResponse.json({ error: 'None of these items is in the round list', code: 'NOT_IN_ROUND' }, { status: 409 }) };
   }
-  if (refs.some((ref) => ref.kind !== 'tradeline' || !entries.has(ref.id))) {
+  if (refs.some((ref) => !roundRefs.some((candidate) => candidate.kind === ref.kind && candidate.id === ref.id))) {
     return { ok: false, response: NextResponse.json({
       error: 'Items outside the round list must be sent in their own letter',
       code: 'MIXED_ROUND_REQUEST',
@@ -150,6 +156,7 @@ async function checkDisputeCycle(body: Record<string, unknown>, clientId: string
   }
 
   const bureauKey = bureau.toLowerCase();
+  if (roundRefs.some((ref) => ref.kind !== 'tradeline')) return { ok: true, cycle };
   if ((body.targetRecipient ?? 'bureau') !== 'bureau' || !(bureauKey in BUREAU_FLAGS)) return { ok: true, cycle };
   const flag = BUREAU_FLAGS[bureauKey as keyof typeof BUREAU_FLAGS];
 
@@ -448,7 +455,7 @@ async function postHandler(request: NextRequest) {
 
       // Generate combined letter
       const combinedSelection = await selectLibraryForGeneration({
-        round: round || 1,
+        round: typeof round === 'number' ? round : 1,
         targetRecipient: resolvedRecipient,
         bureau,
         itemType: validItems[0]?.itemType || 'unknown',
@@ -457,7 +464,7 @@ async function postHandler(request: NextRequest) {
       });
       const generation = await generateMultiItemDisputeLetter({
         disputeType: disputeType || 'standard',
-        round: round || 1,
+        round: typeof round === 'number' ? round : 1,
         targetRecipient: resolvedRecipient,
         clientData: consumer,
         items: validItems.map(item => ({
@@ -478,9 +485,11 @@ async function postHandler(request: NextRequest) {
         serviceEngagementId: engagementIdFromBody,
         bureau,
         negativeItemId: validItems.length === 1 && validItems[0]?.kind === 'tradeline' ? validItems[0].id : null,
+        itemKind: validItems.length === 1 ? (validItems[0]?.kind === 'personal' ? 'personal_info' : validItems[0]?.kind) : undefined,
+        itemId: validItems.length === 1 ? validItems[0]?.id : null,
         disputeReason: reasonCodes.join(', '),
         disputeType: disputeType || 'standard',
-        round: round || 1,
+        round: typeof round === 'number' ? round : 1,
         reasonCodes,
         policyDecision,
         escalationPath: resolvedRecipient,
@@ -507,7 +516,7 @@ async function postHandler(request: NextRequest) {
         generation_failure_reason: generation.failureReason ?? null,
         client_name: consumer.fullName,
         bureau: bureau,
-        round: round || 1,
+        round: typeof round === 'number' ? round : 1,
         dispute_type: disputeType || 'standard',
         reason_codes: reasonCodes,
         item_count: validItems.length,
@@ -521,6 +530,21 @@ async function postHandler(request: NextRequest) {
     let itemPayload: DisputeItemPayload | null = null;
     if (disputeItems && disputeItems.length > 0) {
       itemPayload = withEffectiveAccountNumber(disputeItems[0]);
+      if (itemPayload.kind === 'personal_info' || itemPayload.kind === 'inquiry') {
+        if (itemPayload.kind === 'personal_info') {
+          const [row] = await db.select().from(personalInfoDisputes).where(eq(personalInfoDisputes.id, itemPayload.id)).limit(1);
+          if (row && row.clientId === clientId) {
+            const personal = decryptPersonalInfoDisputeData(row);
+            itemPayload = { ...itemPayload, creditorName: 'Personal Information', value: personal.value, itemType: personal.type };
+          }
+        } else {
+          const [row] = await db.select().from(inquiryDisputes).where(eq(inquiryDisputes.id, itemPayload.id)).limit(1);
+          if (row && row.clientId === clientId) {
+            const inquiry = decryptDisputeData({ creditorName: row.creditorName });
+            itemPayload = { ...itemPayload, creditorName: String(inquiry.creditorName || row.creditorName), itemType: row.inquiryType || 'inquiry', inquiryDate: row.inquiryDate?.toISOString() };
+          }
+        }
+      }
     } else if (negativeItemId) {
       const item = (await loadClientNegativeItems(clientId, [negativeItemId]))?.get(negativeItemId);
       if (!item) return NextResponse.json(NEGATIVE_ITEM_NOT_FOUND_BODY, { status: 404 });
@@ -530,7 +554,7 @@ async function postHandler(request: NextRequest) {
     // Generate the letter using AI
     const payloadData = mapPayloadToItemData(itemPayload || body);
     const selection = await selectLibraryForGeneration({
-      round: round || 1,
+      round: typeof round === 'number' ? round : 1,
       targetRecipient: resolvedRecipient,
       bureau,
       itemType: payloadData.itemType,
@@ -540,7 +564,7 @@ async function postHandler(request: NextRequest) {
 
     const generation = await generateUniqueDisputeLetter({
       disputeType: disputeType || 'standard',
-      round: round || 1,
+      round: typeof round === 'number' ? round : 1,
       targetRecipient: resolvedRecipient,
       methodology: methodology,
       metro2Violations: metro2Violations,
@@ -581,7 +605,9 @@ async function postHandler(request: NextRequest) {
       negativeItemId: snapshotItem.kind === 'tradeline' ? negativeItemId || snapshotItem.id : null,
       disputeReason: reasonCodes.join(', '),
       disputeType: disputeType || 'standard',
-      round: round || 1,
+      round: typeof round === 'number' ? round : 1,
+      itemKind: snapshotItem.kind === 'personal' ? 'personal_info' : snapshotItem.kind,
+      itemId: snapshotItem.id,
       reasonCodes,
       policyDecision,
       escalationPath: resolvedRecipient,
@@ -608,7 +634,7 @@ async function postHandler(request: NextRequest) {
       generation_failure_reason: generation.failureReason ?? null,
       client_name: consumer.fullName,
       bureau: bureau,
-      round: round || 1,
+      round: typeof round === 'number' ? round : 1,
       dispute_type: disputeType || 'standard',
       reason_codes: reasonCodes,
       combined: false,
