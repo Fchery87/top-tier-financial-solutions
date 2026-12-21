@@ -8,6 +8,40 @@ import { deleteFromR2 } from '@/lib/r2-storage';
 import { logServerEvent } from '@/lib/server-logger';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { isParseLockFresh } from '@/lib/credit-report-claim';
+import { setAnnualDisclosure } from '@/lib/credit-reports/annual-disclosure-store';
+import { z } from 'zod';
+
+const patchSchema = z.object({ client_id: z.string().min(1), is_annual_disclosure: z.boolean() });
+
+export async function PATCH(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const adminUser = await requireCapability('disputes:write');
+  if (!adminUser) {
+    return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
+  }
+
+  const { id } = await params;
+  const body = patchSchema.safeParse(await request.json().catch(() => null));
+  if (!body.success) {
+    return NextResponse.json({ error: 'client_id and is_annual_disclosure are required' }, { status: 400 });
+  }
+
+  try {
+    const found = await setAnnualDisclosure({
+      reportId: id,
+      clientId: body.data.client_id,
+      isAnnualDisclosure: body.data.is_annual_disclosure,
+      actorUserId: adminUser.id,
+    });
+    if (!found) return NextResponse.json({ error: 'Credit report not found' }, { status: 404 });
+    return NextResponse.json({ id, is_annual_disclosure: body.data.is_annual_disclosure });
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'server.app.api.workspace.credit.reports.id.patch.error', error });
+    return NextResponse.json({ error: 'Failed to update credit report' }, { status: 500 });
+  }
+}
 
 export async function DELETE(
   request: NextRequest,

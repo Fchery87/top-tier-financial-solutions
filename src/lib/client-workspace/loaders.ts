@@ -258,6 +258,7 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
       parse_status: r.parseStatus,
       parser_review_status: r.parserReviewStatus,
       retry_work: retryWork(r, new Date()),
+      is_annual_disclosure: r.isAnnualDisclosure,
       uploaded_at: toISOStringSafe(r.uploadedAt),
     })),
     latest_analysis: latestAnalysis ? {

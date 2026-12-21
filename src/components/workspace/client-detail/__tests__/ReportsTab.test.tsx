@@ -186,3 +186,26 @@ describe('ReportsTab bureau grid', () => {
     expect(screen.getByText('Analyze a report to see its accounts by bureau.')).toBeInTheDocument();
   });
 });
+
+describe('ReportsTab annual disclosure', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each([[false, true], [true, false]])('turns %s into %s for the report and refreshes', async (from, to) => {
+    const { refresh: refreshed } = setup([{ ...report('a', 'approved'), is_annual_disclosure: from }]);
+    const box = screen.getByRole('checkbox', { name: 'Free annual disclosure (a.html)' });
+    expect(box).toHaveProperty('checked', from);
+    await userEvent.click(box);
+    await waitFor(() => expect(refreshed).toHaveBeenCalled());
+    const [url, init] = calls().find(([, request]) => request?.method === 'PATCH')!;
+    expect(url).toBe('/api/workspace/credit-reports/a');
+    expect(JSON.parse(init!.body as string)).toEqual({ client_id: 'c1', is_annual_disclosure: to });
+  });
+
+  it('shows the refusal', async () => {
+    const { refresh: refreshed } = setup([report('a', 'approved')], (url) =>
+      url === '/api/workspace/credit-reports/a' ? new Response(JSON.stringify({ error: 'Credit report not found' }), { status: 404 }) : undefined);
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Free annual disclosure (a.html)' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Credit report not found'));
+    expect(refreshed).not.toHaveBeenCalled();
+  });
+});
