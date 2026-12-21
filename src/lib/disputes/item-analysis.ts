@@ -83,9 +83,13 @@ export function itemIsOnBureau(item: Pick<EffectiveItemWithAccount, 'bureau' | '
 function accountForBureau(account: EffectiveCreditAccount | null, bureau: string, siblings: EffectiveCreditAccount[]): EffectiveCreditAccount | null {
   if (!account) return null;
   const own = (account.bureau ?? '').toLowerCase();
-  if (!own || own === bureau) return account;
-  if (!account.tradelineKey) return null;
-  return siblings.find(row => row.tradelineKey === account.tradelineKey && (row.bureau ?? '').toLowerCase() === bureau) ?? null;
+  if (own === bureau) return account;
+  const sibling = account.tradelineKey
+    ? siblings.find(row => row.tradelineKey === account.tradelineKey && (row.bureau ?? '').toLowerCase() === bureau) ?? null
+    : null;
+  // A legacy row with no bureau may belong to any bureau: prefer this bureau's own row, and keep it only when none exists.
+  if (!own) return sibling ?? account;
+  return sibling;
 }
 
 /**

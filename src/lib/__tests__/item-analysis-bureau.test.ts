@@ -76,4 +76,26 @@ describe('analyzeItemsForBureau account fields', () => {
 
     expect(analysis.metro2Violations).toEqual([]);
   });
+  it('swaps a legacy unknown-bureau row for the requested bureau\'s sibling when one exists', async () => {
+    const legacyRow = account({ id: 'acc-legacy', bureau: null, accountStatus: 'paid', balance: 100 });
+    const exRow = account({ id: 'acc-ex', bureau: 'experian', accountStatus: 'open', balance: 0 });
+    loadItems.mockResolvedValue([item({ itemType: 'late_payment', amount: 0, onTransunion: true, onExperian: true, account: legacyRow })]);
+    loadSiblings.mockResolvedValue([legacyRow, exRow]);
+
+    const [analysis] = await run('experian');
+
+    expect(loadSiblings).toHaveBeenCalledWith('c1', ['r1:t1']);
+    expect(analysis.metro2Violations).toEqual([]);
+    expect(analysis.analysisNotes).not.toMatch(/paid/i);
+  });
+
+  it('keeps a legacy unknown-bureau row when the requested bureau has no sibling', async () => {
+    const legacyRow = account({ id: 'acc-legacy', bureau: null, accountStatus: 'paid', balance: 100 });
+    loadItems.mockResolvedValue([item({ itemType: 'late_payment', amount: 0, onExperian: true, account: legacyRow })]);
+    loadSiblings.mockResolvedValue([legacyRow]);
+
+    const [analysis] = await run('experian');
+
+    expect(analysis.metro2Violations.length).toBeGreaterThan(0);
+  });
 });
