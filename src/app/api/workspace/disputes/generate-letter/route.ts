@@ -22,6 +22,7 @@ import { findNotDisputingItemIds, loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOU
 import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/lib/next-round-store';
+import { buildCfpbPacket, CfpbPacketRefusedError } from '@/lib/cfpb-packets/store';
 
 import type { DisputeItemKind } from '@/lib/high-risk-claim-registry';
 import { sensitiveLimiter } from '@/lib/rate-limit';
@@ -331,6 +332,17 @@ async function postHandler(request: NextRequest) {
         || craDispute.negativeItemId !== uniqueRequestedItemIds[0]
       ) {
         return NextResponse.json({ error: 'The prior CRA dispute does not match the selected item' }, { status: 409 });
+      }
+      try {
+        const packet = await buildCfpbPacket(priorDisputeId, {
+          actorUserId: adminUser.id,
+          route: '/api/workspace/disputes/generate-letter',
+          requestId: crypto.randomUUID(),
+        }, { allowCraPredecessor: true });
+        return NextResponse.json({ cfpb_packet: packet.packet });
+      } catch (error) {
+        if (error instanceof CfpbPacketRefusedError) return NextResponse.json({ error: error.message, code: error.code, reason: error.reason }, { status: 409 });
+        throw error;
       }
     }
 

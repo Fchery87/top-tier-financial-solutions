@@ -10,6 +10,7 @@ import { toast } from 'sonner';
 import { LetterStudio } from '@/components/workspace/disputes/LetterStudio';
 import { EvidencePacketPanel } from '@/components/workspace/disputes/EvidencePacketPanel';
 import { letterGenerationNotice } from '@/lib/letter-generation-notice';
+import { CfpbComplaintPacket } from '@/components/workspace/disputes/CfpbComplaintPacket';
 
 interface Dispute {
   id: string;
@@ -31,6 +32,7 @@ interface Dispute {
   response_channel: string | null;
   score_impact: number | null;
   creditor_name: string | null;
+  target_recipient?: string | null;
 }
 
 type RecommendationKind = 'close' | 'refresh_item' | 'no_further_action' | 'create_next_draft';
@@ -396,7 +398,7 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged }:
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                <LetterStudio disputeId={dispute.id} initialLetter={dispute.letter_content} />
+                {dispute.target_recipient === 'cfpb' ? <CfpbComplaintPacket disputeId={dispute.id} /> : <LetterStudio disputeId={dispute.id} initialLetter={dispute.letter_content} />}
 
                 {['draft', 'ready'].includes(dispute.status) && (
                   <div className="rounded-lg border border-secondary/30 bg-secondary/5 p-3">
