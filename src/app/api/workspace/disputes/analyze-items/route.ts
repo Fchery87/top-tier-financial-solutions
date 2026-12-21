@@ -20,7 +20,7 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json();
-    const { clientId, itemIds, round = 1, aggressiveness = 'balanced' } = body;
+    const { clientId, itemIds, round = 1 } = body;
 
     if (!clientId) {
       return NextResponse.json({ error: 'clientId is required' }, { status: 400 });
@@ -35,11 +35,6 @@ export async function POST(request: Request) {
     if (typeof clientId !== 'string' || !itemIds.every((id: unknown) => typeof id === 'string' && id.length > 0)) {
       return NextResponse.json({ error: 'clientId and itemIds must be text' }, { status: 400 });
     }
-
-    // P3.5: Validate aggressiveness parameter
-    const validAggressiveness = ['conservative', 'balanced', 'aggressive'].includes(aggressiveness)
-      ? aggressiveness
-      : 'balanced';
 
     const reportGate = await requireLatestApprovedReportForClient(clientId);
     if (!reportGate.allowed) {
@@ -71,8 +66,7 @@ export async function POST(request: Request) {
 
     const itemsForAnalysis = items.map(item => toAnalysisInput(item, clientState));
 
-    // P3.5: Run AI analysis on all items with aggressiveness parameter
-    const analyses = analyzeNegativeItems(itemsForAnalysis, round, validAggressiveness as 'conservative' | 'balanced' | 'aggressive');
+    const analyses = analyzeNegativeItems(itemsForAnalysis, round);
 
     // Get best methodology for the batch
     const recommendedMethodology = getBestMethodologyForBatch(analyses);

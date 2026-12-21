@@ -192,7 +192,6 @@ export interface RecipientAddress {
   notes?: string | null;
 }
 export type GenerationMethod = 'ai' | 'template';
-export type AnalysisAggressiveness = 'conservative' | 'balanced' | 'aggressive';
 
 // Derived from the one reason-code registry; add or change a code there.
 export const PRESET_DISPUTE_INSTRUCTIONS = WIZARD_REASON_PRESETS.map(preset => ({ ...preset }));

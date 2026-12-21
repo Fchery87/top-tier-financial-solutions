@@ -13,7 +13,6 @@ function buildContext() {
     generationMethod: 'ai',
     aiAnalysisResults: [],
     aiAnalysisSummary: null,
-    confidenceThreshold: 0.5,
     generatedLetters: [{
       id: 'draft-1',
       content: 'Generated draft',

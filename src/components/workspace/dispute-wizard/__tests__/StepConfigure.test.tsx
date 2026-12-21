@@ -45,14 +45,6 @@ function buildContext(targetRecipient: 'bureau' | 'creditor' | 'collector' | 'cf
     setSelectedReportId: vi.fn(),
     discrepancySummary: null,
     loadingDiscrepancies: false,
-    confidenceThreshold: 0.5,
-    setConfidenceThreshold: vi.fn(),
-    showLowConfidenceItems: false,
-    setShowLowConfidenceItems: vi.fn(),
-    analysisAggressiveness: 'balanced',
-    setAnalysisAggressiveness: vi.fn(),
-    analysisPreferencesSaved: false,
-    saveAnalysisPreferences: vi.fn(),
     renderValidationMessages: () => null,
   };
 }
@@ -127,5 +119,30 @@ describe('StepConfigure client confirmation', () => {
     expect(screen.getByTestId('client-confirmation-inquiry:inq-1:unauthorized_inquiry')).toHaveTextContent('Inquiry Bank · Equifax · Unauthorized inquiry');
     expect(screen.queryByText(/verbal verification/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/override/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('StepConfigure settings with no policy effect', () => {
+  it('has no confidence threshold or aggressiveness controls, even in AI mode', () => {
+    useWizardContextMock.mockReturnValue({ ...buildContext('bureau'), generationMethod: 'ai' });
+
+    const { container } = render(<StepConfigure />);
+
+    expect(container.querySelector('[data-analysis-settings]')).toBeNull();
+    expect(screen.queryByText(/confidence threshold/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/aggressiveness/i)).not.toBeInTheDocument();
+  });
+
+  it('lists addresses on file for a direct dispute without a selector that affects requests', async () => {
+    global.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      addresses: [{ normalizedName: 'beta recovery', entityType: 'collector', street: '2 Beta Road', city: 'Dallas', state: 'TX', zip: '75201' }],
+    }), { status: 200 })) as typeof fetch;
+    useWizardContextMock.mockReturnValue(buildContext('collector'));
+
+    render(<StepConfigure />);
+
+    await waitFor(() => expect(screen.getByText(/beta recovery — Dallas, TX/)).toBeInTheDocument());
+    expect(screen.queryByLabelText('Saved recipient addresses')).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: /recipient/i })).not.toBeInTheDocument();
   });
 });

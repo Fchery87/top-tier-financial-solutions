@@ -41,7 +41,6 @@ import {
   type TargetRecipient,
   type RecipientAddress,
   type GenerationMethod,
-  type AnalysisAggressiveness,
   type HighRiskItemClaim,
   itemAppearsOnBureau,
 } from './types';
@@ -126,19 +125,11 @@ interface WizardContextValue {
   setAutoSelecting: React.Dispatch<React.SetStateAction<boolean>>;
   autoSelectSummary: string;
   setAutoSelectSummary: React.Dispatch<React.SetStateAction<string>>;
-  confidenceThreshold: number;
-  setConfidenceThreshold: React.Dispatch<React.SetStateAction<number>>;
-  showLowConfidenceItems: boolean;
-  setShowLowConfidenceItems: React.Dispatch<React.SetStateAction<boolean>>;
   failedAnalysisItems: Set<string>;
   setFailedAnalysisItems: React.Dispatch<React.SetStateAction<Set<string>>>;
   analysisRetryCount: number;
   setAnalysisRetryCount: React.Dispatch<React.SetStateAction<number>>;
 
-  analysisAggressiveness: AnalysisAggressiveness;
-  setAnalysisAggressiveness: React.Dispatch<React.SetStateAction<AnalysisAggressiveness>>;
-  analysisPreferencesSaved: boolean;
-  setAnalysisPreferencesSaved: React.Dispatch<React.SetStateAction<boolean>>;
 
   discrepancySummary: DiscrepancySummary | null;
   setDiscrepancySummary: React.Dispatch<React.SetStateAction<DiscrepancySummary | null>>;
@@ -234,7 +225,6 @@ interface WizardContextValue {
   buildStepStatuses: () => StepStatus[];
   handleStepClick: (stepId: number) => void;
   renderValidationMessages: () => React.ReactNode;
-  saveAnalysisPreferences: () => Promise<void>;
   wizardDraft: ReturnType<typeof useWizardDraft>;
   reasonCodes: ReasonCode[];
   customReason: string;
@@ -313,8 +303,6 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     handleToggleBureau,
   } = useDisputeWizardOptions();
 
-  const [confidenceThreshold, setConfidenceThreshold] = React.useState(0.5);
-  const [showLowConfidenceItems, setShowLowConfidenceItems] = React.useState(false);
 
   // Round list prefill (`?client=&cycle=`): only preselection; every step check and server gate still runs.
   const [disputeCycleId, setDisputeCycleId] = React.useState<string | null>(null);
@@ -422,12 +410,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     setFailedAnalysisItems,
     analysisRetryCount,
     setAnalysisRetryCount,
-    analysisAggressiveness,
-    setAnalysisAggressiveness,
-    analysisPreferencesSaved,
-    setAnalysisPreferencesSaved,
     analyzeItemsWithAI,
-    saveAnalysisPreferences,
   } = useAIAnalysis({
     getSelectedItems: getSelectedItemsForAnalysis,
     getDisputeRound: getDisputeRoundForAnalysis,
@@ -688,9 +671,8 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     methodologies, setMethodologies, selectedMethodology, setSelectedMethodology, recommendedMethodology, setRecommendedMethodology, loadingMethodologies, setLoadingMethodologies,
     aiAnalysisResults, setAiAnalysisResults, aiAnalysisSummary, setAiAnalysisSummary, analyzingItems, setAnalyzingItems,
     analysisProgress, setAnalysisProgress, analysisTotalItems, setAnalysisTotalItems, estimatedTimeRemaining, setEstimatedTimeRemaining,
-    autoSelecting, setAutoSelecting, autoSelectSummary, setAutoSelectSummary, confidenceThreshold, setConfidenceThreshold,
-    showLowConfidenceItems, setShowLowConfidenceItems, failedAnalysisItems, setFailedAnalysisItems, analysisRetryCount, setAnalysisRetryCount,
-    analysisAggressiveness, setAnalysisAggressiveness, analysisPreferencesSaved, setAnalysisPreferencesSaved,
+    autoSelecting, setAutoSelecting, autoSelectSummary, setAutoSelectSummary,
+    failedAnalysisItems, setFailedAnalysisItems, analysisRetryCount, setAnalysisRetryCount,
     discrepancySummary, setDiscrepancySummary, loadingDiscrepancies, setLoadingDiscrepancies,
     triageQuickActions, setTriageQuickActions, historicalRecommendations,
     evidenceDocuments, setEvidenceDocuments, selectedEvidenceIds, setSelectedEvidenceIds, loadingEvidence, setLoadingEvidence,
@@ -707,7 +689,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     analyzeItemsWithAI, autoSelectDisputableItems, generateLetters, generationFailure, handleSelectClient, handleToggleItem, handleToggleBureau,
     handleUploadEvidence, handleRemoveEvidence, handleBulkMarkAsSent,
     validateCurrentStep, canProceed, getStepValidation, updateItemInstruction, updateItemCustomReasonCode, getInstructionText, copyToClipboard, downloadLetter,
-    buildStepStatuses, handleStepClick, renderValidationMessages, saveAnalysisPreferences, wizardDraft, reasonCodes, customReason,
+    buildStepStatuses, handleStepClick, renderValidationMessages, wizardDraft, reasonCodes, customReason,
     disputeCycleId, prefillNotices, dismissPrefillNotices, preselectFromCycle,
   };
 

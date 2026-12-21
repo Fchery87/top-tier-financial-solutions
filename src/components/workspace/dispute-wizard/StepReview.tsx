@@ -16,7 +16,7 @@ import { PacketDownload } from '@/components/workspace/disputes/PacketDownload';
 export function StepReview() {
   const ctx = useWizardContext();
   const {
-    generationMethod, aiAnalysisResults, aiAnalysisSummary, confidenceThreshold,
+    generationMethod, aiAnalysisResults, aiAnalysisSummary,
     generatedLetters,
     setGeneratedLetters,
     bulkTrackingNumber, trackingNumbersByBureau, setTrackingNumbersByBureau,
@@ -51,11 +51,6 @@ export function StepReview() {
                     <div className="w-2 h-2 rounded-full bg-success"></div>
                     <span className="text-xs">{Math.round(aiAnalysisSummary.averageConfidence * 100)}% avg</span>
                   </div>
-                  {aiAnalysisResults.length > 0 && (
-                    <span className="text-xs text-muted-foreground">
-                      {aiAnalysisResults.filter(r => r.confidence >= confidenceThreshold).length}/{aiAnalysisResults.length} meet threshold
-                    </span>
-                  )}
                 </div>
               </div>
             </CardDescription>
@@ -87,9 +82,6 @@ export function StepReview() {
                     );
                   })}
                 </div>
-                {aiAnalysisResults.filter(r => r.confidence < confidenceThreshold).length > 0 && (
-                  <p className="text-xs text-muted-foreground mt-2 italic">{aiAnalysisResults.filter(r => r.confidence < confidenceThreshold).length} item(s) below current threshold ({Math.round(confidenceThreshold * 100)}%)</p>
-                )}
               </div>
             )}
             {aiAnalysisSummary.allMetro2Violations.length > 0 && (
