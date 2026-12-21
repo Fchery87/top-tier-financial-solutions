@@ -1,9 +1,17 @@
 import { PDFDocument, StandardFonts, degrees, rgb, type PDFFont } from 'pdf-lib';
+import { winAnsiSafe } from '@/lib/pdf-text';
 import type { Enclosure, Issue, Packet } from './index';
 
 const letterSize: [number, number] = [612, 792];
 
-function renderLetter(pdf: PDFDocument, font: PDFFont, packet: Packet) {
+function renderLetter(pdf: PDFDocument, font: PDFFont, rawPacket: Packet) {
+  // Helvetica throws on a character outside WinAnsi; the text is mapped for the page only, the packet keeps the original.
+  const packet = {
+    ...rawPacket,
+    sender: winAnsiSafe(font, rawPacket.sender),
+    recipient: winAnsiSafe(font, rawPacket.recipient),
+    letter: winAnsiSafe(font, rawPacket.letter),
+  };
   let page = pdf.addPage(letterSize);
   // Baselines measured from top of the sheet; keep descenders inside each window.
   function address(text: string, top: number, width: number) {

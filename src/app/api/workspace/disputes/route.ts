@@ -8,7 +8,8 @@ import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { sensitiveLimiter } from '@/lib/rate-limit';
-import { decryptDisputeData, decryptClientData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
+import { decryptDisputeData, decryptClientData, decryptPersonalInfoDisputeData, readableDecryptedValue } from '@/lib/db-encryption';
+import { PERSONAL_INFO_UNREADABLE_BODY } from '@/lib/disputes/personal-info-refusal';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import type { Capability } from '@/lib/capabilities';
@@ -21,8 +22,9 @@ import { logServerEvent } from '@/lib/server-logger';
 import { loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity, type LetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 import { isKnownBureauId, isSecondaryBureauId, typedDisputeItemSchema } from '@/lib/typed-dispute-items';
-import { findCreditorAddress } from '@/lib/creditor-address-store';
-import { isCompleteRecipientAddress, isNonBureauMethodology, type RecipientAddress } from '@/lib/non-bureau-dispute';
+import { isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
+import { RECIPIENT_ADDRESS_REQUIRED_BODY, RECIPIENT_NAME_MISMATCH_BODY, recipientNameMismatch, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
 
 async function validateAdmin(capability: Capability) {
   return requireCapability(capability);
@@ -104,6 +106,10 @@ async function postHandler(request: NextRequest) {
         { status: 400 }
       );
     }
+    if (isInvalidDunningNoticeDate(dunningNoticeDate)) {
+      return NextResponse.json({ error: 'dunningNoticeDate must be a valid date' }, { status: 400 });
+    }
+
     if (!isKnownBureauId(bureau) || !typedDisputeItemSchema.shape.item_kind.safeParse(canonicalItemKind).success) {
       return NextResponse.json({ error: 'Invalid dispute item or bureau' }, { status: 400 });
     }
@@ -144,17 +150,6 @@ async function postHandler(request: NextRequest) {
       );
     }
 
-    const needsRecipientAddress = targetRecipient && targetRecipient !== 'bureau' && targetRecipient !== 'cfpb'
-      && (isNonBureauMethodology(methodology) || methodology === 'direct_dispute' || disputeType === 'direct_dispute');
-    let recipientAddress: RecipientAddress | undefined;
-    if (needsRecipientAddress) {
-      const candidate = isCompleteRecipientAddress(inlineRecipientAddress)
-        ? inlineRecipientAddress as RecipientAddress
-        : await findCreditorAddress(typeof body.recipientName === 'string' ? body.recipientName : '', targetRecipient === 'collector' ? 'collector' : 'furnisher');
-      if (!isCompleteRecipientAddress(candidate)) return NextResponse.json({ error: 'A complete recipient street, city, state, and ZIP is required', code: 'RECIPIENT_ADDRESS_REQUIRED' }, { status: 400 });
-      recipientAddress = candidate;
-    }
-
     const reportGate = await requireLatestApprovedReportForClient(clientId);
     if (!reportGate.allowed) {
       return NextResponse.json(
@@ -168,7 +163,7 @@ async function postHandler(request: NextRequest) {
     const claimDecision = await decideHighRiskClaims({
       clientId,
       reasonCodes: normalizedReasonCodes,
-      items: [{ kind: canonicalItemKind === 'personal_info' ? 'personal' : canonicalItemKind, id: canonicalItemId }],
+      items: [{ kind: canonicalItemKind, id: canonicalItemId }],
       recipient: { targetRecipient, escalationPath, disputeType, methodology },
     });
     if (claimDecision.kind === 'confirmation_required') {
@@ -208,7 +203,7 @@ async function postHandler(request: NextRequest) {
     // Get negative item info if provided
     // Effective values (staff corrections applied, decrypted).
     let negativeItem: EffectiveNegativeItem | null = null;
-    let typedItemData: { creditorName: string | null; accountNumber?: string | null; itemType: string; amount?: number | null; dateReported?: Date | null } | null = null;
+    let typedItemData: { creditorName: string | null; disputedValue?: string | null; itemType: string; amount?: number | null; dateReported?: Date | null } | null = null;
     if (canonicalItemKind === 'tradeline' && negativeItemId) {
       // Only this client's item: another client's id is refused as not found.
       negativeItem = (await loadClientNegativeItems(clientId, [negativeItemId]))?.get(negativeItemId) ?? null;
@@ -229,7 +224,17 @@ async function postHandler(request: NextRequest) {
           .where(and(eq(personalInfoDisputes.clientId, clientId), eq(personalInfoDisputes.id, canonicalItemId))).limit(1);
         if (!personal) return NextResponse.json({ error: 'Dispute item not found' }, { status: 404 });
         const decrypted = decryptPersonalInfoDisputeData(personal);
-        typedItemData = { creditorName: 'Personal Information', accountNumber: decrypted.value, itemType: decrypted.type };
+        const readableValue = readableDecryptedValue(decrypted.value);
+        if (!readableValue) return NextResponse.json(PERSONAL_INFO_UNREADABLE_BODY, { status: 422 });
+        await recordSensitiveRead(db, {
+          actorUserId: adminUser.id,
+          route: '/api/workspace/disputes',
+          requestId: request.headers.get('x-request-id') ?? crypto.randomUUID(),
+          kind: 'client_record',
+          clientId,
+        });
+        // The disputed value is not an account number: it gets its own field and is never masked or stored as one.
+        typedItemData = { creditorName: 'Personal Information', disputedValue: readableValue, itemType: decrypted.type };
       } else {
         const [inquiry] = await db.select().from(inquiryDisputes)
           .where(and(eq(inquiryDisputes.clientId, clientId), eq(inquiryDisputes.id, canonicalItemId))).limit(1);
@@ -295,6 +300,23 @@ async function postHandler(request: NextRequest) {
         methodology: methodology || undefined,
       });
 
+    // A furnisher or collector letter goes to its own creditor: the item's name (or an explicit recipient name) picks the
+    // address, and a request address naming another creditor is not used.
+    let recipientAddress: RecipientAddress | undefined;
+    if (recipientNeedsAddress(resolvedRecipient)) {
+      const itemCreditor = negativeItem?.creditorName || typedItemData?.creditorName || '';
+      if (recipientNameMismatch(body.recipientName, itemCreditor)) {
+        return NextResponse.json(RECIPIENT_NAME_MISMATCH_BODY, { status: 400 });
+      }
+      const resolved = await resolveRecipientAddress({
+        name: itemCreditor,
+        entityType: resolvedRecipient === 'collector' ? 'collector' : 'furnisher',
+        inline: inlineRecipientAddress,
+      });
+      if (!resolved) return NextResponse.json(RECIPIENT_ADDRESS_REQUIRED_BODY, { status: 400 });
+      recipientAddress = resolved;
+    }
+
     // The account number the letter states is the Effective Value of the linked credit account (staff corrections
     // applied); an item without a linked account states none.
     const effectiveAccountNumber = canonicalItemKind === 'tradeline' ? await loadEffectiveAccountNumber(negativeItemId) : null;
@@ -307,10 +329,11 @@ async function postHandler(request: NextRequest) {
       itemData: {
         creditorName: negativeItem?.creditorName || typedItemData?.creditorName || 'Unknown Creditor',
         originalCreditor: negativeItem?.originalCreditor || undefined,
-        accountNumber: effectiveAccountNumber || typedItemData?.accountNumber || undefined,
+        accountNumber: effectiveAccountNumber || undefined,
         itemType: negativeItem?.itemType || typedItemData?.itemType || 'unknown',
         amount: negativeItem?.amount ?? typedItemData?.amount ?? undefined,
         dateReported: negativeItem?.dateReported?.toISOString() || typedItemData?.dateReported?.toISOString() || undefined,
+        disputedValue: typedItemData?.disputedValue || undefined,
         bureau,
       },
       reasonCodes: normalizedReasonCodes,
@@ -363,13 +386,13 @@ async function postHandler(request: NextRequest) {
         revisionSource: letterContent ? 'manual' : 'generated',
         creditorName: creditorNameValue,
         accountNumber: effectiveAccountNumber,
-        dunningNoticeDate: typeof dunningNoticeDate === 'string' ? new Date(dunningNoticeDate) : null,
+        dunningNoticeDate: parseDunningNoticeDate(dunningNoticeDate),
         items: [{
-          kind: canonicalItemKind === 'personal_info' ? 'personal' : canonicalItemKind === 'secondary_bureau' ? 'secondary_bureau' : canonicalItemKind,
+          kind: canonicalItemKind,
           bureau,
           creditorName: negativeItem?.creditorName || typedItemData?.creditorName || null,
           originalCreditor: negativeItem?.originalCreditor || null,
-          accountNumber: effectiveAccountNumber || typedItemData?.accountNumber || null,
+          accountNumber: effectiveAccountNumber || null,
           itemType: negativeItem?.itemType || typedItemData?.itemType || 'unknown',
           amount: negativeItem?.amount ?? typedItemData?.amount ?? null,
           dateReported: negativeItem?.dateReported?.toISOString() || typedItemData?.dateReported?.toISOString() || null,

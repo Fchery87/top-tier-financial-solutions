@@ -61,3 +61,38 @@ export const REASON_CODE_DESCRIPTIONS: Record<string, string> = {
   mixed_file: 'This account belongs to another consumer and has been incorrectly placed on my file.',
   unauthorized_inquiry: 'This inquiry was made without my authorization or permissible purpose.',
 };
+
+/**
+ * What a reason code says in a letter to a furnisher or collector: a plain statement of what is wrong with the
+ * reporting. It never asks the recipient to reinvestigate, give a method of verification or act under a bureau
+ * duty (ADR 0004), so a code that is only a bureau request has no entry here and adds nothing to such a letter.
+ */
+export const NON_BUREAU_REASON_DESCRIPTIONS: Record<string, string> = {
+  inaccurate_reporting: 'The information being reported for this account is inaccurate and does not reflect its true status.',
+  incomplete_data: 'This account is being reported with incomplete information.',
+  status_inconsistency: REASON_CODE_DESCRIPTIONS.status_inconsistency,
+  balance_discrepancy: 'The reported balance is inconsistent with other information reported for this account.',
+  missing_dofd: 'This delinquent account does not report a Date of First Delinquency.',
+  reaged_account: 'The date of first delinquency reported for this account has moved later since an earlier report. The date a delinquency began cannot change.',
+  missing_dispute_flag: REASON_CODE_DESCRIPTIONS.missing_dispute_flag,
+  not_mine: REASON_CODE_DESCRIPTIONS.not_mine,
+  never_late: REASON_CODE_DESCRIPTIONS.never_late,
+  wrong_balance: REASON_CODE_DESCRIPTIONS.wrong_balance,
+  closed_by_consumer: REASON_CODE_DESCRIPTIONS.closed_by_consumer,
+  obsolete: REASON_CODE_DESCRIPTIONS.obsolete,
+  duplicate: REASON_CODE_DESCRIPTIONS.duplicate,
+  paid_collection: REASON_CODE_DESCRIPTIONS.paid_collection,
+  identity_theft: REASON_CODE_DESCRIPTIONS.identity_theft,
+  wrong_status: 'The account status being reported is inaccurate.',
+  wrong_dates: 'The dates associated with this account are being reported incorrectly.',
+  mixed_file: REASON_CODE_DESCRIPTIONS.mixed_file,
+  unauthorized_inquiry: REASON_CODE_DESCRIPTIONS.unauthorized_inquiry,
+};
+
+/** The recipient-safe statement of each reason code that has one; empty when none does. */
+export function getNonBureauReasonDescriptions(reasonCodes: string[]): string {
+  return [...new Set(reasonCodes)]
+    .map(code => NON_BUREAU_REASON_DESCRIPTIONS[code])
+    .filter((text): text is string => Boolean(text))
+    .join(' ');
+}

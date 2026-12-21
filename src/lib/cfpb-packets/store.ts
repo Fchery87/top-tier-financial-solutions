@@ -2,14 +2,15 @@ import 'server-only';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { clients, clientIdentityDocuments, disputes, negativeItems } from '@/db/schema';
-import { decryptClientData, decryptDisputeData } from '@/lib/db-encryption';
+import { DECRYPTION_FAILED, decryptClientData, decryptDisputeData, decryptNegativeItemData } from '@/lib/db-encryption';
+import { assertSubmissionAllowed } from '@/lib/disputes/create-and-submit';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { isControlledEvidenceDocumentKey } from '@/lib/evidence-documents';
 import { getFileFromR2 } from '@/lib/r2-storage';
 import { decideEscalation, type DisputeHistoryEntry } from '@/lib/dispute-escalation-decision';
 import { collectItemFindings, isCitable } from '@/lib/letter-findings';
 import { assembleCfpbPacket, type CfpbPacket, type CfpbTimelineEntry, type CfpbFinding } from './packet';
-import { renderCfpbEvidenceBundle } from './pdf';
+import { CfpbEnclosureFormatError, renderCfpbEvidenceBundle } from './pdf';
 import type { Enclosure } from '@/lib/mail-dispatch';
 
 export type CfpbPacketResult = {
@@ -18,7 +19,7 @@ export type CfpbPacketResult = {
 };
 
 export class CfpbPacketRefusedError extends Error {
-  constructor(readonly code: 'CFPB_NOT_ELIGIBLE' | 'CFPB_RECIPIENT_REQUIRED', message: string, readonly reason?: string) {
+  constructor(readonly code: 'CFPB_NOT_ELIGIBLE' | 'CFPB_RECIPIENT_REQUIRED' | 'UNSUPPORTED_ENCLOSURE_FORMAT', message: string, readonly reason?: string) {
     super(message);
   }
 }
@@ -55,6 +56,9 @@ export async function buildCfpbPacket(disputeId: string, audit: Audit, options: 
   const [current] = await db.select().from(disputes).where(eq(disputes.id, disputeId)).limit(1);
   if (!current) throw new CfpbPacketRefusedError('CFPB_NOT_ELIGIBLE', 'Dispute not found');
   if (parseTarget(current) !== 'cfpb' && !options.allowCraPredecessor) throw new CfpbPacketRefusedError('CFPB_RECIPIENT_REQUIRED', 'This dispute is not routed to the CFPB.');
+  // Preparing a complaint is part of submitting: a cancelled or closed engagement, an open Cancellation Window or an
+  // uncleared Compliance Gate refuses (typed errors, HTTP 409) before any client record is read.
+  await assertSubmissionAllowed({ clientId: current.clientId, serviceEngagementId: current.serviceEngagementId });
   const historyRows = await loadDisputes(current);
   const history: DisputeHistoryEntry[] = historyRows.map(row => ({
     id: row.id, clientId: row.clientId, negativeItemId: row.negativeItemId, priorDisputeId: row.priorDisputeId,
@@ -71,7 +75,11 @@ export async function buildCfpbPacket(disputeId: string, audit: Audit, options: 
   if (!client || !item) throw new CfpbPacketRefusedError('CFPB_NOT_ELIGIBLE', 'The complaint item is unavailable.');
   const decryptedClient = decryptClientData(client);
   const clientName = `${decryptedClient.firstName} ${decryptedClient.lastName}`;
-  const itemLabel = item.creditorName;
+  // creditorName is encrypted at rest: the packet names the item in plain text, or the item is unavailable.
+  const itemLabel = decryptNegativeItemData({ creditorName: item.creditorName }).creditorName;
+  if (typeof itemLabel !== 'string' || !itemLabel.trim() || itemLabel === DECRYPTION_FAILED) {
+    throw new CfpbPacketRefusedError('CFPB_NOT_ELIGIBLE', 'The complaint item is unavailable.');
+  }
   const findings = current.negativeItemId
     ? (await collectItemFindings(current.clientId, [current.negativeItemId])).filter(finding => finding.tier === 'objective' && isCitable(finding)).map(finding => ({ item_id: finding.itemId, bureau: finding.bureau, text: finding.text }))
     : [];
@@ -97,6 +105,13 @@ export async function buildCfpbPacket(disputeId: string, audit: Audit, options: 
     files.push({ id, fileName, bytes: await getFileFromR2(key) });
   }
   const letters = historyRows.filter(row => typeof row.letterContent === 'string' && row.letterContent.trim()).map(row => ({ disputeId: row.id, text: decryptDisputeData(row).letterContent as string }));
-  const pdf = await renderCfpbEvidenceBundle({ narrative: packet.narrative, letters, files });
-  return { packet, pdf };
+  try {
+    const pdf = await renderCfpbEvidenceBundle({ narrative: packet.narrative, letters, files });
+    return { packet, pdf };
+  } catch (error) {
+    if (error instanceof CfpbEnclosureFormatError) {
+      throw new CfpbPacketRefusedError('UNSUPPORTED_ENCLOSURE_FORMAT', 'An evidence file cannot be included in the bundle. Upload it as a PDF, PNG or JPEG.', 'unsupported_enclosure_format');
+    }
+    throw error;
+  }
 }

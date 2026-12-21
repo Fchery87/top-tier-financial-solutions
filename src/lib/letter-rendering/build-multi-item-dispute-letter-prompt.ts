@@ -1,6 +1,8 @@
 import type { Selection } from '@/lib/letter-library-selector';
-import { BUREAU_ADDRESSES, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
+import { BUREAU_ADDRESSES, getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
 import { formatCalendarDate } from './letter-dates';
+import { nonBureauStrategy, type RecipientAddress } from '@/lib/non-bureau-dispute';
+import { nonBureauMethodologyFor, renderNonBureauRecipient, reportedInfoToken } from './non-bureau-letter';
 
 export interface MultiItemDisputeLetterPromptInput {
   round: number;
@@ -13,12 +15,17 @@ export interface MultiItemDisputeLetterPromptInput {
     itemType: string;
     amount?: number;
     dateReported?: string;
+    /** A personal-information value under dispute. It is not an account number and is never masked as one. */
+    disputedValue?: string;
   }>;
   bureau: string;
   reasonCodes: string[];
   customReason?: string;
   metro2Violations?: string[];
   librarySelection?: Selection;
+  methodology?: string;
+  recipientAddress?: RecipientAddress;
+  dunningNoticeDate?: string | Date | null;
 }
 
 function formatCurrency(cents: number): string {
@@ -60,50 +67,58 @@ function buildMetro2ViolationsSection(violations?: string[]): string {
  */
 export function buildMultiItemDisputeLetterPrompt(params: MultiItemDisputeLetterPromptInput): string {
   const reasonDescription = getReasonDescriptions(params.reasonCodes);
-  const metro2Section = buildMetro2ViolationsSection(params.metro2Violations);
+  const nonBureauMethodology = nonBureauMethodologyFor(params.targetRecipient, params.methodology);
+  const nonBureauReason = nonBureauMethodology ? getNonBureauReasonDescriptions(params.reasonCodes) : '';
+  const metro2Section = nonBureauMethodology ? '' : buildMetro2ViolationsSection(params.metro2Violations);
   const recipientAddress = params.targetRecipient === 'bureau'
     ? (BUREAU_ADDRESSES[params.bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion)
-    : 'Credit Dispute Department';
+    : renderNonBureauRecipient(params.items[0]?.creditorName ?? 'Credit Dispute Department', params.recipientAddress);
   const itemsList = params.items.map((item, index) => {
     const maskedAccountNumber = item.accountNumber ? `****${item.accountNumber.slice(-4)}` : '';
-    return `Account ${index + 1}:\n- Creditor: ${item.creditorName}\n${item.originalCreditor ? `- Original Creditor: ${item.originalCreditor}\n` : ''}${maskedAccountNumber ? `- Account Number: ${maskedAccountNumber}\n` : ''}- Type: ${formatItemType(item.itemType)}\n${item.amount ? `- Amount: ${formatCurrency(item.amount)}\n` : ''}${item.dateReported ? `- Date Reported: ${formatCalendarDate(item.dateReported)}` : ''}`.trim();
+    return `Account ${index + 1}:\n- Creditor: ${item.creditorName}\n${item.originalCreditor ? `- Original Creditor: ${item.originalCreditor}\n` : ''}${maskedAccountNumber ? `- Account Number: ${maskedAccountNumber}\n` : ''}${item.disputedValue ? `- Reported information: ${reportedInfoToken(index)}\n` : ''}- Type: ${formatItemType(item.itemType)}\n${item.amount ? `- Amount: ${formatCurrency(item.amount)}\n` : ''}${item.dateReported ? `- Date Reported: ${formatCalendarDate(item.dateReported)}` : ''}`.trim();
   }).join('\n\n');
-  const defaultStrategy = params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
+  const deterministicStrategy = nonBureauMethodology
+    ? nonBureauStrategy(nonBureauMethodology, params.dunningNoticeDate)
+    : null;
+  const defaultStrategy = deterministicStrategy ?? (params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
     ? 'This is a courtesy request sent directly to the furnisher. Ask it to review and correct its reporting. Do not claim the furnisher is legally required to investigate.'
     : params.round >= 3
     ? 'This is a repeat bureau dispute that raises information the earlier disputes did not include. Lead with that new information and request a new reinvestigation that considers it.'
     : params.round === 2
       ? 'This is a method-of-verification follow-up. Request a description of the prior reinvestigation procedure under FCRA Section 611(a)(7).'
-      : 'This is an initial factual dispute. Request investigation and correction or removal if unverifiable.';
-  const strategy = params.librarySelection?.chosen?.promptContext || defaultStrategy;
-  const legalCitations = params.librarySelection?.chosen?.legalCitations?.filter(Boolean).slice(0, 2) || [];
+      : 'This is an initial factual dispute. Request investigation and correction or removal if unverifiable.');
+  const strategy = deterministicStrategy ?? (params.librarySelection?.chosen?.promptContext || defaultStrategy);
+  const legalCitations = nonBureauMethodology
+    ? []
+    : params.librarySelection?.chosen?.legalCitations?.filter(Boolean).slice(0, 2) || [];
+  const roundGuidance = nonBureauMethodology
+    ? 'This letter is not a bureau dispute: make only the request the strategy describes, and do not ask the recipient to carry out any other review or check.'
+    : 'If this is Round 2, request the method of verification. If this is Round 3 or later, lead with the information the earlier disputes did not include.';
 
   return `Write one factual credit dispute letter in plain text only for multiple disputed accounts.
 
 RULES
 - Do not threaten legal action, damages, or punishment.
 - Do not claim identity theft, fraud, or ownership denial unless the provided reasons explicitly support it.
-- Do not demand deletion as the only outcome; request investigation and correction or removal if unverifiable.
-- Do not cite Metro 2 field numbers. Refer only to segment and field names when needed.
+${nonBureauMethodology ? '' : '- Do not demand deletion as the only outcome; request investigation and correction or removal if unverifiable.\n'}- Do not cite Metro 2 field numbers. Refer only to segment and field names when needed.
 - Keep the tone professional, specific, and factual.
 - For each disputed detail, name the reported value and why it is inaccurate or incomplete, using only values given in the account details, reasons, or violations above. Never state a reported value that is not provided. Do not fall back to a bare demand for verification when the data shows a specific problem.
-- Do not demand original contracts, ledgers, or other documents from a credit bureau. The FCRA requires a reasonable reinvestigation, not production of documents.
-- Begin at the "Re:" subject line or the salutation. Do not write a sender header, the client's address, a date line, or the recipient's address; those are added to the letter separately.
+${nonBureauMethodology ? '' : '- Do not demand original contracts, ledgers, or other documents from a credit bureau. The FCRA requires a reasonable reinvestigation, not production of documents.\n'}${params.items.some(item => item.disputedValue) ? '- Each reported-information placeholder (for example [[REPORTED_INFO_1]]) must be written exactly once, exactly as written, in the letter; it is replaced with the real value after you write. Never write the value yourself.\n' : ''}- Begin at the "Re:" subject line or the salutation. Do not write a sender header, the client's address, a date line, or the recipient's address; those are added to the letter separately.
 - End with "Sincerely," followed by the client's name.
 
 LETTER CONTEXT
 Recipient (for the salutation only):\n${recipientAddress}
-Bureau: ${params.bureau.toUpperCase()}
+${nonBureauMethodology ? '' : `Bureau: ${params.bureau.toUpperCase()}`}
 Round: ${params.round}
 Client Name: ${params.clientData.name}
-Reason Description: ${reasonDescription}
+${nonBureauMethodology ? (nonBureauReason ? `Reason Description: ${nonBureauReason}` : '') : `Reason Description: ${reasonDescription}`}
 ${params.customReason ? `Additional Context: ${params.customReason}` : ''}
-${metro2Section || 'No specific Metro 2 issue list was provided. Request verification of the reported data for accuracy and completeness.'}
+${metro2Section || (nonBureauMethodology ? '' : 'No specific Metro 2 issue list was provided. Request verification of the reported data for accuracy and completeness.')}
 
 DISPUTED ACCOUNTS
 ${itemsList}
 
-If this is Round 2, request the method of verification. If this is Round 3 or later, lead with the information the earlier disputes did not include.
+${roundGuidance}
 
 ROUND STRATEGY
 ${strategy}

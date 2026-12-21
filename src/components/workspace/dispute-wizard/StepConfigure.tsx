@@ -222,12 +222,13 @@ export function StepConfigure() {
             Courtesy letter to the furnisher. It asks the furnisher to review its reporting and does not claim a duty to investigate.
             <p className="mt-2 text-xs text-muted-foreground">Under Regulation V, a furnisher may ignore a direct dispute that a credit repair organization prepared or supplied, so this letter creates no duty to investigate. A bureau dispute is the path that does.</p>
             <div className="mt-4 space-y-2">
-              <label className="block text-sm font-medium" htmlFor="recipient-address">Recipient address</label>
+              <label className="block text-sm font-medium" htmlFor="recipient-address">Saved recipient addresses</label>
               <select id="recipient-address" className="w-full rounded-md border border-border bg-background px-3 py-2" value={recipientAddress?.normalizedName || ''} onChange={event => setRecipientAddress(recipientAddresses.find(address => address.normalizedName === event.target.value) || null)}>
                 <option value="">Select a saved address</option>
                 {recipientAddresses.filter(address => address.entityType === (targetRecipient === 'collector' ? 'collector' : 'furnisher')).map(address => <option key={`${address.normalizedName}-${address.street}`} value={address.normalizedName}>{address.normalizedName} — {address.city}, {address.state}</option>)}
               </select>
               {recipientAddress && <p className="text-xs text-muted-foreground">{recipientAddress.street}, {recipientAddress.city}, {recipientAddress.state} {recipientAddress.zip}</p>}
+              <p className="text-xs text-muted-foreground">Each letter is sent to the address saved for its own creditor. A creditor with no saved address is refused until you add one.</p>
               <button type="button" className="text-xs text-secondary hover:underline" onClick={() => setShowNewRecipient(value => !value)}>{showNewRecipient ? 'Cancel' : 'Add address inline'}</button>
               {showNewRecipient && <form onSubmit={createInlineRecipient} className="grid gap-2 rounded-md border border-border p-3 md:grid-cols-2">
                 <Input aria-label="Inline recipient name" placeholder="Recipient name" value={newRecipient.normalizedName} onChange={event => setNewRecipient({ ...newRecipient, normalizedName: event.target.value, entityType: targetRecipient === 'collector' ? 'collector' : 'furnisher' })} />

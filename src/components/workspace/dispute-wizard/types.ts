@@ -128,7 +128,7 @@ export interface AIAnalysisSummary {
   analysisNotes: string;
 }
 
-export type DisputeItemKind = 'tradeline' | 'personal' | 'inquiry';
+export type DisputeItemKind = 'tradeline' | 'personal_info' | 'inquiry';
 
 export interface DisputeItemPayload {
   id: string;

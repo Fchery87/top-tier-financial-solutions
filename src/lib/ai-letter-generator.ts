@@ -7,12 +7,14 @@ import type { Selection } from './letter-library-selector';
 import { logServerEvent } from '@/lib/server-logger';
 import { renderGeneratedLetter as renderGeneratedLetterDeterministically } from './letter-rendering/render-generated-letter';
 import { buildDisputeLetterPrompt } from './letter-rendering/build-dispute-letter-prompt';
-import { BUREAU_ADDRESSES, REASON_CODE_DESCRIPTIONS } from './letter-rendering/letter-prompt-data';
+import { BUREAU_ADDRESSES, getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-rendering/letter-prompt-data';
 import { generateLetterDraft, LetterDraftError } from './letter-rendering/provider-adapter';
 import type { LetterConsumerIdentity, LetterResponseFormat } from './letter-rendering/types';
 import { buildMultiItemDisputeLetterPrompt } from './letter-rendering/build-multi-item-dispute-letter-prompt';
 import { formatCalendarDate, formatLetterDate } from './letter-rendering/letter-dates';
 import type { RecipientAddress } from './non-bureau-dispute';
+import { buildNonBureauFallbackBody, nonBureauMethodologyFor, ReportedInfoTokenError, renderNonBureauRecipient, substituteReportedInfo } from './letter-rendering/non-bureau-letter';
+import { GENERIC_DRAFT_FEEDBACK, lintFeedbackForCodes, PLACEHOLDER_FEEDBACK } from './letter-rendering/lint-feedback';
 
 export { renderGeneratedLetter } from './letter-rendering/render-generated-letter';
 export { buildDisputeLetterPrompt } from './letter-rendering/build-dispute-letter-prompt';
@@ -49,9 +51,12 @@ export interface LetterGenerationResult {
 
 export class LetterLintBlockedError extends Error {
   readonly code = 'LETTER_LINT_BLOCKED';
-  constructor(message: string) {
+  /** The blocking finding codes. The message carries only these: lint text quotes the letter and so its PII. */
+  readonly findingCodes: readonly string[];
+  constructor(message: string, findingCodes: readonly string[] = []) {
     super(message);
     this.name = 'LetterLintBlockedError';
+    this.findingCodes = findingCodes;
   }
 }
 
@@ -79,7 +84,7 @@ async function renderWithFallback(options: {
     try {
       options.lint(letter);
     } catch (lintError) {
-      throw new LetterLintBlockedError(lintError instanceof Error ? lintError.message : 'Deterministic fallback failed output linting.');
+      throw new LetterLintBlockedError(lintError instanceof LetterLintBlockedError ? lintError.message : 'Deterministic fallback failed output linting.', lintError instanceof LetterLintBlockedError ? lintError.findingCodes : []);
     }
     return { letter, source: 'template_fallback', failureReason };
   };
@@ -109,13 +114,21 @@ async function generateOrFallBack(
       return { letter, source: 'ai' };
     } catch (error) {
       if (attempt === 0) {
-        feedback = `The previous draft failed deterministic linting. Correct these findings and do not add unsupported claims: ${error instanceof Error ? error.message : 'lint failure'}`;
+        // The letter being linted has the real values in it. Nothing from it or from the error text goes back to the
+        // provider: the feedback is a fixed sentence per finding code.
+        feedback = feedbackFor(error);
         continue;
       }
       return fallbackResult('lint_failed', error);
     }
   }
   return fallbackResult('lint_failed');
+}
+
+function feedbackFor(error: unknown): string {
+  if (error instanceof LetterLintBlockedError) return lintFeedbackForCodes(error.findingCodes);
+  if (error instanceof ReportedInfoTokenError) return PLACEHOLDER_FEEDBACK;
+  return GENERIC_DRAFT_FEEDBACK;
 }
 
 /** The decrypted consumer a letter is from; see `loadLetterConsumerIdentity`. */
@@ -128,6 +141,8 @@ interface NegativeItemInfo {
   itemType: string;
   amount?: number;
   dateReported?: string;
+  /** A personal-information value under dispute; it is not an account number and is never masked as one. */
+  disputedValue?: string;
   bureau: string;
 }
 
@@ -193,16 +208,28 @@ export function getReasonDescriptions(reasonCodes: string[]): string {
     .join(' Additionally, ');
 }
 
-function formatRecipientAddress(targetRecipient: GenerateLetterParams['targetRecipient'], bureau: string, creditorName: string): string {
+function formatRecipientAddress(targetRecipient: GenerateLetterParams['targetRecipient'], bureau: string, creditorName: string, address?: RecipientAddress): string {
   if (targetRecipient === 'bureau') {
     return BUREAU_ADDRESSES[bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion;
   }
-  return `${creditorName}\nCredit Dispute Department`;
+  return renderNonBureauRecipient(creditorName, address);
 }
 
 /** The template body; `renderLetter` adds the consumer header, date and recipient. */
 function buildNeutralFallbackLetter(params: GenerateLetterParams): string {
   const reasonDescription = getReasonDescriptions(params.reasonCodes);
+  const nonBureauMethodology = nonBureauMethodologyFor(params.targetRecipient, params.methodology);
+  if (nonBureauMethodology) {
+    return buildNonBureauFallbackBody({
+      methodology: nonBureauMethodology,
+      clientName: params.clientData.fullName,
+      items: [params.itemData],
+      reasonDescription: getNonBureauReasonDescriptions(params.reasonCodes),
+      customReason: params.customReason,
+      dunningNoticeDate: params.dunningNoticeDate,
+      enclosures: buildEnclosuresSection(params.enclosures),
+    });
+  }
   const metro2ViolationsRaw = params.metro2Violations && params.metro2Violations.length > 0
     ? params.metro2Violations.filter(Boolean)
     : [];
@@ -236,6 +263,7 @@ DISPUTED ACCOUNT INFORMATION:
 Creditor Name: ${params.itemData.creditorName}
 ${params.itemData.originalCreditor ? `Original Creditor: ${params.itemData.originalCreditor}` : ''}
 ${maskedAccountNumber ? `Account Number: ${maskedAccountNumber}` : ''}
+${params.itemData.disputedValue ? `Reported information: ${params.itemData.disputedValue}` : ''}
 Item Type: ${formatItemType(params.itemData.itemType)}
 ${params.itemData.amount ? `Reported Amount: ${formatCurrency(params.itemData.amount)}` : ''}
 ${params.itemData.dateReported ? `Date Reported: ${formatCalendarDate(params.itemData.dateReported)}` : ''}
@@ -303,7 +331,9 @@ function buildMultiItemLetterLintContext(params: GenerateMultiItemLetterParams) 
 function assertLetterLint(letter: string, context: ReturnType<typeof buildLetterLintContext> | ReturnType<typeof buildMultiItemLetterLintContext>): void {
   const lintResult = lintGeneratedLetter(letter, context);
   if (lintResult.blocked) {
-    throw new LetterLintBlockedError(`Letter lint failed: ${lintResult.findings.filter(finding => finding.severity === 'block').map(finding => `${finding.code}: ${finding.message}`).join(' ')}`);
+    const codes = lintResult.findings.filter(finding => finding.severity === 'block').map(finding => finding.code);
+    // Finding messages quote the letter (names, numbers, personal values), so only the codes are kept.
+    throw new LetterLintBlockedError(`Letter lint failed: ${codes.join(', ')}`, codes);
   }
 }
 
@@ -330,7 +360,7 @@ function renderSingleItemLetter(body: string, params: GenerateLetterParams): str
     draftText: body,
     consumer: params.clientData,
     renderedOn: formatLetterDate(),
-    recipientAddress: formatRecipientAddress(params.targetRecipient, params.itemData.bureau, params.itemData.creditorName),
+    recipientAddress: formatRecipientAddress(params.targetRecipient, params.itemData.bureau, params.itemData.creditorName, params.recipientAddress),
   });
   return appendEnclosures(letter, params.enclosures);
 }
@@ -345,7 +375,9 @@ export async function generateUniqueDisputeLetter(params: GenerateLetterParams):
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
     buildPrompt: (feedback) => `${buildManualLetterPrompt(params)}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
-    render: (draft) => renderSingleItemLetter(draft, params),
+    // The provider only ever sees a placeholder for a disputed personal value. The draft is rendered first (which can
+    // drop text such as a model-written Enclosures section), then the placeholders that remain are checked and filled.
+    render: (draft) => substituteReportedInfo(renderSingleItemLetter(draft, params), [params.itemData.disputedValue]),
     fallback: () => renderSingleItemLetter(buildNeutralFallbackLetter(params), params),
     lint: (letter) => assertLetterLint(letter, buildLetterLintContext(params)),
     librarySelection: params.librarySelection,
@@ -377,7 +409,7 @@ export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLe
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
     buildPrompt: (feedback) => `${buildMultiItemDisputeLetterPrompt({ ...params, clientData: { name: params.clientData.fullName } })}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
-    render: (draft) => renderMultiItemLetter(draft, params),
+    render: (draft) => substituteReportedInfo(renderMultiItemLetter(draft, params), params.items.map(item => item.disputedValue)),
     fallback: () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params),
     lint: (letter) => assertLetterLint(letter, buildMultiItemLetterLintContext(params)),
     librarySelection: params.librarySelection,
@@ -387,7 +419,7 @@ export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLe
 function multiItemRecipientAddress(params: GenerateMultiItemLetterParams): string {
   return params.targetRecipient === 'bureau'
     ? BUREAU_ADDRESSES[params.bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion
-    : 'Credit Dispute Department';
+    : renderNonBureauRecipient(params.items[0]?.creditorName ?? 'Credit Dispute Department', params.recipientAddress);
 }
 
 function renderMultiItemLetter(body: string, params: GenerateMultiItemLetterParams): string {
@@ -403,6 +435,18 @@ function renderMultiItemLetter(body: string, params: GenerateMultiItemLetterPara
 /** The template body; `renderMultiItemLetter` adds the consumer header, date and recipient. */
 function generateMultiItemFallbackLetter(params: GenerateMultiItemLetterParams): string {
   const reasonDescription = getReasonDescriptions(params.reasonCodes);
+  const nonBureauMethodology = nonBureauMethodologyFor(params.targetRecipient, params.methodology);
+  if (nonBureauMethodology) {
+    return buildNonBureauFallbackBody({
+      methodology: nonBureauMethodology,
+      clientName: params.clientData.fullName,
+      items: params.items,
+      reasonDescription: getNonBureauReasonDescriptions(params.reasonCodes),
+      customReason: params.customReason,
+      dunningNoticeDate: params.dunningNoticeDate,
+      enclosures: buildEnclosuresSection(params.enclosures),
+    });
+  }
   const metro2ViolationsRaw = params.metro2Violations && params.metro2Violations.length > 0 
     ? params.metro2Violations.filter(Boolean) 
     : [];
@@ -413,6 +457,7 @@ ACCOUNT ${index + 1}:
 Creditor Name: ${item.creditorName}
 ${item.originalCreditor ? `Original Creditor: ${item.originalCreditor}` : ''}
 ${maskedAccountNumber ? `Account Number: ${maskedAccountNumber}` : ''}
+${item.disputedValue ? `Reported information: ${item.disputedValue}` : ''}
 Item Type: ${formatItemType(item.itemType)}
 ${item.amount ? `Reported Amount: ${formatCurrency(item.amount)}` : ''}
 ${item.dateReported ? `Date Reported: ${formatCalendarDate(item.dateReported)}` : ''}`;

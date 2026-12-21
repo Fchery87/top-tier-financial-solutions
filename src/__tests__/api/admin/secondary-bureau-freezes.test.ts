@@ -1,0 +1,69 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+import { clientSecondaryBureauFreezes, clients } from '@/db/schema';
+
+const requireCapabilityMock = vi.hoisted(() => vi.fn());
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn() }));
+const rowsByTable = vi.hoisted(() => new Map<unknown, unknown[]>());
+const upsert = vi.hoisted(() => ({ values: vi.fn(), set: vi.fn() }));
+
+vi.mock('@/db/client', () => ({ db: dbMock }));
+vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
+vi.mock('@/lib/server-logger', () => ({ logServerEvent: vi.fn() }));
+
+const EXISTING = {
+  id: 'f-1', clientId: 'client-1', bureau: 'lexisnexis', freezeStatus: 'active', optOutRequested: true,
+  requestedAt: new Date('2026-01-01T00:00:00.000Z'), confirmedAt: new Date('2026-01-05T00:00:00.000Z'),
+  notes: 'Confirmed by phone', createdAt: new Date('2026-01-01T00:00:00.000Z'), updatedAt: new Date('2026-01-05T00:00:00.000Z'),
+};
+
+function post(body: Record<string, unknown>) {
+  return new NextRequest('http://localhost/api/workspace/clients/client-1/secondary-bureau-freezes', { method: 'POST', body: JSON.stringify(body) });
+}
+
+describe('POST /api/workspace/clients/[id]/secondary-bureau-freezes', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    requireCapabilityMock.mockResolvedValue({ id: 'admin-1' });
+    rowsByTable.clear();
+    rowsByTable.set(clients, [{ id: 'client-1' }]);
+    rowsByTable.set(clientSecondaryBureauFreezes, [EXISTING]);
+    dbMock.select.mockImplementation(() => ({ from: (table: unknown) => queryChain(rowsByTable.get(table) ?? []) }));
+    upsert.values.mockImplementation(() => ({
+      onConflictDoUpdate: (config: { set: unknown }) => {
+        upsert.set(config.set);
+        return { returning: async () => [EXISTING] };
+      },
+    }));
+    dbMock.insert.mockReturnValue({ values: upsert.values });
+  });
+
+  async function save(body: Record<string, unknown>) {
+    const { POST } = await import('@/app/api/workspace/clients/[id]/secondary-bureau-freezes/route');
+    const response = await POST(post(body), { params: Promise.resolve({ id: 'client-1' }) });
+    expect(response.status).toBe(201);
+    return upsert.set.mock.calls[0][0] as Record<string, unknown>;
+  }
+
+  it('does not clear opt-out, status or notes the request did not provide', async () => {
+    const set = await save({ bureau: 'lexisnexis', freeze_status: 'lifted' });
+
+    expect(set).toHaveProperty('freezeStatus', 'lifted');
+    expect(set).not.toHaveProperty('optOutRequested');
+    expect(set).not.toHaveProperty('notes');
+  });
+
+  it('updates only the opt-out when only it is provided', async () => {
+    const set = await save({ bureau: 'lexisnexis', opt_out_requested: false });
+
+    expect(set).toHaveProperty('optOutRequested', false);
+    expect(set).not.toHaveProperty('freezeStatus');
+    expect(set).not.toHaveProperty('confirmedAt');
+    expect(set).not.toHaveProperty('notes');
+  });
+
+  it('sets notes only when provided, including clearing them with null', async () => {
+    expect(await save({ bureau: 'lexisnexis', notes: null })).toHaveProperty('notes', null);
+  });
+});

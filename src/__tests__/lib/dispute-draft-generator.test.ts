@@ -39,6 +39,27 @@ describe('persistGeneratedDisputeDraft', () => {
     expect(txMock.insert.mock.results[0].value.values.mock.calls[0][0].evidenceDocumentIds).toBe('["shared","proof"]');
   });
 
+  it('stores the dunning notice date on the dispute', async () => {
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    const dunningNoticeDate = new Date('2026-11-01T00:00:00.000Z');
+    await persistGeneratedDisputeDraft({
+      clientId: 'client-1', bureau: 'experian', disputeReason: 'verification_required', disputeType: 'standard',
+      round: 1, reasonCodes: ['verification_required'], policyDecision: APPROVED_DECISION, generatedByAi: false,
+      letterContent: 'Please validate this debt', items: [{ kind: 'tradeline' }], methodology: 'debt_validation', dunningNoticeDate,
+    });
+    expect(txMock.insert.mock.results[0].value.values.mock.calls[0][0].dunningNoticeDate).toEqual(dunningNoticeDate);
+  });
+
+  it('leaves the dunning notice date out of the values when none is given', async () => {
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    await persistGeneratedDisputeDraft({
+      clientId: 'client-1', bureau: 'experian', disputeReason: 'verification_required', disputeType: 'standard',
+      round: 1, reasonCodes: ['verification_required'], policyDecision: APPROVED_DECISION, generatedByAi: false,
+      letterContent: 'Please investigate', items: [{ kind: 'tradeline' }],
+    });
+    expect(txMock.insert.mock.results[0].value.values.mock.calls[0][0]).not.toHaveProperty('dunningNoticeDate');
+  });
+
   it('masks item account numbers and persists the first letter revision atomically', async () => {
     const { buildLetterContextSnapshot, persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
 

@@ -4,11 +4,13 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { sensitiveLimiter } from '@/lib/rate-limit';
-import { buildCfpbPacket, CfpbPacketRefusedError } from '@/lib/cfpb-packets/store';
+import { buildCfpbPacket } from '@/lib/cfpb-packets/store';
+import { cfpbRefusalResponse } from '@/lib/cfpb-packets/refusal';
 
 async function postHandler(request: NextRequest, context: { params: Promise<{ id: string }> }) {
+  // The packet carries the client's name and records, as the mail packet routes do.
   const adminUser = await requireCapability('disputes:read');
-  if (!adminUser) return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
+  if (!adminUser || !await requireCapability('clients:read')) return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
   const { id } = await context.params;
   try {
     const result = await buildCfpbPacket(id, {
@@ -18,9 +20,8 @@ async function postHandler(request: NextRequest, context: { params: Promise<{ id
     });
     return NextResponse.json({ packet: result.packet });
   } catch (error) {
-    if (error instanceof CfpbPacketRefusedError) {
-      return NextResponse.json({ error: error.message, code: error.code, reason: error.reason }, { status: 409 });
-    }
+    const refusal = cfpbRefusalResponse(error);
+    if (refusal) return refusal;
     logServerEvent({ level: 'error', event: 'server.app.api.workspace.disputes.cfpb_packet.post.error', error });
     return NextResponse.json({ error: 'Could not prepare CFPB complaint packet' }, { status: 500 });
   }

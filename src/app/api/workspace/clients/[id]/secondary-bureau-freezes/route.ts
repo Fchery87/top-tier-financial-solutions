@@ -76,7 +76,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       clientId,
       bureau: body.bureau,
       freezeStatus: status,
-       optOutRequested,
+      optOutRequested,
       requestedAt,
       confirmedAt,
       notes: body.notes ?? null,
@@ -84,7 +84,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       updatedAt: now,
     }).onConflictDoUpdate({
       target: [clientSecondaryBureauFreezes.clientId, clientSecondaryBureauFreezes.bureau],
-      set: { freezeStatus: status, optOutRequested: body.opt_out_requested ?? false, requestedAt, confirmedAt, notes: body.notes ?? null, updatedAt: now },
+      // Only the fields the request provided: an omitted field keeps its stored value.
+      set: {
+        updatedAt: now,
+        ...(body.freeze_status !== undefined ? { freezeStatus: status, confirmedAt } : {}),
+        ...(body.freeze_status !== undefined || body.opt_out_requested !== undefined ? { requestedAt } : {}),
+        ...(body.opt_out_requested !== undefined ? { optOutRequested } : {}),
+        ...(body.notes !== undefined ? { notes: body.notes } : {}),
+      },
     }).returning();
     return NextResponse.json({ freeze: serialize(row) }, { status: 201 });
   } catch (error) {

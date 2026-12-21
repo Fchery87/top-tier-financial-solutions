@@ -66,6 +66,21 @@ describe('runBackfillDetection', () => {
     expect(dbMock.insert).not.toHaveBeenCalled();
   });
 
+  it('reports a sent-status dispute with no send date as missing_send_date, never a charge', async () => {
+    const unsent = [{ ...candidateRows[0], sentAt: null, baselineReviewStatus: 'approved', baselineRawData: '{}' }];
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [unsent, unsent, unsent]);
+    const { runBackfillDetection } = await import('@/lib/deletion-detection');
+    await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 0, skipped: [{ disputeId: 'd1', reason: 'missing_send_date' }] });
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('keeps baseline_report_under_review for a held baseline even when the send date is also missing', async () => {
+    const held = [{ ...candidateRows[0], sentAt: null, baselineReviewStatus: 'rejected', baselineRawData: '{"ingestionPending":true}' }];
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [held, held]);
+    const { runBackfillDetection } = await import('@/lib/deletion-detection');
+    await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 0, skipped: [{ disputeId: 'd1', reason: 'baseline_report_under_review' }] });
+  });
+
   it('creates a needs_review charge without proof when no approved report follows the response', async () => {
     arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [], []]);
     const insert = queryChain([{ id: 'x' }]);

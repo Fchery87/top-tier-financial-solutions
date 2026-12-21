@@ -354,6 +354,16 @@ describe('candidate loader', () => {
     expect(conditions).toContain('"disputes"."negative_item_id" = "negative_items"."id"');
     expect(conditions).toContain('"negative_items"."client_id" = "disputes"."client_id"');
   });
+
+  it('requires a sent-looking status, and a recorded send date checked on the loaded row', async () => {
+    const chain = queryChain([]);
+    dbMock.select.mockReturnValueOnce(chain);
+    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
+    await loadDetectionCandidate('d-1', 'e-1');
+    const dialect = new PgDialect();
+    const where = chain.where.mock.calls.map((call) => dialect.sqlToQuery(call[0] as SQL).sql).join(' and ');
+    expect(where).toContain('"disputes"."status" in');
+  });
 });
 
 describe('unreadable billing evidence', () => {
@@ -409,6 +419,36 @@ describe('unreadable billing evidence', () => {
       .mockReturnValueOnce(queryChain([account({})]));
     const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
     await expect(loadDetectionCandidate('d-1', 'e-1')).resolves.toMatchObject({ baselineReportId: 'r-1' });
+  });
+
+  describe('a sent-status dispute with no recorded send date', () => {
+    const noSendDate = { ...disputeRow, sentAt: null };
+
+    it('is never a candidate, and is reported as missing its send date rather than as an unchecked item', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([noSendDate]))
+        .mockReturnValueOnce(queryChain([noSendDate]))
+        .mockReturnValueOnce(queryChain([noSendDate]));
+      const { loadDetectionCandidate, disputeMissingSendDate, baselineUnderReview } = await import('@/lib/deletion-detection');
+      await expect(loadDetectionCandidate('d-1', 'e-1')).resolves.toBeNull();
+      await expect(disputeMissingSendDate('d-1', 'e-1')).resolves.toBe(true);
+      await expect(baselineUnderReview('d-1', 'e-1')).resolves.toBe(false);
+      // No account rows were read for it: it is refused before any baseline is resolved.
+      expect(dbMock.select).toHaveBeenCalledTimes(3);
+    });
+
+    it('is not reported as missing a send date when it is not a dispute of the engagement at all', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([]));
+      const { disputeMissingSendDate } = await import('@/lib/deletion-detection');
+      await expect(disputeMissingSendDate('d-missing', 'e-1')).resolves.toBe(false);
+    });
+
+    it('keeps the held-baseline retry signal: a held baseline wins over the missing date', async () => {
+      const held = { ...noSendDate, baselineReviewStatus: 'needs_review', baselineRawData: '{"ingestionPending":true}' };
+      dbMock.select.mockReturnValueOnce(queryChain([held])).mockReturnValueOnce(queryChain([held]));
+      const { loadDetectionCandidate, baselineUnderReview } = await import('@/lib/deletion-detection');
+      await expect(loadDetectionCandidate('d-1', 'e-1')).resolves.toBeNull();
+      await expect(baselineUnderReview('d-1', 'e-1')).resolves.toBe(true);
+    });
   });
 
   it('reports a held baseline as under review, and a missing dispute as not', async () => {

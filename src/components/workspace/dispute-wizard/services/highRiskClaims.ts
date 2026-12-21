@@ -2,6 +2,7 @@ import {
   HIGH_RISK_CLAIM_LABELS,
   HIGH_RISK_CONFIRMATION_REQUIRED,
   isHighRiskClaimType,
+  normalizeDisputeItemKind,
   type HighRiskClaimBlocker,
   type HighRiskClaimType,
   type ItemClaimConfirmation,
@@ -25,7 +26,7 @@ function tradelineBureaus(item: NegativeItem): string | null {
 }
 
 function entryLabel(entry: SelectedDisputeItemEntry): string {
-  if (entry.kind === 'personal') return `${entry.payload.itemType?.replace('personal_info_', '').replaceAll('_', ' ') ?? 'Personal information'}: ${entry.payload.value ?? ''}`.trim();
+  if (entry.kind === 'personal_info') return `${entry.payload.itemType?.replace('personal_info_', '').replaceAll('_', ' ') ?? 'Personal information'}: ${entry.payload.value ?? ''}`.trim();
   return entry.payload.creditorName || 'Unnamed item';
 }
 
@@ -108,7 +109,7 @@ function parseBlocker(value: unknown): HighRiskClaimBlocker | null {
   if (state !== 'no_packet' && state !== 'missing_documents' && state !== 'awaiting_client_confirmation') return null;
   return {
     itemId: typeof itemId === 'string' ? itemId : null,
-    itemKind: itemKind === 'tradeline' || itemKind === 'personal' || itemKind === 'inquiry' ? itemKind : null,
+    itemKind: normalizeDisputeItemKind(itemKind),
     claimType,
     state,
   };

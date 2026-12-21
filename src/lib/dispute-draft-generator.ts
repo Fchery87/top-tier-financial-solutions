@@ -73,6 +73,7 @@ export interface PersistGeneratedDisputeDraftInput {
   enclosureIds?: string[];
   /** The Finding sentences the letter cites; a later letter needs a New Fact beyond these. */
   citedFindings?: string[];
+  /** Undefined keeps the stored date (a regeneration); null clears it. */
   dunningNoticeDate?: Date | null;
 }
 
@@ -151,6 +152,8 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
     autoSelected: input.autoSelected ?? false,
     creditorName: input.creditorName || null,
     accountNumber: maskAccountNumber(input.accountNumber) || null,
+    // Only when given: undefined keeps the recorded date (a regeneration), and only an explicit null clears it.
+    ...(input.dunningNoticeDate !== undefined ? { dunningNoticeDate: input.dunningNoticeDate } : {}),
     createdAt: now,
     updatedAt: now,
   };
