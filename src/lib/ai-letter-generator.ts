@@ -632,7 +632,6 @@ export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1):
   if (isRevolvingAccount && creditLimit > 0 && amount > creditLimit * 1.1) { // 10% tolerance
     // Hedged ("possible"): held as an interpretive finding, never cited in a letter automatically.
     interpretiveFindings.push(`Reported balance of ${formatCurrency(amount)} exceeds credit limit of ${formatCurrency(creditLimit)} - possible over-limit or reporting error`);
-    reasonCodes.push('wrong_balance');
     notes.push(`Balance exceeds credit limit by ${formatCurrency(amount - creditLimit)}`);
     violationSeverities.push(0.6); // Medium-high severity
   }
@@ -640,7 +639,6 @@ export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1):
   // P3.5: Additional balance checks
   if (amount < 0) {
     interpretiveFindings.push(`Account reports a negative balance (${formatCurrency(amount)}) - verify whether this is a credit balance or reporting error`);
-    reasonCodes.push('wrong_balance');
     violationSeverities.push(0.4);
   }
 

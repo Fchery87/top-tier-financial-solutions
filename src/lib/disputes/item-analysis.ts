@@ -4,11 +4,21 @@ import { loadEffectiveNegativeItemsWithAccounts } from '@/lib/report-view/effect
 
 type EffectiveItemWithAccount = Awaited<ReturnType<typeof loadEffectiveNegativeItemsWithAccounts>>[number];
 
-function bureauGrid(raw: string | null | undefined, bureau: string | null): Record<string, string> | null {
+/**
+ * The payment grid for one bureau. A legacy item stored as 'combined' has no grid of its own, so it reads the letter's
+ * bureau, or the first bureau that has one when no bureau is given.
+ */
+export function bureauGrid(raw: string | null | undefined, bureau: string | null, letterBureau?: string | null): Record<string, string> | null {
   if (!raw) return null;
   try {
-    const grid = (JSON.parse(raw) as Record<string, unknown>)[bureau || ''];
-    return grid && typeof grid === 'object' && !Array.isArray(grid) ? grid as Record<string, string> : null;
+    const grids = JSON.parse(raw) as Record<string, unknown>;
+    const isGrid = (value: unknown): value is Record<string, string> => !!value && typeof value === 'object' && !Array.isArray(value);
+    const key = (bureau || '').toLowerCase();
+    if (key !== 'combined') return isGrid(grids[bureau || '']) ? grids[bureau || ''] as Record<string, string> : null;
+    const wanted = letterBureau?.trim().toLowerCase();
+    if (wanted && isGrid(grids[wanted])) return grids[wanted] as Record<string, string>;
+    if (wanted) return null;
+    return Object.values(grids).find(isGrid) ?? null;
   } catch {
     return null;
   }
@@ -19,7 +29,7 @@ function bureauGrid(raw: string | null | undefined, bureau: string | null): Reco
  * account. The one mapping every analysis path uses, so the medical-debt rules and the FCRA clock see the same facts.
  * Counsel review of a state rule is read from the rule itself (`isStateRuleCounselReviewed`), never passed in.
  */
-export function toAnalysisInput(item: EffectiveItemWithAccount, clientState: string | null): AnalyzeItemParams {
+export function toAnalysisInput(item: EffectiveItemWithAccount, clientState: string | null, letterBureau?: string | null): AnalyzeItemParams {
   return {
     clientState,
     id: item.id,
@@ -40,7 +50,7 @@ export function toAnalysisInput(item: EffectiveItemWithAccount, clientState: str
     highCredit: item.account?.highCredit ?? null,
     pastDueAmount: item.account?.pastDueAmount ?? null,
     paymentStatus: item.account?.paymentStatus ?? null,
-    paymentHistoryGrid: bureauGrid(item.account?.paymentHistoryGrid, item.bureau),
+    paymentHistoryGrid: bureauGrid(item.account?.paymentHistoryGrid, item.bureau, letterBureau),
     dateOpened: item.account?.dateOpened?.toISOString() || null,
     remarks: item.account?.remarks ?? null,
     monthlyPayment: item.account?.monthlyPayment ?? null,
@@ -67,5 +77,5 @@ export async function analyzeItemsForBureau(input: {
     .filter(item => item.clientId === input.clientId && ['combined', bureau].includes((item.bureau ?? '').toLowerCase()));
   if (items.length === 0) return [];
   const clientState = await loadClientResidenceState(input.clientId);
-  return analyzeNegativeItems(items.map(item => toAnalysisInput(item, clientState)), input.round);
+  return analyzeNegativeItems(items.map(item => toAnalysisInput(item, clientState, bureau)), input.round);
 }

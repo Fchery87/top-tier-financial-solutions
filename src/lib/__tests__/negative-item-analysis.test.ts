@@ -277,3 +277,17 @@ describe('analyzeNegativeItem hedged and historical findings', () => {
     expect(result.metro2Violations).toEqual([]);
   });
 });
+
+describe('hedged balance checks carry no reason code', () => {
+  it('leaves an item whose only signal is over-limit or a negative balance with no wrong_balance and not auto-selected', async () => {
+    const { isGenuinelyDisputable } = await import('@/lib/disputes/auto-select-policy');
+    const base = { id: 'neg-w', creditorName: 'Capital One', itemType: 'late_payment', accountStatus: 'open', paymentStatus: 'current', dateReported: '2026-01-01' };
+    const overLimit = analyzeNegativeItem({ ...base, amount: 150000, creditLimit: 100000, accountType: 'credit_card' } as Parameters<typeof analyzeNegativeItem>[0]);
+    const negative = analyzeNegativeItem({ ...base, amount: -500 } as Parameters<typeof analyzeNegativeItem>[0]);
+    for (const result of [overLimit, negative]) {
+      expect(result.interpretiveFindings).toHaveLength(1);
+      expect(result.autoReasonCodes).not.toContain('wrong_balance');
+      expect(isGenuinelyDisputable(result, { accountStatus: 'open', paymentStatus: 'current' })).toBe(false);
+    }
+  });
+});

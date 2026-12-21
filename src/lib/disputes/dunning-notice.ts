@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, isNotNull, or } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { disputes } from '@/db/schema';
+import { decryptDisputeData, readableDecryptedValue } from '@/lib/db-encryption';
 import { normalizeCreditorName } from '@/lib/creditor-address-store';
 import { parseDunningNoticeDate } from '@/lib/non-bureau-dispute';
 
@@ -41,6 +42,10 @@ export async function resolveDunningNoticeDate(input: {
     ))
     .orderBy(desc(disputes.updatedAt))
     .limit(25);
-  const stored = rows.find(row => row.creditorName && normalizeCreditorName(row.creditorName) === recipient)?.dunningNoticeDate;
+  // The stored name is encrypted at rest: compare the readable name, never the ciphertext.
+  const stored = rows.find((row) => {
+    const name = readableDecryptedValue(String(decryptDisputeData({ creditorName: row.creditorName }).creditorName ?? ''));
+    return name !== null && normalizeCreditorName(name) === recipient;
+  })?.dunningNoticeDate;
   return stored ? { letter: stored, record: stored } : { letter: null, record: undefined };
 }

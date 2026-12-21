@@ -4,6 +4,7 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 import { clients, disputes, inquiryDisputes, personalInfoDisputes } from '@/db/schema';
 
 // The database answers by table, so these tests do not depend on each route's query order.
+const decryptDisputeMock = vi.hoisted(() => vi.fn((data: unknown) => data));
 const rowsByTable = vi.hoisted(() => new Map<unknown, unknown[]>());
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn() }));
 const findCreditorAddressMock = vi.hoisted(() => vi.fn());
@@ -20,7 +21,7 @@ vi.mock('@/lib/rate-limit-middleware', () => ({ rateLimited: () => (handler: unk
 vi.mock('@/lib/rate-limit', () => ({ sensitiveLimiter: {} }));
 vi.mock('@/lib/db-encryption', () => {
   const same = (data: unknown) => data;
-  return { DECRYPTION_FAILED: '[decryption-failed]', readableDecryptedValue: (value: string | null | undefined) => (typeof value === 'string' && value.trim() && value.trim() !== '[decryption-failed]' ? value : null), decryptNegativeItemData: same, decryptCreditAccountData: same, decryptClientData: same, decryptDisputeData: same, decryptPersonalInfoDisputeData: same };
+  return { DECRYPTION_FAILED: '[decryption-failed]', readableDecryptedValue: (value: string | null | undefined) => (typeof value === 'string' && value.trim() && value.trim() !== '[decryption-failed]' ? value : null), decryptNegativeItemData: same, decryptCreditAccountData: same, decryptClientData: same, decryptDisputeData: decryptDisputeMock, decryptPersonalInfoDisputeData: same };
 });
 vi.mock('@/lib/letter-findings', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/letter-findings')>()),
@@ -300,6 +301,17 @@ describe('dunning notice date on generate-letter', () => {
     await generate({});
     expect(generateUniqueDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toEqual(new Date('2026-10-01T00:00:00.000Z'));
     expect(stored()).toEqual(new Date('2026-10-01T00:00:00.000Z'));
+  });
+
+  it('decrypts the recorded creditor name before matching it to the recipient', async () => {
+    decryptDisputeMock.mockImplementation((data: unknown) => {
+      const row = data as { creditorName?: string };
+      return row.creditorName === 'enc:alpha' ? { ...row, creditorName: 'Alpha Collections' } : data;
+    });
+    rowsByTable.set(disputes, [{ creditorName: 'enc:alpha', dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
+    await generate({});
+    expect(generateUniqueDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toEqual(new Date('2026-10-01T00:00:00.000Z'));
+    decryptDisputeMock.mockImplementation((data: unknown) => data);
   });
 
   it('never reuses a date recorded for a different creditor', async () => {
