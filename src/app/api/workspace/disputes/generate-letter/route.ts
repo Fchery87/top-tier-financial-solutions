@@ -19,6 +19,7 @@ import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-dec
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
 import { findNotDisputingItemIds, loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
+import { resolveDunningNoticeDate } from '@/lib/disputes/dunning-notice';
 import { bureauLetterReasons } from '@/lib/disputes/bureau-letter-reasons';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/lib/next-round-store';
@@ -381,6 +382,10 @@ async function postHandler(request: NextRequest) {
     }
     const { policyDecision, evidencePacketIds } = claimDecision;
     const resolvedRecipient = policyDecision.targetRecipient;
+    // A request that leaves the dunning notice date out keeps the one recorded for these items (a regeneration).
+    const letterDunningNoticeDate = recipientNeedsAddress(resolvedRecipient)
+      ? await resolveDunningNoticeDate({ requested: dunningNoticeDate, clientId, itemIds: letterItemRefs(body).map(ref => ref.id) })
+      : (typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null);
 
     if (resolvedRecipient === 'cfpb') {
       // The packet carries the client's records: reading it needs clients:read as well, like the mail packet routes.
@@ -579,7 +584,7 @@ async function postHandler(request: NextRequest) {
         customReason: customReason,
          methodology: methodology,
          recipientAddress,
-         dunningNoticeDate: typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null,
+         dunningNoticeDate: letterDunningNoticeDate,
         metro2Violations: metro2Violations,
         enclosures: enclosures,
         librarySelection: combinedSelection,
@@ -697,7 +702,7 @@ async function postHandler(request: NextRequest) {
       reasonCodes: reasonCodes,
        customReason: customReason,
        recipientAddress,
-       dunningNoticeDate: typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null,
+       dunningNoticeDate: letterDunningNoticeDate,
        librarySelection: selection,
     });
 

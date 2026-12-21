@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
-import { clients, inquiryDisputes, personalInfoDisputes } from '@/db/schema';
+import { clients, disputes, inquiryDisputes, personalInfoDisputes } from '@/db/schema';
 
 // The database answers by table, so these tests do not depend on each route's query order.
 const rowsByTable = vi.hoisted(() => new Map<unknown, unknown[]>());
@@ -293,6 +293,23 @@ describe('dunning notice date on generate-letter', () => {
     persistMock.mockClear();
     await generate({ dunningNoticeDate: null });
     expect(stored()).toBeNull();
+  });
+
+  it('states the window from the stored date when the request omits it', async () => {
+    rowsByTable.set(disputes, [{ dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
+    await generate({});
+    expect(generateUniqueDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toEqual(new Date('2026-10-01T00:00:00.000Z'));
+    expect(stored()).toBeUndefined();
+  });
+
+  it('prefers the date in the request, and an explicit null skips the stored date', async () => {
+    rowsByTable.set(disputes, [{ dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
+    await generate({ dunningNoticeDate: '2026-11-01T00:00:00.000Z' });
+    expect(generateUniqueDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toBe('2026-11-01T00:00:00.000Z');
+
+    generateUniqueDisputeLetterMock.mockClear();
+    await generate({ dunningNoticeDate: null });
+    expect(generateUniqueDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toBeNull();
   });
 
   it('refuses a date that is not a date', async () => {
