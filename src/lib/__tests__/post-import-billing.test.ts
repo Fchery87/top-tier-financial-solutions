@@ -37,6 +37,19 @@ describe('runPostImportBilling', () => {
     expect(logMock.logServerEvent).not.toHaveBeenCalledWith(expect.objectContaining({ level: 'error' }));
   });
 
+  it('logs a skipped item with no send date for staff, and does not retry it', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }])).mockReturnValueOnce(queryChain([{ id: 'e1' }]));
+    detectionMock.runDeletionDetection.mockResolvedValue({
+      result: 'ran', created: 0,
+      plan: { charges: [], skipped: [{ negativeItemId: 'n1', bureau: 'experian', reason: 'missing_send_date' }] },
+    });
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await expect(runPostImportBilling({ reportId: 'p1', now })).resolves.toBeUndefined();
+    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({
+      level: 'warn', event: 'post_import_billing_missing_send_date', resourceId: 'p1', metadata: { skippedItems: 1 },
+    }));
+  });
+
   it('resolves the active credit restoration engagement when the report has none', async () => {
     dbMock.select
       .mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: null, reviewStatus: 'approved' }]))

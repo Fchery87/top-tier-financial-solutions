@@ -57,6 +57,18 @@ async function detectDeletions(reportId: string, report: ApprovedReport, now: Da
     logServerEvent({ level: 'warn', event: 'post_import_billing_deferred', resourceType: 'credit_report', resourceId: reportId });
     return 'deferred';
   }
+  // A disputed item with no send date cannot be checked and is not retried here (staff must record the date). Say so
+  // in the log, with a count only, so the skip is not silent on this path.
+  const missingSendDate = outcome?.result === 'ran' ? outcome.plan.skipped.filter((skip) => skip.reason === 'missing_send_date').length : 0;
+  if (missingSendDate > 0) {
+    logServerEvent({
+      level: 'warn',
+      event: 'post_import_billing_missing_send_date',
+      resourceType: 'credit_report',
+      resourceId: reportId,
+      metadata: { skippedItems: missingSendDate },
+    });
+  }
   return undefined;
 }
 
