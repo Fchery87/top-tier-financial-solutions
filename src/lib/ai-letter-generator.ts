@@ -1,4 +1,4 @@
-import { assessMedicalDebt } from './medical-dispute-rules';
+import { assessMedicalDebt, isStateRuleCounselReviewed } from './medical-dispute-rules';
 import { checkSingleTradeline } from './single-tradeline-checks';
 import { daysUntilExpiration, getObsolescenceClock, type ObsolescenceClockConfidence } from './fcra-clock';
 import { getLLMConfig, type LLMConfig } from './settings-service';
@@ -765,7 +765,7 @@ export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1, 
     amount,
     dateOfFirstDelinquency: item.dateOfFirstDelinquency,
     clientState: item.clientState,
-    counselReviewed: item.counselReviewed,
+    counselReviewed: item.counselReviewed ?? isStateRuleCounselReviewed(item.clientState),
     now,
   });
   for (const finding of medicalDebt.findings) {
@@ -1070,4 +1070,4 @@ export function consolidateReasonCodes(analyses: ItemAnalysisResult[]): string[]
   return [...new Set(allCodes)];
 }
 
-export type { ClientInfo, NegativeItemInfo, GenerateLetterParams, GenerateMultiItemLetterParams };
+export type { ClientInfo, NegativeItemInfo, GenerateLetterParams, GenerateMultiItemLetterParams, AnalyzeItemParams };

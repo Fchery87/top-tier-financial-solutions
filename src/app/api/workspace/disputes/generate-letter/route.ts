@@ -19,7 +19,7 @@ import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-dec
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
 import { findNotDisputingItemIds, loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
-import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
+import { bureauLetterReasons } from '@/lib/disputes/bureau-letter-reasons';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/lib/next-round-store';
 import { buildCfpbPacket } from '@/lib/cfpb-packets/store';
@@ -353,13 +353,12 @@ async function postHandler(request: NextRequest) {
     if (!cycleCheck.ok) return cycleCheck.response;
     const disputeCycle = cycleCheck.cycle;
 
-    // Cross-Bureau Mismatches and Item Timeline findings are decided here from stored tradelines, for this bureau only.
+    // Findings are decided here from the database, for this bureau only, never from what the request carried: the
+    // analysis of each item reported on this bureau (Effective Values, medical-debt rules, FCRA clock), then the
+    // Cross-Bureau Mismatches, Item Timeline and tradeline findings. A request's own metro2Violations are not used.
+    const tradelineIds = letterItemRefs(body).filter(ref => ref.kind === 'tradeline').map(ref => ref.id);
     const crossBureau = resolvedRequestedRecipient === 'bureau'
-      ? applyLetterFindings(await loadLetterFindings({
-        clientId,
-        negativeItemIds: letterItemRefs(body).filter(ref => ref.kind === 'tradeline').map(ref => ref.id),
-        bureau,
-      }), { reasonCodes: requestedReasonCodes, metro2Violations: requestedMetro2Violations })
+      ? await bureauLetterReasons({ clientId, itemIds: tradelineIds, bureau, round: typeof round === 'number' ? round : 1, reasonCodes: requestedReasonCodes })
       : { reasonCodes: requestedReasonCodes, metro2Violations: requestedMetro2Violations };
     const { reasonCodes, metro2Violations } = crossBureau;
 

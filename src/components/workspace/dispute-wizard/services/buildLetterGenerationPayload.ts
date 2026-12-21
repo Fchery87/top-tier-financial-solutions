@@ -183,7 +183,7 @@ function combinedRequests(
         combineItems: true,
         methodology: context.methodologyToUse,
         perItemInstructions: context.perItemInstructions,
-        metro2Violations: input.generationMethod === 'ai' ? input.effectiveSummary?.allMetro2Violations : undefined,
+        // No metro2Violations: a combined letter's findings are decided by the server for this bureau's items only.
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
         ...cycleField(input, entriesForThisBureau),

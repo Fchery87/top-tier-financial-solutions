@@ -108,10 +108,11 @@ describe('buildLetterGenerationPayload', () => {
       combineItems: true,
       methodology: 'method_of_verification',
       reasonCodes: ['metro2_violation'],
-      metro2Violations: ['Missing DOFD', 'Bad status'],
       evidenceDocumentIds: ['doc-1'],
       requestManualReview: true,
     });
+    // The server decides a combined letter's findings for this bureau's items; the wizard sends none.
+    expect(plan.requests[0].body).not.toHaveProperty('metro2Violations');
     expect(plan.requests[0].items[0]).toMatchObject({
       id: 'neg-1',
       kind: 'tradeline',

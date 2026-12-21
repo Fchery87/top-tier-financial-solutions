@@ -38,8 +38,9 @@ vi.mock('@/lib/letter-consumer-identity', async (importOriginal) => ({
   tryLoadLetterConsumerIdentity: vi.fn(async () => ({ ok: true, identity: { fullName: 'Jane Client', streetAddress: '100 Main St', city: 'Albany', state: 'NY', zip: '12207' } })),
 }));
 vi.mock('@/lib/letter-generation-library', () => ({ selectLibraryForGeneration: vi.fn(async () => ({ chosen: null, score: 0, rationale: [], runnersUp: [] })) }));
-vi.mock('@/lib/ai-letter-generator', () => ({
-  DISPUTE_REASON_CODES: [],
+// Only letter generation is faked; the analysis of the items is the real one.
+vi.mock('@/lib/ai-letter-generator', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai-letter-generator')>()),
   generateUniqueDisputeLetter: generateUniqueDisputeLetterMock,
   generateMultiItemDisputeLetter: generateMultiItemDisputeLetterMock,
 }));
@@ -383,5 +384,81 @@ describe('account numbers on letters', () => {
     const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
     await POST(post(generateUrl, { ...generateBody, serviceEngagementId: 'eng-1' }));
     expect(persistGeneratedDisputeDraftMock).toHaveBeenCalledWith(expect.objectContaining({ serviceEngagementId: 'eng-1' }));
+  });
+});
+
+describe('findings on a combined bureau letter', () => {
+  const generateUrl = 'http://localhost/api/workspace/disputes/generate-letter';
+  const collection = (id: string, o: Record<string, unknown> = {}) => item({
+    id, bureau: 'experian', itemType: 'collection', creditorName: `Creditor ${id}`, originalCreditor: null, amount: 90000, ...o,
+  });
+  const combined = (ids: string[], extra: Record<string, unknown> = {}) => post(generateUrl, {
+    clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'], combineItems: true,
+    metro2Violations: ['Violation text the client sent'],
+    disputeItems: ids.map((id) => ({ id, kind: 'tradeline', creditorName: 'Typed by the wizard', itemType: 'collection' })),
+    ...extra,
+  });
+  const arrangeItems = (rows: Array<Record<string, unknown>>, corrections: unknown[] = []) => {
+    rowsByTable.clear();
+    rowsByTable.set(clients, [{ id: 'client-1', userId: null, firstName: 'Jane', lastName: 'Client', state: 'NY' }]);
+    rowsByTable.set(negativeItems, rows);
+    rowsByTable.set(itemCorrections, corrections);
+  };
+  const cited = () => generateMultiItemDisputeLetterMock.mock.calls[0][0].metro2Violations as string[] | undefined;
+
+  it('cites only findings for items on that bureau, decided by the server and not taken from the request', async () => {
+    arrangeItems([
+      collection('i-ex', { creditorName: 'Midland Credit' }),
+      collection('i-tu', { bureau: 'transunion', creditorName: 'Zeta Recovery Services' }),
+    ]);
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+
+    await POST(combined(['i-ex', 'i-tu']));
+
+    const text = (cited() ?? []).join('\n');
+    expect(text).toContain('Midland Credit');
+    expect(text).not.toContain('Zeta Recovery');
+    expect(text).not.toContain('Violation text the client sent');
+  });
+
+  it('writes findings from the corrected Effective Values, not the raw item or the wizard entry', async () => {
+    arrangeItems([collection('item-1', { creditorName: 'MIDLND' })], [correction]);
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+
+    await POST(combined(['item-1']));
+
+    const text = (cited() ?? []).join('\n');
+    expect(text).toContain('Midland Funding');
+    expect(text).not.toContain('MIDLND');
+    expect(text).not.toContain('Typed by the wizard');
+  });
+
+  describe('Medical Debt State Rules', () => {
+    const medical = () => collection('i-med', { creditorName: 'City Hospital Billing', originalCreditor: 'City Hospital', amount: 32500 });
+    const stateFinding = /New York General Business Law/;
+
+    it('leaves out the NY statutory finding while counsel has not reviewed the rule, and keeps the bureau-policy finding', async () => {
+      arrangeItems([medical()]);
+      const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+
+      await POST(combined(['i-med']));
+
+      const text = (cited() ?? []).join('\n');
+      expect(text).not.toMatch(stateFinding);
+      expect(text).toMatch(/medical debt policy/i);
+    });
+
+    it('asserts the NY statutory finding once the rule is marked counsel-reviewed', async () => {
+      arrangeItems([medical()]);
+      const { MEDICAL_DEBT_STATE_RULES } = await import('@/lib/medical-dispute-rules');
+      MEDICAL_DEBT_STATE_RULES.ny.counselReviewed = true;
+      try {
+        const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+        await POST(combined(['i-med']));
+        expect((cited() ?? []).join('\n')).toMatch(stateFinding);
+      } finally {
+        MEDICAL_DEBT_STATE_RULES.ny.counselReviewed = false;
+      }
+    });
   });
 });

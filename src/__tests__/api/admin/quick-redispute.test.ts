@@ -21,6 +21,8 @@ vi.mock('@/lib/letter-findings', async (importOriginal) => ({
   loadLetterFindings: loadLetterFindingsMock,
 }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
+// The analysis of the items is tested in letter-routes-effective-items; these tests control the findings directly.
+vi.mock('@/lib/disputes/item-analysis', () => ({ analyzeItemsForBureau: async () => [] }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/letter-generation-library', () => ({ selectLibraryForGeneration: selectLibraryForGenerationMock }));
 vi.mock('@/lib/parser-review-gate', () => ({ requireLatestApprovedReportForClient: requireLatestApprovedReportForClientMock }));
