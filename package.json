@@ -15,6 +15,7 @@
   ],
   "scripts": {
     "dev": "next dev",
+    "config:sync": "node scripts/generate-embedded-strategies.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
