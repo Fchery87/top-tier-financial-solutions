@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   dunningWindowNotice,
   formatRecipientAddress,
@@ -50,8 +51,12 @@ const TOKEN_PATTERN = /\[\[REPORTED_INFO_(\d+)\]\]/g;
  * out literally and never expanded into another slot. Throws when the draft dropped, repeated or invented one.
  */
 export function substituteReportedInfo(draft: string, values: Array<string | undefined>): string {
+  return substituteMatching(draft, values, TOKEN_PATTERN);
+}
+
+function substituteMatching(text: string, values: Array<string | undefined>, pattern: RegExp): string {
   const seen = new Map<number, number>();
-  for (const match of draft.matchAll(TOKEN_PATTERN)) {
+  for (const match of text.matchAll(pattern)) {
     const index = Number(match[1]) - 1;
     seen.set(index, (seen.get(index) ?? 0) + 1);
   }
@@ -61,7 +66,24 @@ export function substituteReportedInfo(draft: string, values: Array<string | und
   for (const index of seen.keys()) {
     if (!values[index]) throw new ReportedInfoTokenError();
   }
-  return draft.replace(TOKEN_PATTERN, (_token, number: string) => values[Number(number) - 1] as string);
+  return text.replace(pattern, (_token, number: string) => values[Number(number) - 1] as string);
+}
+
+/**
+ * Renders a provider draft and puts the reported values back, touching only the placeholders the draft itself wrote.
+ * Each is tagged with a one-off nonce before rendering, so text the renderer adds (an enclosure named after an
+ * uploaded file, a creditor name) can look like a placeholder without being counted, replaced or forcing a fallback.
+ * The placeholders are then checked against the rendered letter: one the renderer dropped, such as one inside a
+ * model-written Enclosures section, counts as missing.
+ */
+export function renderWithReportedInfo(
+  draft: string,
+  values: Array<string | undefined>,
+  render: (taggedDraft: string) => string,
+): string {
+  const nonce = randomBytes(8).toString('hex');
+  const tagged = draft.replace(TOKEN_PATTERN, (_token, number: string) => `[[REPORTED_INFO_${number}:${nonce}]]`);
+  return substituteMatching(render(tagged), values, new RegExp(`\\[\\[REPORTED_INFO_(\\d+):${nonce}\\]\\]`, 'g'));
 }
 
 /** The recipient block: the name and, when resolved, the full street address. */

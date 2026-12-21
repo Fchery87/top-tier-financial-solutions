@@ -446,4 +446,24 @@ describe('placeholders are checked after the letter is rendered', () => {
     expect(result.source).toBe('ai');
     expect(result.letter.split('742 Evergreen Terrace')).toHaveLength(2);
   });
+  it('ignores placeholder-looking text in an enclosure name, without a fallback or an injected value', async () => {
+    const trap = [{ documentType: 'other', documentName: '[[REPORTED_INFO_1]] and [[REPORTED_INFO_7]] scan.pdf' }];
+    generateLetterDraftMock.mockResolvedValue(draft(true, false));
+
+    const result = await generateUniqueDisputeLetter({ ...params, enclosures: trap });
+
+    expect(result.source).toBe('ai');
+    // The value is written once, in the body only; the file name stays as the uploaded name.
+    expect(result.letter.split('742 Evergreen Terrace')).toHaveLength(2);
+    expect(result.letter).toContain('- [[REPORTED_INFO_1]] and [[REPORTED_INFO_7]] scan.pdf');
+  });
+
+  it('does not let a draft token be satisfied by the same text in an enclosure name', async () => {
+    const trap = [{ documentType: 'other', documentName: '[[REPORTED_INFO_1]] scan.pdf' }];
+    generateLetterDraftMock.mockResolvedValue(draft(false, false));
+
+    const result = await generateUniqueDisputeLetter({ ...params, enclosures: trap });
+
+    expect(result.source).toBe('template_fallback');
+  });
 });

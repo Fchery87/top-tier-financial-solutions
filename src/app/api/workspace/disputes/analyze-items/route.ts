@@ -6,6 +6,7 @@ import {
   getBestMethodologyForBatch,
   consolidateReasonCodes,
 } from '@/lib/ai-letter-generator';
+import { toAnalysisInput } from '@/lib/disputes/item-analysis';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadClientResidenceState } from '@/lib/letter-consumer-identity';
@@ -19,7 +20,7 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json();
-    const { clientId, itemIds, round = 1, aggressiveness = 'balanced' } = body;
+    const { clientId, itemIds, round = 1 } = body;
 
     if (!clientId) {
       return NextResponse.json({ error: 'clientId is required' }, { status: 400 });
@@ -34,11 +35,6 @@ export async function POST(request: Request) {
     if (typeof clientId !== 'string' || !itemIds.every((id: unknown) => typeof id === 'string' && id.length > 0)) {
       return NextResponse.json({ error: 'clientId and itemIds must be text' }, { status: 400 });
     }
-
-    // P3.5: Validate aggressiveness parameter
-    const validAggressiveness = ['conservative', 'balanced', 'aggressive'].includes(aggressiveness)
-      ? aggressiveness
-      : 'balanced';
 
     const reportGate = await requireLatestApprovedReportForClient(clientId);
     if (!reportGate.allowed) {
@@ -57,20 +53,7 @@ export async function POST(request: Request) {
     if (requestedIds.some((id) => !ownedIds.has(id))) {
       return NextResponse.json({ error: 'No items found with provided IDs' }, { status: 404 });
     }
-    const items = loaded.map((item) => ({
-      ...item,
-      accountStatus: item.account?.accountStatus ?? null,
-      accountType: item.account?.accountType ?? null,
-      balance: item.account?.balance ?? null,
-      creditLimit: item.account?.creditLimit ?? null,
-      highCredit: item.account?.highCredit ?? null,
-      pastDueAmount: item.account?.pastDueAmount ?? null,
-      paymentStatus: item.account?.paymentStatus ?? null,
-      dateOpened: item.account?.dateOpened ?? null,
-      remarks: item.account?.remarks ?? null,
-      monthlyPayment: item.account?.monthlyPayment ?? null,
-      dateOfLastPayment: item.account?.dateOfLastPayment ?? null,
-    }));
+    const items = loaded;
 
     if (items.length === 0) {
       return NextResponse.json(
@@ -81,46 +64,9 @@ export async function POST(request: Request) {
 
     const clientState = await loadClientResidenceState(clientId);
 
-    // Transform items for analysis with all available Metro 2 data
-    const itemsForAnalysis = items.map(item => ({
-      clientState,
-      counselReviewed: false,
-      id: item.id,
-      creditorName: item.creditorName,
-      originalCreditor: item.originalCreditor,
-      itemType: item.itemType,
-      amount: item.amount,
-      dateReported: item.dateReported?.toISOString() || null,
-      dateOfFirstDelinquency: item.dateOfFirstDelinquency?.toISOString() || null,
-      bureauStatedRemovalDate: item.bureauStatedRemovalDate?.toISOString() || null,
-      dateOfLastActivity: item.dateOfLastActivity?.toISOString() || null,
-      bureau: item.bureau,
-      riskSeverity: item.riskSeverity,
-      // Metro 2 relevant fields from credit account
-      accountStatus: item.accountStatus,
-      accountType: item.accountType,
-      currentBalance: item.balance,
-      creditLimit: item.creditLimit,
-      highCredit: item.highCredit,
-      pastDueAmount: item.pastDueAmount,
-      paymentStatus: item.paymentStatus,
-      paymentHistoryGrid: item.account?.paymentHistoryGrid
-        ? (() => {
-            try {
-              const parsed = JSON.parse(item.account.paymentHistoryGrid) as Record<string, unknown>;
-              const grid = parsed[item.bureau || ''];
-              return grid && typeof grid === 'object' && !Array.isArray(grid) ? grid as Record<string, string> : null;
-            } catch { return null; }
-          })()
-        : null,
-      dateOpened: item.dateOpened?.toISOString() || null,
-      remarks: item.remarks,
-      monthlyPayment: item.monthlyPayment,
-      dateOfLastPayment: item.dateOfLastPayment?.toISOString() || null,
-    }));
+    const itemsForAnalysis = items.map(item => toAnalysisInput(item, clientState));
 
-    // P3.5: Run AI analysis on all items with aggressiveness parameter
-    const analyses = analyzeNegativeItems(itemsForAnalysis, round, validAggressiveness as 'conservative' | 'balanced' | 'aggressive');
+    const analyses = analyzeNegativeItems(itemsForAnalysis, round);
 
     // Get best methodology for the batch
     const recommendedMethodology = getBestMethodologyForBatch(analyses);

@@ -144,10 +144,12 @@ export async function GET(request: NextRequest) {
         )
       );
 
-    const resolvedDisputes = allDisputes.filter(d => d.outcome !== null);
-    const deletedInCohort = allDisputes.filter(d => d.outcome === 'deleted').length;
+    // One cohort: the disputes created in the range. Resolved ones have an outcome other than still pending, and the
+    // numerator is the deletions among those same resolved disputes, so the rate cannot exceed 100% by construction.
+    const resolvedDisputes = allDisputes.filter(d => d.outcome !== null && d.outcome !== 'pending');
+    const deletedInCohort = resolvedDisputes.filter(d => d.outcome === 'deleted').length;
     const successRate = resolvedDisputes.length > 0
-      ? Math.min(100, Math.round((deletedInCohort / resolvedDisputes.length) * 100))
+      ? Math.round((deletedInCohort / resolvedDisputes.length) * 100)
       : 0;
 
     // Get score history to calculate average improvement

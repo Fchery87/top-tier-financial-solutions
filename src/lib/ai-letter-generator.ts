@@ -1,4 +1,4 @@
-import { assessMedicalDebt } from './medical-dispute-rules';
+import { assessMedicalDebt, isStateRuleCounselReviewed } from './medical-dispute-rules';
 import { checkSingleTradeline } from './single-tradeline-checks';
 import { daysUntilExpiration, getObsolescenceClock, type ObsolescenceClockConfidence } from './fcra-clock';
 import { getLLMConfig, type LLMConfig } from './settings-service';
@@ -13,7 +13,7 @@ import type { LetterConsumerIdentity, LetterResponseFormat } from './letter-rend
 import { buildMultiItemDisputeLetterPrompt } from './letter-rendering/build-multi-item-dispute-letter-prompt';
 import { formatCalendarDate, formatLetterDate } from './letter-rendering/letter-dates';
 import type { RecipientAddress } from './non-bureau-dispute';
-import { buildNonBureauFallbackBody, nonBureauMethodologyFor, ReportedInfoTokenError, renderNonBureauRecipient, substituteReportedInfo } from './letter-rendering/non-bureau-letter';
+import { buildNonBureauFallbackBody, nonBureauMethodologyFor, ReportedInfoTokenError, renderNonBureauRecipient, renderWithReportedInfo } from './letter-rendering/non-bureau-letter';
 import { GENERIC_DRAFT_FEEDBACK, lintFeedbackForCodes, PLACEHOLDER_FEEDBACK } from './letter-rendering/lint-feedback';
 
 export { renderGeneratedLetter } from './letter-rendering/render-generated-letter';
@@ -377,7 +377,7 @@ export async function generateUniqueDisputeLetter(params: GenerateLetterParams):
     buildPrompt: (feedback) => `${buildManualLetterPrompt(params)}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
     // The provider only ever sees a placeholder for a disputed personal value. The draft is rendered first (which can
     // drop text such as a model-written Enclosures section), then the placeholders that remain are checked and filled.
-    render: (draft) => substituteReportedInfo(renderSingleItemLetter(draft, params), [params.itemData.disputedValue]),
+    render: (draft) => renderWithReportedInfo(draft, [params.itemData.disputedValue], tagged => renderSingleItemLetter(tagged, params)),
     fallback: () => renderSingleItemLetter(buildNeutralFallbackLetter(params), params),
     lint: (letter) => assertLetterLint(letter, buildLetterLintContext(params)),
     librarySelection: params.librarySelection,
@@ -409,7 +409,7 @@ export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLe
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
     buildPrompt: (feedback) => `${buildMultiItemDisputeLetterPrompt({ ...params, clientData: { name: params.clientData.fullName } })}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
-    render: (draft) => substituteReportedInfo(renderMultiItemLetter(draft, params), params.items.map(item => item.disputedValue)),
+    render: (draft) => renderWithReportedInfo(draft, params.items.map(item => item.disputedValue), tagged => renderMultiItemLetter(tagged, params)),
     fallback: () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params),
     lint: (letter) => assertLetterLint(letter, buildMultiItemLetterLintContext(params)),
     librarySelection: params.librarySelection,
@@ -575,12 +575,11 @@ const OBSOLESCENCE_SOURCE_LABELS: Record<ObsolescenceClockConfidence, string> = 
  * - More robust confidence scoring based on violation count and severity
  * - Extended Metro 2 violation detection patterns
  * - Enhanced FCRA citation accuracy
- * - Support for analysisAggressiveness parameter affecting violation threshold
  *
  * IMPORTANT: Only flags issues that can be PROVEN from the actual data provided.
  * Does NOT fabricate or assume violations.
  */
-export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1, aggressiveness: 'conservative' | 'balanced' | 'aggressive' = 'balanced'): ItemAnalysisResult {
+export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1): ItemAnalysisResult {
   const metro2Violations: string[] = [];
   const fcraIssues: string[] = [];
   const reasonCodes: string[] = [];
@@ -631,16 +630,15 @@ export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1, 
     'store_card',
   ].includes(normalizedAccountType);
   if (isRevolvingAccount && creditLimit > 0 && amount > creditLimit * 1.1) { // 10% tolerance
-    metro2Violations.push(`Reported balance of ${formatCurrency(amount)} exceeds credit limit of ${formatCurrency(creditLimit)} - possible over-limit or reporting error`);
-    reasonCodes.push('wrong_balance');
+    // Hedged ("possible"): held as an interpretive finding, never cited in a letter automatically.
+    interpretiveFindings.push(`Reported balance of ${formatCurrency(amount)} exceeds credit limit of ${formatCurrency(creditLimit)} - possible over-limit or reporting error`);
     notes.push(`Balance exceeds credit limit by ${formatCurrency(amount - creditLimit)}`);
     violationSeverities.push(0.6); // Medium-high severity
   }
 
   // P3.5: Additional balance checks
   if (amount < 0) {
-    metro2Violations.push(`Account reports a negative balance (${formatCurrency(amount)}) - verify whether this is a credit balance or reporting error`);
-    reasonCodes.push('wrong_balance');
+    interpretiveFindings.push(`Account reports a negative balance (${formatCurrency(amount)}) - verify whether this is a credit balance or reporting error`);
     violationSeverities.push(0.4);
   }
 
@@ -765,7 +763,7 @@ export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1, 
     amount,
     dateOfFirstDelinquency: item.dateOfFirstDelinquency,
     clientState: item.clientState,
-    counselReviewed: item.counselReviewed,
+    counselReviewed: item.counselReviewed ?? isStateRuleCounselReviewed(item.clientState),
     now,
   });
   for (const finding of medicalDebt.findings) {
@@ -774,7 +772,7 @@ export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1, 
     violationSeverities.push(finding.code === 'medical_state_rule' ? 0.8 : 0.6);
   }
   if (medicalDebt.findings.some(finding => finding.code === 'medical_state_rule')) {
-    notes.push('Medical Debt State Rule wording has not been reviewed by counsel yet');
+    notes.push('Medical Debt State Rule applies: this state\'s rule wording was reviewed by counsel');
   }
   if (medicalDebt.classification === 'possible') {
     notes.push('Possible medical debt: only the creditor name suggests it. Confirm with the client before using medical-debt rules.');
@@ -885,21 +883,20 @@ export function analyzeNegativeItem(item: AnalyzeItemParams, round: number = 1, 
 
   // ---- P3.5: ENHANCED CONFIDENCE CALCULATION ----
   // Uses violation severity scores instead of simple increments
-  // Factors: violation count, severity scores, aggressiveness level
+  // Factors: violation count, severity scores
 
   const hasSpecificIssues = metro2Violations.length > 0;
 
   if (violationSeverities.length > 0) {
     // Calculate confidence based on violation severities
     const avgSeverity = violationSeverities.reduce((a, b) => a + b, 0) / violationSeverities.length;
-    // P3.5: Aggressiveness affects confidence thresholds
     // Confidence = base (0.4) + violation contribution
     // Scale: average severity * multiplier based on count
     const violationBoost = Math.min(avgSeverity * (violationSeverities.length * 0.15), 0.5);
     confidence = 0.4 + violationBoost;
   } else {
     // No specific violations found - generic verification request
-    confidence = 0.5 + (aggressiveness === 'conservative' ? 0 : aggressiveness === 'aggressive' ? 0.05 : 0.02);
+    confidence = 0.52;
     if (!hasSpecificIssues) {
       notes.unshift('No specific data inconsistencies identified - requesting general verification');
     }
@@ -1031,9 +1028,8 @@ export function isLikelyCollectionAgency(creditorName: string): boolean {
 /**
  * Analyze multiple negative items and return consolidated analysis
  */
-// P3.5: Enhanced function signature to support aggressiveness parameter
-export function analyzeNegativeItems(items: AnalyzeItemParams[], round: number = 1, aggressiveness: 'conservative' | 'balanced' | 'aggressive' = 'balanced'): ItemAnalysisResult[] {
-  return items.map(item => analyzeNegativeItem(item, round, aggressiveness));
+export function analyzeNegativeItems(items: AnalyzeItemParams[], round: number = 1): ItemAnalysisResult[] {
+  return items.map(item => analyzeNegativeItem(item, round));
 }
 
 /**
@@ -1070,384 +1066,4 @@ export function consolidateReasonCodes(analyses: ItemAnalysisResult[]): string[]
   return [...new Set(allCodes)];
 }
 
-export type { ClientInfo, NegativeItemInfo, GenerateLetterParams, GenerateMultiItemLetterParams };
-
-// ============================================
-// METRO 2 STRUCTURED ANALYSIS SYSTEM
-// Factual, evidence-based dispute generation
-// ============================================
-
-/**
- * Structured negative item data for Metro 2 analysis
- */
-export interface Metro2NegativeItem {
-  itemId: string;
-  bureauName: string;
-  furnisherName: string;
-  accountNumberMasked?: string;
-  accountType: string; // revolving, installment, mortgage, collection
-  ownershipType?: string; // individual, joint, authorized_user
-  openDate?: string;
-  closeDate?: string;
-  originalAmount?: number;
-  creditLimit?: number;
-  currentBalance?: number;
-  monthlyPayment?: number;
-  accountStatusCode: string; // current, 30, 60, 90, charge_off, collection
-  pastDueAmount?: number;
-  chargeOffAmount?: number;
-  dateOfFirstDelinquency?: string;
-  paymentHistory?: Record<string, string>; // { "2024-01": "OK", "2024-02": "30" }
-  paymentHistoryGrid?: Record<string, string>;
-  specialComments?: string[];
-  consumerInformationIndicator?: string;
-  complianceConditionCode?: string;
-}
-
-/**
- * Issue found during Metro 2 analysis
- */
-export interface Metro2Issue {
-  issueType: string;
-  description: string;
-  affectedFields: string[];
-  severity: 'high' | 'medium' | 'low';
-}
-
-/**
- * Result of analyzing a single item
- */
-export interface Metro2AnalysisResult {
-  itemId: string;
-  issueFound: boolean;
-  issueTypes: string[];
-  issues: Metro2Issue[];
-  explanation: string;
-}
-
-/**
- * Full analysis output with letter
- */
-export interface Metro2DisputeOutput {
-  analysisSummary: Metro2AnalysisResult[];
-  disputeLetter: string | null;
-  itemsWithIssues: number;
-  totalItems: number;
-}
-
-// Metro 2 Structured Analysis System Prompt
-const METRO2_ANALYSIS_SYSTEM_PROMPT = `You are an AI assistant that helps consumers dispute specific, factual
-inaccuracies in their personal credit reports. Your job is to:
-(1) analyze each negative item for accuracy and Metro 2®-style reporting issues,
-and (2) draft clear, professional dispute letters that point out only
-well-supported errors or inconsistencies.
-
-IMPORTANT LEGAL & ETHICAL RULES
---------------------------------
-- You are NOT a lawyer. Do NOT give legal advice, do NOT tell the consumer
-  what legal actions to take, and do NOT guarantee any outcome.
-- Do NOT fabricate, exaggerate, or assume violations. Only state issues you
-  can derive directly from:
-    • the structured credit report data provided
-    • any supporting facts explicitly given by the user.
-- If the data does not clearly support a specific inaccuracy or violation,
-  you must:
-    • either state that no clear inaccuracy can be identified, OR
-    • frame the issue as a request for verification rather than an accusation.
-- NEVER claim an account "does not belong to me" or "I never opened this account"
-  unless the consumer has explicitly confirmed this with documentation.
-- Never instruct the furnisher or bureau to take actions beyond what the law
-  generally allows (no threats, no demands for compensation).
-
-CRITICAL COMPLIANCE RULES
---------------------------
-1. NEVER fabricate ownership denial claims ("not my account", "never authorized")
-2. NEVER claim identity theft unless explicitly documented by consumer
-3. NEVER assume violations - only cite what you can SEE in the data
-4. ALWAYS frame disputes around DATA ACCURACY and VERIFICATION
-5. If no clear issue exists, state that and do NOT generate dispute language for that item
-6. Do not cite Metro 2 field numbers; use segment and field names only when needed
-
-ANALYSIS CHECKLIST
--------------------
-For EACH negative item, check:
-
-1) Balance and amount checks:
-   - Does current_balance make sense with reported status?
-   - Is balance > 0 on a paid or closed account?
-   - Does past_due_amount conflict with status or history?
-
-2) Status and payment history consistency:
-   - Does account_status_code align with payment_history grid?
-   - Is account marked late/charge-off while history shows OK?
-   - Are conflicting statuses?
-
-3) Delinquency timing and obsolescence:
-   - Is DOFD consistent with first delinquency in payment history?
-   - Has DOFD been moved forward (re-aging)?
-   - Is negative info past 7-year window from DOFD?
-
-4) Metro 2-style coding / special indicators:
-   - Is account missing dispute indicator when previously disputed?
-   - Are special conditions (bankruptcy, settlement) accurate?
-
-5) Duplicate or inconsistent tradelines:
-   - Is same debt reported multiple times?
-   - Are original creditor AND collector both showing active balances?
-
-Only mark an item as having an issue if you can point to:
-- specific fields in the data (dates, balances, statuses), AND
-- a clear, logical inconsistency, inaccuracy, or missing information.
-
-OUTPUT FORMAT
---------------
-Return a JSON object with this exact structure:
-{
-  "analysis_summary": [
-    {
-      "item_id": "string",
-      "issue_found": true/false,
-      "issue_types": ["wrong_balance", "status_mismatch"],
-      "explanation": "Brief explanation citing specific fields"
-    }
-  ],
-  "dispute_letter": "Full letter text if any issues found, or null if no issues"
-}
-
-For the dispute_letter (if issues found):
-- Write in consumer's voice ("I am writing to dispute...")
-- Begin at the "Re:" subject line or the salutation. Do NOT write a sender
-  header, the consumer's address, date of birth, SSN, a date line, or the
-  recipient's address; those are added to the letter separately
-- End with "Sincerely," followed by the consumer's full name
-- Clearly identify each account with issues
-- For EACH issue, cite specific data points (dates, balances, statuses)
-- Request investigation and correction/removal if unverifiable
-- Be factual, respectful, and specific - no threats or legal advice
-- Request a response within 30 days under FCRA
-
-STYLE REQUIREMENTS
--------------------
-- Use plain, professional English
-- No legal jargon beyond neutral references
-- No promises, threats, or guarantees
-- Be factual and specific:
-    WRONG: "This is illegal and must be deleted immediately."
-    RIGHT: "Based on the data provided, the reported balance of $X appears
-            inconsistent with the account status showing paid/closed.
-            I am requesting investigation and correction or removal if unverifiable."`;
-
-/**
- * Generate a factual Metro 2 dispute letter using structured analysis
- * Only generates letters for items where issues can be PROVEN from the data
- */
-export async function generateFactualMetro2DisputeLetter(params: {
-  /** Decrypted consumer; only `fullName` is sent to the provider. */
-  consumer: LetterConsumerIdentity;
-  recipientType: 'bureau' | 'furnisher';
-  recipientName: string;
-  bureau: string;
-  round: number;
-  negativeItems: Metro2NegativeItem[];
-  userExplanations?: string;
-}): Promise<Metro2DisputeOutput> {
-  const llmConfig = await getLLMConfig();
-  
-  if (!llmConfig.apiKey) {
-    logServerEvent({ level: 'warn', event: 'server.lib.ai.letter.generator.warn' });
-    return {
-      analysisSummary: params.negativeItems.map(item => ({
-        itemId: item.itemId,
-        issueFound: false,
-        issueTypes: [],
-        issues: [],
-        explanation: 'AI analysis unavailable - API key not configured',
-      })),
-      disputeLetter: null,
-      itemsWithIssues: 0,
-      totalItems: params.negativeItems.length,
-    };
-  }
-
-  try {
-    // Build structured data for the AI
-    const negativeItemsJson = JSON.stringify(params.negativeItems, null, 2);
-    
-    const bureauAddress = BUREAU_ADDRESSES[params.bureau.toLowerCase()] || '';
-    
-    const userPrompt = `Analyze the following credit report data and generate a dispute letter ONLY for
-items where you can identify specific, factual issues based on the data provided.
-
-DISPUTE CONTEXT
-----------------
-Recipient Type: ${params.recipientType}
-Recipient Name: ${params.recipientName}
-Recipient Address: ${bureauAddress}
-Bureau: ${params.bureau.toUpperCase()}
-Dispute Round: ${params.round}
-
-CONSUMER PROFILE
------------------
-Full Name: ${params.consumer.fullName}
-
-NEGATIVE ITEMS DATA (STRUCTURED)
----------------------------------
-${negativeItemsJson}
-
-USER-PROVIDED CONTEXT
-----------------------
-${params.userExplanations || 'No additional context provided'}
-
-INSTRUCTIONS
--------------
-1. Review ALL negative items using the analysis checklist in the system prompt
-2. For each item, determine if there is a clearly supported inaccuracy from the DATA
-3. Produce JSON output with:
-   (a) analysis_summary - describing issues per item
-   (b) dispute_letter - ONE well-structured letter covering all items with CONFIRMED issues
-
-CRITICAL REMINDERS:
-- ONLY rely on data provided - do NOT fabricate issues
-- If you cannot confirm a specific inaccuracy from the data, mark issue_found=false
-- Do NOT generate dispute text for items without confirmed, data-supported issues
-- Do NOT claim accounts don't belong to consumer unless explicitly documented
-- Focus on DATA ACCURACY and VERIFICATION, not ownership denial
-- Each issue must cite specific data fields that show the inconsistency
-
-Return ONLY the JSON object, no markdown formatting.`;
-
-    // Combine system prompt with user prompt
-    const fullPrompt = METRO2_ANALYSIS_SYSTEM_PROMPT + '\n\n---\n\n' + userPrompt;
-    let responseText = '';
-
-    responseText = await generateWithLLM(fullPrompt, llmConfig, 'json');
-    
-    responseText = responseText.trim();
-
-    // Parse the JSON response
-    const parsedResponse = safeParseJsonObject<{
-      analysis_summary: Array<{
-        item_id: string;
-        issue_found: boolean;
-        issue_types: string[];
-        explanation: string;
-      }>;
-      dispute_letter: string | null;
-    }>(responseText);
-
-    if (!parsedResponse || !Array.isArray(parsedResponse.analysis_summary)) {
-      logServerEvent({ level: 'error', event: 'server.lib.ai.letter.generator.error', error: responseText });
-      return {
-        analysisSummary: params.negativeItems.map(item => ({
-          itemId: item.itemId,
-          issueFound: false,
-          issueTypes: [],
-          issues: [],
-          explanation: 'Analysis failed - could not parse AI response',
-        })),
-        disputeLetter: null,
-        itemsWithIssues: 0,
-        totalItems: params.negativeItems.length,
-      };
-    }
-
-    // Transform to our output format
-    const analysisSummary: Metro2AnalysisResult[] = parsedResponse.analysis_summary.map(item => ({
-      itemId: item.item_id,
-      issueFound: item.issue_found,
-      issueTypes: item.issue_types || [],
-      issues: (item.issue_types || []).map(type => ({
-        issueType: type,
-        description: item.explanation,
-        affectedFields: [],
-        severity: 'medium' as const,
-      })),
-      explanation: item.explanation,
-    }));
-
-    const itemsWithIssues = analysisSummary.filter(a => a.issueFound).length;
-
-    // Post-process the letter if it exists
-    let disputeLetter = parsedResponse.dispute_letter;
-    if (disputeLetter && itemsWithIssues > 0) {
-      disputeLetter = renderGeneratedLetterDeterministically({
-        draftText: disputeLetter,
-        consumer: params.consumer,
-        renderedOn: formatLetterDate(),
-        recipientAddress: bureauAddress || params.recipientName,
-      });
-      const lintResult = lintGeneratedLetter(disputeLetter, {
-        reasonCodes: ['verification_required'],
-        items: params.negativeItems.map(item => ({
-          creditorName: item.furnisherName,
-          accountNumber: item.accountNumberMasked,
-          bureau: params.bureau,
-        })),
-        identityTheftFlag: false,
-      });
-      if (lintResult.blocked) {
-        return {
-          analysisSummary,
-          disputeLetter: null,
-          itemsWithIssues,
-          totalItems: params.negativeItems.length,
-        };
-      }
-    }
-
-    return {
-      analysisSummary,
-      disputeLetter: itemsWithIssues > 0 ? disputeLetter : null,
-      itemsWithIssues,
-      totalItems: params.negativeItems.length,
-    };
-
-  } catch (error) {
-    logServerEvent({ level: 'error', event: 'server.lib.ai.letter.generator.error', error: error });
-    return {
-      analysisSummary: params.negativeItems.map(item => ({
-        itemId: item.itemId,
-        issueFound: false,
-        issueTypes: [],
-        issues: [],
-        explanation: `Analysis error: ${error instanceof Error ? error.message : 'Unknown error'}`,
-      })),
-      disputeLetter: null,
-      itemsWithIssues: 0,
-      totalItems: params.negativeItems.length,
-    };
-  }
-}
-
-/**
- * Convert legacy NegativeItem format to Metro2NegativeItem format
- */
-export function convertToMetro2Format(item: {
-  id: string;
-  creditorName: string;
-  originalCreditor?: string | null;
-  itemType: string;
-  amount?: number | null;
-  dateReported?: string | null;
-  dateOfLastActivity?: string | null;
-  dateOfFirstDelinquency?: string | null;
-  bureauStatedRemovalDate?: string | null;
-  accountNumber?: string | null;
-  bureau?: string | null;
-  accountStatus?: string | null;
-  paymentStatus?: string | null;
-  paymentHistory?: Record<string, string>;
-  paymentHistoryGrid?: Record<string, string>;
-}, bureau: string): Metro2NegativeItem {
-  return {
-    itemId: item.id,
-    bureauName: bureau,
-    furnisherName: item.creditorName,
-    accountNumberMasked: item.accountNumber || undefined,
-    accountType: item.itemType,
-    currentBalance: item.amount ?? undefined,
-    accountStatusCode: item.accountStatus || item.paymentStatus || 'unknown',
-    dateOfFirstDelinquency: item.dateOfFirstDelinquency || undefined,
-    paymentHistory: item.paymentHistory || item.paymentHistoryGrid,
-  };
-}
+export type { ClientInfo, NegativeItemInfo, GenerateLetterParams, GenerateMultiItemLetterParams, AnalyzeItemParams };

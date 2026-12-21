@@ -17,7 +17,7 @@ import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-dec
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { getResponseReviewRecommendation } from '@/lib/response-review-recommendation';
 import { citedInChain, loadNewFacts } from '@/lib/new-facts';
-import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
+import { bureauLetterReasons } from '@/lib/disputes/bureau-letter-reasons';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadEffectiveNegativeItems, NOT_DISPUTABLE_BODY } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
@@ -122,10 +122,7 @@ export async function POST(
       }
     }
     const letterReasons = escalationPlan.targetRecipient === 'bureau'
-      ? applyLetterFindings(
-        await loadLetterFindings({ clientId: currentDispute.clientId, negativeItemIds: [negativeItem.id], bureau: currentDispute.bureau }),
-        { reasonCodes: escalationPlan.reasonCodes },
-      )
+      ? await bureauLetterReasons({ clientId: currentDispute.clientId, itemIds: [negativeItem.id], bureau: currentDispute.bureau, round: escalationPlan.nextRound, reasonCodes: escalationPlan.reasonCodes })
       : { reasonCodes: escalationPlan.reasonCodes, metro2Violations: undefined };
     // A high-risk code needs the item's client-confirmed packet (ADR 0001).
     const claimDecision = await decideHighRiskClaims({

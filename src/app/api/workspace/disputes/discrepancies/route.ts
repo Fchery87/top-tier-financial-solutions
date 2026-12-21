@@ -20,7 +20,8 @@ export interface DiscrepancyWithRecommendation {
   isDisputable: boolean;
   disputeRecommendation: string | null;
   bureausAffected: string[];
-  suggestedReasonCode: string;
+  /** Null when the finding is not a mismatch and no dispute is recommended. */
+  suggestedReasonCode: string | null;
   legalBasis: string;
 }
 
@@ -68,7 +69,7 @@ export async function GET(request: NextRequest) {
       }
 
       // Determine suggested reason code based on discrepancy type
-      let suggestedReasonCode = 'verification_required';
+      let suggestedReasonCode: string | null = 'verification_required';
       let legalBasis = 'FCRA Section 611 - Right to dispute inaccurate information';
 
       switch (d.discrepancyType) {
@@ -89,8 +90,10 @@ export async function GET(request: NextRequest) {
           legalBasis = 'Metro 2 Field Requirements - Dates must be accurate for FCRA 7-year calculation and DOFD compliance.';
           break;
         case 'account_missing':
-          suggestedReasonCode = 'verification_required';
-          legalBasis = 'Account appears on some bureaus but not others - requires verification of accuracy.';
+          // An account on some bureaus and not others is not a mismatch (CONTEXT.md): there is no value that conflicts,
+          // so no dispute is recommended for it.
+          suggestedReasonCode = null;
+          legalBasis = 'Account appears on some bureaus but not others. Not a cross-bureau mismatch; no dispute is recommended for it.';
           break;
         case 'pii_name':
         case 'pii_address':
@@ -110,7 +113,7 @@ export async function GET(request: NextRequest) {
         valueExperian: d.valueExperian,
         valueEquifax: d.valueEquifax,
         severity: d.severity || 'medium',
-        isDisputable: d.isDisputable ?? true,
+        isDisputable: d.discrepancyType === 'account_missing' ? false : (d.isDisputable ?? true),
         disputeRecommendation: d.disputeRecommendation,
         bureausAffected,
         suggestedReasonCode,

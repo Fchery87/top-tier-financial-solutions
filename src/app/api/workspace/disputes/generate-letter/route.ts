@@ -19,7 +19,8 @@ import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-dec
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
 import { findNotDisputingItemIds, loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
-import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
+import { resolveDunningNoticeDate } from '@/lib/disputes/dunning-notice';
+import { bureauLetterReasons } from '@/lib/disputes/bureau-letter-reasons';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/lib/next-round-store';
 import { buildCfpbPacket } from '@/lib/cfpb-packets/store';
@@ -353,13 +354,12 @@ async function postHandler(request: NextRequest) {
     if (!cycleCheck.ok) return cycleCheck.response;
     const disputeCycle = cycleCheck.cycle;
 
-    // Cross-Bureau Mismatches and Item Timeline findings are decided here from stored tradelines, for this bureau only.
+    // Findings are decided here from the database, for this bureau only, never from what the request carried: the
+    // analysis of each item reported on this bureau (Effective Values, medical-debt rules, FCRA clock), then the
+    // Cross-Bureau Mismatches, Item Timeline and tradeline findings. A request's own metro2Violations are not used.
+    const tradelineIds = letterItemRefs(body).filter(ref => ref.kind === 'tradeline').map(ref => ref.id);
     const crossBureau = resolvedRequestedRecipient === 'bureau'
-      ? applyLetterFindings(await loadLetterFindings({
-        clientId,
-        negativeItemIds: letterItemRefs(body).filter(ref => ref.kind === 'tradeline').map(ref => ref.id),
-        bureau,
-      }), { reasonCodes: requestedReasonCodes, metro2Violations: requestedMetro2Violations })
+      ? await bureauLetterReasons({ clientId, itemIds: tradelineIds, bureau, round: typeof round === 'number' ? round : 1, reasonCodes: requestedReasonCodes })
       : { reasonCodes: requestedReasonCodes, metro2Violations: requestedMetro2Violations };
     const { reasonCodes, metro2Violations } = crossBureau;
 
@@ -382,6 +382,10 @@ async function postHandler(request: NextRequest) {
     }
     const { policyDecision, evidencePacketIds } = claimDecision;
     const resolvedRecipient = policyDecision.targetRecipient;
+    // A request that leaves the dunning notice date out reuses the one recorded for the same recipient (a regeneration).
+    const dunningFor = async (creditorName: string | null | undefined) => recipientNeedsAddress(resolvedRecipient)
+      ? resolveDunningNoticeDate({ requested: dunningNoticeDate, clientId, itemIds: letterItemRefs(body).map(ref => ref.id), creditorName })
+      : { letter: typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null, record: parseDunningNoticeDate(dunningNoticeDate) };
 
     if (resolvedRecipient === 'cfpb') {
       // The packet carries the client's records: reading it needs clients:read as well, like the mail packet routes.
@@ -507,6 +511,7 @@ async function postHandler(request: NextRequest) {
     });
 
     const mapPayloadToSnapshot = (payload: DisputeItemPayload): DraftItemSnapshotInput => ({
+      id: payload.id,
       kind: canonicalItemKind(payload.kind),
       bureau: payload.bureau || bureau,
       creditorName: payload.creditorName,
@@ -557,6 +562,7 @@ async function postHandler(request: NextRequest) {
       });
       if (!combinedRecipient.ok) return combinedRecipient.response;
       const recipientAddress = combinedRecipient.address;
+      const dunning = await dunningFor(validItems[0] ? mapPayloadToItemData(validItems[0]).creditorName : null);
 
       // Generate combined letter
       const combinedSelection = await selectLibraryForGeneration({
@@ -580,7 +586,7 @@ async function postHandler(request: NextRequest) {
         customReason: customReason,
          methodology: methodology,
          recipientAddress,
-         dunningNoticeDate: typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null,
+         dunningNoticeDate: dunning.letter,
         metro2Violations: metro2Violations,
         enclosures: enclosures,
         librarySelection: combinedSelection,
@@ -604,14 +610,15 @@ async function postHandler(request: NextRequest) {
         methodology: methodology || null,
         letterContent: generation.letter,
         generatedByAi: generation.source === 'ai',
-        creditorName: validItems.length === 1 ? validItems[0]?.creditorName : null,
+        // A combined non-bureau letter is single-creditor, so its creditor identifies the recipient for later reuse.
+        creditorName: validItems.length === 1 || recipientNeedsAddress(resolvedRecipient) ? validItems[0]?.creditorName : null,
         accountNumber: validItems.length === 1 ? validItems[0]?.accountNumber : null,
         items: validItems.map(mapPayloadToSnapshot),
         selection: combinedSelection,
         actorUserId: adminUser.id,
          evidencePacketIds,
          enclosureIds,
-         dunningNoticeDate: parseDunningNoticeDate(dunningNoticeDate),
+         dunningNoticeDate: dunning.record,
         disputeCycleId: disputeCycle?.id,
       });
       await markRoundLettersGenerated(disputeCycle, adminUser.id);
@@ -666,6 +673,7 @@ async function postHandler(request: NextRequest) {
     });
     if (!singleRecipient.ok) return singleRecipient.response;
     const recipientAddress = singleRecipient.address;
+    const dunning = await dunningFor(payloadData.creditorName);
     const selection = await selectLibraryForGeneration({
       round: typeof round === 'number' ? round : 1,
       targetRecipient: resolvedRecipient,
@@ -698,7 +706,7 @@ async function postHandler(request: NextRequest) {
       reasonCodes: reasonCodes,
        customReason: customReason,
        recipientAddress,
-       dunningNoticeDate: typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null,
+       dunningNoticeDate: dunning.letter,
        librarySelection: selection,
     });
 
@@ -738,7 +746,7 @@ async function postHandler(request: NextRequest) {
       actorUserId: adminUser.id,
        evidencePacketIds,
        enclosureIds,
-       dunningNoticeDate: parseDunningNoticeDate(dunningNoticeDate),
+       dunningNoticeDate: dunning.record,
       disputeCycleId: disputeCycle?.id,
     });
     await markRoundLettersGenerated(disputeCycle, adminUser.id);

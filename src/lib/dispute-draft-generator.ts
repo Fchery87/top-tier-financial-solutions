@@ -11,6 +11,8 @@ import type { LetterRevisionSource } from '@/lib/dispute-letter-workflow';
 import type { DisputePolicyDecision } from '@/lib/dispute-policy-decision';
 
 export interface DraftItemSnapshotInput {
+  /** The item this entry covers. Recorded so a combined letter's dispute can be matched to its items later. */
+  id?: string | null;
   kind: 'tradeline' | 'personal' | 'personal_info' | 'inquiry' | 'secondary_bureau';
   bureau?: string | null;
   creditorName?: string | null;
@@ -99,6 +101,7 @@ export function buildLetterContextSnapshot(input: {
     reasonCodes: input.reasonCodes,
     identityTheftFlag: input.reasonCodes.includes('identity_theft'),
     items: input.items.map(item => ({
+      id: item.id || undefined,
       kind: item.kind,
       bureau: item.bureau || undefined,
       creditorName: item.creditorName || undefined,

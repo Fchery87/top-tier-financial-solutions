@@ -108,10 +108,11 @@ describe('buildLetterGenerationPayload', () => {
       combineItems: true,
       methodology: 'method_of_verification',
       reasonCodes: ['metro2_violation'],
-      metro2Violations: ['Missing DOFD', 'Bad status'],
       evidenceDocumentIds: ['doc-1'],
       requestManualReview: true,
     });
+    // The server decides a combined letter's findings for this bureau's items; the wizard sends none.
+    expect(plan.requests[0].body).not.toHaveProperty('metro2Violations');
     expect(plan.requests[0].items[0]).toMatchObject({
       id: 'neg-1',
       kind: 'tradeline',
@@ -175,6 +176,12 @@ describe('buildLetterGenerationPayload', () => {
       amount: 500,
       metro2Violations: ['Missing DOFD'],
     });
+  });
+
+  it('does not send metro2Violations on a single bureau letter, since the server decides them', () => {
+    const plan = buildLetterGenerationPayload(baseInput({ targetRecipient: 'bureau', combineItemsPerBureau: false }));
+    expect(plan.requests.length).toBeGreaterThan(0);
+    for (const request of plan.requests) expect(request.body.metro2Violations).toBeUndefined();
   });
 
   it('never sends one shared recipient address: the server resolves each creditor\'s own', () => {

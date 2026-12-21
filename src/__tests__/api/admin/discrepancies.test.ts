@@ -136,4 +136,29 @@ describe('GET /api/workspace/disputes/discrepancies', () => {
     expect(drizzleOrmMock.eq).toHaveBeenCalledWith(expect.anything(), 'report-a');
     expect(reportFilteredBody.discrepancies[0]).toMatchObject({ creditReportId: 'report-a' });
   }, 30000);
+  it('does not recommend a dispute for an account present on some bureaus and absent on others', async () => {
+    const { GET } = await import('@/app/api/workspace/disputes/discrepancies/route');
+    mockDiscrepancyQuery([
+      {
+        id: 'disc-m', clientId: 'client-1', creditReportId: 'report-a', discrepancyType: 'account_missing', field: null,
+        creditorName: 'Capital Bank', accountNumber: '***1111', valueTransunion: 'present', valueExperian: null, valueEquifax: null,
+        severity: 'low', isDisputable: true, disputeRecommendation: 'Missing on Experian.', resolvedAt: null,
+      },
+      {
+        id: 'disc-b', clientId: 'client-1', creditReportId: 'report-a', discrepancyType: 'account_balance', field: 'balance',
+        creditorName: 'Capital Bank', accountNumber: '***1111', valueTransunion: '500', valueExperian: '900', valueEquifax: null,
+        severity: 'medium', isDisputable: true, disputeRecommendation: 'Balances differ.', resolvedAt: null,
+      },
+    ]);
+
+    const body = await (await GET(new NextRequest('http://localhost/api/workspace/disputes/discrepancies?clientId=client-1'))).json();
+
+    const missing = body.discrepancies.find((entry: { id: string }) => entry.id === 'disc-m');
+    expect(missing.suggestedReasonCode).toBeNull();
+    expect(missing.isDisputable).toBe(false);
+    expect(missing.bureausAffected).toEqual([]);
+    expect(body.summary.disputable).toBe(1);
+    const balance = body.discrepancies.find((entry: { id: string }) => entry.id === 'disc-b');
+    expect(balance.suggestedReasonCode).toBe('balance_discrepancy');
+  });
 });

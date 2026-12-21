@@ -11,7 +11,7 @@ import { decideHighRiskClaims } from '@/lib/high-risk-claim-gate';
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { tryLoadLetterConsumerIdentity, type LetterConsumerIdentity, type LetterIdentityField } from '@/lib/letter-consumer-identity';
 import { logServerEvent } from '@/lib/server-logger';
-import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
+import { bureauLetterReasons } from '@/lib/disputes/bureau-letter-reasons';
 import { loadEffectiveNegativeItemsWithAccounts } from '@/lib/report-view/effective-items';
 
 export const ESCALATION_LAST_RUN_SETTING_KEY = 'automation.dispute_escalations.last_run';
@@ -196,10 +196,7 @@ export async function runDisputeEscalationAutomation(
       plan,
     });
     const letterReasons = plan.targetRecipient === 'bureau'
-      ? applyLetterFindings(
-        await loadLetterFindings({ clientId: dispute.clientId, negativeItemIds: [negativeItem.id], bureau: dispute.bureau }),
-        { reasonCodes: letterParams.reasonCodes },
-      )
+      ? await bureauLetterReasons({ clientId: dispute.clientId, itemIds: [negativeItem.id], bureau: dispute.bureau, round: letterParams.round, reasonCodes: letterParams.reasonCodes })
       : { reasonCodes: letterParams.reasonCodes, metro2Violations: undefined };
     const librarySelection = await selectLibraryForGeneration({
       round: letterParams.round,

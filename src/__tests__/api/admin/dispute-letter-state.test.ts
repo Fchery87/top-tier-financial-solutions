@@ -76,6 +76,7 @@ describe('Letter Studio state routes', () => {
     expect(body).toMatchObject({ dispute_id: 'dispute-1', content: dispute.letterContent, current_revision: 2 });
     expect(body.library).toMatchObject({ id: 'library-1', name: 'Factual strategy' });
     expect(body.revisions).toHaveLength(1);
+    expect(body.revisions[0].lint_findings).toEqual([]);
     expect(recordSensitiveReadMock).toHaveBeenCalledTimes(1);
     expect(recordSensitiveReadMock).toHaveBeenCalledWith(dbMock, {
       kind: 'dispute_letter',
@@ -85,6 +86,34 @@ describe('Letter Studio state routes', () => {
       requestId: 'request-1',
     });
     expect(JSON.stringify(recordSensitiveReadMock.mock.calls)).not.toContain(dispute.letterContent);
+  });
+
+  it('returns a revision array of lint_findings as an array', async () => {
+    dbMock.select
+      .mockReturnValueOnce(query([dispute]))
+      .mockReturnValueOnce({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            orderBy: vi.fn().mockResolvedValue([{
+              id: 'revision-2', revision: 2, source: 'manual', toneLabel: null,
+              warningsAcknowledged: false, acknowledgedBy: null, createdBy: 'operator-1',
+              createdAt: new Date('2026-08-02T00:00:00Z'), content: dispute.letterContent,
+              lintFindings: JSON.stringify([{ code: 'threat_language', severity: 'warn' }]), generationMetadata: null,
+            }]),
+          }),
+        }),
+      })
+      .mockReturnValueOnce(query([{ id: 'library-1', name: 'Factual strategy', methodology: 'factual', targetRecipient: 'bureau' }]));
+
+    const { GET } = await import('@/app/api/workspace/disputes/[id]/letter/route');
+    const response = await GET(new NextRequest('http://localhost/api/workspace/disputes/dispute-1/letter', {
+      headers: { 'x-request-id': 'request-1' },
+    }), { params: Promise.resolve({ id: 'dispute-1' }) });
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({ dispute_id: 'dispute-1', content: dispute.letterContent, current_revision: 2 });
+    expect(body.revisions[0].lint_findings).toEqual([{ code: 'threat_language', severity: 'warn' }]);
   });
 
   it('fails closed before returning letter content when the audit write fails', async () => {

@@ -43,12 +43,7 @@ export function StepConfigure() {
     highRiskClaims, requestingConfirmationKey, requestClientConfirmation, refreshClientConfirmation,
     creditReports, selectedReportId, setSelectedReportId,
     discrepancySummary, loadingDiscrepancies,
-    confidenceThreshold, setConfidenceThreshold,
-    showLowConfidenceItems, setShowLowConfidenceItems,
-    analysisAggressiveness, setAnalysisAggressiveness,
-    analysisPreferencesSaved, saveAnalysisPreferences,
     renderValidationMessages,
-    recipientAddress, setRecipientAddress,
   } = ctx;
 
   const totalSelected = selectedItems.length + selectedPersonalItems.length + selectedInquiryItems.length;
@@ -75,11 +70,10 @@ export function StepConfigure() {
     const response = await fetch('/api/workspace/creditor-addresses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newRecipient) });
     if (!response.ok) { toast.error('Enter a complete, valid recipient address'); return; }
     const data = await response.json();
-    setRecipientAddress(data.address);
     setRecipientAddresses(current => [...current, data.address]);
     setShowNewRecipient(false);
     setNewRecipient({ normalizedName: '', entityType: 'furnisher', street: '', city: '', state: '', zip: '' });
-    toast.success('Address saved and selected');
+    toast.success('Address saved');
   }
 
   React.useEffect(() => {
@@ -222,13 +216,13 @@ export function StepConfigure() {
             Courtesy letter to the furnisher. It asks the furnisher to review its reporting and does not claim a duty to investigate.
             <p className="mt-2 text-xs text-muted-foreground">Under Regulation V, a furnisher may ignore a direct dispute that a credit repair organization prepared or supplied, so this letter creates no duty to investigate. A bureau dispute is the path that does.</p>
             <div className="mt-4 space-y-2">
-              <label className="block text-sm font-medium" htmlFor="recipient-address">Saved recipient addresses</label>
-              <select id="recipient-address" className="w-full rounded-md border border-border bg-background px-3 py-2" value={recipientAddress?.normalizedName || ''} onChange={event => setRecipientAddress(recipientAddresses.find(address => address.normalizedName === event.target.value) || null)}>
-                <option value="">Select a saved address</option>
-                {recipientAddresses.filter(address => address.entityType === (targetRecipient === 'collector' ? 'collector' : 'furnisher')).map(address => <option key={`${address.normalizedName}-${address.street}`} value={address.normalizedName}>{address.normalizedName} — {address.city}, {address.state}</option>)}
-              </select>
-              {recipientAddress && <p className="text-xs text-muted-foreground">{recipientAddress.street}, {recipientAddress.city}, {recipientAddress.state} {recipientAddress.zip}</p>}
-              <p className="text-xs text-muted-foreground">Each letter is sent to the address saved for its own creditor. A creditor with no saved address is refused until you add one.</p>
+              <p className="block text-sm font-medium">Recipient addresses on file</p>
+              {recipientAddresses.filter(address => address.entityType === (targetRecipient === 'collector' ? 'collector' : 'furnisher')).length > 0 && (
+                <ul className="space-y-1 text-xs text-muted-foreground">
+                  {recipientAddresses.filter(address => address.entityType === (targetRecipient === 'collector' ? 'collector' : 'furnisher')).map(address => <li key={`${address.normalizedName}-${address.street}`}>{address.normalizedName} — {address.city}, {address.state}</li>)}
+                </ul>
+              )}
+              <p className="text-xs text-muted-foreground">Each letter is sent to the address saved for its own creditor. A creditor with no saved address is refused until you add one here.</p>
               <button type="button" className="text-xs text-secondary hover:underline" onClick={() => setShowNewRecipient(value => !value)}>{showNewRecipient ? 'Cancel' : 'Add address inline'}</button>
               {showNewRecipient && <form onSubmit={createInlineRecipient} className="grid gap-2 rounded-md border border-border p-3 md:grid-cols-2">
                 <Input aria-label="Inline recipient name" placeholder="Recipient name" value={newRecipient.normalizedName} onChange={event => setNewRecipient({ ...newRecipient, normalizedName: event.target.value, entityType: targetRecipient === 'collector' ? 'collector' : 'furnisher' })} />
@@ -417,43 +411,6 @@ export function StepConfigure() {
           <Button variant="outline" className="w-full" onClick={() => setShowEvidenceUploadModal(true)}>
             <Upload className="w-4 h-4 mr-2" />Upload Evidence Documents
           </Button>
-
-          {/* AI Analysis Settings */}
-          {generationMethod === 'ai' && (
-            <div data-analysis-settings className="space-y-3 p-4 rounded-lg bg-secondary/10 border border-secondary/20">
-              <div className="flex items-center justify-between">
-                <label className="text-sm font-medium text-foreground">Analysis Settings</label>
-                <button onClick={() => setShowLowConfidenceItems(!showLowConfidenceItems)} className="text-xs text-secondary hover:underline">{showLowConfidenceItems ? 'Hide' : 'Show'} Low Confidence Items</button>
-              </div>
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-muted-foreground">Minimum Confidence Threshold</span>
-                  <span className="text-xs font-semibold text-secondary">{Math.round(confidenceThreshold * 100)}%</span>
-                </div>
-                <input type="range" min="0" max="1" step="0.1" value={confidenceThreshold} onChange={(e) => setConfidenceThreshold(parseFloat(e.target.value))} className="w-full h-2 bg-muted rounded-lg appearance-none cursor-pointer accent-secondary" />
-                <div className="flex justify-between text-xs text-muted-foreground"><span>Low</span><span>High</span></div>
-              </div>
-              <p className="text-xs text-muted-foreground italic">Adjust the threshold to filter recommendations. Higher threshold = only highest-confidence items.</p>
-
-              <div className="border-t border-secondary/20 pt-3 mt-3">
-                <p className="text-xs font-medium text-foreground mb-2">Analysis Aggressiveness</p>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['conservative', 'balanced', 'aggressive'] as const).map((level) => (
-                    <button key={level} onClick={() => setAnalysisAggressiveness(level)} className={`px-3 py-2 rounded text-xs font-medium transition-all ${analysisAggressiveness === level ? level === 'aggressive' ? 'bg-destructive text-destructive-foreground' : 'bg-secondary text-secondary-foreground' : 'bg-muted text-foreground hover:bg-muted/70'}`}>
-                      {level.charAt(0).toUpperCase() + level.slice(1)}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-xs text-muted-foreground mt-2 italic">
-                  {analysisAggressiveness === 'conservative' ? 'Conservative: Finds only the strongest violations' : analysisAggressiveness === 'balanced' ? 'Balanced: Balanced strength and comprehensiveness' : 'Aggressive: Finds all potential violations (may be less precise)'}
-                </p>
-              </div>
-
-              <div className="flex gap-2">
-                <Button variant="outline" size="sm" onClick={saveAnalysisPreferences} className="flex-1 text-xs">{analysisPreferencesSaved ? '✓ Saved' : 'Save Preferences'}</Button>
-              </div>
-            </div>
-          )}
         </div>
       </CardContent>
     </Card>

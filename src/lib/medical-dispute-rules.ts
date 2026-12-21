@@ -40,7 +40,8 @@ interface StateRuleFacts {
 
 interface MedicalDebtStateRule {
   citation: string;
-  counselReviewed: false;
+  /** Counsel's sign-off on this state's wording. Set true only with counsel's approval; until then it is never asserted. */
+  counselReviewed: boolean;
   findings: (facts: StateRuleFacts) => string[];
 }
 
@@ -141,6 +142,15 @@ function bureauPolicyFindings(input: MedicalDebtInput, isPaid: boolean, now: Dat
     findings.push(`This medical collection's date of first delinquency is ${dofd.getUTCMonth() + 1}/${dofd.getUTCFullYear()}, less than a year ago. Under the credit bureaus' own published medical debt policy, medical collections are not reported until a year after the delinquency.`);
   }
   return findings.map(text => ({ code: 'medical_bureau_policy', text }));
+}
+
+/**
+ * Whether counsel has approved the Medical Debt State Rule for the client's state. This is where the domain records
+ * that review (the rule's own flag), so callers take the value from here and never hardcode it.
+ */
+export function isStateRuleCounselReviewed(clientState: string | null | undefined): boolean {
+  const stateKey = STATE_NAMES[normalize(clientState)];
+  return stateKey ? MEDICAL_DEBT_STATE_RULES[stateKey].counselReviewed === true : false;
 }
 
 export function assessMedicalDebt(input: MedicalDebtInput): MedicalDebtAssessment {

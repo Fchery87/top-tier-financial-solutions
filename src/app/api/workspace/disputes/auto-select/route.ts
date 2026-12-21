@@ -12,6 +12,8 @@ import { buildCreditorStrategyInsights, getRecommendedMethodologyForCreditor } f
 import { disputeOutcomes } from '@/db/schema';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadClientResidenceState } from '@/lib/letter-consumer-identity';
+import { toAnalysisInput } from '@/lib/disputes/item-analysis';
+import { isGenuinelyDisputable } from '@/lib/disputes/auto-select-policy';
 import { loadEffectiveNegativeItemsWithAccounts } from '@/lib/report-view/effective-items';
 
 export async function POST(request: Request) {
@@ -38,20 +40,7 @@ export async function POST(request: Request) {
 
     // Pull all negative items for the client with related account data to improve analysis quality
     // Effective values; not-disputing items are left out of auto-select.
-    const items = (await loadEffectiveNegativeItemsWithAccounts({ clientId })).map((item) => ({
-      ...item,
-      accountStatus: item.account?.accountStatus ?? null,
-      accountType: item.account?.accountType ?? null,
-      balance: item.account?.balance ?? null,
-      creditLimit: item.account?.creditLimit ?? null,
-      highCredit: item.account?.highCredit ?? null,
-      pastDueAmount: item.account?.pastDueAmount ?? null,
-      paymentStatus: item.account?.paymentStatus ?? null,
-      dateOpened: item.account?.dateOpened ?? null,
-      remarks: item.account?.remarks ?? null,
-      monthlyPayment: item.account?.monthlyPayment ?? null,
-      dateOfLastPayment: item.account?.dateOfLastPayment ?? null,
-    }));
+    const items = await loadEffectiveNegativeItemsWithAccounts({ clientId });
 
     if (items.length === 0) {
       return NextResponse.json({
@@ -62,54 +51,11 @@ export async function POST(request: Request) {
     }
 
     const clientState = await loadClientResidenceState(clientId);
-    const analyses = analyzeNegativeItems(
-      items.map((item) => ({
-        clientState,
-        counselReviewed: false,
-        id: item.id,
-        creditorName: item.creditorName,
-        originalCreditor: item.originalCreditor,
-        itemType: item.itemType,
-        amount: item.amount,
-        dateReported: item.dateReported?.toISOString() || null,
-        dateOfFirstDelinquency: item.dateOfFirstDelinquency?.toISOString() || null,
-        bureauStatedRemovalDate: item.bureauStatedRemovalDate?.toISOString() || null,
-        dateOfLastActivity: item.dateOfLastActivity?.toISOString() || null,
-        bureau: item.bureau,
-        riskSeverity: item.riskSeverity,
-        accountStatus: item.accountStatus,
-        accountType: item.accountType,
-        currentBalance: item.balance,
-        creditLimit: item.creditLimit,
-        highCredit: item.highCredit,
-        pastDueAmount: item.pastDueAmount,
-        paymentStatus: item.paymentStatus,
-        paymentHistoryGrid: item.account?.paymentHistoryGrid
-          ? (() => {
-              try {
-                const parsed = JSON.parse(item.account.paymentHistoryGrid) as Record<string, unknown>;
-                const grid = parsed[item.bureau || ''];
-                return grid && typeof grid === 'object' && !Array.isArray(grid) ? grid as Record<string, string> : null;
-              } catch { return null; }
-            })()
-          : null,
-        dateOpened: item.dateOpened?.toISOString() || null,
-        remarks: item.remarks,
-        monthlyPayment: item.monthlyPayment,
-        dateOfLastPayment: item.dateOfLastPayment?.toISOString() || null,
-      })),
-      round,
-    );
+    const analyses = analyzeNegativeItems(items.map((item) => toAnalysisInput(item, clientState)), round);
 
-    const isDisputable = (confidence: number, metro2Count: number, fcraCount: number, reasonCount: number) => {
-      if (confidence >= 0.6) return true;
-      if (metro2Count > 0 || fcraCount > 0) return true;
-      return reasonCount > 0;
-    };
-
-    const recommendedAnalyses = analyses.filter((a) =>
-      isDisputable(a.confidence, a.metro2Violations.length, a.fcraIssues.length, a.autoReasonCodes.length),
-    );
+    // Only objective reasons select an item: the bare verification_required every item type carries is not one.
+    const statusById = new Map(items.map((item) => [item.id, { accountStatus: item.account?.accountStatus, paymentStatus: item.account?.paymentStatus, paymentHistoryGrid: toAnalysisInput(item, clientState).paymentHistoryGrid }]));
+    const recommendedAnalyses = analyses.filter((analysis) => isGenuinelyDisputable(analysis, statusById.get(analysis.itemId) ?? {}));
 
     const recommendedItemIds = recommendedAnalyses.map((a) => a.itemId);
     const recommendedReasonCodes = consolidateReasonCodes(recommendedAnalyses);

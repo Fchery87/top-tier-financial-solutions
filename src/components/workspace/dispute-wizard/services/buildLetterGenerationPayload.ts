@@ -183,7 +183,7 @@ function combinedRequests(
         combineItems: true,
         methodology: context.methodologyToUse,
         perItemInstructions: context.perItemInstructions,
-        metro2Violations: input.generationMethod === 'ai' ? input.effectiveSummary?.allMetro2Violations : undefined,
+        // No metro2Violations: a combined letter's findings are decided by the server for this bureau's items only.
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
         ...cycleField(input, entriesForThisBureau),
@@ -229,7 +229,8 @@ function singleRequests(
         amount: entry.payload.amount,
         methodology: context.methodologyToUse,
         disputeInstruction: itemInstruction,
-        metro2Violations: input.generationMethod === 'ai' && entry.kind === 'tradeline'
+        // A bureau letter's findings are decided by the server, which ignores the request's list; only other recipients use it.
+        metro2Violations: input.generationMethod === 'ai' && entry.kind === 'tradeline' && input.targetRecipient !== 'bureau'
           ? input.effectiveAnalyses.find(analysis => analysis.itemId === entry.payload.id)?.metro2Violations
           : undefined,
         evidenceDocumentIds: context.evidenceIds,

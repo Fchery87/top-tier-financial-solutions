@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { AIAnalysisResult, AIAnalysisSummary, AnalysisAggressiveness } from '../types';
+import type { AIAnalysisResult, AIAnalysisSummary } from '../types';
 
 interface UseAIAnalysisOptions {
   getSelectedItems: () => string[];
@@ -47,8 +47,6 @@ export function useAIAnalysis({
   const [failedAnalysisItems, setFailedAnalysisItems] = React.useState<Set<string>>(new Set());
   const [analysisRetryCount, setAnalysisRetryCount] = React.useState(0);
   const [_showRetryButton, setShowRetryButton] = React.useState(false);
-  const [analysisAggressiveness, setAnalysisAggressiveness] = React.useState<AnalysisAggressiveness>('balanced');
-  const [analysisPreferencesSaved, setAnalysisPreferencesSaved] = React.useState(false);
 
   const analysisStartTimeRef = React.useRef<number | null>(null);
   const aiAnalysisResultsRef = React.useRef<AIAnalysisResult[]>([]);
@@ -61,28 +59,8 @@ export function useAIAnalysis({
   React.useEffect(() => { failedAnalysisItemsRef.current = failedAnalysisItems; }, [failedAnalysisItems]);
   React.useEffect(() => { analysisRetryCountRef.current = analysisRetryCount; }, [analysisRetryCount]);
 
-  React.useEffect(() => {
-    const savedPreferences = localStorage.getItem('dispute-analysis-preferences');
-    if (!savedPreferences) return;
-
-    try {
-      const prefs = JSON.parse(savedPreferences) as { aggressiveness?: AnalysisAggressiveness };
-      if (prefs.aggressiveness) setAnalysisAggressiveness(prefs.aggressiveness);
-    } catch (error) {
-      console.error('Failed to load analysis preferences:', error);
-    }
-  }, []);
-
-  const saveAnalysisPreferences = React.useCallback(async () => {
-    try {
-      const preferences = { aggressiveness: analysisAggressiveness, savedAt: new Date().toISOString() };
-      localStorage.setItem('dispute-analysis-preferences', JSON.stringify(preferences));
-      setAnalysisPreferencesSaved(true);
-      setTimeout(() => setAnalysisPreferencesSaved(false), 3000);
-    } catch (error) {
-      console.error('Failed to save analysis preferences:', error);
-    }
-  }, [analysisAggressiveness]);
+  // The removed analysis settings left a preferences key behind; clear it once.
+  React.useEffect(() => { try { localStorage.removeItem('dispute-analysis-preferences'); } catch { /* storage unavailable */ } }, []);
 
   const analyzeItemsWithAI = React.useCallback(async (retryFailedOnly: boolean = false): Promise<{ analyses: AIAnalysisResult[]; summary: AIAnalysisSummary } | null> => {
     const itemsToAnalyze = retryFailedOnly ? Array.from(failedAnalysisItemsRef.current) : getSelectedItems();
@@ -114,7 +92,7 @@ export function useAIAnalysis({
           const response = await fetch('/api/workspace/disputes/analyze-items', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ itemIds: itemsToAnalyze, round: getDisputeRound(), aggressiveness: analysisAggressiveness }),
+            body: JSON.stringify({ itemIds: itemsToAnalyze, round: getDisputeRound() }),
           });
           if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
           return response.json();
@@ -181,7 +159,7 @@ export function useAIAnalysis({
       analysisStartTimeRef.current = null;
       clearInterval(progressInterval);
     }
-  }, [analysisAggressiveness, getDisputeRound, getSelectedItems, onOperationError, onRecommendedMethodology]);
+  }, [getDisputeRound, getSelectedItems, onOperationError, onRecommendedMethodology]);
 
   return {
     aiAnalysisResults,
@@ -200,11 +178,6 @@ export function useAIAnalysis({
     setFailedAnalysisItems,
     analysisRetryCount,
     setAnalysisRetryCount,
-    analysisAggressiveness,
-    setAnalysisAggressiveness,
-    analysisPreferencesSaved,
-    setAnalysisPreferencesSaved,
     analyzeItemsWithAI,
-    saveAnalysisPreferences,
   };
 }
