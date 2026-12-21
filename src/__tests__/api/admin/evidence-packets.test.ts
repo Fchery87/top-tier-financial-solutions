@@ -38,6 +38,7 @@ describe('POST /api/workspace/evidence-packets', () => {
 
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1' }]) }) }) })
       // client_identity_documents (the one documents table since the legacy table was retired).
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', clientId: 'client-1', documentType: 'other', evidenceType: 'correspondence', fileName: 'doc-1.pdf', fileUrl: 'client-documents/client-1/other/doc-1.pdf', fileSize: 1, uploadedByKind: 'client', reviewStatus: 'accepted', notes: null, createdAt: new Date('2026-01-01T00:00:00.000Z') }]) }) });
     dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue(created) }) });
@@ -84,6 +85,7 @@ describe('POST /api/workspace/evidence-packets', () => {
 
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1' }]) }) }) })
       // client_identity_documents (the one documents table since the legacy table was retired).
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-1', clientId: 'client-1', documentType: 'other', evidenceType: 'correspondence', fileName: 'doc-1.pdf', fileUrl: 'client-documents/client-1/other/doc-1.pdf', fileSize: 1, uploadedByKind: 'client', reviewStatus: 'accepted', notes: null, createdAt: new Date('2026-01-01T00:00:00.000Z') }]) }) });
     dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue(created) }) });
@@ -135,6 +137,7 @@ describe('POST /api/workspace/evidence-packets', () => {
     const { POST } = await import('@/app/api/workspace/evidence-packets/route');
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1' }]) }) }) })
       // A document of another client is never evidence for this one.
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'doc-2', clientId: 'client-2', documentType: 'other', evidenceType: 'correspondence', fileName: 'doc-2.pdf', fileUrl: 'client-documents/client-2/other/doc-2.pdf', fileSize: 1, uploadedByKind: 'client', reviewStatus: 'accepted', notes: null, createdAt: new Date('2026-01-01T00:00:00.000Z') }]) }) });
 
@@ -164,6 +167,7 @@ describe('POST /api/workspace/evidence-packets', () => {
     const { POST } = await import('@/app/api/workspace/evidence-packets/route');
     dbMock.select
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'client-1', userId: 'user-1' }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1' }]) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{
         id: 'new-doc', clientId: 'client-1', documentType: 'correspondence', evidenceType: null, fileName: 'letter.pdf',
         fileUrl: 'client-documents/client-1/correspondence/letter.pdf', fileSize: 1, uploadedByKind: 'client',
@@ -259,6 +263,7 @@ describe('POST /api/workspace/evidence-packets', () => {
     const values = vi.fn().mockImplementation((row: Record<string, unknown>) => ({ returning: vi.fn().mockResolvedValue([row]) }));
     dbMock.select
       .mockReturnValueOnce(limitRows([{ id: 'client-1', userId: 'user-1' }]))
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1' }]) }) }) })
       .mockReturnValueOnce(limitRows([{ id: 'pi-1', clientId: 'client-1' }]))
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([DOC_ROW]) }) });
     dbMock.insert.mockReturnValue({ values });
@@ -282,6 +287,7 @@ describe('POST /api/workspace/evidence-packets', () => {
     const values = vi.fn().mockImplementation((row: Record<string, unknown>) => ({ returning: vi.fn().mockResolvedValue([row]) }));
     dbMock.select
       .mockReturnValueOnce(limitRows([{ id: 'client-1', userId: 'user-1' }]))
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1' }]) }) }) })
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([DOC_ROW]) }) });
     dbMock.insert.mockReturnValue({ values });
 
@@ -304,6 +310,21 @@ describe('POST /api/workspace/evidence-packets', () => {
       body: JSON.stringify({ client_id: 'client-1', item_kind: 'secondary_bureau', item_id: 'nobody', claim_type: 'verification_required' }),
     }));
     expect(response.status).toBe(400);
+  });
+
+  it('answers 404 when dispute_id is not one of this client\'s disputes', async () => {
+    const { POST } = await import('@/app/api/workspace/evidence-packets/route');
+    dbMock.select
+      .mockReturnValueOnce(limitRows([{ id: 'client-1', userId: 'user-1' }]))
+      .mockReturnValueOnce(limitRows([]));
+
+    const response = await POST(new NextRequest('http://localhost/api/workspace/evidence-packets', {
+      method: 'POST',
+      body: JSON.stringify({ client_id: 'client-1', dispute_id: 'someone-elses', claim_type: 'verification_required', document_ids: [] }),
+    }));
+
+    expect(response.status).toBe(404);
+    expect(dbMock.insert).not.toHaveBeenCalled();
   });
 
   it('refuses an item that belongs to another client', async () => {

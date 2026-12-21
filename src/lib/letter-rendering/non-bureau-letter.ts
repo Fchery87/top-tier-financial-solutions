@@ -17,13 +17,43 @@ export interface NonBureauLetterItem {
   disputedValue?: string;
 }
 
-/** The methodology that makes a letter a non-bureau letter, or null for a bureau or CFPB letter. */
+/**
+ * The strategy of a letter that is not addressed to a bureau or the CFPB, or null for those two. The recipient decides:
+ * a furnisher or collector letter never carries bureau request rules (ADR 0004), so a methodology that is not a
+ * non-bureau one (for example `factual` on a direct_dispute) gets the courtesy `direct_dispute` strategy instead of
+ * silently keeping the bureau rules.
+ */
 export function nonBureauMethodologyFor(
   targetRecipient: string,
   methodology?: string,
 ): NonBureauMethodology | null {
   if (targetRecipient === 'bureau' || targetRecipient === 'cfpb') return null;
-  return isNonBureauMethodology(methodology) ? methodology : null;
+  return isNonBureauMethodology(methodology) ? methodology : 'direct_dispute';
+}
+
+/** The placeholder a prompt carries in place of a disputed personal value; the real value is put back after generation. */
+export function reportedInfoToken(index: number): string {
+  return `[[REPORTED_INFO_${index + 1}]]`;
+}
+
+export class ReportedInfoTokenError extends Error {
+  constructor() {
+    super('The draft did not reproduce every [[REPORTED_INFO_n]] placeholder exactly once; keep each placeholder as written.');
+    this.name = 'ReportedInfoTokenError';
+  }
+}
+
+/** Replaces each placeholder with its value. Throws when the draft dropped, repeated or invented a placeholder. */
+export function substituteReportedInfo(draft: string, values: Array<string | undefined>): string {
+  let text = draft;
+  values.forEach((value, index) => {
+    if (!value) return;
+    const token = reportedInfoToken(index);
+    if (text.split(token).length !== 2) throw new ReportedInfoTokenError();
+    text = text.split(token).join(value);
+  });
+  if (/\[\[REPORTED_INFO_\d+\]\]/.test(text)) throw new ReportedInfoTokenError();
+  return text;
 }
 
 /** The recipient block: the name and, when resolved, the full street address. */

@@ -85,11 +85,21 @@ export function nonBureauStrategy(
   }
 }
 
-/** The stored dunning notice date: a valid date string, else null (never an Invalid Date). */
-export function parseDunningNoticeDate(value: unknown): Date | null {
-  if (typeof value !== 'string' || !value.trim()) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.valueOf()) ? null : date;
+/** True when the request sent a dunning notice date that is not a valid date (the route answers 400). */
+export function isInvalidDunningNoticeDate(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  return typeof value !== 'string' || !value.trim() || Number.isNaN(new Date(value).valueOf());
+}
+
+/**
+ * What to store for the dunning notice date: `undefined` when the request did not include the field (the stored
+ * value is kept, as on a regeneration), `null` only when the request says null (clears it), else the date.
+ * Call `isInvalidDunningNoticeDate` first; an invalid value is treated as not sent.
+ */
+export function parseDunningNoticeDate(value: unknown): Date | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== 'string' || isInvalidDunningNoticeDate(value)) return undefined;
+  return new Date(value);
 }
 
 export function dunningWindowNotice(dunningNoticeDate?: string | Date | null, now = new Date()): string | null {

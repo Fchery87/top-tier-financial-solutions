@@ -1,21 +1,24 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
-import { clients, creditAccounts, itemCorrections, negativeItems, serviceEngagements } from '@/db/schema';
+import { clients, creditAccounts, itemCorrections, negativeItems, personalInfoDisputes, serviceEngagements } from '@/db/schema';
 
 // The database answers by table, so these tests do not depend on each route's query order.
 const rowsByTable = vi.hoisted(() => new Map<unknown, unknown[]>());
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn() }));
 const generateUniqueDisputeLetterMock = vi.hoisted(() => vi.fn());
+const generateMultiItemDisputeLetterMock = vi.hoisted(() => vi.fn());
 const persistGeneratedDisputeDraftMock = vi.hoisted(() => vi.fn());
+const recordSensitiveReadMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: vi.fn(async () => ({ id: 'admin-1', email: 'admin@example.com', role: 'super_admin' })) }));
+vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: recordSensitiveReadMock }));
 vi.mock('@/lib/rate-limit-middleware', () => ({ rateLimited: () => (handler: unknown) => handler }));
 vi.mock('@/lib/rate-limit', () => ({ sensitiveLimiter: {} }));
 vi.mock('@/lib/db-encryption', () => {
   const same = (data: unknown) => data;
-  return { DECRYPTION_FAILED: '[decryption-failed]', decryptNegativeItemData: same, decryptCreditAccountData: same, decryptClientData: same, decryptDisputeData: same };
+  return { DECRYPTION_FAILED: '[decryption-failed]', decryptNegativeItemData: same, decryptCreditAccountData: same, decryptClientData: same, decryptDisputeData: same, decryptPersonalInfoDisputeData: same };
 });
 vi.mock('@/lib/letter-findings', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/letter-findings')>()),
@@ -38,7 +41,7 @@ vi.mock('@/lib/letter-generation-library', () => ({ selectLibraryForGeneration: 
 vi.mock('@/lib/ai-letter-generator', () => ({
   DISPUTE_REASON_CODES: [],
   generateUniqueDisputeLetter: generateUniqueDisputeLetterMock,
-  generateMultiItemDisputeLetter: vi.fn(),
+  generateMultiItemDisputeLetter: generateMultiItemDisputeLetterMock,
 }));
 vi.mock('@/lib/dispute-draft-generator', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/dispute-draft-generator')>()),
@@ -70,6 +73,7 @@ beforeEach(() => {
   dbMock.update.mockImplementation(() => queryChain(undefined));
   dbMock.insert.mockImplementation(() => queryChain(undefined));
   generateUniqueDisputeLetterMock.mockResolvedValue({ letter: 'Generated letter', source: 'ai' });
+  generateMultiItemDisputeLetterMock.mockResolvedValue({ letter: 'Generated letter', source: 'ai' });
   persistGeneratedDisputeDraftMock.mockResolvedValue({ disputeId: 'dispute-9', revision: 1 });
 });
 
@@ -83,12 +87,15 @@ describe('POST /api/workspace/disputes/generate-letter', () => {
     expect(letterItemData()).toMatchObject({ creditorName: 'Midland Funding' });
   });
 
-  it('gives a personal-information item its own disputedValue, never an account number', async () => {
+  const personalRow = (o: Record<string, unknown> = {}) => ({ id: 'pi-1', clientId: 'client-1', type: 'address', value: '742 Evergreen Terrace', bureau: 'experian', ...o });
+
+  it('reads a personal-information item from the stored row, as its own disputedValue and never an account number', async () => {
     arrange(item());
+    rowsByTable.set(personalInfoDisputes, [personalRow()]);
     const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
     const response = await POST(post(url, {
       clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'],
-      disputeItems: [{ id: 'pi-1', kind: 'personal', value: '742 Evergreen Terrace', itemType: 'personal_info_address' }],
+      disputeItems: [{ id: 'pi-1', kind: 'personal_info', value: 'Tampered by the request', itemType: 'personal_info_address' }],
     }));
     expect(response.status).toBe(200);
     const data = letterItemData();
@@ -98,6 +105,42 @@ describe('POST /api/workspace/disputes/generate-letter', () => {
     expect(persisted.itemKind).toBe('personal_info');
     expect(persisted.accountNumber).toBeFalsy();
     expect(persisted.items[0].accountNumber).toBeUndefined();
+    expect(persisted.items[0].kind).toBe('personal_info');
+    expect(recordSensitiveReadMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'client_record', clientId: 'client-1', actorUserId: 'admin-1' }));
+  });
+
+  it('answers 404 for a personal-information id that is missing or another client\'s, instead of using the request data', async () => {
+    arrange(item());
+    rowsByTable.set(personalInfoDisputes, [personalRow({ clientId: 'client-2' })]);
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    for (const kind of ['personal_info', 'personal']) {
+      const response = await POST(post(url, {
+        clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'],
+        disputeItems: [{ id: 'pi-1', kind, value: 'Whatever the request says' }],
+      }));
+      expect(response.status).toBe(404);
+    }
+    rowsByTable.set(personalInfoDisputes, []);
+    const missing = await POST(post(url, {
+      clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'], combineItems: true,
+      disputeItems: [{ id: 'nope', kind: 'personal_info', value: 'x' }],
+    }));
+    expect(missing.status).toBe(404);
+    expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
+    expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+  });
+
+  it('loads the personal value from the database on the combined path too', async () => {
+    arrange(item());
+    rowsByTable.set(personalInfoDisputes, [personalRow()]);
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    const response = await POST(post(url, {
+      clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'], combineItems: true,
+      disputeItems: [{ id: 'pi-1', kind: 'personal', value: 'Tampered by the request' }],
+    }));
+    expect(response.status).toBe(200);
+    expect(generateMultiItemDisputeLetterMock.mock.calls[0][0].items[0]).toMatchObject({ disputedValue: '742 Evergreen Terrace' });
+    expect(generateMultiItemDisputeLetterMock.mock.calls[0][0].items[0].accountNumber).toBeUndefined();
   });
 
   it('refuses an item staff marked not disputing', async () => {

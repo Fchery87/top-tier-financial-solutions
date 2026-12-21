@@ -20,3 +20,5 @@ Bring Round-0 personal info suppression, hard inquiry challenges, and all 7 seco
 ## Notes
 
 - Keep `disputes.negative_item_id` populated for `item_kind === 'tradeline'` so existing per-deletion billing queries remain unchanged.
+- Known limitation: a high-risk claim on a `secondary_bureau` dispute stays blocked. `evidence_packet_item_kind` has no `secondary_bureau` value, so no confirmed packet can match a secondary-bureau item and the claim gate refuses (it fails closed). The evidence-packets route accepts `item_kind: 'secondary_bureau'` for a known bureau id but attaches the packet to the dispute only. Linking a packet to a secondary-bureau item needs a migration (`ALTER TYPE evidence_packet_item_kind ADD VALUE 'secondary_bureau'`), which is out of scope until a secondary-bureau claim is needed.
+- Item kinds use the `typed-dispute-items` vocabulary (`personal_info`) everywhere in code. `evidence_packets.item_kind` still stores the legacy `personal`, converted at the boundary by `toStoredPacketItemKind` / `fromStoredPacketItemKind`; requests may still send `personal`.

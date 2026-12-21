@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { and, desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clients, evidencePackets } from '@/db/schema';
+import { clients, disputes, evidencePackets } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
@@ -158,6 +158,16 @@ export async function POST(request: NextRequest) {
 
     if (!client) {
       return NextResponse.json({ error: 'Client not found' }, { status: 404 });
+    }
+
+    if (disputeId) {
+      // The packet attaches to a dispute, so the dispute must be this client's own.
+      const [dispute] = await db
+        .select({ id: disputes.id })
+        .from(disputes)
+        .where(and(eq(disputes.id, String(disputeId)), eq(disputes.clientId, clientId)))
+        .limit(1);
+      if (!dispute) return NextResponse.json({ error: 'Dispute not found' }, { status: 404 });
     }
 
     if (itemLink.kind === 'item' && !(await isItemOwnedByClient(itemLink.item, clientId))) {

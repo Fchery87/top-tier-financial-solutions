@@ -140,7 +140,7 @@ describe('buildLetterGenerationPayload', () => {
     expect(plan.requests.map(request => request.bureau)).toEqual(['experian', 'equifax']);
     expect(plan.requests[0].items[0]).toMatchObject({
       id: 'pi-1',
-      kind: 'personal',
+      kind: 'personal_info',
       itemType: 'personal_info_old_address',
       value: '123 Old St',
     });
@@ -177,12 +177,12 @@ describe('buildLetterGenerationPayload', () => {
     });
   });
 
-  it('carries the selected recipient address on direct-recipient requests', () => {
+  it('never sends one shared recipient address: the server resolves each creditor\'s own', () => {
     const recipientAddress: RecipientAddress = {
       normalizedName: 'Bank One', entityType: 'furnisher', street: '1 Main St', city: 'Albany', state: 'NY', zip: '12207',
     };
     const plan = buildLetterGenerationPayload(baseInput({ targetRecipient: 'creditor', combineItemsPerBureau: false, recipientAddress }));
-    expect(plan.requests[0].body.recipientAddress).toEqual(recipientAddress);
+    expect(plan.requests.every(request => !('recipientAddress' in request.body) || request.body.recipientAddress === undefined)).toBe(true);
   });
 
   it('uses template instructions and selected methodology for template generation', () => {

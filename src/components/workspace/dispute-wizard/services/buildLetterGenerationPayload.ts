@@ -29,7 +29,7 @@ function toTradelinePayload(item: NegativeItem): DisputeItemPayload {
 function toPersonalPayload(item: PersonalInfoItem): DisputeItemPayload {
   return {
     id: item.id,
-    kind: 'personal',
+    kind: 'personal_info',
     bureau: item.bureau,
     itemType: `personal_info_${item.type}`,
     value: item.value,
@@ -58,7 +58,7 @@ export function buildSelectedDisputeItems(input: LetterGenerationBuilderInput): 
 
   return [
     ...selectedTradelines.map(item => ({ kind: 'tradeline' as const, raw: item, payload: toTradelinePayload(item) })),
-    ...selectedPersonal.map(item => ({ kind: 'personal' as const, raw: item, payload: toPersonalPayload(item) })),
+    ...selectedPersonal.map(item => ({ kind: 'personal_info' as const, raw: item, payload: toPersonalPayload(item) })),
     ...selectedInquiries.map(item => ({ kind: 'inquiry' as const, raw: item, payload: toInquiryPayload(item) })),
   ];
 }
@@ -89,7 +89,7 @@ function aiTradelineReasonCodes(input: LetterGenerationBuilderInput, itemId: str
  * (template mode) or its own analysis chose (AI mode).
  */
 export function entryReasonCodes(input: LetterGenerationBuilderInput, entry: SelectedDisputeItemEntry): string[] {
-  if (entry.kind === 'personal') return PERSONAL_INFO_REASON_CODES;
+  if (entry.kind === 'personal_info') return PERSONAL_INFO_REASON_CODES;
   if (entry.kind === 'inquiry') return inquiryReasonCodes(entry.raw as InquiryItem);
   if (input.generationMethod === 'ai') return aiTradelineReasonCodes(input, entry.payload.id);
   const code = input.getItemReasonCode(entry.payload.id);
@@ -186,7 +186,6 @@ function combinedRequests(
         metro2Violations: input.generationMethod === 'ai' ? input.effectiveSummary?.allMetro2Violations : undefined,
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
-        recipientAddress: input.recipientAddress || undefined,
         ...cycleField(input, entriesForThisBureau),
       },
     };
@@ -235,7 +234,6 @@ function singleRequests(
           : undefined,
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
-        recipientAddress: input.recipientAddress || undefined,
         ...cycleField(input, [entry]),
       },
     };

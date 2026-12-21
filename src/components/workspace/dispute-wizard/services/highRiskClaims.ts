@@ -26,7 +26,7 @@ function tradelineBureaus(item: NegativeItem): string | null {
 }
 
 function entryLabel(entry: SelectedDisputeItemEntry): string {
-  if (entry.kind === 'personal') return `${entry.payload.itemType?.replace('personal_info_', '').replaceAll('_', ' ') ?? 'Personal information'}: ${entry.payload.value ?? ''}`.trim();
+  if (entry.kind === 'personal_info') return `${entry.payload.itemType?.replace('personal_info_', '').replaceAll('_', ' ') ?? 'Personal information'}: ${entry.payload.value ?? ''}`.trim();
   return entry.payload.creditorName || 'Unnamed item';
 }
 

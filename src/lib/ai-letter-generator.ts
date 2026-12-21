@@ -13,7 +13,7 @@ import type { LetterConsumerIdentity, LetterResponseFormat } from './letter-rend
 import { buildMultiItemDisputeLetterPrompt } from './letter-rendering/build-multi-item-dispute-letter-prompt';
 import { formatCalendarDate, formatLetterDate } from './letter-rendering/letter-dates';
 import type { RecipientAddress } from './non-bureau-dispute';
-import { buildNonBureauFallbackBody, nonBureauMethodologyFor, renderNonBureauRecipient } from './letter-rendering/non-bureau-letter';
+import { buildNonBureauFallbackBody, nonBureauMethodologyFor, renderNonBureauRecipient, substituteReportedInfo } from './letter-rendering/non-bureau-letter';
 
 export { renderGeneratedLetter } from './letter-rendering/render-generated-letter';
 export { buildDisputeLetterPrompt } from './letter-rendering/build-dispute-letter-prompt';
@@ -360,7 +360,8 @@ export async function generateUniqueDisputeLetter(params: GenerateLetterParams):
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
     buildPrompt: (feedback) => `${buildManualLetterPrompt(params)}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
-    render: (draft) => renderSingleItemLetter(draft, params),
+    // The provider only ever sees a placeholder for a disputed personal value; the real one goes in here, before linting.
+    render: (draft) => renderSingleItemLetter(substituteReportedInfo(draft, [params.itemData.disputedValue]), params),
     fallback: () => renderSingleItemLetter(buildNeutralFallbackLetter(params), params),
     lint: (letter) => assertLetterLint(letter, buildLetterLintContext(params)),
     librarySelection: params.librarySelection,
@@ -392,7 +393,7 @@ export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLe
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
     buildPrompt: (feedback) => `${buildMultiItemDisputeLetterPrompt({ ...params, clientData: { name: params.clientData.fullName } })}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
-    render: (draft) => renderMultiItemLetter(draft, params),
+    render: (draft) => renderMultiItemLetter(substituteReportedInfo(draft, params.items.map(item => item.disputedValue)), params),
     fallback: () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params),
     lint: (letter) => assertLetterLint(letter, buildMultiItemLetterLintContext(params)),
     librarySelection: params.librarySelection,

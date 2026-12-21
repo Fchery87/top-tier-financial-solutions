@@ -21,8 +21,8 @@ import { logServerEvent } from '@/lib/server-logger';
 import { loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity, type LetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 import { isKnownBureauId, isSecondaryBureauId, typedDisputeItemSchema } from '@/lib/typed-dispute-items';
-import { findCreditorAddress } from '@/lib/creditor-address-store';
-import { isCompleteRecipientAddress, isNonBureauMethodology, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
+import { isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
+import { RECIPIENT_ADDRESS_REQUIRED_BODY, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
 
 async function validateAdmin(capability: Capability) {
   return requireCapability(capability);
@@ -104,6 +104,10 @@ async function postHandler(request: NextRequest) {
         { status: 400 }
       );
     }
+    if (isInvalidDunningNoticeDate(dunningNoticeDate)) {
+      return NextResponse.json({ error: 'dunningNoticeDate must be a valid date' }, { status: 400 });
+    }
+
     if (!isKnownBureauId(bureau) || !typedDisputeItemSchema.shape.item_kind.safeParse(canonicalItemKind).success) {
       return NextResponse.json({ error: 'Invalid dispute item or bureau' }, { status: 400 });
     }
@@ -142,17 +146,6 @@ async function postHandler(request: NextRequest) {
         { error: 'At least one reason code is required' },
         { status: 400 }
       );
-    }
-
-    const needsRecipientAddress = targetRecipient && targetRecipient !== 'bureau' && targetRecipient !== 'cfpb'
-      && (isNonBureauMethodology(methodology) || methodology === 'direct_dispute' || disputeType === 'direct_dispute');
-    let recipientAddress: RecipientAddress | undefined;
-    if (needsRecipientAddress) {
-      const candidate = isCompleteRecipientAddress(inlineRecipientAddress)
-        ? inlineRecipientAddress as RecipientAddress
-        : await findCreditorAddress(typeof body.recipientName === 'string' ? body.recipientName : '', targetRecipient === 'collector' ? 'collector' : 'furnisher');
-      if (!isCompleteRecipientAddress(candidate)) return NextResponse.json({ error: 'A complete recipient street, city, state, and ZIP is required', code: 'RECIPIENT_ADDRESS_REQUIRED' }, { status: 400 });
-      recipientAddress = candidate;
     }
 
     const reportGate = await requireLatestApprovedReportForClient(clientId);
@@ -295,6 +288,22 @@ async function postHandler(request: NextRequest) {
         reasonCodes: normalizedReasonCodes,
         methodology: methodology || undefined,
       });
+
+    // A furnisher or collector letter goes to its own creditor: the item's name (or an explicit recipient name) picks the
+    // address, and a request address naming another creditor is not used.
+    let recipientAddress: RecipientAddress | undefined;
+    if (recipientNeedsAddress(resolvedRecipient)) {
+      const recipientName = typeof body.recipientName === 'string' && body.recipientName.trim()
+        ? body.recipientName
+        : negativeItem?.creditorName || typedItemData?.creditorName || '';
+      const resolved = await resolveRecipientAddress({
+        name: recipientName,
+        entityType: resolvedRecipient === 'collector' ? 'collector' : 'furnisher',
+        inline: inlineRecipientAddress,
+      });
+      if (!resolved) return NextResponse.json(RECIPIENT_ADDRESS_REQUIRED_BODY, { status: 400 });
+      recipientAddress = resolved;
+    }
 
     // The account number the letter states is the Effective Value of the linked credit account (staff corrections
     // applied); an item without a linked account states none.

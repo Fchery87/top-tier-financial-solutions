@@ -1,4 +1,16 @@
-import { PDFDocument, StandardFonts, type PDFFont } from 'pdf-lib';
+import {
+  CorruptPageTreeError,
+  EncryptedPDFError,
+  MissingCatalogError,
+  MissingPDFHeaderError,
+  PDFDocument,
+  PDFInvalidObjectParsingError,
+  PDFParsingError,
+  StandardFonts,
+  UnexpectedObjectTypeError,
+  type PDFFont,
+} from 'pdf-lib';
+
 import { appendPdfEnclosure } from '@/lib/mail-dispatch/pdf';
 import type { Enclosure } from '@/lib/mail-dispatch';
 
@@ -32,6 +44,27 @@ function addTextPage(pdf: PDFDocument, font: PDFFont, heading: string, text: str
   }
 }
 
+const FORMAT_MESSAGE = /^(Failed to parse PDF|Truncated PDF|Invalid (page|rotation|PNG|JPEG)|Oversized PNG|Unsupported file|SOI not found in JPEG|Unknown (JPEG|PNG))/i;
+
+/**
+ * Whether embedding failed because the file is not a readable PDF, PNG or JPEG: our own format checks, pdf-lib's
+ * PDF parse and structure errors, and the image decoders (the PNG decoder throws plain strings).
+ */
+export function isEnclosureFormatError(error: unknown): boolean {
+  if (typeof error === 'string') return true;
+  if (!(error instanceof Error)) return false;
+  if (
+    error instanceof PDFParsingError
+    || error instanceof PDFInvalidObjectParsingError
+    || error instanceof UnexpectedObjectTypeError
+    || error instanceof EncryptedPDFError
+    || error instanceof MissingPDFHeaderError
+    || error instanceof MissingCatalogError
+    || error instanceof CorruptPageTreeError
+  ) return true;
+  return FORMAT_MESSAGE.test(error.message);
+}
+
 /** An enclosure the bundle cannot embed (not a readable PDF, PNG or JPEG). */
 export class CfpbEnclosureFormatError extends Error {
   constructor(readonly documentId: string, readonly fileName: string) {
@@ -50,9 +83,22 @@ export async function renderCfpbEvidenceBundle(input: {
   for (const letter of input.letters) addTextPage(pdf, font, `Prior Dispute Letter — ${letter.disputeId}`, letter.text);
   for (const file of input.files) {
     try {
+      // pdf-lib sometimes fails on garbage with a bare TypeError, so any failure to parse the PDF is the file's.
+      if (/\.pdf$/i.test(file.fileName)) {
+        try {
+          const source = await PDFDocument.load(file.bytes, { throwOnInvalidObject: true });
+          source.getPageCount();
+          source.getForm().getFields();
+        } catch {
+          throw new CfpbEnclosureFormatError(file.id, file.fileName);
+        }
+      }
       await appendPdfEnclosure(pdf, file);
-    } catch {
-      throw new CfpbEnclosureFormatError(file.id, file.fileName);
+    } catch (error) {
+      // Only a file the bundle cannot read is the file's fault (422); anything else is ours and propagates.
+      if (error instanceof CfpbEnclosureFormatError) throw error;
+      if (isEnclosureFormatError(error)) throw new CfpbEnclosureFormatError(file.id, file.fileName);
+      throw error;
     }
   }
   return pdf.save();

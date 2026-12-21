@@ -169,7 +169,7 @@ export function StepReview() {
             const primaryItem = payloadItems[0];
 
             const formatPayloadLabel = (payload: DisputeItemPayload) => {
-              if (payload.kind === 'personal') { const type = payload.itemType?.replace('personal_info_', '') || 'personal info'; return `${formatPersonalInfoType(type)} - ${payload.value || ''}`; }
+              if (payload.kind === 'personal_info') { const type = payload.itemType?.replace('personal_info_', '') || 'personal info'; return `${formatPersonalInfoType(type)} - ${payload.value || ''}`; }
               if (payload.kind === 'inquiry') { const date = payload.inquiryDate ? new Date(payload.inquiryDate).toLocaleDateString() : ''; return `${payload.creditorName || 'Inquiry'}${date ? ` (${date})` : ''}`; }
               return `${payload.creditorName || 'Tradeline'}${payload.amount ? ` • ${formatCurrency(payload.amount)}` : ''}`;
             };

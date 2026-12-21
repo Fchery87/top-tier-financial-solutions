@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { clients, inquiryDisputes, personalInfoDisputes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { generateUniqueDisputeLetter, generateMultiItemDisputeLetter, DISPUTE_REASON_CODES } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
@@ -25,10 +25,12 @@ import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/l
 import { buildCfpbPacket } from '@/lib/cfpb-packets/store';
 import { cfpbRefusalResponse } from '@/lib/cfpb-packets/refusal';
 import { decryptDisputeData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
-import { findCreditorAddress } from '@/lib/creditor-address-store';
-import { isCompleteRecipientAddress, isNonBureauMethodology, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
+import { isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
+import { RECIPIENT_ADDRESS_REQUIRED_BODY, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
+import { normalizeCreditorName } from '@/lib/creditor-address-store';
 
 import { normalizeDisputeItemKind, type DisputeItemKind } from '@/lib/high-risk-claim-registry';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { sensitiveLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 
@@ -204,6 +206,37 @@ async function markRoundLettersGenerated(cycle: DisputeCycleDetail | null, actor
   }
 }
 
+/**
+ * The mailing address of a non-bureau letter, resolved for the letter's own creditor. A combined letter has one
+ * recipient, so its items must all be for one creditor; a bureau or CFPB letter needs none.
+ */
+async function resolveLetterRecipient(input: {
+  recipient: string;
+  names: string[];
+  override: unknown;
+  inline: unknown;
+}): Promise<{ ok: true; address: RecipientAddress | undefined } | { ok: false; response: NextResponse }> {
+  if (!recipientNeedsAddress(input.recipient)) return { ok: true, address: undefined };
+  const names = [...new Set(input.names.map(name => normalizeCreditorName(name)))];
+  if (names.length > 1) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: 'A letter to a creditor or collector covers one creditor; create one letter per creditor', code: 'MIXED_RECIPIENTS' },
+        { status: 400 },
+      ),
+    };
+  }
+  const override = typeof input.override === 'string' ? input.override.trim() : '';
+  const address = await resolveRecipientAddress({
+    name: override || input.names[0] || '',
+    entityType: input.recipient === 'collector' ? 'collector' : 'furnisher',
+    inline: input.inline,
+  });
+  if (!address) return { ok: false, response: NextResponse.json(RECIPIENT_ADDRESS_REQUIRED_BODY, { status: 400 }) };
+  return { ok: true, address };
+}
+
 async function validateAdmin() {
   return requireCapability('disputes:write');
 }
@@ -247,6 +280,10 @@ async function postHandler(request: NextRequest) {
       );
     }
 
+    if (isInvalidDunningNoticeDate(dunningNoticeDate)) {
+      return NextResponse.json({ error: 'dunningNoticeDate must be a valid date' }, { status: 400 });
+    }
+
     const archived = await clientArchivedResponse(clientId);
     if (archived) return archived;
 
@@ -277,6 +314,24 @@ async function postHandler(request: NextRequest) {
       const stored = [(payload as { negativeItemId?: string }).negativeItemId, payload.kind === undefined || payload.kind === 'tradeline' ? payload.id : undefined]
         .find((id): id is string => typeof id === 'string' && effectiveAccountNumbers.has(id));
       return stored ? { ...payload, accountNumber: effectiveAccountNumbers.get(stored) ?? null } : payload;
+    };
+
+    // A personal-information item is read from the client's own stored row, never from what the request carried:
+    // a missing row or another client's id is a 404. The decrypted read is audited.
+    const withStoredPersonalInfo = async (payload: DisputeItemPayload): Promise<DisputeItemPayload | null> => {
+      if (canonicalItemKind(payload.kind) !== 'personal_info') return payload;
+      const [row] = await db.select().from(personalInfoDisputes)
+        .where(and(eq(personalInfoDisputes.id, payload.id), eq(personalInfoDisputes.clientId, clientId))).limit(1);
+      if (!row || row.clientId !== clientId) return null;
+      const personal = decryptPersonalInfoDisputeData(row);
+      await recordSensitiveRead(db, {
+        actorUserId: adminUser.id,
+        route: '/api/workspace/disputes/generate-letter',
+        requestId: request.headers.get('x-request-id') ?? crypto.randomUUID(),
+        kind: 'client_record',
+        clientId,
+      });
+      return { ...payload, kind: 'personal_info', creditorName: 'Personal Information', value: personal.value, itemType: personal.type };
     };
 
     const cycleCheck = await checkDisputeCycle({ ...body, targetRecipient: resolvedRequestedRecipient }, clientId, bureau);
@@ -312,20 +367,6 @@ async function postHandler(request: NextRequest) {
     }
     const { policyDecision, evidencePacketIds } = claimDecision;
     const resolvedRecipient = policyDecision.targetRecipient;
-
-    const needsRecipientAddress = targetRecipient && targetRecipient !== 'bureau' && targetRecipient !== 'cfpb'
-      && (isNonBureauMethodology(methodology) || methodology === 'direct_dispute' || disputeType === 'direct_dispute');
-    let recipientAddress: RecipientAddress | undefined;
-    if (needsRecipientAddress) {
-      const requestedName = Array.isArray(disputeItems) && typeof disputeItems[0]?.creditorName === 'string'
-        ? disputeItems[0].creditorName
-        : typeof body.recipientName === 'string' ? body.recipientName : '';
-      const candidate = isCompleteRecipientAddress(inlineRecipientAddress)
-        ? inlineRecipientAddress as RecipientAddress
-        : await findCreditorAddress(requestedName, targetRecipient === 'collector' ? 'collector' : 'furnisher');
-      if (!isCompleteRecipientAddress(candidate)) return NextResponse.json({ error: 'A complete recipient street, city, state, and ZIP is required', code: 'RECIPIENT_ADDRESS_REQUIRED' }, { status: 400 });
-      recipientAddress = candidate;
-    }
 
     if (resolvedRecipient === 'cfpb') {
       // The packet carries the client's records: reading it needs clients:read as well, like the mail packet routes.
@@ -451,7 +492,7 @@ async function postHandler(request: NextRequest) {
     });
 
     const mapPayloadToSnapshot = (payload: DisputeItemPayload): DraftItemSnapshotInput => ({
-      kind: payload.kind || 'tradeline',
+      kind: canonicalItemKind(payload.kind),
       bureau: payload.bureau || bureau,
       creditorName: payload.creditorName,
       originalCreditor: payload.originalCreditor,
@@ -480,11 +521,26 @@ async function postHandler(request: NextRequest) {
           .map((item) => itemPayloadFrom(item, bureau, effectiveAccountNumbers.get(item.id) ?? null));
       }
 
-      const validItems = itemPayloads.filter(Boolean) as DisputeItemPayload[];
+      const withStoredValues: DisputeItemPayload[] = [];
+      for (const payload of itemPayloads.filter(Boolean) as DisputeItemPayload[]) {
+        const loaded = await withStoredPersonalInfo(payload);
+        if (!loaded) return NextResponse.json({ error: 'Dispute item not found' }, { status: 404 });
+        withStoredValues.push(loaded);
+      }
+      const validItems = withStoredValues;
 
       if (validItems.length === 0) {
         return NextResponse.json({ error: 'No valid items found' }, { status: 400 });
       }
+
+      const combinedRecipient = await resolveLetterRecipient({
+        recipient: resolvedRecipient,
+        names: validItems.map(item => mapPayloadToItemData(item).creditorName),
+        override: body.recipientName,
+        inline: inlineRecipientAddress,
+      });
+      if (!combinedRecipient.ok) return combinedRecipient.response;
+      const recipientAddress = combinedRecipient.address;
 
       // Generate combined letter
       const combinedSelection = await selectLibraryForGeneration({
@@ -566,19 +622,15 @@ async function postHandler(request: NextRequest) {
     let itemPayload: DisputeItemPayload | null = null;
     if (disputeItems && disputeItems.length > 0) {
       itemPayload = withEffectiveAccountNumber(disputeItems[0]);
-      if (canonicalItemKind(itemPayload.kind) === 'personal_info' || itemPayload.kind === 'inquiry') {
-        if (canonicalItemKind(itemPayload.kind) === 'personal_info') {
-          const [row] = await db.select().from(personalInfoDisputes).where(eq(personalInfoDisputes.id, itemPayload.id)).limit(1);
-          if (row && row.clientId === clientId) {
-            const personal = decryptPersonalInfoDisputeData(row);
-            itemPayload = { ...itemPayload, creditorName: 'Personal Information', value: personal.value, itemType: personal.type };
-          }
-        } else {
-          const [row] = await db.select().from(inquiryDisputes).where(eq(inquiryDisputes.id, itemPayload.id)).limit(1);
-          if (row && row.clientId === clientId) {
-            const inquiry = decryptDisputeData({ creditorName: row.creditorName });
-            itemPayload = { ...itemPayload, creditorName: String(inquiry.creditorName || row.creditorName), itemType: row.inquiryType || 'inquiry', inquiryDate: row.inquiryDate?.toISOString() };
-          }
+      if (canonicalItemKind(itemPayload.kind) === 'personal_info') {
+        const loaded = await withStoredPersonalInfo(itemPayload);
+        if (!loaded) return NextResponse.json({ error: 'Dispute item not found' }, { status: 404 });
+        itemPayload = loaded;
+      } else if (itemPayload.kind === 'inquiry') {
+        const [row] = await db.select().from(inquiryDisputes).where(eq(inquiryDisputes.id, itemPayload.id)).limit(1);
+        if (row && row.clientId === clientId) {
+          const inquiry = decryptDisputeData({ creditorName: row.creditorName });
+          itemPayload = { ...itemPayload, creditorName: String(inquiry.creditorName || row.creditorName), itemType: row.inquiryType || 'inquiry', inquiryDate: row.inquiryDate?.toISOString() };
         }
       }
     } else if (negativeItemId) {
@@ -589,6 +641,14 @@ async function postHandler(request: NextRequest) {
 
     // Generate the letter using AI
     const payloadData = mapPayloadToItemData(itemPayload || body);
+    const singleRecipient = await resolveLetterRecipient({
+      recipient: resolvedRecipient,
+      names: [payloadData.creditorName],
+      override: body.recipientName,
+      inline: inlineRecipientAddress,
+    });
+    if (!singleRecipient.ok) return singleRecipient.response;
+    const recipientAddress = singleRecipient.address;
     const selection = await selectLibraryForGeneration({
       round: typeof round === 'number' ? round : 1,
       targetRecipient: resolvedRecipient,

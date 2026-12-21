@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const getLLMConfigMock = vi.hoisted(() => vi.fn());
+const generateLetterDraftMock = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/settings-service', () => ({ getLLMConfig: getLLMConfigMock }));
+vi.mock('@/lib/letter-rendering/provider-adapter', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/letter-rendering/provider-adapter')>()),
+  generateLetterDraft: generateLetterDraftMock,
+}));
 
 import { generateMultiItemDisputeLetter, generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { buildDisputeLetterPrompt } from '@/lib/letter-rendering/build-dispute-letter-prompt';
@@ -159,34 +164,108 @@ describe('personal-information letter item', () => {
     bureau: 'experian',
     disputedValue: '742 Evergreen Terrace',
   };
+  const personalParams = {
+    disputeType: 'standard', round: 1, targetRecipient: 'bureau' as const, clientData: CLIENT, itemData: personal, reasonCodes: ['verification_required'],
+  };
+  const AI_BODY = (token: string) => [
+    'Re: Dispute of personal information',
+    '',
+    'To Whom It May Concern:',
+    '',
+    `Your file lists the following information that I am disputing: ${token}.`,
+    '',
+    'Please correct it if it is inaccurate.',
+    '',
+    'Sincerely,',
+    'Jane Sample',
+  ].join('\n');
 
-  it('renders the disputed value as reported information, never as an account number', async () => {
+  it('keeps the value out of the prompt: it carries an opaque placeholder', () => {
     const prompt = buildDisputeLetterPrompt({
       round: 1, targetRecipient: 'bureau', clientData: { name: 'Jane Sample' }, itemData: personal, reasonCodes: ['verification_required'],
     });
-    expect(prompt).toContain('Reported information: 742 Evergreen Terrace');
+    expect(prompt).toContain('Reported information: [[REPORTED_INFO_1]]');
+    expect(prompt).not.toContain('742 Evergreen Terrace');
     expect(prompt).not.toContain('Account Number');
     expect(prompt).not.toContain('****');
 
-    const result = await generateUniqueDisputeLetter({
-      disputeType: 'standard', round: 1, targetRecipient: 'bureau', clientData: CLIENT, itemData: personal, reasonCodes: ['verification_required'],
+    const multi = buildMultiItemDisputeLetterPrompt({
+      round: 1, targetRecipient: 'bureau', clientData: { name: 'Jane Sample' }, items: [ITEM, personal], bureau: 'experian', reasonCodes: ['verification_required'],
     });
-    expect(result.letter).toContain('Reported information: 742 Evergreen Terrace');
-    expect(result.letter).not.toContain('Account Number');
-    expect(result.letter).not.toContain('****');
+    expect(multi).toContain('Reported information: [[REPORTED_INFO_2]]');
+    expect(multi).not.toContain('742 Evergreen Terrace');
   });
 
-  it('renders it in the multi-item prompt and fallback', async () => {
-    const prompt = buildMultiItemDisputeLetterPrompt({
-      round: 1, targetRecipient: 'bureau', clientData: { name: 'Jane Sample' }, items: [personal], bureau: 'experian', reasonCodes: ['verification_required'],
-    });
-    expect(prompt).toContain('Reported information: 742 Evergreen Terrace');
-    expect(prompt).not.toContain('****');
+  it('puts the real value back after generation, before the letter is returned', async () => {
+    getLLMConfigMock.mockResolvedValue({ provider: 'custom', model: 'm', apiKey: 'key', maxTokens: 1000 });
+    generateLetterDraftMock.mockResolvedValue(AI_BODY('[[REPORTED_INFO_1]]'));
+
+    const result = await generateUniqueDisputeLetter(personalParams);
+
+    expect(result.source).toBe('ai');
+    expect(result.letter).toContain('742 Evergreen Terrace');
+    expect(result.letter).not.toContain('[[REPORTED_INFO');
+    expect(generateLetterDraftMock.mock.calls.every(call => !String(call[0].prompt).includes('742 Evergreen Terrace'))).toBe(true);
+  });
+
+  it('retries once and then falls back to the template when the model drops the placeholder', async () => {
+    getLLMConfigMock.mockResolvedValue({ provider: 'custom', model: 'm', apiKey: 'key', maxTokens: 1000 });
+    generateLetterDraftMock.mockResolvedValue(AI_BODY('the address on file'));
+
+    const result = await generateUniqueDisputeLetter(personalParams);
+
+    expect(generateLetterDraftMock).toHaveBeenCalledTimes(2);
+    expect(String(generateLetterDraftMock.mock.calls[1][0].prompt)).not.toContain('742 Evergreen Terrace');
+    expect(result).toMatchObject({ source: 'template_fallback', failureReason: 'lint_failed' });
+    expect(result.letter).toContain('Reported information: 742 Evergreen Terrace');
+  });
+
+  it('falls back for a multi-item letter that alters the placeholder', async () => {
+    getLLMConfigMock.mockResolvedValue({ provider: 'custom', model: 'm', apiKey: 'key', maxTokens: 1000 });
+    generateLetterDraftMock.mockResolvedValue(AI_BODY('[[REPORTED_INFO_9]]'));
 
     const result = await generateMultiItemDisputeLetter({
       disputeType: 'standard', round: 1, targetRecipient: 'bureau', clientData: CLIENT, items: [personal], bureau: 'experian', reasonCodes: ['verification_required'],
     });
+
+    expect(result.source).toBe('template_fallback');
     expect(result.letter).toContain('Reported information: 742 Evergreen Terrace');
     expect(result.letter).not.toContain('****');
   });
+
+  it('renders the value directly in the fallback templates', async () => {
+    const single = await generateUniqueDisputeLetter(personalParams);
+    expect(single.letter).toContain('Reported information: 742 Evergreen Terrace');
+    expect(single.letter).not.toContain('Account Number');
+  });
 });
+
+describe('ADR 0004: no bureau language anywhere in a non-bureau prompt', () => {
+  const FORBIDDEN = [/reinvestigat/i, /method of verification/i, /investigation/i, /unverifiable/i, /Bureau:/, /1681i/, /623\(a\)\(8\)/];
+  const cases: Array<[string, Record<string, unknown>]> = [
+    ...NON_BUREAU_METHODOLOGIES.map((methodology): [string, Record<string, unknown>] => [methodology, { methodology }]),
+    ['direct_dispute with a bureau methodology', { methodology: 'factual', disputeType: 'direct_dispute' }],
+    ['no methodology at all', { methodology: undefined }],
+  ];
+
+  it.each(cases)('single and multi prompts for %s carry none of the bureau demands', (_label, extra) => {
+    const single = buildDisputeLetterPrompt({ ...single_(extra), clientData: { name: 'Jane Sample' }, metro2Violations: ['Bad field'] });
+    const multi = buildMultiItemDisputeLetterPrompt({
+      round: 1, targetRecipient: 'collector', clientData: { name: 'Jane Sample' }, items: [ITEM], bureau: 'experian',
+      reasonCodes: ['verification_required'], recipientAddress: ADDRESS, metro2Violations: ['Bad field'], ...(extra as { methodology?: string }),
+    });
+    for (const prompt of [single, multi]) {
+      for (const pattern of FORBIDDEN) expect(prompt).not.toMatch(pattern);
+    }
+  });
+
+  it('gives a recipient-addressed letter the courtesy strategy when the methodology is a bureau one', async () => {
+    const result = await generateUniqueDisputeLetter(single('factual', { disputeType: 'direct_dispute' }));
+    expect(result.letter).toContain('Courtesy Request');
+    expect(result.letter).not.toMatch(BUREAU_ONLY);
+  });
+});
+
+function single_(extra: Record<string, unknown>) {
+  return single('x', extra);
+}
