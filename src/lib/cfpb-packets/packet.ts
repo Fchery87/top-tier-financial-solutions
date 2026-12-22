@@ -54,7 +54,7 @@ export function assembleCfpbPacket(input: CfpbPacketInput): CfpbPacket {
       `response ${date(entry.response_received_at)}`,
     ].join('; ')).join('\n');
   const unresolved = findings.length === 0
-    ? 'No unresolved Objective Findings were recorded.'
+    ? 'No remaining errors were recorded.'
     : findings.map(finding => `- ${finding.bureau}: “${finding.text.trim()}”`).join('\n');
   const narrative = [
     `My name is ${input.client_name}. I am filing this complaint about how ${input.item_label} is reported on my credit report.`,
@@ -63,7 +63,7 @@ export function assembleCfpbPacket(input: CfpbPacketInput): CfpbPacket {
     'My earlier disputes:',
     chronology,
     '',
-    'What is still wrong (unresolved Objective Findings):',
+    'What is still wrong:',
     unresolved,
     '',
     `Requested resolution: I ask that the reporting described above be investigated, that inaccurate information be corrected or deleted, and that I be sent the result of the investigation.`,
