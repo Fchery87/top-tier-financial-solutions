@@ -116,7 +116,7 @@ describe('the complaint’s earlier disputes', () => {
     expect(packet.narrative).toContain('I have included 1 earlier dispute record with');
     expect(packet.narrative).toContain('My earlier disputes:\n1. experian (round 1); sent ');
     expect(packet.narrative).not.toContain('\n2. ');
-    expect(packet.narrative).toContain('What is still wrong:\nNo remaining errors were recorded.');
+    expect(packet.narrative).toContain('What is still wrong:\nPlease see my earlier disputes, included with this complaint, for what I believe is wrong.');
     expect(packet.narrative).not.toMatch(/Objective Findings/i);
     // An unsent draft is no earlier dispute, so its letter is not enclosed either.
     expect(bundleMock.mock.calls[0][0].letters.map((letter: { disputeId: string }) => letter.disputeId).sort()).toEqual(['cfpb-1', 'cra-1']);

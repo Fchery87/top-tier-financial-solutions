@@ -54,7 +54,7 @@ export function assembleCfpbPacket(input: CfpbPacketInput): CfpbPacket {
       `response ${date(entry.response_received_at)}`,
     ].join('; ')).join('\n');
   const unresolved = findings.length === 0
-    ? 'No remaining errors were recorded.'
+    ? 'Please see my earlier disputes, included with this complaint, for what I believe is wrong.'
     : findings.map(finding => `- ${finding.bureau}: “${finding.text.trim()}”`).join('\n');
   const narrative = [
     `My name is ${input.client_name}. I am filing this complaint about how ${input.item_label} is reported on my credit report.`,

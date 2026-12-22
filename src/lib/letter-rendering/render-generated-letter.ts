@@ -69,6 +69,14 @@ function isHeaderLine(line: string): boolean {
   return !isSentence;
 }
 
+const ABBREVIATION = /(?:^|\s)(?:[a-z]|inc|co|corp|ltd|llc|llp|esq|jr|sr|st|ave|rd|blvd|dept|no|ph\.?d|m\.?d|j\.?d)\.$/i;
+
+/** A sentence, however short, so it is never dropped with a signature or an enclosure list. "Sample & Co." is not one. */
+function isProse(line: string): boolean {
+  const trimmed = line.trim();
+  return !isHeaderLine(trimmed) || (/[.!?]$/.test(trimmed) && /\s/.test(trimmed) && !ABBREVIATION.test(trimmed));
+}
+
 /**
  * Drops the sender, date and recipient lines a provider writes despite being
  * told not to. Conservative: a header is removed only when every line before
@@ -124,7 +132,7 @@ function enclosureListEnd(lines: string[], heading: number): number {
       gap = end > heading + 1;
       continue;
     }
-    const listed = BULLET.test(trimmed) || (!gap && !AFTER_SIGNATURE.test(trimmed) && isHeaderLine(trimmed));
+    const listed = BULLET.test(trimmed) || (!gap && !AFTER_SIGNATURE.test(trimmed) && !isProse(trimmed));
     if (!listed) break;
     end = index + 1;
   }
@@ -172,7 +180,7 @@ function signWithConsumerName(lines: string[], fullName: string): string[] {
     : [...lines.slice(0, closing), word ? `${word[1]},` : lines[closing], '', fullName];
 
   const found = lines.findIndex((line, index) => index > (named ? nameLine : closing)
-    && (AFTER_SIGNATURE.test(line.trim()) || LABELLED.test(line) || !isHeaderLine(line)));
+    && (AFTER_SIGNATURE.test(line.trim()) || LABELLED.test(line) || isProse(line)));
   return found === -1 ? signature : [...signature, '', ...lines.slice(found)];
 }
 
@@ -181,7 +189,12 @@ const toText = (lines: string[]) => lines.join('\n').replace(/\n{3,}/g, '\n\n').
 
 /** Signs a rewritten body as the header names the consumer, as a generated letter is signed. */
 export function signRewrittenBody(header: string, body: string): string {
-  return toText(signWithConsumerName(toLines(body), header.split('\n')[0]));
+  const lines = toLines(body);
+  const fullName = header.split('\n')[0];
+  if (findClosing(lines) !== -1) return toText(signWithConsumerName(lines, fullName));
+  // Unsigned: the signature goes above a list that ends the body, not under it.
+  const { rest, list } = takeEnclosureList(lines);
+  return toText([...signWithConsumerName(rest, fullName), '', ...list]);
 }
 
 /**

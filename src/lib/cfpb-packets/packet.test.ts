@@ -23,6 +23,6 @@ describe('assembleCfpbPacket', () => {
   it('uses explicit empty-state language without inventing evidence', () => {
     const packet = assembleCfpbPacket({ client_name: 'Pat Doe', item_label: 'account', current_dispute_id: 'd', prior_dispute_count: 0, timeline: [], findings: [] });
     expect(packet.narrative).toContain('No prior CRA dispute records were available.');
-    expect(packet.narrative).toContain('No remaining errors were recorded.');
+    expect(packet.narrative).toContain('Please see my earlier disputes, included with this complaint, for what I believe is wrong.');
   });
 });

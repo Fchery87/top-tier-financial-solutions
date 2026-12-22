@@ -36,7 +36,8 @@ export function useDisputeItems({ getGenerationMethod, setSelectedClient, setIte
       if (response.ok) {
         const data = await response.json();
         setNegativeItems(data.negative_items || []);
-        loadedItemIdsRef.current = new Set(((data.negative_items || []) as NegativeItem[]).map(item => item.id));
+        const loadedIds = new Set(((data.negative_items || []) as NegativeItem[]).map(item => item.id));
+        loadedItemIdsRef.current = loadedIds;
         setPersonalInfoItems(data.personal_info_disputes || []);
         setInquiryItems(data.inquiry_disputes || []);
         if (loadedClientIdRef.current !== clientId) {
@@ -44,6 +45,9 @@ export function useDisputeItems({ getGenerationMethod, setSelectedClient, setIte
           setSelectedPersonalItems([]);
           setSelectedInquiryItems([]);
           loadedClientIdRef.current = clientId;
+        } else {
+          // An account that left the file since the last load is no longer listed, so nobody could deselect it.
+          setSelectedItems(prev => (prev.every(id => loadedIds.has(id)) ? prev : prev.filter(id => loadedIds.has(id))));
         }
         const nextCreditReports: CreditReportSummary[] = data.credit_reports || [];
         setCreditReports(nextCreditReports);

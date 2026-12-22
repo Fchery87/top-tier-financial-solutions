@@ -112,6 +112,24 @@ describe('one signature', () => {
     expect(letter.slice(letter.indexOf('Sincerely'))).toMatch(/^Sincerely,\n\n?Jane Sample\n\nEnclosures:\n- Copy of government-issued identification\n- Proof of current address$/);
   });
 
+  it.each([
+    ['Sincerely,\nJane Sample\n\nPlease correct the balance.'],
+    ['Sincerely,\n\nJane Sample\n\nEnclosures:\n- Receipt\nPlease correct the balance.'],
+  ])('keeps a short request below the signature or the list: %j', async (ending) => {
+    provider(`Re: Dispute\n\nTo Whom It May Concern:\n\nThe balance on this account is wrong.\n\n${ending}`);
+    const { letter } = await generateUniqueDisputeLetter(single('bureau'));
+
+    expect(letter).toContain('Please correct the balance.');
+    expect(letter).not.toContain('- Receipt');
+  });
+
+  it('still drops a company name that ends in a full stop', async () => {
+    provider('Re: Dispute\n\nTo Whom It May Concern:\n\nThe balance on this account is wrong.\n\nSincerely,\n\nJane Sample\nCredit Helpers, Inc.');
+    const { letter } = await generateUniqueDisputeLetter(single('bureau'));
+
+    expect(letter).not.toContain('Credit Helpers');
+  });
+
   it('keeps a postscript after the signature', async () => {
     provider('Re: Dispute\n\nTo Whom It May Concern:\n\nThe balance is wrong.\n\nSincerely,\n\nJ. Sample\n\nP.S. Please reply to me in writing at my address above.');
     const { letter } = await generateUniqueDisputeLetter(single('bureau'));

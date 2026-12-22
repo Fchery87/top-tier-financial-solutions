@@ -307,6 +307,13 @@ describe('what a rewrite may not change', () => {
     expect(letter).toBe(`${consumer}\n\n${address}\n\n${text}\n\nVery truly yours,\nJane Sample`);
   });
 
+  it('signs above the list when the provider wrote a list and no closing', async () => {
+    const list = 'Enclosures:\n- Copy of government-issued identification\n- Proof of current address';
+    const stored = `${consumer}\n\n${address}\n\n${text}\n\n${signature}\n\n${list}`;
+
+    expect(await rewrite(stored, `${text}\n\n${list}`)).toBe(stored);
+  });
+
   it('drops the birth date and SSN lines of an older company letter', async () => {
     const stored = `${identified}\n\n${address}\n\n${text}\n\n${signature}`;
 
