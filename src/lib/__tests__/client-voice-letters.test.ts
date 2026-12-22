@@ -109,7 +109,7 @@ describe('one signature', () => {
     const { letter, source } = await generateUniqueDisputeLetter(single('bureau'));
 
     expect(source).not.toBe('template_fallback');
-    expect(letter.slice(letter.indexOf('Sincerely'))).toMatch(/^Sincerely,\n\n?Jane Sample$/);
+    expect(letter.slice(letter.indexOf('Sincerely'))).toMatch(/^Sincerely,\n\n?Jane Sample\n\nEnclosures:\n- Copy of government-issued identification\n- Proof of current address$/);
   });
 
   it('keeps a postscript after the signature', async () => {
@@ -156,6 +156,17 @@ describe('what a company is told', () => {
     expect(letter).toContain('Date of Birth: ');
     expect(letter).toContain('SSN (last 4): XXX-XX-6789');
     expect(letter).toContain('Enclosures:\n- Copy of government-issued identification\n- Proof of current address');
+  });
+
+  it.each(['', 'Enclosures:\n- Notarized affidavit', 'Enclosures: my passport'])('writes a bureau enclosure list itself, whatever the AI wrote: %j', async (section) => {
+    provider(`Re: Dispute\n\nTo Whom It May Concern:\n\nPlease review this account.\n\nSincerely,\n\nJane Sample\n\n${section}`);
+    const bare = await generateUniqueDisputeLetter(single('bureau'));
+    const attached = await generateUniqueDisputeLetter(single('bureau', { enclosures: [{ documentType: 'payment_receipt', documentName: 'March receipt' }] }));
+    const standard = 'Sincerely,\n\nJane Sample\n\nEnclosures:\n- Copy of government-issued identification\n- Proof of current address';
+
+    expect(bare.source).toBe('ai');
+    expect(bare.letter.endsWith(standard)).toBe(true);
+    expect(attached.letter.endsWith(`${standard}\n- March receipt`)).toBe(true);
   });
 
   it('lists only what staff attached', async () => {

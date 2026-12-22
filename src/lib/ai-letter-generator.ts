@@ -204,12 +204,13 @@ function formatItemType(type: string): string {
  * company letter lists only what staff attached, and has no section when that is nothing.
  */
 function buildEnclosuresSection(targetRecipient: string, enclosures?: EvidenceEnclosure[]): string {
-  const lines = (enclosures ?? []).map(e => `- ${e.documentName || e.documentType}`);
+  const attached = enclosures ?? [];
+  const lines = attached.map(e => `- ${e.documentName || e.documentType}`);
   if (!isNonBureauRecipient(targetRecipient)) {
-    const hasId = (enclosures ?? []).some(e => e.documentType === 'id_document');
-    const hasProof = (enclosures ?? []).some(e => e.documentType === 'proof_of_address');
-    if (!hasId) lines.unshift('- Copy of government-issued identification');
-    if (!hasProof) lines.splice(hasId ? 1 : 2, 0, '- Proof of current address');
+    const standard: string[] = [];
+    if (!attached.some(e => e.documentType === 'id_document')) standard.push('- Copy of government-issued identification');
+    if (!attached.some(e => e.documentType === 'proof_of_address')) standard.push('- Proof of current address');
+    lines.unshift(...standard);
   }
   return lines.length > 0 ? `Enclosures:\n${lines.join('\n')}` : '';
 }
@@ -237,7 +238,6 @@ function buildNeutralFallbackLetter(params: GenerateLetterParams): string {
       items: [params.itemData],
       reasonDescription: getNonBureauReasonDescriptions(params.reasonCodes, nonBureauMethodology),
       customReason: params.customReason,
-      enclosures: buildEnclosuresSection(params.targetRecipient, params.enclosures),
     });
   }
   const metro2ViolationsRaw = params.metro2Violations && params.metro2Violations.length > 0
@@ -295,9 +295,7 @@ Please respond within the time allowed by the Fair Credit Reporting Act.
 
 Sincerely,
 
-${params.clientData.fullName}
-
-${buildEnclosuresSection(params.targetRecipient, params.enclosures)}`;
+${params.clientData.fullName}`;
 }
 
 /** Only the consumer's name reaches the provider; address, DOB and SSN are rendered by code. */
@@ -405,10 +403,9 @@ function renderSingleItemLetter(body: string, params: GenerateLetterParams): str
 }
 
 function appendEnclosures(letter: string, targetRecipient: string, enclosures?: EvidenceEnclosure[]): string {
-  // A company letter carries only the list the template wrote, or this one: the renderer dropped a draft's own.
-  if (!enclosures?.length) return letter;
-  const withoutDraftList = letter.replace(/\nEnclosures:\s*\n(?:- [^\n]*(?:\n|$))+/i, '').trimEnd();
-  return `${withoutDraftList}\n\n${buildEnclosuresSection(targetRecipient, enclosures)}`;
+  // The renderer dropped any list the draft wrote, so this is the only one a letter carries.
+  const section = buildEnclosuresSection(targetRecipient, enclosures);
+  return section ? `${letter.trimEnd()}\n\n${section}` : letter;
 }
 
 /**
@@ -512,7 +509,6 @@ function generateMultiItemFallbackLetter(params: GenerateMultiItemLetterParams):
       items: params.items,
       reasonDescription: getNonBureauReasonDescriptions(params.reasonCodes, nonBureauMethodology),
       customReason: [params.customReason, ...params.items.map(item => item.instruction)].filter(Boolean).join('\n'),
-      enclosures: buildEnclosuresSection(params.targetRecipient, params.enclosures),
     });
   }
   const metro2ViolationsRaw = params.metro2Violations && params.metro2Violations.length > 0 
@@ -564,9 +560,7 @@ Please respond within the time allowed by the Fair Credit Reporting Act.
 
 Sincerely,
 
-${params.clientData.fullName}
-
-${buildEnclosuresSection(params.targetRecipient, params.enclosures)}`;
+${params.clientData.fullName}`;
 }
 
 // ============================================

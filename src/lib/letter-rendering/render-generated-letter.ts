@@ -108,7 +108,7 @@ function signWithConsumerName(lines: string[], fullName: string): string[] {
   return found === -1 ? signature : [...signature, '', ...lines.slice(found)];
 }
 
-/** A draft written for a company lists no enclosures of its own: only what staff attached goes with it. */
+/** A draft lists no enclosures of its own: code lists what really goes with the letter. */
 function withoutEnclosureList(lines: string[]): string[] {
   const start = lines.findIndex(line => ENCLOSURE_HEADING.test(line.trim()));
   return start === -1 ? lines : lines.slice(0, start);
@@ -134,8 +134,7 @@ export function renderGeneratedLetter(input: GeneratedLetterRenderInput): string
 
   const draftLines = input.draftText.replace(/\r\n/g, '\n').trim().split('\n');
   const draftBody = stripLeadingHeader(draftLines, knownHeaderLines).filter((line) => !ROUND_LABEL.test(line.trim()));
-  const ownBody = input.toCompany ? withoutEnclosureList(draftBody) : draftBody;
-  const bodyLines = signWithConsumerName(ownBody, input.consumer.fullName)
+  const bodyLines = signWithConsumerName(withoutEnclosureList(draftBody), input.consumer.fullName)
     .filter((line) => !PLACEHOLDER.test(line.trim()));
   const body = bodyLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 

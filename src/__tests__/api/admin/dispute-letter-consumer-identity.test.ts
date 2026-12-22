@@ -148,7 +148,7 @@ describe('POST /api/workspace/disputes/generate-letter consumer identity', () =>
       'Date of Birth: 03/07/1985',
       'SSN (last 4): XXX-XX-4321',
     ].join('\n'))).toBe(true);
-    expect(letter).toMatch(/Sincerely,\nJane Sample$/);
+    expect(letter).toMatch(/Sincerely,\nJane Sample\n\nEnclosures:\n- Copy of government-issued identification\n- Proof of current address$/);
     expect(letter).not.toContain('v1:enc:');
     expect(result.body.letter_content).toBe(letter);
 
