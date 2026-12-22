@@ -132,3 +132,20 @@ describe('dispute wizard prefill from a round list', () => {
     expect(screen.getByTestId('wizard-prefill-notice').textContent).toContain('Round list 4: choose the round (1-3) for these letters');
   });
 });
+
+describe('dispute wizard opened for one secondary agency', () => {
+  it('selects the client and only that agency, and opens the item step', async () => {
+    window.localStorage.clear();
+    clientItems = [negativeItem('n-1')];
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => ({ ok: true, status: 200, json: async () => route(String(input)) })) as never;
+    render(
+      <WizardProvider prefill={{ clientId: 'c-1', bureau: 'ars' }}>
+        <Probe />
+      </WizardProvider>,
+    );
+
+    await waitFor(() => expect(probe().step).toBe(2));
+    expect(probe()).toMatchObject({ client: 'c-1', bureaus: ['ars'], items: [], cycle: null });
+    global.fetch = originalFetch;
+  });
+});

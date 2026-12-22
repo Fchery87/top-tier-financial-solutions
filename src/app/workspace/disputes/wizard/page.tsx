@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { motion } from 'framer-motion';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { isSecondaryBureauId } from '@/lib/typed-dispute-items';
 import { ArrowLeft, ArrowRight, CheckCircle } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -92,12 +93,20 @@ function DisputeWizardContent() {
   );
 }
 
-/** `?client=<id>&cycle=<cycleId>` (the round tray link) opens the wizard with the round list preselected. */
+/**
+ * `?client=<id>&cycle=<cycleId>` (the round tray link) opens the wizard with the round list preselected;
+ * `?client=<id>&bureau=<agency>` (the Secondary Bureaus checklist) opens it with that agency preselected.
+ */
 function DisputeWizardWithPrefill() {
   const searchParams = useSearchParams();
   const clientId = searchParams.get('client');
   const cycleId = searchParams.get('cycle');
-  const prefill = React.useMemo(() => (clientId && cycleId ? { clientId, cycleId } : null), [clientId, cycleId]);
+  const bureau = searchParams.get('bureau');
+  const prefill = React.useMemo(() => {
+    if (!clientId) return null;
+    if (cycleId) return { clientId, cycleId };
+    return bureau && isSecondaryBureauId(bureau) ? { clientId, bureau } : null;
+  }, [clientId, cycleId, bureau]);
 
   return (
     <WizardProvider prefill={prefill}>

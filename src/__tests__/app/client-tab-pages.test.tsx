@@ -12,6 +12,7 @@ const loaders = vi.hoisted(() => ({
   loadOverviewChecklists: vi.fn(),
   loadClientFeed: vi.fn(),
   loadNextRoundSummary: vi.fn(),
+  loadCanWriteDisputes: vi.fn(),
 }));
 
 class RedirectSignal extends Error {

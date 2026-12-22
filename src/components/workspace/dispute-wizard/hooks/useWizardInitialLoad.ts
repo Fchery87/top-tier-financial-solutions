@@ -28,9 +28,11 @@ export interface PrefillCycle {
   items: PrefillCycleItem[];
 }
 
+/** Either a round list, or one secondary agency picked from the client's checklist. */
 export interface WizardPrefill {
   clientId: string;
-  cycleId: string;
+  cycleId?: string;
+  bureau?: string;
 }
 
 interface UseWizardInitialLoadOptions {
@@ -40,12 +42,14 @@ interface UseWizardInitialLoadOptions {
   /** `?client=&cycle=` from the wizard URL: open the wizard with the round list preselected. */
   prefill?: WizardPrefill | null;
   applyPrefill?: (cycle: PrefillCycle) => void;
+  applyBureauPrefill?: (client: PrefillCycleClient, bureau: string) => void;
   onPrefillUnavailable?: (message: string) => void;
 }
 
 export const PREFILL_ALREADY_USED = 'This round list was already used';
 export const PREFILL_OTHER_CLIENT = 'That round list belongs to a different client';
 export const PREFILL_UNAVAILABLE = 'That round list could not be loaded';
+export const PREFILL_CLIENT_UNAVAILABLE = 'That client could not be loaded';
 
 export function useWizardInitialLoad({
   fetchClients,
@@ -53,6 +57,7 @@ export function useWizardInitialLoad({
   fetchMethodologies,
   prefill,
   applyPrefill,
+  applyBureauPrefill,
   onPrefillUnavailable,
 }: UseWizardInitialLoadOptions) {
   React.useEffect(() => {
@@ -64,13 +69,37 @@ export function useWizardInitialLoad({
   // The callbacks may change every render; the cycle is fetched once per prefill.
   const applyRef = React.useRef(applyPrefill);
   const unavailableRef = React.useRef(onPrefillUnavailable);
+  const applyBureauRef = React.useRef(applyBureauPrefill);
   React.useEffect(() => {
     applyRef.current = applyPrefill;
+    applyBureauRef.current = applyBureauPrefill;
     unavailableRef.current = onPrefillUnavailable;
   });
   const handledKeyRef = React.useRef<string | null>(null);
   const clientId = prefill?.clientId ?? null;
   const cycleId = prefill?.cycleId ?? null;
+  const bureau = prefill?.bureau ?? null;
+
+  React.useEffect(() => {
+    if (!clientId || !bureau || cycleId) return;
+    const key = `${clientId}:${bureau}`;
+    if (handledKeyRef.current === key) return;
+    handledKeyRef.current = key;
+
+    void (async () => {
+      try {
+        const response = await fetch(`/api/workspace/clients/${encodeURIComponent(clientId)}`);
+        const body = response.ok ? (await response.json()) as { client?: PrefillCycleClient } : null;
+        if (!body?.client) {
+          unavailableRef.current?.(PREFILL_CLIENT_UNAVAILABLE);
+          return;
+        }
+        applyBureauRef.current?.(body.client, bureau);
+      } catch {
+        unavailableRef.current?.(PREFILL_CLIENT_UNAVAILABLE);
+      }
+    })();
+  }, [clientId, bureau, cycleId]);
 
   React.useEffect(() => {
     if (!clientId || !cycleId) return;

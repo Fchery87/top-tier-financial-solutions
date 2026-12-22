@@ -66,4 +66,15 @@ describe('POST /api/workspace/clients/[id]/secondary-bureau-freezes', () => {
   it('sets notes only when provided, including clearing them with null', async () => {
     expect(await save({ bureau: 'lexisnexis', notes: null })).toHaveProperty('notes', null);
   });
+
+  it('keeps the requested date when a requested freeze becomes active', async () => {
+    rowsByTable.set(clientSecondaryBureauFreezes, [{ ...EXISTING, optOutRequested: false }]);
+    const set = await save({ bureau: 'lexisnexis', freeze_status: 'active' });
+    expect(set.requestedAt).toEqual(EXISTING.requestedAt);
+  });
+
+  it('clears the requested date only when nothing is requested', async () => {
+    const set = await save({ bureau: 'lexisnexis', freeze_status: 'not_requested', opt_out_requested: false });
+    expect(set.requestedAt).toBeNull();
+  });
 });

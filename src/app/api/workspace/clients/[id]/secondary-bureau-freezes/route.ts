@@ -66,7 +66,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const status = body.freeze_status ?? existing?.freezeStatus ?? (body.opt_out_requested ? 'requested' : 'not_requested');
     const optOutRequested = body.opt_out_requested ?? existing?.optOutRequested ?? false;
     const requestedAt = body.freeze_status !== undefined || body.opt_out_requested !== undefined
-      ? (status === 'requested' || optOutRequested ? existing?.requestedAt ?? now : null)
+      // A freeze that moves on to active or lifted keeps the date it was requested.
+      ? (status === 'requested' || optOutRequested ? existing?.requestedAt ?? now
+        : status === 'not_requested' ? null : existing?.requestedAt ?? null)
       : existing?.requestedAt ?? null;
     const confirmedAt = body.freeze_status !== undefined
       ? (status === 'active' ? existing?.confirmedAt ?? now : null)

@@ -18,7 +18,7 @@ import { useLetterExportActions } from './hooks/useLetterExportActions';
 import { useWizardValidation } from './hooks/useWizardValidation';
 import { useWizardDraftRecovery } from './hooks/useWizardDraftRecovery';
 import { useWizardOperationError } from './hooks/useWizardOperationError';
-import { PREFILL_UNAVAILABLE, useWizardInitialLoad, type PrefillCycle, type WizardPrefill } from './hooks/useWizardInitialLoad';
+import { PREFILL_CLIENT_UNAVAILABLE, PREFILL_UNAVAILABLE, useWizardInitialLoad, type PrefillCycle, type PrefillCycleClient, type WizardPrefill } from './hooks/useWizardInitialLoad';
 import { planCyclePrefill } from './services/cyclePrefill';
 import { useSelectedClientDataLoad } from './hooks/useSelectedClientDataLoad';
 import { useGenerateDisputeLetters, type GenerateLettersAnalysis, type GenerateLettersOptions } from './hooks/useGenerateDisputeLetters';
@@ -645,7 +645,20 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
   const applyPrefill = React.useCallback((cycle: PrefillCycle) => { void preselectFromCycle(cycle); }, [preselectFromCycle]);
   const onPrefillUnavailable = React.useCallback((message: string) => setPrefillNotices([message]), []);
 
-  useWizardInitialLoad({ fetchClients, fetchReasonCodes, fetchMethodologies, prefill, applyPrefill, onPrefillUnavailable });
+  /** `?client=&bureau=`: the checklist's "Start factual dispute". Items are still chosen by staff. */
+  const applyBureauPrefill = React.useCallback(async (client: PrefillCycleClient, bureau: string) => {
+    clearCycle();
+    selectClientResettingItems({ ...client, status: client.status ?? 'active' });
+    setSelectedBureaus([bureau]);
+    if (!(await fetchNegativeItems(client.id))) {
+      setPrefillNotices([PREFILL_CLIENT_UNAVAILABLE]);
+      return;
+    }
+    setShowDraftRecovery(false);
+    setCurrentStep(2);
+  }, [clearCycle, selectClientResettingItems, setSelectedBureaus, fetchNegativeItems, setShowDraftRecovery, setCurrentStep]);
+
+  useWizardInitialLoad({ fetchClients, fetchReasonCodes, fetchMethodologies, prefill, applyPrefill, applyBureauPrefill, onPrefillUnavailable });
 
   useSelectedClientDataLoad({
     selectedClientId: selectedClient?.id,

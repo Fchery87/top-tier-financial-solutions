@@ -1,0 +1,123 @@
+import * as React from 'react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast } from 'sonner';
+import { SecondaryBureausCard } from '../SecondaryBureausCard';
+
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+
+const IDS = ['lexisnexis', 'innovis', 'sagestream', 'ars', 'corelogic', 'chexsystems', 'ews'];
+const bureaus = IDS.map((id) => ({ id: id as 'ars', name: `Agency ${id}`, address: `Agency ${id}\nPO Box 1\nAllen, TX 75013`, phone: '', online_dispute: '' }));
+const saved = {
+  bureau: 'ars', freeze_status: 'active', opt_out_requested: true, notes: 'Phoned',
+  requested_at: '2026-10-01T16:00:00.000Z', confirmed_at: '2026-10-09T16:00:00.000Z',
+};
+
+const originalFetch = global.fetch;
+const fetchMock = vi.fn();
+const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body, blob: async () => new Blob(['%PDF-']) });
+const failure = (body: unknown, status = 409) => ({ ok: false, status, json: async () => body });
+
+const row = (name: string) => within(screen.getByRole('listitem', { name: `Agency ${name}` }));
+
+beforeEach(() => {
+  fetchMock.mockReset().mockResolvedValue(ok({ freezes: [saved] }));
+  global.fetch = fetchMock as never;
+  URL.createObjectURL = vi.fn(() => 'blob:letter');
+  URL.revokeObjectURL = vi.fn();
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+});
+afterEach(() => { global.fetch = originalFetch; vi.restoreAllMocks(); });
+
+describe('SecondaryBureausCard', () => {
+  it('shows all seven agencies with address, status, opt-out, dates and notes', async () => {
+    render(<SecondaryBureausCard clientId="c-1" bureaus={bureaus} canWrite />);
+    expect(screen.getByRole('status')).toHaveTextContent('Loading');
+
+    expect(await screen.findAllByRole('listitem')).toHaveLength(7);
+    const ars = row('ars');
+    expect(ars.getByText(/PO Box 1/)).toBeInTheDocument();
+    expect(ars.getByLabelText('Freeze status')).toHaveValue('active');
+    expect(ars.getByLabelText('Opt-out requested')).toBeChecked();
+    expect(ars.getByLabelText('Notes')).toHaveValue('Phoned');
+    expect(ars.getByText('Requested: Oct 1, 2026')).toBeInTheDocument();
+    expect(ars.getByText('Confirmed: Oct 9, 2026')).toBeInTheDocument();
+    expect(row('ews').getByText('Requested: Not yet')).toBeInTheDocument();
+    expect(row('ews').getByLabelText('Freeze status')).toHaveValue('not_requested');
+    expect(ars.getByRole('link', { name: 'Start factual dispute with Agency ars' }))
+      .toHaveAttribute('href', '/workspace/disputes/wizard?client=c-1&bureau=ars');
+  });
+
+  it('saves only what changed and locks the row while saving', async () => {
+    render(<SecondaryBureausCard clientId="c-1" bureaus={bureaus} canWrite />);
+    await screen.findAllByRole('listitem');
+    const ews = row('ews');
+    const save = ews.getByRole('button', { name: 'Save Agency ews' });
+    expect(save).toBeDisabled();
+
+    let finish: (value: unknown) => void = () => {};
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    fireEvent.change(ews.getByLabelText('Freeze status'), { target: { value: 'requested' } });
+    fireEvent.click(save);
+
+    expect(ews.getByLabelText('Freeze status')).toBeDisabled();
+    expect(ews.getByLabelText('Notes')).toBeDisabled();
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ bureau: 'ews', freeze_status: 'requested' });
+    finish(ok({ freeze: { bureau: 'ews', freeze_status: 'requested', opt_out_requested: false, notes: null, requested_at: '2026-12-22T16:00:00.000Z', confirmed_at: null } }));
+
+    expect(await ews.findByText('Requested: Dec 22, 2026')).toBeInTheDocument();
+    expect(ews.getByRole('button', { name: 'Save Agency ews' })).toBeDisabled();
+  });
+
+  it('keeps the typed values and reports a failed save', async () => {
+    render(<SecondaryBureausCard clientId="c-1" bureaus={bureaus} canWrite />);
+    await screen.findAllByRole('listitem');
+    fetchMock.mockResolvedValueOnce(failure({ error: 'Nope' }, 500));
+    fireEvent.change(row('ews').getByLabelText('Notes'), { target: { value: 'typed' } });
+    fireEvent.click(row('ews').getByRole('button', { name: 'Save Agency ews' }));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Nope'));
+    expect(row('ews').getByLabelText('Notes')).toHaveValue('typed');
+  });
+
+  it('is read-only without disputes:write', async () => {
+    render(<SecondaryBureausCard clientId="c-1" bureaus={bureaus} canWrite={false} />);
+    await screen.findAllByRole('listitem');
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(row('ars').getByText('Freeze status: Active')).toBeInTheDocument();
+    expect(row('ars').getByText('Opt-out: Requested')).toBeInTheDocument();
+    expect(row('ars').getByText('Notes: Phoned')).toBeInTheDocument();
+  });
+
+  it('offers a retry when the statuses cannot be loaded, and shows no editable rows', async () => {
+    fetchMock.mockResolvedValueOnce(failure({ error: 'x' }, 500));
+    render(<SecondaryBureausCard clientId="c-1" bureaus={bureaus} canWrite />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load');
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findAllByRole('listitem')).toHaveLength(7);
+  });
+
+  it('downloads a letter without saving anything', async () => {
+    render(<SecondaryBureausCard clientId="c-1" bureaus={bureaus} canWrite />);
+    await screen.findAllByRole('listitem');
+    fireEvent.click(row('ars').getByRole('button', { name: 'Download opt-out letter for Agency ars' }));
+
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalled());
+    expect(fetchMock.mock.calls[1]).toEqual(['/api/workspace/clients/c-1/secondary-bureau-freezes/letter?bureau=ars&type=opt_out']);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('says why a letter cannot be downloaded', async () => {
+    render(<SecondaryBureausCard clientId="c-1" bureaus={bureaus} canWrite />);
+    await screen.findAllByRole('listitem');
+    fetchMock.mockResolvedValueOnce(failure({ error: 'Client address is required before generating a letter', code: 'LETTER_IDENTITY_INCOMPLETE' }));
+    fireEvent.click(row('ars').getByRole('button', { name: 'Download freeze letter for Agency ars' }));
+
+    expect(await row('ars').findByRole('alert')).toHaveTextContent('Client address is required');
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+});
