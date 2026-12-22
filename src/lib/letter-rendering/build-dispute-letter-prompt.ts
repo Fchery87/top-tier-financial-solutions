@@ -1,5 +1,6 @@
 import type { Selection } from '@/lib/letter-library-selector';
-import { BUREAU_ADDRESSES, getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
+import { getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
+import { requireBureauMailingAddress } from '@/lib/bureau-address';
 import { formatCalendarDate } from './letter-dates';
 import { nonBureauStrategy, type RecipientAddress } from '@/lib/non-bureau-dispute';
 import { nonBureauMethodologyFor, renderNonBureauRecipient, reportedInfoToken } from './non-bureau-letter';
@@ -64,7 +65,7 @@ function buildMetro2ViolationsSection(violations?: string[]): string {
 
 function formatRecipientAddress(input: DisputeLetterPromptInput): string {
   if (input.targetRecipient === 'bureau') {
-    return BUREAU_ADDRESSES[input.itemData.bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion;
+    return requireBureauMailingAddress(input.itemData.bureau);
   }
 
   return renderNonBureauRecipient(input.itemData.creditorName, input.recipientAddress);

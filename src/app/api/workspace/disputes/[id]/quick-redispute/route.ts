@@ -17,6 +17,7 @@ import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-dec
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { getResponseReviewRecommendation } from '@/lib/response-review-recommendation';
 import { citedInChain, loadNewFacts } from '@/lib/new-facts';
+import { bureauMailingAddress } from '@/lib/bureau-address';
 import { bureauLetterReasons } from '@/lib/disputes/bureau-letter-reasons';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadEffectiveNegativeItems, NOT_DISPUTABLE_BODY } from '@/lib/report-view/effective-items';
@@ -120,6 +121,9 @@ export async function POST(
       if (decision.kind === 'blocked') {
         return NextResponse.json({ error: decision.message, reason: decision.eligibility.reason, eligible_at: decision.eligibility.eligibleAt?.toISOString() || null }, { status: 409 });
       }
+    }
+    if (escalationPlan.targetRecipient === 'bureau' && !bureauMailingAddress(currentDispute.bureau)) {
+      return NextResponse.json({ error: 'Unknown bureau' }, { status: 400 });
     }
     const letterReasons = escalationPlan.targetRecipient === 'bureau'
       ? await bureauLetterReasons({ clientId: currentDispute.clientId, itemIds: [negativeItem.id], bureau: currentDispute.bureau, round: escalationPlan.nextRound, reasonCodes: escalationPlan.reasonCodes })

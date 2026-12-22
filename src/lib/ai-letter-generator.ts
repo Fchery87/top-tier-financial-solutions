@@ -7,12 +7,13 @@ import type { Selection } from './letter-library-selector';
 import { logServerEvent } from '@/lib/server-logger';
 import { renderGeneratedLetter as renderGeneratedLetterDeterministically } from './letter-rendering/render-generated-letter';
 import { buildDisputeLetterPrompt } from './letter-rendering/build-dispute-letter-prompt';
-import { BUREAU_ADDRESSES, getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-rendering/letter-prompt-data';
+import { getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-rendering/letter-prompt-data';
 import { generateLetterDraft, LetterDraftError } from './letter-rendering/provider-adapter';
 import type { LetterConsumerIdentity, LetterResponseFormat } from './letter-rendering/types';
 import { buildMultiItemDisputeLetterPrompt } from './letter-rendering/build-multi-item-dispute-letter-prompt';
 import { formatCalendarDate, formatLetterDate } from './letter-rendering/letter-dates';
 import type { RecipientAddress } from './non-bureau-dispute';
+import { requireBureauMailingAddress } from '@/lib/bureau-address';
 import { buildNonBureauFallbackBody, nonBureauMethodologyFor, ReportedInfoTokenError, renderNonBureauRecipient, renderWithReportedInfo } from './letter-rendering/non-bureau-letter';
 import { GENERIC_DRAFT_FEEDBACK, lintFeedbackForCodes, PLACEHOLDER_FEEDBACK } from './letter-rendering/lint-feedback';
 
@@ -210,7 +211,7 @@ export function getReasonDescriptions(reasonCodes: string[]): string {
 
 function formatRecipientAddress(targetRecipient: GenerateLetterParams['targetRecipient'], bureau: string, creditorName: string, address?: RecipientAddress): string {
   if (targetRecipient === 'bureau') {
-    return BUREAU_ADDRESSES[bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion;
+    return requireBureauMailingAddress(bureau);
   }
   return renderNonBureauRecipient(creditorName, address);
 }
@@ -418,7 +419,7 @@ export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLe
 
 function multiItemRecipientAddress(params: GenerateMultiItemLetterParams): string {
   return params.targetRecipient === 'bureau'
-    ? BUREAU_ADDRESSES[params.bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion
+    ? requireBureauMailingAddress(params.bureau)
     : renderNonBureauRecipient(params.items[0]?.creditorName ?? 'Credit Dispute Department', params.recipientAddress);
 }
 

@@ -137,7 +137,9 @@ export function getAllMethodologies(): Record<string, Methodology> {
 // Get bureau config
 export function getBureauConfig(bureau: string): BureauConfig | null {
   const config = loadStrategiesConfig();
-  return config.bureaus[bureau.toLowerCase()] || null;
+  const key = bureau.toLowerCase();
+  // Own keys only: an id such as `constructor` names no bureau.
+  return Object.hasOwn(config.bureaus, key) ? config.bureaus[key] : null;
 }
 
 // Get reason codes filtered by methodology

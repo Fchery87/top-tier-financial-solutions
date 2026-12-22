@@ -1,5 +1,6 @@
 import type { Selection } from '@/lib/letter-library-selector';
-import { BUREAU_ADDRESSES, getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
+import { getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
+import { requireBureauMailingAddress } from '@/lib/bureau-address';
 import { formatCalendarDate } from './letter-dates';
 import { nonBureauStrategy, type RecipientAddress } from '@/lib/non-bureau-dispute';
 import { nonBureauMethodologyFor, renderNonBureauRecipient, reportedInfoToken } from './non-bureau-letter';
@@ -71,7 +72,7 @@ export function buildMultiItemDisputeLetterPrompt(params: MultiItemDisputeLetter
   const nonBureauReason = nonBureauMethodology ? getNonBureauReasonDescriptions(params.reasonCodes) : '';
   const metro2Section = nonBureauMethodology ? '' : buildMetro2ViolationsSection(params.metro2Violations);
   const recipientAddress = params.targetRecipient === 'bureau'
-    ? (BUREAU_ADDRESSES[params.bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion)
+    ? requireBureauMailingAddress(params.bureau)
     : renderNonBureauRecipient(params.items[0]?.creditorName ?? 'Credit Dispute Department', params.recipientAddress);
   const itemsList = params.items.map((item, index) => {
     const maskedAccountNumber = item.accountNumber ? `****${item.accountNumber.slice(-4)}` : '';
