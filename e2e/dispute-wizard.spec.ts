@@ -119,7 +119,7 @@ test.describe('Dispute Wizard E2E Flow', () => {
     await expect(page.getByText('Selected: 1', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: /^Next/ }).click({ force: true });
 
-    await page.getByText('Direct Dispute to Furnisher (courtesy)').click({ force: true });
+    await page.getByText('Letter to a Creditor or Collector').click({ force: true });
     await expect(page.getByTestId('direct-dispute-advisory')).toBeVisible();
     await expect(page.locator('[data-generate-button]')).toBeEnabled();
   });

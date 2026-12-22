@@ -5,6 +5,7 @@ import type {
   DisputeItemPayload,
   GenerationMethod,
   InquiryItem,
+  Methodology,
   NegativeItem,
   PersonalInfoItem,
   TargetRecipient,
@@ -30,6 +31,7 @@ export interface LetterGenerationBuilderInput {
   effectiveAnalyses: AIAnalysisResult[];
   effectiveSummary: AIAnalysisSummary | null;
   selectedMethodology: string;
+  strategies?: Methodology[];
   selectedBureaus: string[];
   targetRecipient: TargetRecipient;
   priorDisputeId?: string;

@@ -1,4 +1,5 @@
 import { isHighRiskClaimType } from '@/lib/high-risk-claim-registry';
+import { recommendationFits } from './strategyFit';
 import type { AIAnalysisSummary, DisputeItemKind, DisputeItemPayload, InquiryItem, NegativeItem, PersonalInfoItem } from '../types';
 import type {
   LetterGenerationBuilderInput,
@@ -154,7 +155,10 @@ function dunningField(input: LetterGenerationBuilderInput, entries: SelectedDisp
 }
 
 function methodology(input: LetterGenerationBuilderInput, summary: AIAnalysisSummary | null): string {
-  return input.generationMethod === 'ai' ? (summary?.recommendedMethodology || input.selectedMethodology) : input.selectedMethodology;
+  const recommended = input.generationMethod === 'ai' ? summary?.recommendedMethodology : undefined;
+  return recommended && recommendationFits(recommended, input.targetRecipient, input.disputeRound, input.strategies)
+    ? recommended
+    : input.selectedMethodology;
 }
 
 interface RequestContext {

@@ -30,7 +30,7 @@ import { buildCfpbPacket } from '@/lib/cfpb-packets/store';
 import { cfpbRefusalResponse } from '@/lib/cfpb-packets/refusal';
 import { decryptDisputeData, decryptPersonalInfoDisputeData, readableDecryptedValue } from '@/lib/db-encryption';
 import { PERSONAL_INFO_UNREADABLE_BODY } from '@/lib/disputes/personal-info-refusal';
-import { isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
+import { BUREAU_STRATEGY_ERROR, isBureauAddressedCompanyStrategy, isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
 import { RECIPIENT_ADDRESS_REQUIRED_BODY, RECIPIENT_NAME_MISMATCH_BODY, recipientNameMismatch, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
 import { normalizeCreditorName } from '@/lib/creditor-address-store';
 
@@ -308,6 +308,9 @@ async function postHandler(request: NextRequest) {
       return NextResponse.json({ error: 'perItemInstructions must be text of up to 2000 characters per item' }, { status: 400 });
     }
 
+    if (isBureauAddressedCompanyStrategy(methodology, targetRecipient)) {
+      return NextResponse.json({ error: BUREAU_STRATEGY_ERROR }, { status: 400 });
+    }
     if (isInvalidDunningNoticeDate(dunningNoticeDate)) {
       return NextResponse.json({ error: 'dunningNoticeDate must be a past or present date as YYYY-MM-DD' }, { status: 400 });
     }

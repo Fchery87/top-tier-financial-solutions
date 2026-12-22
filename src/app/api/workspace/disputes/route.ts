@@ -23,7 +23,7 @@ import { logServerEvent } from '@/lib/server-logger';
 import { loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity, type LetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 import { isKnownBureauId, isSecondaryBureauId, typedDisputeItemSchema } from '@/lib/typed-dispute-items';
-import { isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
+import { BUREAU_STRATEGY_ERROR, isBureauAddressedCompanyStrategy, isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { RECIPIENT_ADDRESS_REQUIRED_BODY, RECIPIENT_NAME_MISMATCH_BODY, recipientNameMismatch, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
 
@@ -94,6 +94,9 @@ async function postHandler(request: NextRequest) {
         { error: 'Client ID, bureau, and dispute reason are required' },
         { status: 400 }
       );
+    }
+    if (isBureauAddressedCompanyStrategy(methodology, targetRecipient, escalationPath)) {
+      return NextResponse.json({ error: BUREAU_STRATEGY_ERROR }, { status: 400 });
     }
     if (isInvalidDunningNoticeDate(dunningNoticeDate)) {
       return NextResponse.json({ error: 'dunningNoticeDate must be a past or present date as YYYY-MM-DD' }, { status: 400 });

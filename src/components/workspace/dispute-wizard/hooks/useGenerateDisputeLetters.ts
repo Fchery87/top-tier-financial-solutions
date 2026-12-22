@@ -15,6 +15,7 @@ import type {
   Client,
   GenerationMethod,
   InquiryItem,
+  Methodology,
   NegativeItem,
   PersonalInfoItem,
   TargetRecipient,
@@ -35,6 +36,8 @@ interface UseGenerateDisputeLettersOptions {
   aiAnalysisResults: AIAnalysisResult[];
   aiAnalysisSummary: AIAnalysisSummary | null;
   selectedMethodology: string;
+  /** The loaded strategy list, so an AI recommendation that does not fit is left out. */
+  strategies?: Methodology[];
   selectedBureaus: string[];
   targetRecipient: TargetRecipient;
   priorDisputeId: string;
@@ -82,6 +85,7 @@ export function useGenerateDisputeLetters({
   aiAnalysisResults,
   aiAnalysisSummary,
   selectedMethodology,
+  strategies,
   selectedBureaus,
   targetRecipient,
   priorDisputeId,
@@ -120,6 +124,7 @@ export function useGenerateDisputeLetters({
       effectiveAnalyses: aiAnalysisResults,
       effectiveSummary: aiAnalysisSummary,
       selectedMethodology,
+      strategies,
       selectedBureaus,
       targetRecipient,
       priorDisputeId,
@@ -151,6 +156,7 @@ export function useGenerateDisputeLetters({
     aiAnalysisResults,
     aiAnalysisSummary,
     selectedMethodology,
+    strategies,
     selectedBureaus,
     targetRecipient,
     priorDisputeId,

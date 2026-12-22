@@ -53,6 +53,7 @@ export function DisputeFilters({
       <div className="flex items-center gap-2">
         <Filter className="w-4 h-4 text-muted-foreground" />
         <select
+          aria-label="Filter by status"
           value={selectedStatus}
           onChange={(e) => onStatusChange(e.target.value)}
           className="h-9 px-3 rounded-md border border-input bg-background text-sm"
@@ -63,6 +64,7 @@ export function DisputeFilters({
         </select>
       </div>
       <select
+        aria-label="Filter by bureau"
         value={selectedBureau}
         onChange={(e) => onBureauChange(e.target.value)}
         className="h-9 px-3 rounded-md border border-input bg-background text-sm"

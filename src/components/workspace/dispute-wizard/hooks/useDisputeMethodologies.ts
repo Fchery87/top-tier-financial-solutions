@@ -1,11 +1,14 @@
 import * as React from 'react';
-import type { DisputeType, Methodology, NegativeItem, ReasonCode } from '../types';
+import { companyRecipientFor, isCompanyRecipient, strategyFits } from '../services/strategyFit';
+import type { DisputeType, Methodology, NegativeItem, ReasonCode, TargetRecipient } from '../types';
 
 interface UseDisputeMethodologiesOptions {
   selectedItems?: string[];
   negativeItems?: NegativeItem[];
   disputeRound?: number;
   historicalRecommendations?: Record<string, string>;
+  targetRecipient?: TargetRecipient;
+  setTargetRecipient?: (recipient: TargetRecipient) => void;
 }
 
 export function useDisputeMethodologies({
@@ -13,6 +16,8 @@ export function useDisputeMethodologies({
   negativeItems = [],
   disputeRound = 1,
   historicalRecommendations = {},
+  targetRecipient = 'bureau',
+  setTargetRecipient,
 }: UseDisputeMethodologiesOptions = {}) {
   const [methodologies, setMethodologies] = React.useState<Methodology[]>([]);
   const [selectedMethodology, setSelectedMethodology] = React.useState<string>('factual');
@@ -51,33 +56,64 @@ export function useDisputeMethodologies({
     }
   }, []);
 
+  /** False only when the loaded configuration says the strategy does not fit the recipient and round. */
+  const fits = React.useCallback((code: string) => {
+    if (methodologies.length === 0) return true;
+    const strategy = methodologies.find(entry => entry.code === code);
+    return Boolean(strategy && strategyFits(strategy, targetRecipient, disputeRound));
+  }, [methodologies, targetRecipient, disputeRound]);
+
   const getRecommendedMethodologyForItems = React.useCallback(() => {
     if (selectedItems.length === 0) return null;
 
     const recommendedFromHistory = selectedItems
       .map(itemId => historicalRecommendations[itemId])
       .find(Boolean);
-    if (recommendedFromHistory && disputeRound === 1) {
+    if (recommendedFromHistory && disputeRound === 1 && fits(recommendedFromHistory)) {
       return recommendedFromHistory;
     }
 
     const selectedNegativeItems = negativeItems.filter(item => selectedItems.includes(item.id));
+    const hasCollection = selectedNegativeItems.some(item => item.item_type === 'collection');
+    if (isCompanyRecipient(targetRecipient)) return hasCollection ? 'debt_validation' : 'direct_dispute';
+
     const hasMedical = selectedNegativeItems.some(item => {
       const type = `${item.item_type || ''} ${item.account_type || ''}`.toLowerCase();
       return type.includes('medical') || type.includes('hospital') || type.includes('healthcare');
     });
-    if (hasMedical) return 'factual';
-
-    const hasCollection = selectedNegativeItems.some(item => item.item_type === 'collection');
-
-    if (hasCollection && disputeRound === 1) return 'debt_validation';
-    if (disputeRound >= 2) return 'method_of_verification';
+    if (!hasMedical && disputeRound >= 2) return 'method_of_verification';
     return 'factual';
-  }, [selectedItems, negativeItems, disputeRound, historicalRecommendations]);
+  }, [selectedItems, negativeItems, disputeRound, historicalRecommendations, targetRecipient, fits]);
 
   React.useEffect(() => {
     setRecommendedMethodology(getRecommendedMethodologyForItems());
   }, [getRecommendedMethodologyForItems]);
+
+  // A recommendation that arrived from elsewhere (auto-select) is shown only when it fits.
+  const fittingRecommendation = recommendedMethodology && fits(recommendedMethodology)
+    ? recommendedMethodology
+    : getRecommendedMethodologyForItems();
+
+  /** An AI recommendation never replaces the choice with a strategy the recipient cannot take. */
+  const applyRecommendedMethodology = React.useCallback((code: string) => {
+    if (fits(code) && !isCompanyRecipient(targetRecipient)) setSelectedMethodology(code);
+  }, [fits, targetRecipient]);
+
+  // The recipient and round decide the strategies, so a change, a restored draft or a prefill never keeps a
+  // strategy that stopped fitting; a company strategy then decides between creditor and collector.
+  React.useEffect(() => {
+    if (methodologies.length === 0) return;
+    if (!fits(selectedMethodology)) {
+      const fallback = isCompanyRecipient(targetRecipient) ? 'direct_dispute' : 'factual';
+      const recommended = getRecommendedMethodologyForItems();
+      setSelectedMethodology(recommended && fits(recommended) ? recommended : fallback);
+      return;
+    }
+    const strategy = methodologies.find(entry => entry.code === selectedMethodology);
+    if (!strategy || !isCompanyRecipient(targetRecipient)) return;
+    const recipient = companyRecipientFor(strategy, negativeItems.filter(item => selectedItems.includes(item.id)));
+    if (recipient !== targetRecipient) setTargetRecipient?.(recipient);
+  }, [methodologies, selectedMethodology, targetRecipient, fits, getRecommendedMethodologyForItems, negativeItems, selectedItems, setTargetRecipient]);
 
   React.useEffect(() => {
     if (selectedMethodology) void fetchReasonCodes(selectedMethodology);
@@ -88,8 +124,9 @@ export function useDisputeMethodologies({
     setMethodologies,
     selectedMethodology,
     setSelectedMethodology,
-    recommendedMethodology,
+    recommendedMethodology: fittingRecommendation,
     setRecommendedMethodology,
+    applyRecommendedMethodology,
     loadingMethodologies,
     setLoadingMethodologies,
     reasonCodes,

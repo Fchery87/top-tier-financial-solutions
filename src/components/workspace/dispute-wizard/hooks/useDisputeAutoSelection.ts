@@ -25,7 +25,7 @@ interface UseDisputeAutoSelectionOptions {
   getNegativeItemCount: () => number;
   setSelectedItems: React.Dispatch<React.SetStateAction<string[]>>;
   setItemDisputeInstructions: React.Dispatch<React.SetStateAction<Map<string, ItemDisputeInstruction>>>;
-  setSelectedMethodology: React.Dispatch<React.SetStateAction<string>>;
+  setSelectedMethodology: (code: string) => void;
   setRecommendedMethodology: React.Dispatch<React.SetStateAction<string | null>>;
   setSelectedReasonCodes: React.Dispatch<React.SetStateAction<string[]>>;
   setAiAnalysisResults: React.Dispatch<React.SetStateAction<AIAnalysisResult[]>>;

@@ -368,12 +368,13 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     setSelectedMethodology,
     recommendedMethodology,
     setRecommendedMethodology,
+    applyRecommendedMethodology,
     loadingMethodologies,
     setLoadingMethodologies,
     reasonCodes,
     fetchReasonCodes,
     fetchMethodologies,
-  } = useDisputeMethodologies({ selectedItems, negativeItems, disputeRound, historicalRecommendations });
+  } = useDisputeMethodologies({ selectedItems, negativeItems, disputeRound, historicalRecommendations, targetRecipient, setTargetRecipient });
 
   const {
     generatedLetters,
@@ -396,8 +397,8 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
   const getSelectedItemsForAnalysis = React.useCallback(() => selectedItems, [selectedItems]);
   const getDisputeRoundForAnalysis = React.useCallback(() => disputeRound, [disputeRound]);
   const handleRecommendedMethodology = React.useCallback((methodology: string) => {
-    setSelectedMethodology(methodology);
-  }, [setSelectedMethodology]);
+    applyRecommendedMethodology(methodology);
+  }, [applyRecommendedMethodology]);
 
   const {
     aiAnalysisResults,
@@ -442,7 +443,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     getNegativeItemCount: getNegativeItemCountForAutoSelection,
     setSelectedItems,
     setItemDisputeInstructions,
-    setSelectedMethodology,
+    setSelectedMethodology: applyRecommendedMethodology,
     setRecommendedMethodology,
     setSelectedReasonCodes,
     setAiAnalysisResults,
@@ -535,6 +536,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     aiAnalysisResults,
     aiAnalysisSummary,
     selectedMethodology,
+    strategies: methodologies,
     selectedBureaus,
     targetRecipient,
     priorDisputeId,

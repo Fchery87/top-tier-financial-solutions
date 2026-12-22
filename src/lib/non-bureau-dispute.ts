@@ -86,6 +86,17 @@ export function nonBureauStrategy(
   }
 }
 
+export const BUREAU_STRATEGY_ERROR = 'This strategy is for a letter to a creditor or collector and cannot be sent to a credit bureau. Choose a bureau strategy, or address the letter to the company.';
+
+/** True when a request names a bureau as the recipient of a creditor or collector strategy (the routes answer 400). */
+export function isBureauAddressedCompanyStrategy(
+  methodology: unknown,
+  ...recipientHints: unknown[]
+): boolean {
+  const explicit = recipientHints.find(value => typeof value === 'string' && value.length > 0);
+  return explicit === 'bureau' && isNonBureauMethodology(methodology);
+}
+
 /** True when the request sent a dunning notice date that is not a valid date, or is in the future (the route answers 400). */
 export function isInvalidDunningNoticeDate(value: unknown): boolean {
   if (value === undefined || value === null) return false;

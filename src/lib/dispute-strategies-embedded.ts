@@ -13,9 +13,7 @@ export const EMBEDDED_STRATEGIES_CONFIG: DisputeStrategiesConfig = {
         3
       ],
       "target_recipients": [
-        "bureau",
-        "creditor",
-        "furnisher"
+        "bureau"
       ],
       "best_for": [
         "Incorrect account details",
@@ -194,10 +192,7 @@ export const EMBEDDED_STRATEGIES_CONFIG: DisputeStrategiesConfig = {
         3
       ],
       "target_recipients": [
-        "bureau",
-        "creditor",
-        "collector",
-        "furnisher"
+        "bureau"
       ],
       "best_for": [
         "Time-barred debts still reporting",
@@ -314,6 +309,53 @@ export const EMBEDDED_STRATEGIES_CONFIG: DisputeStrategiesConfig = {
         "Explain circumstances",
         "Highlight positive payment history",
         "Request goodwill adjustment"
+      ]
+    },
+    "pay_for_delete": {
+      "name": "Pay for Delete Proposal",
+      "description": "Proposes payment on the condition that the collector agrees in writing to request deletion",
+      "round_range": [
+        1,
+        2,
+        3
+      ],
+      "target_recipients": [
+        "collector"
+      ],
+      "best_for": [
+        "Unpaid collection accounts the client is willing to pay"
+      ]
+    },
+    "cease_desist": {
+      "name": "Cease and Desist",
+      "description": "Directs a debt collector to stop further communications except where the law permits",
+      "round_range": [
+        1,
+        2,
+        3
+      ],
+      "target_recipients": [
+        "collector"
+      ],
+      "best_for": [
+        "Unwanted collector contact"
+      ]
+    },
+    "direct_dispute": {
+      "name": "Courtesy Direct Dispute",
+      "description": "Asks the company reporting the account to review and correct a specific detail, with no duty to investigate",
+      "round_range": [
+        1,
+        2,
+        3
+      ],
+      "target_recipients": [
+        "creditor",
+        "collector",
+        "furnisher"
+      ],
+      "best_for": [
+        "A specific wrong detail the company can correct"
       ]
     }
   },

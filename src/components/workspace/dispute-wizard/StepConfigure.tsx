@@ -11,6 +11,7 @@ import { EvidenceDocumentPicker } from './EvidenceDocumentPicker';
 import { HighRiskConfirmationPanel } from './HighRiskConfirmationPanel';
 import { businessDate } from '@/lib/letter-rendering/letter-dates';
 import { dunningWindowNotice } from '@/lib/non-bureau-dispute';
+import { isCompanyRecipient, strategyFits } from './services/strategyFit';
 import { BUREAUS, SECONDARY_BUREAUS, type RecipientAddress } from './types';
 
 interface CfpbEligibilityPreview {
@@ -25,8 +26,17 @@ const ROUND_OPTIONS = [
   { key: 'bureau-2', round: 2, target: 'bureau', label: 'Round 2 - Method of Verification', desc: 'Ask the bureau how it verified an item it reported as Verified' },
   { key: 'bureau-3', round: 3, target: 'bureau', label: 'Round 3 - New-Evidence Bureau Dispute', desc: 'Dispute again with the bureau, only with information no earlier letter cited' },
   { key: 'cfpb-3', round: 3, target: 'cfpb', label: 'Regulator Complaint (CFPB)', desc: 'Complaint packet when a Verified item has no new information' },
-  { key: 'direct', round: 2, target: 'creditor', label: 'Direct Dispute to Furnisher (courtesy)', desc: 'Manual letter only. The furnisher may ignore it because we prepared it' },
+  { key: 'company', round: 1, target: 'creditor', label: 'Letter to a Creditor or Collector', desc: 'Manual letter to the company, not the bureau. The strategy below decides what it asks for' },
 ] as const;
+
+/** What each creditor or collector letter asks for, shown under the recipient rows. */
+const COMPANY_ADVISORIES: Record<string, string> = {
+  debt_validation: 'Debt validation request to the collector under FDCPA 15 U.S.C. § 1692g. It asks the collector to validate the debt and the authority to collect it.',
+  goodwill: 'Goodwill request to the creditor. It asks for a voluntary adjustment, which the creditor may refuse.',
+  pay_for_delete: 'Proposal to the collector. It asks for a written agreement to request deletion after a cleared payment, and promises no payment.',
+  cease_desist: 'Notice to the collector to stop further communications except where the law permits.',
+  direct_dispute: 'Courtesy letter to the furnisher. It asks the furnisher to review its reporting and does not claim a duty to investigate.',
+};
 
 export function StepConfigure() {
   const ctx = useWizardContext();
@@ -74,9 +84,13 @@ export function StepConfigure() {
       .catch(() => { setRecipientAddresses([]); toast.error('Unable to load creditor addresses'); });
   }, [targetRecipient]);
 
+  // The server sends a company letter with no company strategy as a courtesy direct dispute.
+  const advisoryKey = Object.hasOwn(COMPANY_ADVISORIES, selectedMethodology) ? selectedMethodology : 'direct_dispute';
+  const recipientEntityType = targetRecipient === 'collector' ? 'collector' : 'furnisher';
+
   async function createInlineRecipient(event: React.FormEvent) {
     event.preventDefault();
-    const response = await fetch('/api/workspace/creditor-addresses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newRecipient) });
+    const response = await fetch('/api/workspace/creditor-addresses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...newRecipient, entityType: recipientEntityType }) });
     if (!response.ok) { toast.error('Enter a complete, valid recipient address'); return; }
     const data = await response.json();
     setRecipientAddresses(current => [...current, data.address]);
@@ -222,19 +236,21 @@ export function StepConfigure() {
           </div>
         ) : targetRecipient !== 'bureau' ? (
           <div data-testid="direct-dispute-advisory" className="p-3 rounded-lg bg-secondary/10 border border-secondary/20 text-sm text-foreground">
-            Courtesy letter to the furnisher. It asks the furnisher to review its reporting and does not claim a duty to investigate.
-            <p className="mt-2 text-xs text-muted-foreground">Under Regulation V, a furnisher may ignore a direct dispute that a credit repair organization prepared or supplied, so this letter creates no duty to investigate. A bureau dispute is the path that does.</p>
+            {COMPANY_ADVISORIES[advisoryKey]}
+            {advisoryKey === 'direct_dispute' && (
+              <p className="mt-2 text-xs text-muted-foreground">Under Regulation V, a furnisher may ignore a direct dispute that a credit repair organization prepared or supplied, so this letter creates no duty to investigate. A bureau dispute is the path that does.</p>
+            )}
             <div className="mt-4 space-y-2">
               <p className="block text-sm font-medium">Recipient addresses on file</p>
-              {recipientAddresses.filter(address => address.entityType === (targetRecipient === 'collector' ? 'collector' : 'furnisher')).length > 0 && (
+              {recipientAddresses.filter(address => address.entityType === recipientEntityType).length > 0 && (
                 <ul className="space-y-1 text-xs text-muted-foreground">
-                  {recipientAddresses.filter(address => address.entityType === (targetRecipient === 'collector' ? 'collector' : 'furnisher')).map(address => <li key={`${address.normalizedName}-${address.street}`}>{address.normalizedName} — {address.city}, {address.state}</li>)}
+                  {recipientAddresses.filter(address => address.entityType === recipientEntityType).map(address => <li key={`${address.normalizedName}-${address.street}`}>{address.normalizedName} — {address.city}, {address.state}</li>)}
                 </ul>
               )}
               <p className="text-xs text-muted-foreground">Each letter is sent to the address saved for its own creditor. A creditor with no saved address is refused until you add one here.</p>
               <button type="button" className="text-xs text-secondary hover:underline" onClick={() => setShowNewRecipient(value => !value)}>{showNewRecipient ? 'Cancel' : 'Add address inline'}</button>
               {showNewRecipient && <form onSubmit={createInlineRecipient} className="grid gap-2 rounded-md border border-border p-3 md:grid-cols-2">
-                <Input aria-label="Inline recipient name" placeholder="Recipient name" value={newRecipient.normalizedName} onChange={event => setNewRecipient({ ...newRecipient, normalizedName: event.target.value, entityType: targetRecipient === 'collector' ? 'collector' : 'furnisher' })} />
+                <Input aria-label="Inline recipient name" placeholder="Recipient name" value={newRecipient.normalizedName} onChange={event => setNewRecipient({ ...newRecipient, normalizedName: event.target.value })} />
                 <Input aria-label="Inline recipient street" placeholder="Street" value={newRecipient.street} onChange={event => setNewRecipient({ ...newRecipient, street: event.target.value })} />
                 <Input aria-label="Inline recipient city" placeholder="City" value={newRecipient.city} onChange={event => setNewRecipient({ ...newRecipient, city: event.target.value })} />
                 <Input aria-label="Inline recipient state" placeholder="State" value={newRecipient.state} onChange={event => setNewRecipient({ ...newRecipient, state: event.target.value.toUpperCase() })} />
@@ -250,9 +266,9 @@ export function StepConfigure() {
           <label className="text-sm font-medium">Dispute Round</label>
           <div className="space-y-2">
             {ROUND_OPTIONS.map(({ key, round, target, label, desc }) => {
-              const selected = disputeRound === round && (target === 'creditor'
-                ? targetRecipient !== 'bureau' && targetRecipient !== 'cfpb'
-                : targetRecipient === target);
+              const selected = target === 'creditor'
+                ? isCompanyRecipient(targetRecipient)
+                : disputeRound === round && targetRecipient === target;
               return (
               <div key={key} className={`p-4 rounded-lg border cursor-pointer transition-all ${selected ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => { setDisputeRound(round); setTargetRecipient(target); }}>
                 <div className="flex items-center gap-3">
@@ -279,7 +295,7 @@ export function StepConfigure() {
             <div className="flex items-center justify-center py-4"><Loader2 className="w-5 h-5 animate-spin text-secondary" /></div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {methodologies.filter(m => m.roundRange.includes(disputeRound)).map((methodology) => (
+              {methodologies.filter(m => strategyFits(m, targetRecipient, disputeRound)).map((methodology) => (
                 <div key={methodology.code} className={`p-4 rounded-lg border cursor-pointer transition-all ${selectedMethodology === methodology.code ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => setSelectedMethodology(methodology.code)}>
                   <div className="flex items-start gap-3">
                     <div className={`w-4 h-4 mt-0.5 rounded-full border-2 flex-shrink-0 ${selectedMethodology === methodology.code ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
