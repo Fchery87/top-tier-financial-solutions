@@ -70,7 +70,7 @@ function isHeaderLine(line: string): boolean {
 }
 
 /** "Inc.", "L.L.C." or an initial: the full stop does not end a sentence. */
-const ABBREVIATION = /(?:^|\s)(?:(?:[a-z]\.)*[a-z]|inc|co|corp|ltd|llc|llp|esq|jr|sr|st|ave|rd|blvd|dept|no|ph\.?d|m\.?d|j\.?d)\.$/i;
+const ABBREVIATION = /(?:^|\s)(?:[a-z]|l\.l\.[cp]|p\.[ac]|n\.a|inc|co|corp|ltd|llc|llp|esq|jr|sr|st|ave|rd|blvd|dept|ph\.?d|m\.?d|j\.?d)\.$/i;
 
 /** A signer's title on its own line, such as "Authorized Representative." */
 const TITLE = /^(?:(?:authorized|senior|credit|client|consumer|dispute|case|legal)\s+)*(?:representative|specialist|consultant|manager|agent|advocate|advisor)\.$/i;

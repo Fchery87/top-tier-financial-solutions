@@ -124,13 +124,16 @@ describe('one signature', () => {
   });
 
   it.each([
-    ['Sincerely,\n\nJane Sample\n\nInvestigate.'],
-    ['Sincerely,\n\nJane Sample\n\nEnclosures:\n- Receipt\nInvestigate.'],
-  ])('keeps a one-word request below the signature or the list: %j', async (ending) => {
+    ['Sincerely,\n\nJane Sample\n\nInvestigate.', 'Investigate.'],
+    ['Sincerely,\n\nJane Sample\n\nReply by 5 p.m.', 'Reply by 5 p.m.'],
+    ['Sincerely,\n\nJane Sample\n\nI moved to D.C.', 'I moved to D.C.'],
+    ['Sincerely,\n\nJane Sample\n\nThe answer is no.', 'The answer is no.'],
+    ['Sincerely,\n\nJane Sample\n\nEnclosures:\n- Receipt\nInvestigate.', 'Investigate.'],
+  ])('keeps a very short sentence below the signature or the list: %j', async (ending, sentence) => {
     provider(`Re: Dispute\n\nTo Whom It May Concern:\n\nThe balance on this account is wrong.\n\n${ending}`);
     const { letter } = await generateUniqueDisputeLetter(single('bureau'));
 
-    expect(letter).toContain('Investigate.');
+    expect(letter).toContain(sentence);
     expect(letter).not.toContain('- Receipt');
   });
 
