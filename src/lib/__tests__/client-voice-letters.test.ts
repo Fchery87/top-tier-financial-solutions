@@ -123,6 +123,30 @@ describe('one signature', () => {
     expect(letter).not.toContain('- Receipt');
   });
 
+  it.each([
+    ['Sincerely,\n\nJane Sample\n\nInvestigate.'],
+    ['Sincerely,\n\nJane Sample\n\nEnclosures:\n- Receipt\nInvestigate.'],
+  ])('keeps a one-word request below the signature or the list: %j', async (ending) => {
+    provider(`Re: Dispute\n\nTo Whom It May Concern:\n\nThe balance on this account is wrong.\n\n${ending}`);
+    const { letter } = await generateUniqueDisputeLetter(single('bureau'));
+
+    expect(letter).toContain('Investigate.');
+    expect(letter).not.toContain('- Receipt');
+  });
+
+  it.each([
+    ['Jane Sample.'],
+    ['Jane.'],
+    ['J. Sample.'],
+    ['Jane Sample\nAuthorized Representative.'],
+    ['Jane Sample\nCredit Helpers, L.L.C.'],
+  ])('signs once, dropping what the draft wrote as a signature: %j', async (signature) => {
+    provider(`Re: Dispute\n\nTo Whom It May Concern:\n\nThe balance on this account is wrong.\n\nSincerely,\n\n${signature}`);
+    const { letter } = await generateUniqueDisputeLetter(single('bureau'));
+
+    expect(letter.slice(letter.indexOf('Sincerely'))).toMatch(/^Sincerely,\n\nJane Sample\n\nEnclosures:/);
+  });
+
   it('still drops a company name that ends in a full stop', async () => {
     provider('Re: Dispute\n\nTo Whom It May Concern:\n\nThe balance on this account is wrong.\n\nSincerely,\n\nJane Sample\nCredit Helpers, Inc.');
     const { letter } = await generateUniqueDisputeLetter(single('bureau'));

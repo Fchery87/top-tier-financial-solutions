@@ -69,12 +69,25 @@ function isHeaderLine(line: string): boolean {
   return !isSentence;
 }
 
-const ABBREVIATION = /(?:^|\s)(?:[a-z]|inc|co|corp|ltd|llc|llp|esq|jr|sr|st|ave|rd|blvd|dept|no|ph\.?d|m\.?d|j\.?d)\.$/i;
+/** "Inc.", "L.L.C." or an initial: the full stop does not end a sentence. */
+const ABBREVIATION = /(?:^|\s)(?:(?:[a-z]\.)*[a-z]|inc|co|corp|ltd|llc|llp|esq|jr|sr|st|ave|rd|blvd|dept|no|ph\.?d|m\.?d|j\.?d)\.$/i;
+
+/** A signer's title on its own line, such as "Authorized Representative." */
+const TITLE = /^(?:(?:authorized|senior|credit|client|consumer|dispute|case|legal)\s+)*(?:representative|specialist|consultant|manager|agent|advocate|advisor)\.$/i;
 
 /** A sentence, however short, so it is never dropped with a signature or an enclosure list. "Sample & Co." is not one. */
 function isProse(line: string): boolean {
   const trimmed = line.trim();
-  return !isHeaderLine(trimmed) || (/[.!?]$/.test(trimmed) && /\s/.test(trimmed) && !ABBREVIATION.test(trimmed));
+  return !isHeaderLine(trimmed) || (/[.!?]$/.test(trimmed) && !ABBREVIATION.test(trimmed) && !TITLE.test(trimmed));
+}
+
+/** The consumer's name, or part of it: "Jane Sample.", "J. Sample" or "Jane." */
+function isConsumerName(line: string, fullName: string): boolean {
+  const words = (text: string) => normalize(text).replace(/[.,]/g, ' ').split(' ').filter(Boolean);
+  const known = words(fullName);
+  const written = words(line);
+  return written.length > 0
+    && written.every(word => known.some(name => name === word || (word.length === 1 && name.startsWith(word))));
 }
 
 /**
@@ -174,13 +187,14 @@ function signWithConsumerName(lines: string[], fullName: string): string[] {
   const nameLine = lines.findIndex((line, index) => index > closing && line.trim() !== '');
   // The draft's own name (or placeholder) line keeps its place, so the spacing it chose is kept.
   const named = !word && nameLine !== -1
-    && (normalize(lines[nameLine]) === normalize(fullName) || PLACEHOLDER.test(lines[nameLine].trim()));
+    && (normalize(lines[nameLine]).replace(/\.$/, '') === normalize(fullName).replace(/\.$/, '') || PLACEHOLDER.test(lines[nameLine].trim()));
   const signature = named
     ? [...lines.slice(0, nameLine), fullName]
     : [...lines.slice(0, closing), word ? `${word[1]},` : lines[closing], '', fullName];
 
   const found = lines.findIndex((line, index) => index > (named ? nameLine : closing)
-    && (AFTER_SIGNATURE.test(line.trim()) || LABELLED.test(line) || isProse(line)));
+    && (AFTER_SIGNATURE.test(line.trim()) || LABELLED.test(line)
+      || (isProse(line) && !isConsumerName(line, fullName))));
   return found === -1 ? signature : [...signature, '', ...lines.slice(found)];
 }
 

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { toast } from 'sonner';
 import type { Client, GenerationMethod, InquiryItem, ItemDisputeInstruction, ItemTab, NegativeItem, PersonalInfoItem } from '../types';
 
 interface CreditReportSummary {
@@ -27,6 +28,8 @@ export function useDisputeItems({ getGenerationMethod, setSelectedClient, setIte
   const [selectedReportId, setSelectedReportId] = React.useState<string | null>(null);
   const loadedClientIdRef = React.useRef<string | null>(null);
   const loadedItemIdsRef = React.useRef<ReadonlySet<string> | null>(null);
+  const selectedItemsRef = React.useRef(selectedItems);
+  React.useEffect(() => { selectedItemsRef.current = selectedItems; }, [selectedItems]);
 
   /** Loads the client's items; resolves true when they loaded. */
   const fetchNegativeItems = React.useCallback(async (clientId: string): Promise<boolean> => {
@@ -47,6 +50,8 @@ export function useDisputeItems({ getGenerationMethod, setSelectedClient, setIte
           loadedClientIdRef.current = clientId;
         } else {
           // An account that left the file since the last load is no longer listed, so nobody could deselect it.
+          const gone = selectedItemsRef.current.filter(id => !loadedIds.has(id)).length;
+          if (gone > 0) toast.info(`${gone} selected account${gone === 1 ? ' is' : 's are'} no longer on this client's file and ${gone === 1 ? 'was' : 'were'} deselected.`);
           setSelectedItems(prev => (prev.every(id => loadedIds.has(id)) ? prev : prev.filter(id => loadedIds.has(id))));
         }
         const nextCreditReports: CreditReportSummary[] = data.credit_reports || [];
