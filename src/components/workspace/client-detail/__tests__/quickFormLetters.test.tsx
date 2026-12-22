@@ -39,7 +39,7 @@ vi.mock('@/lib/high-risk-claim-gate', async (importOriginal) => {
 vi.mock('@/lib/parser-review-gate', () => ({ requireLatestApprovedReportForClient: vi.fn(async () => ({ allowed: true })) }));
 vi.mock('@/lib/letter-consumer-identity', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/letter-consumer-identity')>()),
-  tryLoadLetterConsumerIdentity: vi.fn(async () => ({ ok: true, identity: { fullName: 'Jane Client', streetAddress: '100 Main St', city: 'Albany', state: 'NY', zip: '12207' } })),
+  tryLoadLetterConsumerIdentity: vi.fn(async () => ({ ok: true, identity: { fullName: 'Jane Client', streetAddress: '100 Main St', city: 'Albany', state: 'NY', zip: '12207', dateOfBirth: '1990-04-05', ssnLast4: '6789' } })),
 }));
 vi.mock('@/lib/letter-generation-library', () => ({ selectLibraryForGeneration: vi.fn(async () => ({ chosen: null, score: 0, rationale: [], runnersUp: [] })) }));
 vi.mock('@/lib/disputes/effective-account-number', () => ({ loadEffectiveAccountNumbers: async () => new Map(), loadEffectiveAccountNumber: async () => null }));
@@ -103,6 +103,10 @@ describe('quick form letters', { timeout: 40000 }, () => {
     expect(letter).toContain('TransUnion');
     expect(letter).toContain('P.O. Box');
     expect(letter).toMatch(/Re: .*Dispute/);
+    expect(letter).toContain('SSN (last 4): XXX-XX-6789');
+    expect(letter).toContain('Date of Birth: ');
+    expect(letter).toContain('Enclosures:');
+    expect(letter).not.toContain('Dispute Round');
   });
 
   it('writes a courtesy request to the creditor', async () => {
@@ -112,6 +116,7 @@ describe('quick form letters', { timeout: 40000 }, () => {
 
     expect(letter).toContain('Beta Bank\n2 Beta Road\nDallas, TX 75201');
     expect(letter).toContain('Re: Courtesy Request to Review Account Reporting');
+    expect(letter).not.toMatch(/Date of Birth|SSN|6789|Enclosures|Dispute Round/);
   });
 
   it('writes a goodwill letter to the creditor that claims no inaccuracy', async () => {
@@ -127,6 +132,7 @@ describe('quick form letters', { timeout: 40000 }, () => {
     expect(letter).toContain('Re: Goodwill Adjustment Request');
     expect(letter).toContain('I missed one payment during a hospital stay.');
     expect(letter).not.toMatch(/inaccurate|should be removed|Reason for this request/i);
+    expect(letter).not.toMatch(/Date of Birth|SSN|6789|Enclosures|Dispute Round/);
   });
 
   it('keeps what staff typed when the type changes, and restores the default only for an untouched box', () => {

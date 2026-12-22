@@ -199,19 +199,19 @@ function formatItemType(type: string): string {
   return type.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
 }
 
-function buildEnclosuresSection(enclosures?: EvidenceEnclosure[]): string {
-  if (!enclosures || enclosures.length === 0) {
-    return `Enclosures:
-- Copy of government-issued identification
-- Proof of current address`;
+/**
+ * What goes with the letter. A bureau letter always lists the ID and proof of address the mail packet attaches; a
+ * company letter lists only what staff attached, and has no section when that is nothing.
+ */
+function buildEnclosuresSection(targetRecipient: string, enclosures?: EvidenceEnclosure[]): string {
+  const lines = (enclosures ?? []).map(e => `- ${e.documentName || e.documentType}`);
+  if (!isNonBureauRecipient(targetRecipient)) {
+    const hasId = (enclosures ?? []).some(e => e.documentType === 'id_document');
+    const hasProof = (enclosures ?? []).some(e => e.documentType === 'proof_of_address');
+    if (!hasId) lines.unshift('- Copy of government-issued identification');
+    if (!hasProof) lines.splice(hasId ? 1 : 2, 0, '- Proof of current address');
   }
-  const enclosureLines = enclosures.map(e => `- ${e.documentName || e.documentType}`);
-  const hasId = enclosures.some(e => e.documentType === 'id_document');
-  const hasProof = enclosures.some(e => e.documentType === 'proof_of_address');
-  if (!hasId) enclosureLines.unshift('- Copy of government-issued identification');
-  if (!hasProof) enclosureLines.splice(hasId ? 1 : 2, 0, '- Proof of current address');
-  return `Enclosures:
-${enclosureLines.join('\n')}`;
+  return lines.length > 0 ? `Enclosures:\n${lines.join('\n')}` : '';
 }
 
 /** What a template says about the reason codes. An unknown code is left out: it may be free text. */
@@ -237,7 +237,7 @@ function buildNeutralFallbackLetter(params: GenerateLetterParams): string {
       items: [params.itemData],
       reasonDescription: getNonBureauReasonDescriptions(params.reasonCodes, nonBureauMethodology),
       customReason: params.customReason,
-      enclosures: buildEnclosuresSection(params.enclosures),
+      enclosures: buildEnclosuresSection(params.targetRecipient, params.enclosures),
     });
   }
   const metro2ViolationsRaw = params.metro2Violations && params.metro2Violations.length > 0
@@ -263,7 +263,6 @@ function buildNeutralFallbackLetter(params: GenerateLetterParams): string {
   return `Re: FCRA Dispute - Request for Investigation and Verification
 Account: ${params.itemData.creditorName}
 ${maskedAccountNumber ? `Account Number: ${maskedAccountNumber}` : ''}
-Dispute Round: ${params.round}
 
 To Whom It May Concern:
 
@@ -298,7 +297,7 @@ Sincerely,
 
 ${params.clientData.fullName}
 
-${buildEnclosuresSection(params.enclosures)}`;
+${buildEnclosuresSection(params.targetRecipient, params.enclosures)}`;
 }
 
 /** Only the consumer's name reaches the provider; address, DOB and SSN are rendered by code. */
@@ -337,8 +336,15 @@ function isNonBureauRecipient(targetRecipient: string): boolean {
 const isDebtValidation = (params: { targetRecipient: string; methodology?: string }) =>
   nonBureauMethodologyFor(params.targetRecipient, params.methodology) === 'debt_validation';
 
-function assertStaffText(params: { targetRecipient: string; methodology?: string }, texts: Array<string | undefined>): void {
-  const findings = lintLetterText(texts.filter(Boolean).join('\n'), { nonBureau: isNonBureauRecipient(params.targetRecipient), debtValidation: isDebtValidation(params) });
+function assertStaffText(
+  params: { targetRecipient: string; methodology?: string; clientData: ClientInfo },
+  items: Array<{ creditorName: string; originalCreditor?: string }>,
+  texts: Array<string | undefined>,
+): void {
+  const findings = lintLetterText(texts.filter(Boolean).join('\n'), { nonBureau: isNonBureauRecipient(params.targetRecipient), debtValidation: isDebtValidation(params),
+    creditorNames: items.flatMap(item => [item.creditorName, item.originalCreditor]),
+    consumerName: params.clientData.fullName,
+  });
   if (findings.length === 0) return;
   const codes = findings.map(finding => finding.code);
   throw new LetterLintBlockedError(`Letter lint failed: ${codes.join(', ')}`, codes);
@@ -393,14 +399,16 @@ function renderSingleItemLetter(body: string, params: GenerateLetterParams): str
     consumer: params.clientData,
     renderedOn: formatLetterDate(),
     recipientAddress: formatRecipientAddress(params.targetRecipient, params.itemData.bureau, params.itemData.creditorName, params.recipientAddress),
+    toCompany: isNonBureauRecipient(params.targetRecipient),
   });
-  return appendEnclosures(letter, params.enclosures);
+  return appendEnclosures(letter, params.targetRecipient, params.enclosures);
 }
 
-function appendEnclosures(letter: string, enclosures?: EvidenceEnclosure[]): string {
+function appendEnclosures(letter: string, targetRecipient: string, enclosures?: EvidenceEnclosure[]): string {
+  // A company letter carries only the list the template wrote, or this one: the renderer dropped a draft's own.
   if (!enclosures?.length) return letter;
-  const withoutModelEnclosures = letter.replace(/\nEnclosures:\s*\n(?:- [^\n]*(?:\n|$))+/i, '').trimEnd();
-  return `${withoutModelEnclosures}\n\n${buildEnclosuresSection(enclosures)}`;
+  const withoutDraftList = letter.replace(/\nEnclosures:\s*\n(?:- [^\n]*(?:\n|$))+/i, '').trimEnd();
+  return `${withoutDraftList}\n\n${buildEnclosuresSection(targetRecipient, enclosures)}`;
 }
 
 /**
@@ -413,7 +421,7 @@ function withoutNotesForProvider<T extends { customReason?: string }>(params: T,
 
 export async function generateUniqueDisputeLetter(input: GenerateLetterParams): Promise<LetterGenerationResult> {
   const params = { ...input, customReason: typedStaffText(input.customReason) };
-  assertStaffText(params, [params.customReason]);
+  assertStaffText(params, [params.itemData], [params.customReason]);
   if (params.templateOnly) {
     return renderTemplate(
       () => renderSingleItemLetter(buildNeutralFallbackLetter(params), params),
@@ -459,7 +467,7 @@ export async function generateMultiItemDisputeLetter(input: GenerateMultiItemLet
     customReason: typedStaffText(input.customReason),
     items: input.items.map(item => ({ ...item, instruction: typedStaffText(item.instruction) })),
   };
-  assertStaffText(params, [params.customReason, ...params.items.map(item => item.instruction)]);
+  assertStaffText(params, params.items, [params.customReason, ...params.items.map(item => item.instruction)]);
   if (params.templateOnly) {
     return renderTemplate(
       () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params),
@@ -488,8 +496,9 @@ function renderMultiItemLetter(body: string, params: GenerateMultiItemLetterPara
     consumer: params.clientData,
     renderedOn: formatLetterDate(),
     recipientAddress: multiItemRecipientAddress(params),
+    toCompany: isNonBureauRecipient(params.targetRecipient),
   });
-  return appendEnclosures(letter, params.enclosures);
+  return appendEnclosures(letter, params.targetRecipient, params.enclosures);
 }
 
 /** The template body; `renderMultiItemLetter` adds the consumer header, date and recipient. */
@@ -503,7 +512,7 @@ function generateMultiItemFallbackLetter(params: GenerateMultiItemLetterParams):
       items: params.items,
       reasonDescription: getNonBureauReasonDescriptions(params.reasonCodes, nonBureauMethodology),
       customReason: [params.customReason, ...params.items.map(item => item.instruction)].filter(Boolean).join('\n'),
-      enclosures: buildEnclosuresSection(params.enclosures),
+      enclosures: buildEnclosuresSection(params.targetRecipient, params.enclosures),
     });
   }
   const metro2ViolationsRaw = params.metro2Violations && params.metro2Violations.length > 0 
@@ -529,7 +538,6 @@ ${item.dateReported ? `Date Reported: ${formatCalendarDate(item.dateReported)}` 
   return `Re: FCRA Dispute - Request for Investigation and Verification of Multiple Accounts
 Disputed Accounts: ${creditorList}
 Number of Accounts: ${params.items.length}
-Dispute Round: ${params.round}
 
 To Whom It May Concern:
 
@@ -558,7 +566,7 @@ Sincerely,
 
 ${params.clientData.fullName}
 
-${buildEnclosuresSection(params.enclosures)}`;
+${buildEnclosuresSection(params.targetRecipient, params.enclosures)}`;
 }
 
 // ============================================

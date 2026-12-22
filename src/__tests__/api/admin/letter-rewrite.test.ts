@@ -232,3 +232,38 @@ describe('POST letter/rewrite never gives the provider a reported personal-info 
     expect(rewriteLetterMock.mock.calls.map(([params]) => params.currentLetter)).toEqual([letterContent]);
   });
 });
+
+describe('a rewrite stays the client’s own letter', () => {
+  const header = 'Jane Sample\n100 Main St\nAlbany, NY 12207\n\nOctober 8, 2026\n\nExample Creditor\n1 Way\nBuffalo, NY 14201';
+  const body = 'Re: Request\n\nPlease review Example Creditor.\n\nSincerely,\n\nJane Sample';
+
+  it('keeps one signature and adds no enclosure list to a company letter', async () => {
+    mockDisputeQueries({ ...dispute, letterContent: `${header}\n\n${body}`, escalationPath: 'collector' } as typeof dispute);
+    dbMock.execute.mockResolvedValue({ rows: [{ ...dispute, sent_at: null, escalation_path: 'collector', letter_content: `${header}\n\n${body}`, reason_codes: dispute.reasonCodes, creditor_name: dispute.creditorName, account_number: dispute.accountNumber }] });
+    rewriteLetterMock.mockResolvedValue({ letter: `${body}\nDispute Specialist\nTop Tier\n\nEnclosures:\n- Copy of ID`, blocked: false, findings: [], attempts: 1 });
+
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
+    const response = await POST(request({ mode: 'rewrite' }), { params: Promise.resolve({ id: 'dispute-1' }) });
+
+    expect((await response.json()).letter).toBe(`${header}\n\n${body}`);
+  });
+
+  it('refuses to save a rewrite or a manual edit in the company’s voice', async () => {
+    mockDisputeQueries({ ...dispute, letterContent: `${header}\n\n${body}` });
+    const voiced = `${header}\n\nRe: Request\n\nOur firm writes for our client.\n\nSincerely,\n\nJane Sample`;
+    rewriteLetterMock.mockResolvedValue({ letter: voiced.slice(header.length + 2), blocked: false, findings: [], attempts: 1 });
+
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
+    const response = await POST(request({ mode: 'rewrite' }), { params: Promise.resolve({ id: 'dispute-1' }) });
+    const { saveDisputeLetter } = await import('@/lib/dispute-letter-workflow');
+    dbMock.select.mockReturnValue(queryChain([{ revision: 1 }]));
+    const manual = await saveDisputeLetter({ disputeId: 'dispute-1', content: voiced, source: 'manual', actorUserId: 'admin-1' } as Parameters<typeof saveDisputeLetter>[0]);
+
+    expect(response.status).toBe(422);
+    for (const result of [await response.json(), manual]) {
+      expect(result.findings).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'company_voice' })]));
+    }
+    expect(recordLetterRevisionMock).not.toHaveBeenCalled();
+    expect(dbMock.update).not.toHaveBeenCalled();
+  });
+});

@@ -8,6 +8,8 @@ export interface GeneratedLetterRenderInput {
   /** The letter date, from `formatLetterDate`. */
   renderedOn: string;
   recipientAddress: string;
+  /** A creditor, furnisher or collector: it is given no birth date and no SSN digits, which only a bureau needs. */
+  toCompany?: boolean;
 }
 
 const MONTHS = 'January|February|March|April|May|June|July|August|September|October|November|December';
@@ -16,6 +18,16 @@ const NUMERIC_DATE = /^\d{1,2}\/\d{1,2}\/\d{4}$/;
 const BODY_START = /^(re|subject)\s*:|^(to whom it may concern|dear\b)/i;
 const CLOSING = /^(sincerely|respectfully|respectfully yours|respectfully submitted|regards|best regards|kind regards|thank you|yours truly),?$/i;
 const PLACEHOLDER = /^\[[^\]\n]{1,60}\]$/;
+/** "Sincerely, Jane Client" on one line. */
+const CLOSING_WITH_NAME = /^(sincerely|respectfully|respectfully yours|respectfully submitted|regards|best regards|kind regards|yours truly),\s+[^.!?]{1,80}$/i;
+/** What may follow a signature and is kept. */
+const AFTER_SIGNATURE = /^(enclosures?\b|enclosed documents\b|encl\b|attachments?\b|cc\s*:|p\.?\s?s\b)/i;
+/** A "label: value" line states a fact; it is not part of a signature. */
+const LABELLED = /^[^:\n]{1,40}:\s*\S/;
+/** The heading of a list of enclosures. */
+const ENCLOSURE_HEADING = /^(?:enclosures?|enclosed documents|encl\.?|attachments?)\s*(?:\(\d+\))?\s*(?::.*)?$/i;
+/** An internal label, which no letter prints. */
+const ROUND_LABEL = /^\W*dispute round\b\W*\d/i;
 /** How far into a draft a sender/recipient header can reach. */
 const HEADER_SEARCH_LINES = 30;
 
@@ -71,24 +83,42 @@ function stripLeadingHeader(lines: string[], knownHeaderLines: Set<string>): str
   return lines.slice(start);
 }
 
-/** Ensures the letter is signed with the consumer's decrypted name. */
+/**
+ * Signs the letter once, with the consumer's decrypted name. Whatever else a draft put in the signature (a second
+ * name, a title, a company, a ruled line) is dropped, up to the next sentence, enclosure list, copy line or postscript.
+ */
 function signWithConsumerName(lines: string[], fullName: string): string[] {
   let closing = -1;
   lines.forEach((line, index) => {
-    if (CLOSING.test(line.trim())) closing = index;
+    if (CLOSING.test(line.trim()) || CLOSING_WITH_NAME.test(line.trim())) closing = index;
   });
   if (closing === -1) return [...lines, '', 'Sincerely,', '', fullName];
 
-  const signed = [...lines];
-  const nameLine = signed.findIndex((line, index) => index > closing && line.trim() !== '');
-  if (nameLine === -1) return [...signed.slice(0, closing + 1), '', fullName];
-  if (normalize(signed[nameLine]) === normalize(fullName)) return signed;
-  if (PLACEHOLDER.test(signed[nameLine].trim())) {
-    signed[nameLine] = fullName;
-    return signed;
-  }
-  signed.splice(closing + 1, 0, '', fullName);
-  return signed;
+  const word = CLOSING_WITH_NAME.exec(lines[closing].trim());
+  const nameLine = lines.findIndex((line, index) => index > closing && line.trim() !== '');
+  // The draft's own name (or placeholder) line keeps its place, so the spacing it chose is kept.
+  const named = !word && nameLine !== -1
+    && (normalize(lines[nameLine]) === normalize(fullName) || PLACEHOLDER.test(lines[nameLine].trim()));
+  const signature = named
+    ? [...lines.slice(0, nameLine), fullName]
+    : [...lines.slice(0, closing), word ? `${word[1]},` : lines[closing], '', fullName];
+
+  const found = lines.findIndex((line, index) => index > (named ? nameLine : closing)
+    && (AFTER_SIGNATURE.test(line.trim()) || LABELLED.test(line) || !isHeaderLine(line)));
+  return found === -1 ? signature : [...signature, '', ...lines.slice(found)];
+}
+
+/** A draft written for a company lists no enclosures of its own: only what staff attached goes with it. */
+function withoutEnclosureList(lines: string[]): string[] {
+  const start = lines.findIndex(line => ENCLOSURE_HEADING.test(line.trim()));
+  return start === -1 ? lines : lines.slice(0, start);
+}
+
+/** Signs a rewritten body as the header names the consumer, as a generated letter is signed. */
+export function signRewrittenBody(header: string, body: string, dropEnclosureList: boolean): string {
+  const lines = body.replace(/\r\n/g, '\n').trim().split('\n');
+  const signed = signWithConsumerName(dropEnclosureList ? withoutEnclosureList(lines) : lines, header.split('\n')[0]);
+  return signed.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /**
@@ -103,11 +133,16 @@ export function renderGeneratedLetter(input: GeneratedLetterRenderInput): string
   );
 
   const draftLines = input.draftText.replace(/\r\n/g, '\n').trim().split('\n');
-  const bodyLines = signWithConsumerName(stripLeadingHeader(draftLines, knownHeaderLines), input.consumer.fullName)
+  const draftBody = stripLeadingHeader(draftLines, knownHeaderLines).filter((line) => !ROUND_LABEL.test(line.trim()));
+  const ownBody = input.toCompany ? withoutEnclosureList(draftBody) : draftBody;
+  const bodyLines = signWithConsumerName(ownBody, input.consumer.fullName)
     .filter((line) => !PLACEHOLDER.test(line.trim()));
   const body = bodyLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 
-  return `${consumerHeader}\n\n${input.renderedOn}\n\n${input.recipientAddress.trim()}\n\n${body}`;
+  const header = input.toCompany
+    ? formatConsumerHeader({ ...input.consumer, dateOfBirth: undefined, ssnLast4: undefined })
+    : consumerHeader;
+  return `${header}\n\n${input.renderedOn}\n\n${input.recipientAddress.trim()}\n\n${body}`;
 }
 
 /**
