@@ -68,6 +68,9 @@ function hasRecordedResponse(dispute: { outcome: string | null; responseReceived
 /** The locked row no longer allows no_response, though the check before the lock did. */
 class NoResponseRefusedError extends Error {}
 
+/** The dispute was sent between the read and the lock, and this request writes what only an unsent one allows. */
+class DisputeChangedError extends Error {}
+
 function isResponseReviewOutcome(value: unknown): value is ResponseReviewOutcome {
   return typeof value === 'string' && STRUCTURED_RESPONSE_OUTCOMES.has(value);
 }
@@ -335,7 +338,7 @@ export async function PUT(
     }
 
     let selectedResponseDocument: { id: string; fileUrl: string } | null = null;
-    let reconciledDeadlines: { responseDeadline: Date; escalationReadyAt: Date } | null = null;
+    let annualNoResponse = false;
 
     if (outcome !== undefined) {
       if (outcome === 'no_response') {
@@ -344,11 +347,9 @@ export async function PUT(
         }
         let deadline = currentDispute.responseDeadline;
         if (currentDispute.sentAt && await isAnnualDisclosureDispute(db, currentDispute)) {
+          annualNoResponse = true;
           const recalculated = calculateDisputeDeadlines(currentDispute.sentAt, currentDispute.escalationPath, true);
-          if (!deadline || deadline < recalculated.responseDeadline) {
-            deadline = recalculated.responseDeadline;
-            reconciledDeadlines = recalculated;
-          }
+          if (!deadline || deadline < recalculated.responseDeadline) deadline = recalculated.responseDeadline;
         }
         if (!deadline || deadline > new Date()) {
           return NextResponse.json({ error: DEADLINE_OPEN_ERROR }, { status: 400 });
@@ -390,11 +391,6 @@ export async function PUT(
     const updateData: Record<string, unknown> = {
       updatedAt: new Date(),
     };
-    if (reconciledDeadlines) {
-      updateData.responseDeadline = reconciledDeadlines.responseDeadline;
-      updateData.escalationReadyAt = reconciledDeadlines.escalationReadyAt;
-    }
-
     if (status !== undefined) {
       updateData.status = status === 'submitted' ? 'sent' : status;
     } else if (sendingNow) {
@@ -485,6 +481,12 @@ export async function PUT(
     // there first has committed by then, so only one outcome row and one email of each kind come from the two.
     let previous: Pick<typeof currentDispute, 'outcome' | 'responseReceivedAt' | 'sentAt' | 'responseDeadline'> = currentDispute;
     let outcomeRecorded = false;
+    // A send dates the dispute inside its transaction, from the report flag read under a lock. The report is locked
+    // before the engagement and the dispute; whether the dates apply is decided once the dispute row is locked.
+    let annualAtSend = false;
+    const lockSendReport = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
+      if (effectiveSentAt) annualAtSend = await lockAnnualDisclosureForSend(tx, currentDispute);
+    };
     const underDisputeLock = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
       const [locked] = await tx
         .select({
@@ -493,18 +495,41 @@ export async function PUT(
           sentAt: disputes.sentAt,
           responseDeadline: disputes.responseDeadline,
           escalationHistory: disputes.escalationHistory,
+          escalationPath: disputes.escalationPath,
+          responseChannel: disputes.responseChannel,
+          responseDocumentUrl: disputes.responseDocumentUrl,
+          scoreImpact: disputes.scoreImpact,
+          reasonCodes: disputes.reasonCodes,
         })
         .from(disputes)
         .where(eq(disputes.id, id))
         .limit(1)
         .for('update');
       if (locked) previous = locked;
+      // These writes were allowed only because the row read earlier had not been sent. A repeated send is not one: it
+      // dates the dispute consistently below.
+      const writesAsUnsent = reasonCodes !== undefined || (sentAt !== undefined && !sentAt) || status === 'draft' || status === 'ready';
+      if (writesAsUnsent && !currentDispute.sentAt && locked?.sentAt) throw new DisputeChangedError();
+      const latest = { ...currentDispute, ...locked };
       // The same checks as above, on the locked row: a response may have been recorded, or the deadline extended,
       // since. An annual-disclosure date computed above still counts when it is the later one.
       if (outcome === 'no_response') {
         if (hasRecordedResponse(previous)) throw new NoResponseRefusedError(ALREADY_RESPONDED_ERROR);
-        const deadlines = [previous.responseDeadline, reconciledDeadlines?.responseDeadline].filter((value) => value != null);
+        const annual = annualNoResponse && latest.sentAt ? calculateDisputeDeadlines(latest.sentAt, latest.escalationPath, true) : null;
+        const deadlines = [previous.responseDeadline, annual?.responseDeadline].filter((value) => value != null);
         if (deadlines.length === 0 || deadlines.some((value) => value > new Date())) throw new NoResponseRefusedError(DEADLINE_OPEN_ERROR);
+        // The annual-disclosure dates are written only when they are later than the ones on the row.
+        if (annual && (!previous.responseDeadline || previous.responseDeadline < annual.responseDeadline)) {
+          updateData.responseDeadline = annual.responseDeadline;
+          updateData.escalationReadyAt = annual.escalationReadyAt;
+        }
+      }
+      // An edit that keeps the send day keeps the dates already set (a 45-day extension among them). The Mark as Sent
+      // dialog stores today as the current time and an earlier day as noon UTC, so only the business day counts.
+      if (effectiveSentAt && !(previous.sentAt && formatLetterDate(new Date(effectiveSentAt)) === formatLetterDate(previous.sentAt))) {
+        const { responseDeadline, escalationReadyAt } = calculateDisputeDeadlines(new Date(effectiveSentAt), latest.escalationPath, annualAtSend);
+        updateData.responseDeadline = responseDeadline;
+        updateData.escalationReadyAt = escalationReadyAt;
       }
       const history = locked?.escalationHistory ? JSON.parse(locked.escalationHistory) : [];
       updateData.escalationHistory = JSON.stringify([...history, historyEntry]);
@@ -518,12 +543,12 @@ export async function PUT(
         round: currentDispute.round,
         outcome,
         responseType: responseType || status || currentDispute.status,
-        responseChannel: responseChannel || currentDispute.responseChannel,
+        responseChannel: responseChannel || latest.responseChannel,
         responseDate: responseReceivedAt ? new Date(responseReceivedAt) : new Date(),
-        scoreImpact: scoreImpact ?? currentDispute.scoreImpact ?? null,
+        scoreImpact: scoreImpact ?? latest.scoreImpact ?? null,
         reasonCodes: Array.isArray(reasonCodes)
           ? JSON.stringify(reasonCodes)
-          : reasonCodes ?? currentDispute.reasonCodes ?? null,
+          : reasonCodes ?? latest.reasonCodes ?? null,
         methodology: currentDispute.methodology,
         disputeType: currentDispute.disputeType,
         itemType: negativeItem?.itemType || null,
@@ -536,27 +561,12 @@ export async function PUT(
           : currentDispute.analysisConfidence ?? null,
         responseDocumentUrl: outcome === 'no_response'
           ? null
-          : selectedResponseDocument?.fileUrl ?? currentDispute.responseDocumentUrl ?? null,
+          : selectedResponseDocument?.fileUrl ?? latest.responseDocumentUrl ?? null,
         notes: responseNotes ?? null,
         createdBy: adminUser.id,
         createdAt: new Date(),
       });
       outcomeRecorded = true;
-    };
-
-    // A send dates the dispute inside its transaction, from the report flag read under a lock.
-    const setSendDeadlines = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
-      if (!effectiveSentAt) return;
-      // An edit that keeps the send day keeps the dates already set (a 45-day extension among them). The Mark as Sent
-      // dialog stores today as the current time and an earlier day as noon UTC, so only the business day counts.
-      if (!sendingNow && currentDispute.sentAt && formatLetterDate(new Date(effectiveSentAt)) === formatLetterDate(currentDispute.sentAt)) return;
-      const { responseDeadline, escalationReadyAt } = calculateDisputeDeadlines(
-        new Date(effectiveSentAt),
-        currentDispute.escalationPath,
-        await lockAnnualDisclosureForSend(tx, currentDispute),
-      );
-      updateData.responseDeadline = responseDeadline;
-      updateData.escalationReadyAt = escalationReadyAt;
     };
 
     // Marking it sent goes through the submission gate: engagement, Compliance Gate and Cancellation Window checks, then
@@ -573,7 +583,7 @@ export async function PUT(
         updateData,
         actorUserId: adminUser.id,
         preflight,
-        beforeLocks: setSendDeadlines,
+        beforeLocks: lockSendReport,
         withinTransaction: underDisputeLock,
         letter: sendingNow && typeof letterContent === 'string' ? {
           disputeId: id,
@@ -694,6 +704,9 @@ export async function PUT(
       message: 'Dispute updated successfully',
     });
   } catch (error) {
+    if (error instanceof DisputeChangedError) {
+      return NextResponse.json({ error: 'This dispute was sent while you were editing it. Reload and try again.', code: 'DISPUTE_CHANGED' }, { status: 409 });
+    }
     if (error instanceof NoResponseRefusedError) return NextResponse.json({ error: error.message }, { status: 400 });
     const refusal = disputeRefusalResponse(error);
     if (refusal) return refusal;

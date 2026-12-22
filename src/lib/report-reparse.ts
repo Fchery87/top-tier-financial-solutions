@@ -77,11 +77,15 @@ function inquiryKey(row: Inquiry) {
 }
 
 function interchangeableRows<T extends { id: string }>(rows: T[], key: (row: T) => string) {
-  const byKey = new Map<string, T[]>();
-  for (const row of rows) byKey.set(key(row), [...(byKey.get(key(row)) ?? []), row]);
+  const unused = new Map<string, T[]>();
+  for (const row of rows) unused.set(key(row), [...(unused.get(key(row)) ?? []), row]);
   return {
-    take: (next: T) => byKey.get(key(next))?.shift(),
-    remaining: () => [...byKey.values()].flat(),
+    take(next: T, also: (row: T) => boolean = () => true) {
+      const group = unused.get(key(next)) ?? [];
+      const at = group.findIndex(also);
+      return at < 0 ? undefined : group.splice(at, 1)[0];
+    },
+    remaining: () => [...unused.values()].flat(),
   };
 }
 
@@ -109,12 +113,33 @@ export async function beginReparse(tx: Tx, reportId: string, clientId: string) {
   const inquiryScope = and(eq(inquiryDisputes.creditReportId, reportId), eq(inquiryDisputes.clientId, clientId));
   let personalRows: ReturnType<typeof interchangeableRows<PersonalInfo>> | undefined;
   let inquiryRows: ReturnType<typeof interchangeableRows<Inquiry>> | undefined;
-  const loadPersonalInfo = async () => personalRows ??= interchangeableRows<PersonalInfo>(
+  /** Which of these personal-information or inquiry ids a draft list, a dispute or a letter snapshot names. */
+  async function citedTypedIds(ids: string[]) {
+    const wanted = new Set(ids);
+    const drafts = await tx.select({ selection: disputeCycles.itemSelection }).from(disputeCycles)
+      .where(and(eq(disputeCycles.clientId, clientId), eq(disputeCycles.status, 'draft'))).for('update');
+    const named = await tx.select({ itemId: disputes.itemId }).from(disputes).where(inArray(disputes.itemId, ids));
+    const letters = await tx.select({ snapshot: disputes.letterContextSnapshot }).from(disputes).where(eq(disputes.clientId, clientId));
+    return new Set([
+      ...drafts.flatMap(draft => parseSelection(draft.selection).map(entry => entry.itemId || entry.negativeItemId)),
+      ...named.map(row => row.itemId),
+      ...letters.flatMap(letter => snapshotItemIds(letter.snapshot)),
+    ].filter((id): id is string => !!id && wanted.has(id)));
+  }
+
+  // When rows share a key and the parse lists fewer, the cited ones must get the ids.
+  async function citedFirst<T extends { id: string }>(rows: T[], key: (row: T) => string) {
+    if (new Set(rows.map(key)).size === rows.length) return interchangeableRows(rows, key);
+    const cited = await citedTypedIds(rows.map(row => row.id));
+    return interchangeableRows([...rows].sort((a, b) => Number(cited.has(b.id)) - Number(cited.has(a.id))), key);
+  }
+
+  const loadPersonalInfo = async () => personalRows ??= await citedFirst<PersonalInfo>(
     (await tx.select().from(personalInfoDisputes).where(personalScope).orderBy(personalInfoDisputes.id).for('update'))
       .map(row => ({ ...row, value: String(decryptPersonalInfoDisputeData(row).value) })),
     personalInfoKey,
   );
-  const loadInquiries = async () => inquiryRows ??= interchangeableRows<Inquiry>(
+  const loadInquiries = async () => inquiryRows ??= await citedFirst<Inquiry>(
     await tx.select().from(inquiryDisputes).where(inquiryScope).orderBy(inquiryDisputes.id).for('update'),
     inquiryKey,
   );
@@ -159,13 +184,7 @@ export async function beginReparse(tx: Tx, reportId: string, clientId: string) {
     const inquiryIds = (await loadInquiries()).remaining().map(row => row.id);
     const typedIds = [...personalIds, ...inquiryIds];
     if (typedIds.length) {
-      const drafts = await tx.select({ selection: disputeCycles.itemSelection }).from(disputeCycles)
-        .where(and(eq(disputeCycles.clientId, clientId), eq(disputeCycles.status, 'draft'))).for('update');
-      if (drafts.some(draft => parseSelection(draft.selection).some(entry => typedIds.includes(entry.itemId || entry.negativeItemId)))) throw new ReparseConflict();
-      const refs = await tx.select({ id: disputes.id }).from(disputes).where(inArray(disputes.itemId, typedIds)).limit(1);
-      if (refs.length) throw new ReparseConflict();
-      const letters = await tx.select({ snapshot: disputes.letterContextSnapshot }).from(disputes).where(eq(disputes.clientId, clientId));
-      if (letters.some(letter => snapshotItemIds(letter.snapshot).some(id => typedIds.includes(id)))) throw new ReparseConflict();
+      if ((await citedTypedIds(typedIds)).size) throw new ReparseConflict();
       if (personalIds.length) await tx.delete(personalInfoDisputes).where(and(personalScope, inArray(personalInfoDisputes.id, personalIds)));
       if (inquiryIds.length) await tx.delete(inquiryDisputes).where(and(inquiryScope, inArray(inquiryDisputes.id, inquiryIds)));
     }
@@ -197,16 +216,23 @@ export async function beginReparse(tx: Tx, reportId: string, clientId: string) {
       if (!old) await tx.insert(personalInfoDisputes).values(encryptPersonalInfoDisputeData(row));
       return old?.id ?? row.id;
     },
-    async saveInquiry(row: Inquiry) {
-      const old = (await loadInquiries()).take(row);
-      if (!old) await tx.insert(inquiryDisputes).values(row);
-      else {
-        await tx.update(inquiryDisputes).set({
-          creditorName: row.creditorName, bureau: row.bureau ?? null, inquiryDate: row.inquiryDate ?? null,
-          inquiryType: row.inquiryType ?? null, isPastFcraLimit: row.isPastFcraLimit, daysSinceInquiry: row.daysSinceInquiry ?? null,
-        }).where(and(inquiryScope, eq(inquiryDisputes.id, old.id)));
+    /** Takes the whole list, so every exact type match is made before a row is matched on the rest of its key. */
+    async saveInquiries(rows: Inquiry[]) {
+      const stored = await loadInquiries();
+      const exact = rows.map(row => stored.take(row, old => (old.inquiryType ?? null) === (row.inquiryType ?? null)));
+      const ids: string[] = [];
+      for (const [index, row] of rows.entries()) {
+        const old = exact[index] ?? stored.take(row);
+        if (!old) await tx.insert(inquiryDisputes).values(row);
+        else {
+          await tx.update(inquiryDisputes).set({
+            creditorName: row.creditorName, bureau: row.bureau ?? null, inquiryDate: row.inquiryDate ?? null,
+            inquiryType: row.inquiryType ?? null, isPastFcraLimit: row.isPastFcraLimit, daysSinceInquiry: row.daysSinceInquiry ?? null,
+          }).where(and(inquiryScope, eq(inquiryDisputes.id, old.id)));
+        }
+        ids.push(old?.id ?? row.id);
       }
-      return old?.id ?? row.id;
+      return ids;
     },
     async finish() {
       await removeStaleTradelines();

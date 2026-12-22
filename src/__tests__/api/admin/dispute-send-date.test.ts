@@ -38,8 +38,9 @@ beforeEach(() => {
   dbMock.select.mockImplementation(() => queryChain([dispute]));
   dbMock.update.mockReturnValue(queryChain([]));
   dbMock.transaction.mockImplementation(async (run: (tx: typeof dbMock) => unknown) => run(dbMock));
-  submitMock.mockImplementation(async (input: { beforeLocks: (tx: unknown) => Promise<void>; updateData: Record<string, unknown> }) => {
+  submitMock.mockImplementation(async (input: { beforeLocks: (tx: unknown) => Promise<void>; withinTransaction?: (tx: unknown) => Promise<void>; updateData: Record<string, unknown> }) => {
     await input.beforeLocks(dbMock);
+    await input.withinTransaction?.(dbMock);
     written = input.updateData;
   });
 });
@@ -70,5 +71,44 @@ describe('the send date of a sent dispute', () => {
     expect(await response.json()).toEqual({ error: 'The send date of a sent dispute cannot be cleared' });
     expect(submitMock).not.toHaveBeenCalled();
     expect(dbMock.update).not.toHaveBeenCalled();
+  });
+
+  // The row read before the transaction may be stale: the dates are decided from the locked one.
+  const staleRead = (read: object, locked: object) => {
+    dbMock.select.mockReset();
+    dbMock.select.mockReturnValueOnce(queryChain([{ ...dispute, ...read }])).mockImplementation(() => queryChain([{ ...dispute, ...locked }]));
+  };
+
+  it('recalculates when another request moved the send date since the dispute was read', async () => {
+    staleRead({}, { sentAt: new Date('2026-09-05T12:00:00.000Z') });
+
+    expect((await put({ ...tracking, sentAt: sentAt.toISOString() })).status).toBe(200);
+
+    expect(written.responseDeadline).toEqual(new Date('2026-10-01T12:00:00.000Z'));
+  });
+
+  it('keeps the dates when another request already moved the dispute to this send day', async () => {
+    staleRead({ sentAt: new Date('2026-09-05T12:00:00.000Z') }, {});
+
+    expect((await put({ ...tracking, sentAt: sentAt.toISOString() })).status).toBe(200);
+
+    expect(written).not.toHaveProperty('responseDeadline');
+  });
+
+  it.each([
+    ['reason codes', { reasonCodes: ['not_mine'] }],
+    ['a cleared send date', { ...tracking, sentAt: null, submissionDate: sentAt.toISOString() }],
+    ['a draft status', { status: 'draft' }],
+  ])('refuses %s written for a dispute that was sent after it was read', async (_label, body) => {
+    staleRead({ sentAt: null, status: 'draft' }, {});
+    const updates = vi.fn();
+    dbMock.update.mockImplementation(() => { updates(); return queryChain([]); });
+
+    const response = await put(body);
+
+    expect(await response.clone().text()).toContain('DISPUTE_CHANGED');
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe('DISPUTE_CHANGED');
+    expect(updates).not.toHaveBeenCalled();
   });
 });

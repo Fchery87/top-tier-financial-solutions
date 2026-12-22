@@ -5,6 +5,7 @@
  * Provides a caching layer for frequently accessed settings like LLM configuration.
  */
 
+import { randomUUID } from 'crypto';
 import { db } from '@/db/client';
 import { systemSettings } from '@/db/schema';
 import { eq, type SQL } from 'drizzle-orm';
@@ -185,7 +186,6 @@ export async function setSetting(
       .where(eq(systemSettings.settingKey, key));
   } else {
     // Insert new
-    const { randomUUID } = await import('crypto');
     await executor.insert(systemSettings).values({
       id: randomUUID(),
       settingKey: key,
@@ -199,6 +199,28 @@ export async function setSetting(
   }
 
   // Clear cache
+  settingsCache.delete(key);
+}
+
+/**
+ * Writes a non-secret JSON setting in one statement. `replaceWhen` is checked against the row as it is when the write
+ * reaches it, so a value stored by another request in between is not overwritten unless the condition allows it.
+ */
+export async function upsertJsonSetting(
+  key: string,
+  value: Record<string, unknown>,
+  options: { category: string; description?: string; replaceWhen?: SQL },
+): Promise<void> {
+  const fields = {
+    settingValue: JSON.stringify(value),
+    settingType: 'json',
+    category: options.category,
+    description: options.description,
+    updatedAt: new Date(),
+  };
+  await db.insert(systemSettings)
+    .values({ id: randomUUID(), settingKey: key, ...fields })
+    .onConflictDoUpdate({ target: systemSettings.settingKey, set: fields, setWhere: options.replaceWhen });
   settingsCache.delete(key);
 }
 

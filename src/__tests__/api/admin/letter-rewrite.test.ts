@@ -183,13 +183,15 @@ describe('POST /api/workspace/disputes/[id]/letter/rewrite', () => {
   });
 
   it('returns before any AI call when the creditor cannot be verified', async () => {
-    dbMock.select.mockReturnValue(queryChain([{ ...dispute, negativeItemId: null, creditorName: '[decryption-failed]' }]));
+    const letterContextSnapshot = JSON.stringify({ version: 1, reasonCodes: ['verification_required'], items: [{ id: 'item-1', kind: 'tradeline' }] });
+    dbMock.select.mockReturnValue(queryChain([{ ...dispute, itemKind: 'tradeline', negativeItemId: null, creditorName: '[decryption-failed]', letterContextSnapshot }]));
     const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
     const response = await POST(
       new NextRequest('http://localhost/api/workspace/disputes/dispute-1/letter/rewrite', { method: 'POST', body: JSON.stringify({ mode: 'rewrite' }) }),
       { params: Promise.resolve({ id: 'dispute-1' }) },
     );
     expect(response.status).toBe(422);
+    expect((await response.json()).error).toContain('The creditor on this letter cannot be read');
     expect(rewriteLetterMock).not.toHaveBeenCalled();
   });
 });

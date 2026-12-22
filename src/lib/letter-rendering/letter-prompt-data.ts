@@ -12,7 +12,15 @@ export const NON_BUREAU_REASON_DESCRIPTIONS: Record<string, string> = REASON_COD
 /** The recipient-safe statement of each reason code that has one; empty when none does. */
 export function getNonBureauReasonDescriptions(reasonCodes: string[]): string {
   return [...new Set(reasonCodes)]
-    .map(code => NON_BUREAU_REASON_DESCRIPTIONS[code])
+    .map(code => Object.hasOwn(NON_BUREAU_REASON_DESCRIPTIONS, code) ? NON_BUREAU_REASON_DESCRIPTIONS[code] : '')
     .filter((text): text is string => Boolean(text))
     .join(' ');
+}
+
+/** What a provider prompt says about the reason codes. An unknown code is left out: it may be free text. */
+export function getPromptReasonDescriptions(reasonCodes: string[]): string {
+  return reasonCodes
+    .filter(code => Object.hasOwn(REASON_CODE_DESCRIPTIONS, code))
+    .map(code => REASON_CODE_DESCRIPTIONS[code])
+    .join(' Additionally, ');
 }

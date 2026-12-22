@@ -503,3 +503,28 @@ describe('staff notes and reported personal information', () => {
     expect(prompts()[0]).toContain(NOTE);
   });
 });
+
+describe('unknown reason codes', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    getLLMConfigMock.mockResolvedValue({ provider: 'custom', model: 'm', apiKey: 'test-key', maxTokens: 1000 });
+    generateLetterDraftMock.mockRejectedValue(new Error('provider down'));
+  });
+
+  const reasonCodes = ['verification_required', 'I lived at 42 Former Street', 'constructor'];
+  const base = { disputeType: 'standard', round: 1, clientData: CLIENT, bureau: 'experian', reasonCodes };
+
+  it.each(['bureau', 'collector'] as const)('are left out of single and combined %s prompts', async (targetRecipient) => {
+    const recipient = { targetRecipient, ...(targetRecipient === 'collector' ? { methodology: 'debt_validation', recipientAddress: ADDRESS } : {}) };
+
+    await generateUniqueDisputeLetter({ ...base, ...recipient, itemData: ITEM });
+    await generateMultiItemDisputeLetter({ ...base, ...recipient, items: [ITEM, ITEM] });
+
+    const prompts = generateLetterDraftMock.mock.calls.map(([input]) => input.prompt as string);
+    expect(prompts.length).toBeGreaterThanOrEqual(2);
+    for (const prompt of prompts) {
+      expect(prompt).not.toContain('42 Former Street');
+      expect(prompt).not.toContain('native code');
+    }
+  });
+});

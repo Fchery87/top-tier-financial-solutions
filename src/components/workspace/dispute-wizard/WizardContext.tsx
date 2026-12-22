@@ -193,6 +193,7 @@ interface WizardContextValue {
   markingAsSent: boolean;
   setMarkingAsSent: React.Dispatch<React.SetStateAction<boolean>>;
   bulkSentSuccess: boolean;
+  sentLetterIds: ReadonlySet<string>;
   setBulkSentSuccess: React.Dispatch<React.SetStateAction<boolean>>;
 
   fetchClients: () => void;
@@ -497,6 +498,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     markingAsSent,
     setMarkingAsSent,
     bulkSentSuccess,
+    sentLetterIds,
     setBulkSentSuccess,
     handleBulkMarkAsSent,
   } = useBulkDisputeSubmission({
@@ -680,7 +682,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
      selectedReasonCodes, setSelectedReasonCodes, selectedDisputeType,
      recipientAddress, setRecipientAddress,
     generatedLetters, setGeneratedLetters, generating, setGenerating, generationProgress, setGenerationProgress,
-    trackingNumbersByLetter, setTrackingNumbersByLetter, submissionMethodsByLetter, setSubmissionMethodsByLetter, bulkSendDate, setBulkSendDate, markingAsSent, setMarkingAsSent, bulkSentSuccess, setBulkSentSuccess,
+    trackingNumbersByLetter, setTrackingNumbersByLetter, submissionMethodsByLetter, setSubmissionMethodsByLetter, bulkSendDate, setBulkSendDate, markingAsSent, setMarkingAsSent, bulkSentSuccess, setBulkSentSuccess, sentLetterIds,
     fetchClients, fetchNegativeItems, fetchDiscrepancies, fetchTriage, fetchEvidence, fetchMethodologies, fetchReasonCodes,
     analyzeItemsWithAI, autoSelectDisputableItems, generateLetters, generationFailure, handleSelectClient, handleToggleItem, handleToggleBureau,
     handleUploadEvidence, handleRemoveEvidence, handleBulkMarkAsSent,

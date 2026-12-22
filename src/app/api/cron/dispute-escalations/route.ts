@@ -7,6 +7,8 @@ import {
 import { logServerEvent } from '@/lib/server-logger';
 import { isAuthorizedCronRequest } from '@/lib/cron-auth';
 
+const LIVE_RUN_VALUES = new Set(['0', 'false', 'no', 'n', 'off']);
+
 // Same ceiling as the other cron routes (client-reminders).
 export const maxDuration = 60;
 
@@ -15,7 +17,12 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const dryRun = isDryRunRequested(request.nextUrl.searchParams.get('dry_run'));
+  // Without the parameter the scheduled run is live. A value that is neither yes nor no is refused, not run live.
+  const requested = request.nextUrl.searchParams.get('dry_run');
+  const dryRun = isDryRunRequested(requested);
+  if (requested !== null && !dryRun && !LIVE_RUN_VALUES.has(requested.trim().toLowerCase())) {
+    return NextResponse.json({ error: 'dry_run must be true or false' }, { status: 400 });
+  }
   try {
     const result = await runDisputeEscalationAutomation({ dryRun });
     return NextResponse.json(result);

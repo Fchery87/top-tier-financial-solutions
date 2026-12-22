@@ -135,20 +135,37 @@ async function lockOrCreateDraft(tx: Tx, clientId: string, engagementId: string,
   return raced;
 }
 
+/** The client's draft the next-round screen shows: that of the primary active engagement that has one. */
+async function findShownDraft(executor: Pick<typeof db, 'select'>, clientId: string): Promise<(DraftCycle & { engagementId: string }) | null> {
+  const drafts = await executor
+    .select({
+      id: disputeCycles.id,
+      cycleNumber: disputeCycles.cycleNumber,
+      itemSelection: disputeCycles.itemSelection,
+      engagementId: serviceEngagements.id,
+      serviceType: serviceEngagements.serviceType,
+      openedAt: serviceEngagements.openedAt,
+    })
+    .from(disputeCycles)
+    .innerJoin(serviceEngagements, eq(serviceEngagements.id, disputeCycles.serviceEngagementId))
+    .where(and(eq(disputeCycles.clientId, clientId), eq(disputeCycles.status, 'draft'), eq(serviceEngagements.status, 'active')));
+  const chosen = selectPrimaryEngagement(drafts.map((draft) => ({ ...draft, cycleId: draft.id, id: draft.engagementId })));
+  return chosen ? { id: chosen.cycleId, cycleNumber: chosen.cycleNumber, selection: parseSelection(chosen.itemSelection), engagementId: chosen.id } : null;
+}
+
 /**
- * The client's locked draft holding a round-0 or secondary-bureau entry with this item id. Those
- * entries have no negative item row to lock first; the search is scoped to the client's drafts.
+ * Locks the shown draft. A round-0 or secondary-bureau entry has no negative item row to lock first, and belongs to no
+ * report, so it is removed from the draft the screen lists it in.
  */
-async function lockDraftWithTypedEntry(tx: Tx, clientId: string, itemId: string): Promise<DraftCycle | null> {
-  const rows = await tx
+async function lockShownDraft(tx: Tx, clientId: string): Promise<DraftCycle | null> {
+  const shown = await findShownDraft(tx, clientId);
+  if (!shown) return null;
+  const [row] = await tx
     .select({ id: disputeCycles.id, cycleNumber: disputeCycles.cycleNumber, itemSelection: disputeCycles.itemSelection })
     .from(disputeCycles)
-    .where(and(eq(disputeCycles.clientId, clientId), eq(disputeCycles.status, 'draft')))
-    .orderBy(disputeCycles.id)
+    .where(and(eq(disputeCycles.id, shown.id), eq(disputeCycles.clientId, clientId), eq(disputeCycles.status, 'draft')))
     .for('update');
-  return rows
-    .map((row) => ({ id: row.id, cycleNumber: row.cycleNumber, selection: parseSelection(row.itemSelection) }))
-    .find((draft) => draft.selection.some((entry) => entry.negativeItemId === itemId && entry.itemKind && entry.itemKind !== 'tradeline')) ?? null;
+  return row ? { id: row.id, cycleNumber: row.cycleNumber, selection: parseSelection(row.itemSelection) } : null;
 }
 
 export type AddToNextRoundResult =
@@ -253,11 +270,13 @@ export async function removeFromNextRound(input: {
         if (!engagementId) return notFound();
         draft = await loadDraftCycle(engagementId, tx, { lock: true });
       } else {
-        draft = await lockDraftWithTypedEntry(tx, input.clientId, input.negativeItemId);
+        draft = await lockShownDraft(tx, input.clientId);
       }
-      const entry = draft?.selection.find((candidate) => candidate.negativeItemId === input.negativeItemId);
-      if (!draft || !entry) return notFound();
-      if (input.bureaus && !input.bureaus.some((bureau) => entry.bureaus.includes(bureau))) return notFound();
+      // One item can hold several entries, one per bureau. Without a tradeline row, only a typed entry may match.
+      const entries = draft?.selection.filter((candidate) => candidate.negativeItemId === input.negativeItemId
+        && (item || (candidate.itemKind && candidate.itemKind !== 'tradeline'))) ?? [];
+      if (!draft || entries.length === 0) return notFound();
+      if (input.bureaus && !input.bureaus.some((bureau) => entries.some((entry) => entry.bureaus.includes(bureau)))) return notFound();
 
       // Removing the last entry keeps the empty draft; the next add reuses it.
       const selection = removeFromRound(draft.selection, input.negativeItemId, input.bureaus);
@@ -467,19 +486,6 @@ export async function loadNextRound(
     return buildView(clientId, engagementId, engagementId ? await loadDraftCycle(engagementId) : null);
   }
 
-  const drafts = await db
-    .select({
-      id: disputeCycles.id,
-      cycleNumber: disputeCycles.cycleNumber,
-      itemSelection: disputeCycles.itemSelection,
-      engagementId: serviceEngagements.id,
-      serviceType: serviceEngagements.serviceType,
-      openedAt: serviceEngagements.openedAt,
-    })
-    .from(disputeCycles)
-    .innerJoin(serviceEngagements, eq(serviceEngagements.id, disputeCycles.serviceEngagementId))
-    .where(and(eq(disputeCycles.clientId, clientId), eq(disputeCycles.status, 'draft'), eq(serviceEngagements.status, 'active')));
-  const chosen = selectPrimaryEngagement(drafts.map((draft) => ({ ...draft, cycleId: draft.id, id: draft.engagementId })));
-  if (!chosen) return buildView(clientId, null, null);
-  return buildView(clientId, chosen.id, { id: chosen.cycleId, cycleNumber: chosen.cycleNumber, selection: parseSelection(chosen.itemSelection) });
+  const shown = await findShownDraft(db, clientId);
+  return buildView(clientId, shown?.engagementId ?? null, shown);
 }

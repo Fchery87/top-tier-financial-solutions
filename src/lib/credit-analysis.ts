@@ -466,20 +466,18 @@ async function persistParsedReport(
     }
 
     // Persist inquiry disputes with FCRA limit flag
-    for (const inq of inquiryDisputesList) {
-      await reparse.saveInquiry({
-        id: randomUUID(),
-        clientId: report.clientId,
-        creditReportId: reportId,
-        creditorName: inq.creditorName,
-        bureau: inq.bureau,
-        inquiryDate: inq.inquiryDate,
-        inquiryType: inq.inquiryType,
-        isPastFcraLimit: inq.isPastFcraLimit,
-        daysSinceInquiry: inq.daysSinceInquiry,
-        createdAt: new Date(),
-      });
-    }
+    await reparse.saveInquiries(inquiryDisputesList.map((inq) => ({
+      id: randomUUID(),
+      clientId: report.clientId,
+      creditReportId: reportId,
+      creditorName: inq.creditorName,
+      bureau: inq.bureau,
+      inquiryDate: inq.inquiryDate,
+      inquiryType: inq.inquiryType,
+      isPastFcraLimit: inq.isPastFcraLimit,
+      daysSinceInquiry: inq.daysSinceInquiry,
+      createdAt: new Date(),
+    })));
 
     if (publicRecordRows.length > 0) {
       await db.insert(publicRecords).values(publicRecordRows);

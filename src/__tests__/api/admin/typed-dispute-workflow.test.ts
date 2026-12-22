@@ -172,7 +172,8 @@ describe('next-round list with round-0 and secondary-bureau entries', () => {
 
   it.each(entries.map(e => [e.itemKind, e.itemId, e.bureaus[0]]))('removes a %s entry', async (_kind, itemId, bureau) => {
     const written: Array<{ itemSelection: string }> = [];
-    selects([], [{ id: 'cycle-1', cycleNumber: 1, itemSelection: JSON.stringify(entries) }]);
+    const row = { id: 'cycle-1', cycleNumber: 1, itemSelection: JSON.stringify(entries) };
+    selects([], [{ ...row, engagementId: 'eng-1', serviceType: 'credit_restoration', openedAt: new Date() }], [row]);
     dbMock.update.mockReturnValue({ set: (values: { itemSelection: string }) => ({ where: async () => { written.push(values); } }) });
     const { DELETE } = await import('@/app/api/workspace/clients/[id]/next-round/route');
     const response = await DELETE(
@@ -181,6 +182,45 @@ describe('next-round list with round-0 and secondary-bureau entries', () => {
     );
     expect(response.status).toBe(200);
     expect(JSON.parse(written[0].itemSelection).map((e: { itemId: string }) => e.itemId)).toEqual(entries.filter(e => e.itemId !== itemId).map(e => e.itemId));
+  });
+
+  const remove = async (stored: unknown[], body: object, drafts?: object[]) => {
+    const written: Array<{ itemSelection: string }> = [];
+    const cycle = (id: string, engagementId: string, openedAt: string) => ({ id, cycleNumber: 1, itemSelection: JSON.stringify(stored), engagementId, serviceType: 'credit_restoration', openedAt: new Date(openedAt) });
+    const rows = drafts ?? [cycle('cycle-1', 'eng-1', '2026-01-01')];
+    const locked: unknown[] = [];
+    dbMock.select.mockReturnValueOnce(queryChain([])).mockReturnValueOnce(queryChain(rows))
+      .mockReturnValueOnce({ from: () => ({ where: (condition: SQL) => {
+        locked.push(...new PgDialect().sqlToQuery(condition).params);
+        return queryChain([{ id: 'cycle-1', cycleNumber: 1, itemSelection: JSON.stringify(stored) }]);
+      } }) });
+    dbMock.update.mockReturnValue({ set: (values: { itemSelection: string }) => ({ where: async () => { written.push(values); } }) });
+    const { DELETE } = await import('@/app/api/workspace/clients/[id]/next-round/route');
+    const response = await DELETE(new NextRequest('http://localhost/x', { method: 'DELETE', body: JSON.stringify(body) }), { params: Promise.resolve({ id: 'client-1' }) });
+    return { response, written, locked };
+  };
+
+  it('removes the bureau from whichever entry of the item holds it, keeping the rest', async () => {
+    const stored = [entry('inquiry', 'inq-1', 'transunion'), entry('inquiry', 'inq-1', 'experian'), entry('personal_info', 'pi-1', 'experian')];
+
+    const { response, written } = await remove(stored, { negative_item_id: 'inq-1', bureaus: ['experian'] });
+
+    expect(response.status).toBe(200);
+    expect(JSON.parse(written[0].itemSelection).map((e: { itemId: string; bureaus: string[] }) => [e.itemId, e.bureaus])).toEqual([['inq-1', ['transunion']], ['pi-1', ['experian']]]);
+  });
+
+  it('locks the draft of the engagement the screen shows, not the first that holds the item', async () => {
+    const stored = [entry('inquiry', 'inq-1', 'experian')];
+    const draftRow = (id: string, openedAt: string) => ({ id, cycleNumber: 1, itemSelection: JSON.stringify(stored), engagementId: `eng-${id}`, serviceType: 'credit_restoration', openedAt: new Date(openedAt) });
+    const { selectPrimaryEngagement } = await import('@/lib/client-workspace/stage-steps');
+    const drafts = [draftRow('cycle-a', '2026-01-01'), draftRow('cycle-b', '2026-06-01')];
+    const shown = selectPrimaryEngagement(drafts.map((d) => ({ ...d, cycleId: d.id, id: d.engagementId })))!.cycleId;
+
+    const forward = await remove(stored, { negative_item_id: 'inq-1' }, drafts);
+    expect(forward.locked).toContain(shown);
+    dbMock.select.mockReset();
+    const reversed = await remove(stored, { negative_item_id: 'inq-1' }, [...drafts].reverse());
+    expect(reversed.locked).toContain(shown);
   });
 
   it('keeps an entry\'s secondary-bureau id when a big-3 bureau is added to it', async () => {

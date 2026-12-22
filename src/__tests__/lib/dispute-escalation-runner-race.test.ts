@@ -8,8 +8,8 @@ const persist = vi.hoisted(() => vi.fn());
 const generate = vi.hoisted(() => vi.fn());
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
-const getSetting = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/settings-service', () => ({ setSetting: vi.fn(), getSetting, clearSettingsCache: vi.fn() }));
+const upsert = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/settings-service', () => ({ upsertJsonSetting: upsert }));
 const log = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/server-logger', () => ({ logServerEvent: log }));
 vi.mock('@/lib/ai-letter-generator', () => ({ generateUniqueDisputeLetter: generate }));
@@ -166,18 +166,27 @@ describe('escalating a dispute that may change while its letter is generated', (
     expect(persist).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['keeps the last live run', { dryRun: false }, 0],
-    ['replaces an earlier dry run', { dryRun: true }, 1],
-    ['is recorded when there is no earlier run', null, 1],
-  ])('a dry run %s', async (_label, previous, writes) => {
-    getSetting.mockResolvedValue(previous);
+  it('lets a dry run replace only an earlier dry run, in the write itself', async () => {
     const { runDisputeEscalationAutomation } = await import('@/lib/dispute-escalation-runner');
 
     await runDisputeEscalationAutomation({ dryRun: true });
 
-    const { setSetting } = await import('@/lib/settings-service');
-    expect(setSetting).toHaveBeenCalledTimes(writes);
+    const condition = upsert.mock.calls[0][2].replaceWhen;
+    expect(new PgDialect().sqlToQuery(condition).sql).toContain("->> 'dryRun'");
+  });
+
+  it('lets a live run replace any earlier record', async () => {
+    await run();
+
+    expect(upsert.mock.calls[0][2].replaceWhen).toBeUndefined();
+  });
+
+  it('records that a combined letter needs manual follow-up', async () => {
+    dbMock.select.mockReset();
+    dbMock.select.mockReturnValueOnce(queryChain([{ ...candidate, itemKind: 'tradeline', negativeItemId: null }])).mockReturnValue(queryChain([]));
+
+    await expect(run()).resolves.toMatchObject({ skipped: 1, skip_reasons: [{ dispute_id: 'dispute-1', reason: 'manual_follow_up', item_kind: 'combined' }] });
+    expect(generate).not.toHaveBeenCalled();
   });
 
   it('stores a fixed message for a failed run, never the error text', async () => {
@@ -185,8 +194,7 @@ describe('escalating a dispute that may change while its letter is generated', (
 
     await writeDisputeEscalationFailure(false);
 
-    const { setSetting } = await import('@/lib/settings-service');
-    expect(vi.mocked(setSetting).mock.calls[0][1]).toMatchObject({ success: false, error: 'The dispute escalation run failed. See the server log.' });
+    expect(upsert.mock.calls[0][1]).toMatchObject({ success: false, error: 'The dispute escalation run failed. See the server log.' });
   });
 
   it('counts a dispute that fails, logs it without its data, goes on, and does not report success', async () => {
@@ -199,7 +207,6 @@ describe('escalating a dispute that may change while its letter is generated', (
     expect(tasksWritten).toHaveLength(1);
     expect(log).toHaveBeenCalledWith({ level: 'error', event: 'server.lib.dispute.escalation.dispute_failed', resourceType: 'dispute', resourceId: 'dispute-1', metadata: { code: '23505' } });
     expect(JSON.stringify(log.mock.calls)).not.toContain('Example Bank');
-    const { setSetting } = await import('@/lib/settings-service');
-    expect(vi.mocked(setSetting).mock.calls[0][1]).toMatchObject({ success: false, errored: 1 });
+    expect(upsert.mock.calls[0][1]).toMatchObject({ success: false, errored: 1 });
   });
 });

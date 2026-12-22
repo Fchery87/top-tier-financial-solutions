@@ -50,7 +50,7 @@ describe('re-parse and personal-information and inquiry rows', () => {
   };
 
   /** A transaction over one report's stored typed rows, with what cites them. */
-  async function start(stored: { personal?: object[]; inquiries?: object[]; disputeCites?: boolean; draft?: object[]; snapshot?: string }) {
+  async function start(stored: { personal?: object[]; inquiries?: object[]; disputeCites?: boolean | string[]; draft?: object[]; snapshot?: string }) {
     const writes: string[] = [];
     const tx = {
       select: (fields?: Record<string, unknown>) => ({ from: (table: unknown) => {
@@ -58,7 +58,9 @@ describe('re-parse and personal-information and inquiry rows', () => {
         if (table === inquiryDisputes) return queryChain(stored.inquiries ?? []);
         if (table === disputeCycles) return queryChain(stored.draft ? [{ selection: JSON.stringify(stored.draft) }] : []);
         if (table === disputes && fields && 'snapshot' in fields) return queryChain(stored.snapshot ? [{ snapshot: stored.snapshot }] : []);
-        if (table === disputes) return queryChain(stored.disputeCites ? [{ id: 'dispute-1' }] : []);
+        if (table === disputes) return queryChain(Array.isArray(stored.disputeCites)
+          ? stored.disputeCites.map((itemId) => ({ id: 'dispute-1', itemId }))
+          : stored.disputeCites ? [{ id: 'dispute-1', itemId: 'inq-1' }] : []);
         return queryChain([]);
       } }),
       insert: (table: unknown) => { writes.push(table === personalInfoDisputes ? 'insert personal' : 'insert inquiry'); return queryChain([]); },
@@ -80,7 +82,7 @@ describe('re-parse and personal-information and inquiry rows', () => {
   it('keeps the id of an inquiry with the same creditor, bureau and day', async () => {
     const { writes, reparse } = await start({ inquiries: [inquiry], disputeCites: true });
 
-    await expect(reparse.saveInquiry({ ...inquiry, id: 'new-id', creditorName: 'ACME AUTO' })).resolves.toBe('inq-1');
+    await expect(reparse.saveInquiries([{ ...inquiry, id: 'new-id', creditorName: 'ACME AUTO' }])).resolves.toEqual(['inq-1']);
     await reparse.finish();
 
     expect(writes).toEqual(['update inquiry']);
@@ -102,7 +104,7 @@ describe('re-parse and personal-information and inquiry rows', () => {
   it('keeps one id per row when a report lists the same inquiry twice', async () => {
     const { reparse } = await start({ inquiries: [inquiry, { ...inquiry, id: 'inq-2' }] });
 
-    const ids = [await reparse.saveInquiry({ ...inquiry, id: 'a' }), await reparse.saveInquiry({ ...inquiry, id: 'b' }), await reparse.saveInquiry({ ...inquiry, id: 'c' })];
+    const ids = await reparse.saveInquiries([{ ...inquiry, id: 'a' }, { ...inquiry, id: 'b' }, { ...inquiry, id: 'c' }]);
 
     expect(ids).toEqual(['inq-1', 'inq-2', 'c']);
   });
@@ -116,5 +118,36 @@ describe('re-parse and personal-information and inquiry rows', () => {
 
     await expect(reparse.finish()).rejects.toBeInstanceOf(ReparseConflict);
     expect(writes).toEqual([]);
+  });
+
+  const soft = { ...inquiry, id: 'inq-2', inquiryType: 'soft' };
+
+  it.each([
+    ['in the stored order', ['hard', 'soft'], ['inq-1', 'inq-2']],
+    ['the other way round', ['soft', 'hard'], ['inq-2', 'inq-1']],
+    ['after a type the report never had', ['other', 'hard'], ['inq-2', 'inq-1']],
+  ])('matches inquiries that differ only by type %s', async (_label, types, expected) => {
+    const { reparse } = await start({ inquiries: [inquiry, soft] });
+
+    await expect(reparse.saveInquiries(types.map((inquiryType) => ({ ...inquiry, id: `new-${inquiryType}`, inquiryType })))).resolves.toEqual(expected);
+  });
+
+  it('matches an inquiry with no date', async () => {
+    const { reparse } = await start({ inquiries: [{ ...inquiry, inquiryDate: null }] });
+
+    await expect(reparse.saveInquiries([{ ...inquiry, id: 'new-id', inquiryDate: null }])).resolves.toEqual(['inq-1']);
+  });
+
+  it.each([
+    ['a dispute', { disputeCites: ['inq-2'] }],
+    ['a draft next-round list', { draft: [{ negativeItemId: 'inq-2', itemKind: 'inquiry', itemId: 'inq-2', bureaus: ['equifax'], reasonCode: 'test', reasonText: 'test', evidenceDocumentIds: [], addedById: 'staff', addedAt: '2026-10-01T00:00:00.000Z' }] }],
+    ['a letter snapshot', { snapshot: JSON.stringify({ items: [{ id: 'inq-2' }] }) }],
+  ])('keeps the duplicate cited by %s when the parse lists only one', async (_label, cites) => {
+    const { writes, reparse } = await start({ inquiries: [inquiry, { ...inquiry, id: 'inq-2' }], ...cites });
+
+    await expect(reparse.saveInquiries([{ ...inquiry, id: 'new-id' }])).resolves.toEqual(['inq-2']);
+    await reparse.finish();
+
+    expect(writes).toEqual(['update inquiry', 'delete inquiry']);
   });
 });

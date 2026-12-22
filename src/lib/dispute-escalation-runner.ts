@@ -1,11 +1,11 @@
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clients, disputes, negativeItems, creditAccounts, tasks } from '@/db/schema';
+import { clients, disputes, negativeItems, creditAccounts, systemSettings, tasks } from '@/db/schema';
 import { lockRestorationEngagementShared, soleActiveRestorationEngagementId } from '@/lib/engagement-active';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
-import { clearSettingsCache, getSetting, setSetting } from '@/lib/settings-service';
+import { upsertJsonSetting } from '@/lib/settings-service';
 import { buildEscalationPlan, type EscalationPlan } from '@/lib/dispute-automation';
 import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
 import { decideHighRiskClaims } from '@/lib/high-risk-claim-gate';
@@ -44,7 +44,7 @@ export type EscalationSkipReason =
   /** Staff marked the item not disputing, so no next-round draft is made for it. */
   | { dispute_id: string; reason: 'not_disputing' }
   /** Not a tradeline, so no next round is drafted automatically; staff follow up by hand. */
-  | { dispute_id: string; reason: 'manual_follow_up'; item_kind: ManualFollowUpKind }
+  | { dispute_id: string; reason: 'manual_follow_up'; item_kind: ManualFollowUpKind | 'combined' }
   /** An unexpected failure; the dispute is unchanged and the next run picks it up again. */
   | { dispute_id: string; reason: 'error' };
 
@@ -132,7 +132,8 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
   const manualKind = MANUAL_FOLLOW_UP_KINDS.find((kind) => kind === dispute.itemKind);
   if (manualKind) return skip({ dispute_id: dispute.id, reason: 'manual_follow_up', item_kind: manualKind });
 
-  if (!dispute.negativeItemId) return { kind: 'skipped' };
+  // A tradeline dispute that names no item is a combined letter.
+  if (!dispute.negativeItemId) return skip({ dispute_id: dispute.id, reason: 'manual_follow_up', item_kind: 'combined' });
   const negativeItemId = dispute.negativeItemId;
 
   // Effective values (staff corrections applied) for the item and its account. Not-disputing items are
@@ -383,13 +384,11 @@ export async function runDisputeEscalationAutomation(
 
 /** Records the run for the automation screen. A dry run never replaces the record of a live run. */
 async function writeLastRun(run: { dryRun: boolean } & Record<string, unknown>) {
-  if (run.dryRun) {
-    // Read past this instance's cache: another instance may have run live since.
-    clearSettingsCache();
-    const previous = await getSetting(ESCALATION_LAST_RUN_SETTING_KEY);
-    if ((previous as { dryRun?: unknown } | null)?.dryRun === false) return;
-  }
-  await setSetting(ESCALATION_LAST_RUN_SETTING_KEY, run, 'json', 'compliance', 'Last run metadata for dispute escalation automation');
+  await upsertJsonSetting(ESCALATION_LAST_RUN_SETTING_KEY, run, {
+    category: 'compliance',
+    description: 'Last run metadata for dispute escalation automation',
+    replaceWhen: run.dryRun ? sql`(${systemSettings.settingValue}::jsonb ->> 'dryRun') is distinct from 'false'` : undefined,
+  });
 }
 
 /** The error itself is not stored: the automation screen shows this record, and database errors echo client data. */

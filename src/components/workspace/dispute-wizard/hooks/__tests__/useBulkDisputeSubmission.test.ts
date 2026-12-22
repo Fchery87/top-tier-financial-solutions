@@ -85,3 +85,16 @@ describe('useBulkDisputeSubmission', () => {
     expect(result.current.bulkSentSuccess).toBe(true);
   });
 });
+
+describe('useBulkDisputeSubmission sent letters', () => {
+  it('reports the letters it has marked sent, including after a partial failure', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }))
+      .mockResolvedValue(new Response(JSON.stringify({ error: 'nope' }), { status: 500 })));
+    const { result } = setup([letter('d-tu', 'transunion'), letter('d-ex', 'experian')]);
+    act(() => { result.current.setSubmissionMethodsByLetter({ 'd-tu': 'email', 'd-ex': 'email' }); });
+    await act(() => result.current.handleBulkMarkAsSent());
+
+    expect([...result.current.sentLetterIds]).toEqual(['d-tu']);
+  });
+});
