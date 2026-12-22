@@ -81,7 +81,7 @@ export async function createDisputeDraft(
   }
 
   if (input.serviceEngagementId) {
-    const refusal = await engagementWrongServiceResponse(input.serviceEngagementId, input.clientId);
+    const refusal = await engagementWrongServiceResponse(input.serviceEngagementId, input.clientId, transaction);
     if (refusal) throw new DisputeEngagementRefusedError(refusal);
   }
 

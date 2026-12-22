@@ -165,10 +165,12 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
 
 /**
  * Drafts created without an engagement are bound to the client's sole active credit restoration engagement so that
- * marking them sent later passes the engagement gate. Runs before the write transaction (a failed statement inside it
- * would abort the transaction), and never fails creation: any lookup problem leaves the dispute unbound.
+ * marking them sent later passes the engagement gate. On its own connection it runs before the write transaction and
+ * never fails creation: a lookup problem leaves the dispute unbound. In a caller's transaction it uses that connection,
+ * and a failure propagates, because the failed statement has already aborted the transaction.
  */
-async function defaultEngagementId(clientId: string): Promise<string | null> {
+async function defaultEngagementId(clientId: string, transaction?: Parameters<Parameters<typeof db.transaction>[0]>[0]): Promise<string | null> {
+  if (transaction) return soleActiveRestorationEngagementId(transaction, clientId);
   try {
     return await soleActiveRestorationEngagementId(db, clientId);
   } catch {
@@ -190,7 +192,7 @@ export async function persistGeneratedDisputeDraft(
   const lintFindings = input.lintFindings ? JSON.stringify(input.lintFindings) : null;
 
   // N5: resolved before the transaction. N3: a regeneration keeps the stored engagement when the input omits one.
-  const defaultEngagement = input.serviceEngagementId ? null : await defaultEngagementId(input.clientId);
+  const defaultEngagement = input.serviceEngagementId ? null : await defaultEngagementId(input.clientId, transaction);
 
   const write = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]): Promise<PersistedDisputeDraft> => {
     if (input.lockEngagement) {

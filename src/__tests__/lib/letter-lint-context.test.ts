@@ -76,6 +76,18 @@ describe('a stored creditor name that cannot be read', () => {
     }
   });
 
+  it('does not count the unreadable placeholder in a snapshot or item name as a creditor', () => {
+    const PLACEHOLDER = '[decryption-failed]';
+    for (const input of [
+      { storedCreditorName: UNREADABLE, letterContextSnapshot: snapshot({ creditorName: PLACEHOLDER }) },
+      { storedCreditorName: UNREADABLE, creditorName: PLACEHOLDER, originalCreditor: PLACEHOLDER },
+      // Never widens the check either: with nothing stored, a placeholder still means the creditor is unknown.
+      { storedCreditorName: null, letterContextSnapshot: snapshot({ creditorName: PLACEHOLDER }) },
+    ]) {
+      expect(lint(input).findings.map((finding) => finding.code)).toEqual(['creditor_unverifiable']);
+    }
+  });
+
   it('changes nothing for a dispute that never had a creditor name, and reads a legacy plaintext one', () => {
     expect(lint({ storedCreditorName: null }).findings).toEqual([]);
     expect(lint({ storedCreditorName: 'Acme Bank' }).findings.map((finding) => finding.code)).toEqual(['unknown_creditor']);

@@ -82,32 +82,42 @@ describe('PUT /api/workspace/disputes/[id] outcomes', () => {
     expect(outcomeRows()).toHaveLength(0);
   });
 
-  it('records a new row when the outcome really changed', async () => {
-    dbMock.select
-      .mockReturnValueOnce(chain([{ ...dispute, outcome: 'verified' }]))
-      .mockReturnValueOnce(chain([{ outcome: 'verified', responseDeadline: new Date('2026-10-01T00:00:00.000Z') }]))
-      .mockReturnValue(chain([{ ...dispute, outcome: 'no_response' }]));
-
-    expect((await put()).status).toBe(200);
-    expect(outcomeRows()).toHaveLength(1);
-  });
-
+  const RESPONDED = 'No response cannot be recorded on a dispute that already has a response';
+  const past = new Date('2026-10-01T00:00:00.000Z');
   it.each([
-    ['was moved later', new Date('2999-01-01T00:00:00.000Z')],
-    ['is gone', null],
-  ])('refuses no_response and writes nothing when the deadline %s before the lock', async (_label, responseDeadline) => {
+    ['is recorded as deleted', { outcome: 'deleted' }, {}],
+    ['has a received response and no outcome', { responseReceivedAt: past }, {}],
+    ['was answered between the check and the lock', {}, { responseReceivedAt: past }],
+    ['got an outcome between the check and the lock', {}, { outcome: 'verified' }],
+  ])('refuses no_response when the dispute %s', async (_label, atCheck, atLock) => {
     dbMock.select
-      .mockReturnValueOnce(chain([dispute]))
-      .mockReturnValueOnce(chain([{ outcome: null, responseDeadline }]))
+      .mockReturnValueOnce(chain([{ ...dispute, ...atCheck }]))
+      .mockReturnValueOnce(chain([{ outcome: null, responseDeadline: past, ...atCheck, ...atLock }]))
       .mockReturnValue(chain([dispute]));
 
     const response = await put();
 
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: 'No response can be recorded only after the response deadline has elapsed' });
+    expect(await response.json()).toEqual({ error: RESPONDED });
     expect(inserted).toEqual([]);
     expect(dbMock.update).not.toHaveBeenCalled();
     expect(emailMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['no_response', 'verified'])('still records a new row when %s is corrected to a real outcome', async (from) => {
+    const stored = { ...dispute, outcome: from };
+    dbMock.select.mockReturnValueOnce(chain([stored])).mockReturnValueOnce(chain([{ outcome: from, responseDeadline: past }])).mockReturnValue(chain([stored]));
+    const { loadEvidenceDocuments } = await import('@/lib/client-documents/evidence');
+    vi.mocked(loadEvidenceDocuments).mockResolvedValue([{ id: 'doc-1', fileUrl: 'portal-documents/u/r.pdf' }] as never);
+    const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+
+    const response = await PUT(
+      new NextRequest('http://localhost/api/workspace/disputes/dispute-1', { method: 'PUT', body: JSON.stringify({ outcome: 'deleted', responseReceivedAt: '2026-10-05T00:00:00.000Z', responseDocumentId: 'doc-1' }) }),
+      { params: Promise.resolve({ id: 'dispute-1' }) },
+    );
+
+    expect(response.status).toBe(200);
+    expect(outcomeRows()[0].values.outcome).toBe('deleted');
   });
 
   it('refuses reasonCodes edits after the dispute was sent with 409', async () => {

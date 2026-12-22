@@ -58,8 +58,15 @@ const POST_SEND_STATUSES: ReadonlySet<string> = new Set(['in_progress', 'respond
 
 const DEADLINE_OPEN_ERROR = 'No response can be recorded only after the response deadline has elapsed';
 
-/** The deadline moved past now between the check and the lock. */
-class ResponseDeadlineOpenError extends Error {}
+const ALREADY_RESPONDED_ERROR = 'No response cannot be recorded on a dispute that already has a response';
+
+/** A response was received, or an outcome other than no_response recorded: no_response would overwrite it. */
+function hasRecordedResponse(dispute: { outcome: string | null; responseReceivedAt: Date | null }): boolean {
+  return Boolean(dispute.responseReceivedAt) || Boolean(dispute.outcome && dispute.outcome !== 'no_response');
+}
+
+/** The locked row no longer allows no_response, though the check before the lock did. */
+class NoResponseRefusedError extends Error {}
 
 function isResponseReviewOutcome(value: unknown): value is ResponseReviewOutcome {
   return typeof value === 'string' && STRUCTURED_RESPONSE_OUTCOMES.has(value);
@@ -327,6 +334,9 @@ export async function PUT(
 
     if (outcome !== undefined) {
       if (outcome === 'no_response') {
+        if (hasRecordedResponse(currentDispute)) {
+          return NextResponse.json({ error: ALREADY_RESPONDED_ERROR }, { status: 400 });
+        }
         let deadline = currentDispute.responseDeadline;
         if (currentDispute.sentAt && await isAnnualDisclosureDispute(db, currentDispute)) {
           const recalculated = calculateDisputeDeadlines(currentDispute.sentAt, currentDispute.escalationPath, true);
@@ -484,11 +494,12 @@ export async function PUT(
         .limit(1)
         .for('update');
       if (locked) previous = locked;
-      // The same expiry check as above, on the locked deadline: it may have been extended since. An annual-disclosure
-      // date computed above still counts when it is the later one.
+      // The same checks as above, on the locked row: a response may have been recorded, or the deadline extended,
+      // since. An annual-disclosure date computed above still counts when it is the later one.
       if (outcome === 'no_response') {
+        if (hasRecordedResponse(previous)) throw new NoResponseRefusedError(ALREADY_RESPONDED_ERROR);
         const deadlines = [previous.responseDeadline, reconciledDeadlines?.responseDeadline].filter((value) => value != null);
-        if (deadlines.length === 0 || deadlines.some((value) => value > new Date())) throw new ResponseDeadlineOpenError();
+        if (deadlines.length === 0 || deadlines.some((value) => value > new Date())) throw new NoResponseRefusedError(DEADLINE_OPEN_ERROR);
       }
       const history = locked?.escalationHistory ? JSON.parse(locked.escalationHistory) : [];
       updateData.escalationHistory = JSON.stringify([...history, historyEntry]);
@@ -672,7 +683,7 @@ export async function PUT(
       message: 'Dispute updated successfully',
     });
   } catch (error) {
-    if (error instanceof ResponseDeadlineOpenError) return NextResponse.json({ error: DEADLINE_OPEN_ERROR }, { status: 400 });
+    if (error instanceof NoResponseRefusedError) return NextResponse.json({ error: error.message }, { status: 400 });
     const refusal = disputeRefusalResponse(error);
     if (refusal) return refusal;
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.error', error: error });

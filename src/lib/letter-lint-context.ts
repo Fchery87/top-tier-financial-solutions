@@ -1,5 +1,5 @@
 import type { LetterLintContext } from '@/lib/letter-lint';
-import { readableCreditorName } from '@/lib/db-encryption';
+import { DECRYPTION_FAILED, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -51,11 +51,20 @@ export function buildLetterLintContextForDispute(input: {
   letterContextSnapshot?: string | null;
 }): LetterLintContext {
   const storedName = readableCreditorName(input.storedCreditorName);
-  // Fails closed: an unreadable stored name with no other creditor would leave the lint's allowlist empty.
-  const checked = (context: LetterLintContext): LetterLintContext =>
-    input.storedCreditorName && !storedName && !context.items.some((item) => item.creditorName || item.originalCreditor)
-      ? { ...context, creditorUnverifiable: true }
-      : context;
+  // Fails closed: with an unreadable creditor and no other one, the lint's allowlist would be empty and check nothing.
+  // The decryption placeholder in a snapshot or item name is such an unreadable creditor, never a creditor to match.
+  const checked = (context: LetterLintContext): LetterLintContext => {
+    let placeholder = false;
+    const readable = (value: string | undefined) => {
+      if (value?.trim() === DECRYPTION_FAILED) placeholder = true;
+      return readableDecryptedValue(value) ?? undefined;
+    };
+    const items = context.items.map((item) => ({ ...item, creditorName: readable(item.creditorName), originalCreditor: readable(item.originalCreditor) }));
+    const unreadable = placeholder || Boolean(input.storedCreditorName && !storedName);
+    return unreadable && !items.some((item) => item.creditorName || item.originalCreditor)
+      ? { ...context, items, creditorUnverifiable: true }
+      : { ...context, items };
+  };
 
   const snapshot = parseSnapshot(input.letterContextSnapshot);
   if (snapshot) return checked(snapshot);

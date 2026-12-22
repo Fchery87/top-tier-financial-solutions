@@ -217,7 +217,7 @@ describe('createDisputeDraft', () => {
   it('keeps an explicit engagement after validating it, and refuses a wrong-service or foreign one', async () => {
     const { createDisputeDraft } = await import('@/lib/disputes/create-and-submit');
     await createDisputeDraft({ ...(draft as object), serviceEngagementId: 'eng-2' } as never);
-    expect(mocks.wrongService).toHaveBeenCalledWith('eng-2', 'client-1');
+    expect(mocks.wrongService).toHaveBeenCalledWith('eng-2', 'client-1', undefined);
     expect(mocks.persist).toHaveBeenCalledWith(expect.objectContaining({ serviceEngagementId: 'eng-2' }));
 
     mocks.persist.mockClear();

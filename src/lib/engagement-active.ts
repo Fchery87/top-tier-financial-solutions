@@ -45,8 +45,13 @@ export async function soleActiveRestorationEngagementId(executor: Executor, clie
  * 404 (never confirm it exists). The client's own non-restoration engagement: 409 ENGAGEMENT_WRONG_SERVICE. A draft may
  * name a non-active (for example closed) restoration engagement; the active check applies when it is marked sent.
  */
-export async function engagementWrongServiceResponse(engagementId: string, clientId: string): Promise<NextResponse | null> {
-  const [engagement] = await db
+export async function engagementWrongServiceResponse(
+  engagementId: string,
+  clientId: string,
+  /** The caller's transaction when it holds one: a second connection could never come free while it holds locks. */
+  executor: Executor = db,
+): Promise<NextResponse | null> {
+  const [engagement] = await executor
     .select({ clientId: serviceEngagements.clientId, serviceType: serviceEngagements.serviceType })
     .from(serviceEngagements)
     .where(eq(serviceEngagements.id, engagementId))
