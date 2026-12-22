@@ -588,6 +588,8 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     discrepancySummary,
     generatedLetters,
     requirePriorSteps: disputeCycleId !== null,
+    itemNames: Object.fromEntries(negativeItems.map(item => [item.id, item.creditor_name])),
+    onBackToItems: () => setCurrentStep(2),
     recipientBlocker: companyLetterBlocker({
       targetRecipient, methodologies, selectedMethodology,
       selected: selectedForStrategy({ negativeItems, selectedItems, personalInfoItems, selectedPersonalItems, inquiryItems, selectedInquiryItems }),

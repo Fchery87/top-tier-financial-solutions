@@ -52,8 +52,10 @@ describe('useWizardValidation', () => {
     expect(prefilled.result.current.canProceed()).toBe(false);
     expect(prefilled.result.current.getStepValidation(3).errors).toContain('Item item-1: Please select at least one dispute reason code');
 
+    // The method can be switched to Template-Based on the Configure step, so the reason is asked for there too.
     const reached = renderHook(() => useWizardValidation(atConfigure));
-    expect(reached.result.current.canProceed()).toBe(true);
+    expect(reached.result.current.canProceed()).toBe(false);
+    expect(renderHook(() => useWizardValidation({ ...atConfigure, generationMethod: 'ai' })).result.current.canProceed()).toBe(true);
   });
 
   it('passes the Configure step from a round list once every round item has its reason', () => {
