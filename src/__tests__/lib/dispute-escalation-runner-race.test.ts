@@ -8,7 +8,8 @@ const persist = vi.hoisted(() => vi.fn());
 const generate = vi.hoisted(() => vi.fn());
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
-vi.mock('@/lib/settings-service', () => ({ setSetting: vi.fn() }));
+const getSetting = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/settings-service', () => ({ setSetting: vi.fn(), getSetting, clearSettingsCache: vi.fn() }));
 const log = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/server-logger', () => ({ logServerEvent: log }));
 vi.mock('@/lib/ai-letter-generator', () => ({ generateUniqueDisputeLetter: generate }));
@@ -132,6 +133,60 @@ describe('escalating a dispute that may change while its letter is generated', (
     await expect(run()).resolves.toMatchObject({ escalated: 2 });
 
     expect(tasksWritten.map(task => String(task.description).split(' ')[0])).toEqual(['[AUTO_ESCALATION:dispute-1]', '[AUTO_ESCALATION:dispute-2]']);
+  });
+
+  const deadlock = () => Object.assign(new Error('deadlock detected'), { cause: { code: '40P01' } });
+
+  it('retries a dispute once after a deadlock, without generating its letter again', async () => {
+    persist.mockRejectedValueOnce(deadlock());
+
+    await expect(run()).resolves.toMatchObject({ success: true, errored: 0, escalated: 1 });
+
+    expect(persist).toHaveBeenCalledTimes(2);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(tasksWritten).toHaveLength(1);
+  });
+
+  it('counts a dispute that deadlocks twice as an error, with the code', async () => {
+    persist.mockRejectedValue(deadlock());
+
+    await expect(run()).resolves.toMatchObject({ success: false, errored: 1, escalated: 0 });
+
+    expect(persist).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ metadata: { code: '40P01' } }));
+  });
+
+  it.each(['personal_info', 'inquiry', 'secondary_bureau'])('records that a %s dispute needs manual follow-up, and drafts nothing', async (itemKind) => {
+    dbMock.select.mockReset();
+    dbMock.select.mockReturnValueOnce(queryChain([{ ...candidate, itemKind, negativeItemId: null }])).mockReturnValue(queryChain([]));
+
+    await expect(run()).resolves.toMatchObject({ escalated: 0, skipped: 1, skip_reasons: [{ dispute_id: 'dispute-1', reason: 'manual_follow_up', item_kind: itemKind }] });
+
+    expect(generate).not.toHaveBeenCalled();
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['keeps the last live run', { dryRun: false }, 0],
+    ['replaces an earlier dry run', { dryRun: true }, 1],
+    ['is recorded when there is no earlier run', null, 1],
+  ])('a dry run %s', async (_label, previous, writes) => {
+    getSetting.mockResolvedValue(previous);
+    const { runDisputeEscalationAutomation } = await import('@/lib/dispute-escalation-runner');
+
+    await runDisputeEscalationAutomation({ dryRun: true });
+
+    const { setSetting } = await import('@/lib/settings-service');
+    expect(setSetting).toHaveBeenCalledTimes(writes);
+  });
+
+  it('stores a fixed message for a failed run, never the error text', async () => {
+    const { writeDisputeEscalationFailure } = await import('@/lib/dispute-escalation-runner');
+
+    await writeDisputeEscalationFailure(false);
+
+    const { setSetting } = await import('@/lib/settings-service');
+    expect(vi.mocked(setSetting).mock.calls[0][1]).toMatchObject({ success: false, error: 'The dispute escalation run failed. See the server log.' });
   });
 
   it('counts a dispute that fails, logs it without its data, goes on, and does not report success', async () => {

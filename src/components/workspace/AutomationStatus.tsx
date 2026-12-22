@@ -77,9 +77,18 @@ export function AutomationStatus() {
       }
 
       const modeLabel = dryRun ? 'Dry run' : 'Live run';
-      setRunMessage(
-        `${modeLabel} complete: checked ${data.checked ?? 0}, escalated ${data.escalated ?? 0}, would escalate ${data.would_escalate ?? 0}.`
-      );
+      const counts = `checked ${data.checked ?? 0}, escalated ${data.escalated ?? 0}, would escalate ${data.would_escalate ?? 0}`;
+      const manual = Array.isArray(data.skip_reasons)
+        ? data.skip_reasons.filter((entry: { reason?: string }) => entry.reason === 'manual_follow_up').length
+        : 0;
+      const followUp = manual > 0 ? ` ${manual} ${manual === 1 ? 'needs' : 'need'} manual follow-up.` : '';
+      const errored = Number(data.errored ?? 0);
+      if (data.success === false || errored > 0) {
+        const failed = errored > 0 ? `: ${errored} ${errored === 1 ? 'dispute' : 'disputes'} could not be escalated` : '';
+        setRunMessage(`${modeLabel} failed${failed} (${counts}).${followUp}`);
+      } else {
+        setRunMessage(`${modeLabel} complete: ${counts}.${followUp}`);
+      }
       await fetchAutomationStats();
     } catch {
       setRunMessage('Failed to run escalation automation.');

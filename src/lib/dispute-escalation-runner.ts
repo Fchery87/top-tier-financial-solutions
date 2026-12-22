@@ -5,7 +5,7 @@ import { clients, disputes, negativeItems, creditAccounts, tasks } from '@/db/sc
 import { lockRestorationEngagementShared, soleActiveRestorationEngagementId } from '@/lib/engagement-active';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
-import { setSetting } from '@/lib/settings-service';
+import { clearSettingsCache, getSetting, setSetting } from '@/lib/settings-service';
 import { buildEscalationPlan, type EscalationPlan } from '@/lib/dispute-automation';
 import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
 import { decideHighRiskClaims } from '@/lib/high-risk-claim-gate';
@@ -22,6 +22,18 @@ export interface RunDisputeEscalationOptions {
   dryRun: boolean;
 }
 
+const MANUAL_FOLLOW_UP_KINDS = ['personal_info', 'inquiry', 'secondary_bureau'] as const;
+type ManualFollowUpKind = (typeof MANUAL_FOLLOW_UP_KINDS)[number];
+
+/** The Postgres code of a failed query. Drizzle wraps the driver's error, so the code is often on a cause. */
+function postgresErrorCode(error: unknown): string | null {
+  for (let current: unknown = error, depth = 0; current && depth < 5; current = (current as { cause?: unknown }).cause, depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code)) return code;
+  }
+  return null;
+}
+
 /** Why a candidate was skipped, when staff must act on it. */
 export type EscalationSkipReason =
   | { dispute_id: string; reason: 'letter_identity_incomplete'; missing: LetterIdentityField[] }
@@ -31,6 +43,8 @@ export type EscalationSkipReason =
   | { dispute_id: string; reason: 'no_longer_eligible' }
   /** Staff marked the item not disputing, so no next-round draft is made for it. */
   | { dispute_id: string; reason: 'not_disputing' }
+  /** Not a tradeline, so no next round is drafted automatically; staff follow up by hand. */
+  | { dispute_id: string; reason: 'manual_follow_up'; item_kind: ManualFollowUpKind }
   /** An unexpected failure; the dispute is unchanged and the next run picks it up again. */
   | { dispute_id: string; reason: 'error' };
 
@@ -115,6 +129,9 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
 
   if (existingChild) return { kind: 'skipped' };
 
+  const manualKind = MANUAL_FOLLOW_UP_KINDS.find((kind) => kind === dispute.itemKind);
+  if (manualKind) return skip({ dispute_id: dispute.id, reason: 'manual_follow_up', item_kind: manualKind });
+
   if (!dispute.negativeItemId) return { kind: 'skipped' };
   const negativeItemId = dispute.negativeItemId;
 
@@ -198,7 +215,7 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
     ?? await soleActiveRestorationEngagementId(db, dispute.clientId).catch(() => null);
   // Generating the letter took time, so the dispute is locked and checked again, and the child and the parent are
   // written together. No report is read here, so none is locked.
-  const persist = db.transaction(async (tx) => {
+  const persist = () => db.transaction(async (tx) => {
     // Staff may have marked the item not disputing while the letter was generated. The item lock that change takes holds
     // it off until the draft is written. Lock order: item, engagement, dispute.
     const item = await lockRoundItem(tx, dispute.clientId, negativeItemId);
@@ -273,7 +290,13 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
     });
     return 'escalated' as const;
   });
-  const written = await persist.catch((error: unknown) => {
+  // Re-analysis locks disputes then items, the other way round, so the two can deadlock. Postgres has rolled this
+  // transaction back, and the letter is already written, so the writes are simply tried once more.
+  const persistOnceMore = (error: unknown) => {
+    if (postgresErrorCode(error) !== '40P01') throw error;
+    return persist();
+  };
+  const written = await persist().catch(persistOnceMore).catch((error: unknown) => {
     // A typed refusal (engagement gone or not restoration) skips this dispute; anything else is a real failure.
     if (disputeRefusalResponse(error)) return 'engagement_refused' as const;
     throw error;
@@ -302,13 +325,12 @@ export async function runDisputeEscalationAutomation(
       outcome = await escalateCandidate(dispute, now, options.dryRun);
     } catch (error) {
       // One dispute's failure does not stop the others. Database errors echo query parameters, so only the code is logged.
-      const code = (error as { code?: unknown } | null)?.code;
       logServerEvent({
         level: 'error',
         event: 'server.lib.dispute.escalation.dispute_failed',
         resourceType: 'dispute',
         resourceId: dispute.id,
-        metadata: { code: typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code) ? code : 'unknown' },
+        metadata: { code: postgresErrorCode(error) ?? 'unknown' },
       });
       erroredCount += 1;
       outcome = skip({ dispute_id: dispute.id, reason: 'error' });
@@ -339,8 +361,7 @@ export async function runDisputeEscalationAutomation(
     next_eligibility_at: nextEligibilityAt?.toISOString() || null,
   };
 
-  await setSetting(
-    ESCALATION_LAST_RUN_SETTING_KEY,
+  await writeLastRun(
     {
       ranAt: now.toISOString(),
       success: result.success,
@@ -355,21 +376,29 @@ export async function runDisputeEscalationAutomation(
       nextEligibilityAt: result.next_eligibility_at,
       error: erroredCount === 0 ? null : `${erroredCount} dispute(s) could not be escalated`,
     },
-    'json',
-    'compliance',
-    'Last run metadata for dispute escalation automation'
   );
 
   return result;
 }
 
-export async function writeDisputeEscalationFailure(error: unknown) {
-  await setSetting(
-    ESCALATION_LAST_RUN_SETTING_KEY,
+/** Records the run for the automation screen. A dry run never replaces the record of a live run. */
+async function writeLastRun(run: { dryRun: boolean } & Record<string, unknown>) {
+  if (run.dryRun) {
+    // Read past this instance's cache: another instance may have run live since.
+    clearSettingsCache();
+    const previous = await getSetting(ESCALATION_LAST_RUN_SETTING_KEY);
+    if ((previous as { dryRun?: unknown } | null)?.dryRun === false) return;
+  }
+  await setSetting(ESCALATION_LAST_RUN_SETTING_KEY, run, 'json', 'compliance', 'Last run metadata for dispute escalation automation');
+}
+
+/** The error itself is not stored: the automation screen shows this record, and database errors echo client data. */
+export async function writeDisputeEscalationFailure(dryRun: boolean) {
+  await writeLastRun(
     {
       ranAt: new Date().toISOString(),
       success: false,
-      dryRun: false,
+      dryRun,
       checked: 0,
       escalated: 0,
       wouldEscalate: 0,
@@ -377,10 +406,7 @@ export async function writeDisputeEscalationFailure(error: unknown) {
       skipReasons: [],
       deferred: 0,
       nextEligibilityAt: null,
-      error: error instanceof Error ? error.message : 'Unknown error',
+      error: 'The dispute escalation run failed. See the server log.',
     },
-    'json',
-    'compliance',
-    'Last run metadata for dispute escalation automation'
   );
 }

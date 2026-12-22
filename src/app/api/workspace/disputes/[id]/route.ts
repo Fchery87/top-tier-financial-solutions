@@ -547,8 +547,9 @@ export async function PUT(
     // A send dates the dispute inside its transaction, from the report flag read under a lock.
     const setSendDeadlines = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
       if (!effectiveSentAt) return;
-      // An edit that repeats the send date keeps the dates already set (a 45-day extension among them).
-      if (!sendingNow && currentDispute.sentAt && new Date(effectiveSentAt).getTime() === currentDispute.sentAt.getTime()) return;
+      // An edit that keeps the send day keeps the dates already set (a 45-day extension among them). The Mark as Sent
+      // dialog stores today as the current time and an earlier day as noon UTC, so only the business day counts.
+      if (!sendingNow && currentDispute.sentAt && formatLetterDate(new Date(effectiveSentAt)) === formatLetterDate(currentDispute.sentAt)) return;
       const { responseDeadline, escalationReadyAt } = calculateDisputeDeadlines(
         new Date(effectiveSentAt),
         currentDispute.escalationPath,

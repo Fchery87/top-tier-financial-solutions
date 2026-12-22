@@ -1,6 +1,8 @@
 vi.mock('@/lib/client-workspace/client-active', () => import('@/__tests__/fixtures/client-active-open'));
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 import { ALL_BUREAU_IDS, SECONDARY_BUREAU_IDS } from '@/lib/typed-dispute-items';
 import { getSecondaryBureau } from '@/lib/secondary-bureaus';
@@ -9,6 +11,12 @@ const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.
 const createDraftMock = vi.hoisted(() => vi.fn());
 const generateMock = vi.hoisted(() => vi.fn());
 const auditReadMock = vi.hoisted(() => vi.fn());
+const recommendMock = vi.hoisted(() => Object.assign(vi.fn(), { actual: undefined as unknown as (input: unknown) => unknown }));
+vi.mock('@/lib/response-review-recommendation', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/response-review-recommendation')>();
+  recommendMock.actual = actual.getResponseReviewRecommendation as (input: unknown) => unknown;
+  return { ...actual, getResponseReviewRecommendation: recommendMock };
+});
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: vi.fn(async () => ({ id: 'staff-1', email: 's@example.com' })) }));
@@ -32,6 +40,7 @@ afterAll(() => {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  recommendMock.mockImplementation((input) => recommendMock.actual(input));
   generateMock.mockResolvedValue({ letter: 'Letter', source: 'ai' });
   createDraftMock.mockResolvedValue({ disputeId: 'draft-1' });
   dbMock.transaction.mockImplementation(async (run: (tx: typeof dbMock) => unknown) => run(dbMock));
@@ -77,8 +86,41 @@ describe('quick-redispute for round-0 and secondary-bureau disputes', () => {
   });
 
   it.each(['inquiry', 'personal_info'])('answers 404 for a %s row that is not the client\'s', async (itemKind) => {
-    start({ itemKind, itemId: 'foreign' }, []);
+    const { encrypt } = await import('@/lib/encryption');
+    const foreign = { id: 'foreign', clientId: 'client-2', creditorName: 'Other Bank', type: 'address', value: encrypt('9 Other Road'), inquiryType: 'hard', inquiryDate: null };
+    start({ itemKind, itemId: 'foreign' });
+    // Stands in for the database: the other client's row comes back unless the query is limited to this client.
+    dbMock.select.mockReset();
+    selects([dispute({ itemKind, itemId: 'foreign' })], [], [{ id: 'client-1' }]);
+    dbMock.select.mockReturnValueOnce({ from: () => ({ where: (condition: SQL) => {
+      const limitedToClient = new PgDialect().sqlToQuery(condition).params.includes('client-1');
+      return queryChain(limitedToClient ? [] : [foreign]);
+    } }) });
     expect((await post()).status).toBe(404);
+    expect(createDraftMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['inquiry', 'inq-1', 'experian'],
+    ['secondary_bureau', 'innovis', 'innovis'],
+  ])('blocks a high-risk claim on a %s dispute with no confirmed packet', async (itemKind, itemId, bureau) => {
+    recommendMock.mockReturnValue({ kind: 'create_next_draft', plan: { nextRound: 2, targetRecipient: 'bureau', disputeType: 'standard', methodology: 'factual', reasonCodes: ['identity_theft'], customReason: 'x' } });
+    dbMock.select.mockReturnValue(queryChain([]));
+    start({ itemKind, itemId, bureau }, ...(itemKind === 'inquiry' ? [[{ id: 'inq-1', clientId: 'client-1', creditorName: 'Acme Auto' }]] : []));
+
+    expect((await post()).status).toBe(409);
+    expect(generateMock).not.toHaveBeenCalled();
+    expect(createDraftMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a bureau it has no address for', async () => {
+    start({ itemKind: 'inquiry', itemId: 'inq-1', bureau: 'acme' }, [{ id: 'inq-1', clientId: 'client-1', creditorName: 'Acme Auto' }]);
+
+    const response = await post();
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Unknown bureau' });
+    expect(generateMock).not.toHaveBeenCalled();
     expect(createDraftMock).not.toHaveBeenCalled();
   });
 

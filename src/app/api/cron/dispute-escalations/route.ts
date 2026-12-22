@@ -15,14 +15,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  const dryRun = isDryRunRequested(request.nextUrl.searchParams.get('dry_run'));
   try {
-    const dryRun = isDryRunRequested(request.nextUrl.searchParams.get('dry_run'));
     const result = await runDisputeEscalationAutomation({ dryRun });
     return NextResponse.json(result);
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.cron.dispute.escalations.error', error: error });
     try {
-      await writeDisputeEscalationFailure(error);
+      await writeDisputeEscalationFailure(dryRun);
     } catch (settingsError) {
       logServerEvent({ level: 'error', event: 'server.app.api.cron.dispute.escalations.error', error: settingsError });
     }

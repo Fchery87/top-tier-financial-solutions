@@ -15,9 +15,9 @@ export async function POST(request: NextRequest) {
     return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
   }
 
+  const body = await request.json().catch(() => ({})) as { dryRun?: boolean } | null;
+  const dryRun = !!body?.dryRun;
   try {
-    const body = await request.json().catch(() => ({})) as { dryRun?: boolean };
-    const dryRun = !!body.dryRun;
 
     const result = await runDisputeEscalationAutomation({ dryRun });
     await db.transaction(async (tx) => {
@@ -32,7 +32,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.automation.dispute.escalations.run.error', error: error });
     try {
-      await writeDisputeEscalationFailure(error);
+      await writeDisputeEscalationFailure(dryRun);
     } catch (settingsError) {
       logServerEvent({ level: 'error', event: 'server.app.api.admin.automation.dispute.escalations.run.error', error: settingsError });
     }

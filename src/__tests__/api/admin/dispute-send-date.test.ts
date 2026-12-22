@@ -57,6 +57,13 @@ describe('the send date of a sent dispute', () => {
     expect(written.responseDeadline).toBeInstanceOf(Date);
   });
 
+  // The Mark as Sent dialog stores today as the current time and an earlier day as noon UTC: only the day counts.
+  it.each(['2026-09-01T18:30:00.000Z', '2026-09-02T02:00:00.000Z'])('keeps its deadlines for another time on the same day (%s)', async (value) => {
+    expect((await put({ ...tracking, sentAt: value })).status).toBe(200);
+    expect(written).not.toHaveProperty('responseDeadline');
+    expect(written).not.toHaveProperty('escalationReadyAt');
+  });
+
   it.each([[null], ['']])('cannot be cleared with %j', async (value) => {
     const response = await put({ ...tracking, submissionDate: sentAt.toISOString(), sentAt: value });
     expect(response.status).toBe(409);

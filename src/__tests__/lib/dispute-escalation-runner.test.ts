@@ -17,7 +17,7 @@ vi.mock('@/lib/letter-findings', async (importOriginal) => ({
   loadLetterFindings: async () => [],
 }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
-vi.mock('@/lib/settings-service', () => ({ setSetting: setSettingMock }));
+vi.mock('@/lib/settings-service', () => ({ setSetting: setSettingMock, getSetting: vi.fn(), clearSettingsCache: vi.fn() }));
 vi.mock('@/lib/dispute-escalation-decision', () => ({
   decideEscalation: decideEscalationMock,
   loadDisputeChain: loadDisputeChainMock,

@@ -1,9 +1,21 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
+// One collection account for 'Acme Bank', as auto-select and triage load it.
+const item = vi.hoisted(() => ({
+  id: 'item-1', clientId: 'client-1', creditorName: 'Acme Bank', originalCreditor: null, itemType: 'collection', amount: 500,
+  dateReported: new Date('2026-01-01'), dateOfFirstDelinquency: null, bureauStatedRemovalDate: null, dateOfLastActivity: null,
+  bureau: 'experian', riskSeverity: 'high', creditReportId: 'report-1', creditAccountId: null,
+  account: { accountStatus: 'collection', paymentStatus: 'collection', accountType: 'collection', balance: 500 },
+}));
+vi.mock('@/lib/report-view/effective-items', () => ({ loadEffectiveNegativeItemsWithAccounts: vi.fn(async () => [item]) }));
+vi.mock('@/lib/parser-review-gate', () => ({ requireLatestApprovedReportForClient: vi.fn(async () => ({ allowed: true })) }));
+vi.mock('@/lib/letter-consumer-identity', () => ({ loadClientResidenceState: vi.fn(async () => null) }));
+vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: vi.fn() }));
+vi.mock('@/lib/cross-bureau-loader', () => ({ loadItemCrossBureauFindings: vi.fn(async () => new Map()) }));
+vi.mock('@/lib/item-timeline-loader', () => ({ loadTimelineFindings: vi.fn(async () => []) }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: vi.fn(async () => ({ id: 'staff-1' })) }));
 
@@ -33,9 +45,29 @@ describe('readers of dispute_outcomes.creditor_name', () => {
     expect((await loadCreditorOutcomeRows()).map((outcome) => outcome.creditorName)).toEqual(['Acme Bank', 'Acme Bank', 'Acme Bank', null, null]);
   });
 
-  it.each(['auto-select', 'triage', 'insights/creditor-strategies'])('%s reads outcomes only through the decrypting loader', (route) => {
-    const source = readFileSync(path.join(process.cwd(), `src/app/api/workspace/disputes/${route}/route.ts`), 'utf8');
-    expect(source).toContain('loadCreditorOutcomeRows');
-    expect(source).not.toContain('disputeOutcomes');
+  // Three deletions under one methodology is the least that recommends it: split by ciphertext, none would.
+  const history = async () => {
+    const { encrypt } = await import('@/lib/encryption');
+    const past = () => ({ creditorName: encrypt('Acme Bank'), methodology: 'consumer_law', itemType: 'collection', outcome: 'deleted' });
+    dbMock.select.mockReturnValue(queryChain([past(), past(), past()]));
+  };
+  const request = () => new NextRequest('http://localhost/x', { method: 'POST', body: JSON.stringify({ clientId: 'client-1' }) });
+
+  it('auto-select recommends the methodology that worked against this creditor', async () => {
+    await history();
+    const { POST } = await import('@/app/api/workspace/disputes/auto-select/route');
+
+    const body = await (await POST(request())).json();
+
+    expect(body.summary.recommendedMethodology).toBe('consumer_law');
+  });
+
+  it('triage reports the methodology that worked against this creditor', async () => {
+    await history();
+    const { POST } = await import('@/app/api/workspace/disputes/triage/route');
+
+    const body = await (await POST(request())).json();
+
+    expect(body.historicalRecommendations).toEqual({ 'item-1': 'consumer_law' });
   });
 });
