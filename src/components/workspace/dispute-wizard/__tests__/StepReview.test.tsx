@@ -81,6 +81,13 @@ describe('StepReview Letter Studio integration', () => {
     expect(screen.getByRole('button', { name: /mark all 2 disputes as sent/i })).toBeDisabled();
   });
 
+  it('labels CFPB letters "CFPB", the recipient they are recorded as sent to', () => {
+    useWizardContextMock.mockReturnValue({ ...twoLetters(), targetRecipient: 'cfpb' });
+    render(<StepReview />);
+    expect(screen.getByLabelText('CFPB 1 (Acme Collections) submission method')).toBeInTheDocument();
+    expect(screen.getByLabelText('CFPB 2 (Beta Recovery) submission method')).toBeInTheDocument();
+  });
+
   it('enables Mark All once every letter has a method', () => {
     useWizardContextMock.mockReturnValue({ ...twoLetters(), submissionMethodsByLetter: { 'draft-a': 'email', 'draft-b': 'email' } });
     render(<StepReview />);

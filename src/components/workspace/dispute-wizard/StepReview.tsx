@@ -20,11 +20,12 @@ function letterLabels(
   targetRecipient: string | undefined,
 ) {
   const toBureau = !targetRecipient || targetRecipient === 'bureau';
-  const names = letters.map((letter) => (toBureau ? letter.bureau : letter.items?.[0]?.creditorName || letter.bureau));
+  const toCfpb = targetRecipient === 'cfpb';
+  const names = letters.map((letter) => (toCfpb ? 'CFPB' : toBureau ? letter.bureau : letter.items?.[0]?.creditorName || letter.bureau));
   return letters.map((letter, index) => {
     if (names.filter((name) => name === names[index]).length === 1) return { id: letter.id, label: names[index] };
     const position = names.slice(0, index + 1).filter((name) => name === names[index]).length;
-    const creditor = toBureau ? letter.items?.[0]?.creditorName : null;
+    const creditor = toBureau || toCfpb ? letter.items?.[0]?.creditorName : null;
     return { id: letter.id, label: `${names[index]} ${position}${creditor ? ` (${creditor})` : ''}` };
   });
 }

@@ -102,11 +102,13 @@ describe('turning annual disclosure on or off', () => {
       combined('combined', [{ kind: 'tradeline', id: 'item-other' }, { kind: 'inquiry', id: 'inquiry-1' }]),
       dispute('elsewhere', { negativeItemId: 'item-other', itemId: 'item-other' }),
       combined('legacy', [{ kind: 'tradeline' }]),
+      // The escalation runner selects responded disputes with no recorded receipt, too.
+      dispute('responded', { status: 'responded' }),
     ]);
 
     await expect(turn(true)).resolves.toBe(true);
 
-    for (const id of ['single', 'combined']) {
+    for (const id of ['single', 'combined', 'responded']) {
       expect(row(id).responseDeadline).toEqual(day(45));
       expect(row(id).escalationReadyAt).toEqual(day(50));
     }
@@ -115,7 +117,7 @@ describe('turning annual disclosure on or off', () => {
       expect(row(id).escalationReadyAt).toEqual(day(35));
     }
     expect(auditMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      metadata: { clientId: 'client-1', from: false, to: true, extendedDisputes: 2 },
+      metadata: { clientId: 'client-1', from: false, to: true, extendedDisputes: 3 },
     }));
   });
 
@@ -123,7 +125,6 @@ describe('turning annual disclosure on or off', () => {
     seed([
       dispute('answered', { responseReceivedAt: day(10) }),
       dispute('outcome', { outcome: 'verified' }),
-      dispute('responded', { status: 'responded' }),
       dispute('escalated', { status: 'escalated' }),
       dispute('unsent', { status: 'ready', sentAt: null }),
       dispute('later', { responseDeadline: day(90), escalationReadyAt: day(95) }),

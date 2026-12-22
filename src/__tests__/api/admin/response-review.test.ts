@@ -43,7 +43,7 @@ describe('PUT /api/workspace/disputes/[id] response review intake', () => {
     vi.resetAllMocks();
     // The outcome is decided in a transaction that re-reads the dispute FOR UPDATE; here no outcome is stored yet.
     dbMock.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => callback({
-      select: () => ({ from: () => ({ where: () => ({ limit: () => ({ for: async () => [{ outcome: null }] }) }) }) }),
+      select: () => ({ from: () => ({ where: () => ({ limit: () => ({ for: async () => [{ outcome: null, responseDeadline: new Date('2026-02-01T00:00:00.000Z') }] }) }) }) }),
       insert: dbMock.insert,
       update: dbMock.update,
     }));

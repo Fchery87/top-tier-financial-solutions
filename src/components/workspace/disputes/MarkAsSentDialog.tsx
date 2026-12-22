@@ -81,12 +81,14 @@ function MarkAsSentForm({ dispute, onClose, onSent }: { dispute: MarkAsSentDispu
   return (
     <Dialog
       open
-      onClose={onClose}
+      // No dismissal while saving: a send that finishes after a close would close whatever dialog is open by then.
+      onClose={saving ? () => {} : onClose}
+      hideCloseButton={saving}
       title="Mark as Sent"
       description="Record the Submission Tracking for this letter."
       footer={(
         <>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
           <Button onClick={submit} disabled={saving || !method || !recipient.trim()}>
             {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
             Confirm sent

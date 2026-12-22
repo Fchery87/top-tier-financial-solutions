@@ -8,14 +8,18 @@ export const SUBMISSION_METHODS = [
   { value: 'email', label: 'Email' },
 ] as const;
 
-/** Who the letter actually went to: the bureau, the CFPB, or else the creditor or collector it was addressed to. */
+/**
+ * Who the letter actually went to: the bureau, the CFPB, or else the creditor or collector it was addressed to. Empty
+ * when the target is unknown, so staff type it instead of recording a guess.
+ */
 export function defaultSubmissionRecipient(input: {
   targetRecipient: string | null | undefined;
   bureau: string;
   creditorName: string | null | undefined;
 }): string {
   if (input.targetRecipient === 'cfpb') return 'CFPB';
-  if (!input.targetRecipient || input.targetRecipient === 'bureau') return input.bureau;
+  if (!input.targetRecipient) return '';
+  if (input.targetRecipient === 'bureau') return input.bureau;
   return input.creditorName?.trim() ?? '';
 }
 

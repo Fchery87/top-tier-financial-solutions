@@ -572,6 +572,7 @@ async function getHandler(request: NextRequest) {
             disputeType: disputes.disputeType,
             status: disputes.status,
             round: disputes.round,
+            escalationPath: disputes.escalationPath,
             letterContent: disputes.letterContent,
             trackingNumber: disputes.trackingNumber,
             sentAt: disputes.sentAt,

@@ -178,6 +178,8 @@ async function defaultEngagementId(clientId: string): Promise<string | null> {
 
 export async function persistGeneratedDisputeDraft(
   input: PersistGeneratedDisputeDraftInput,
+  /** Set to write inside a transaction the caller already holds (the escalation runner). */
+  transaction?: Parameters<Parameters<typeof db.transaction>[0]>[0],
 ): Promise<PersistedDisputeDraft> {
   if (!input.letterContent.trim()) throw new Error('Generated letter content is required');
   if (input.items.length === 0) throw new Error('At least one dispute item is required');
@@ -190,7 +192,7 @@ export async function persistGeneratedDisputeDraft(
   // N5: resolved before the transaction. N3: a regeneration keeps the stored engagement when the input omits one.
   const defaultEngagement = input.serviceEngagementId ? null : await defaultEngagementId(input.clientId);
 
-  return db.transaction(async (tx) => {
+  const write = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]): Promise<PersistedDisputeDraft> => {
     if (input.lockEngagement) {
       const refusal = await lockRestorationEngagementShared(tx, input.lockEngagement.engagementId, input.lockEngagement.clientId);
       if (refusal) throw new DisputeEngagementRefusedError(refusal);
@@ -266,5 +268,6 @@ export async function persistGeneratedDisputeDraft(
     }
 
     return { disputeId, revision, serviceEngagementId: boundEngagementId };
-  });
+  };
+  return transaction ? write(transaction) : db.transaction(write);
 }

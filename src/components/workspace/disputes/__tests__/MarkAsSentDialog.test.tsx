@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
@@ -6,7 +6,7 @@ vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 import { MarkAsSentDialog } from '@/components/workspace/disputes/MarkAsSentDialog';
 
 const chooseMethod = (value = 'certified_mail') => fireEvent.change(screen.getByLabelText('Submission method'), { target: { value } });
-const base = { id: 'dispute-1', bureau: 'experian', creditor_name: 'Acme Collections' };
+const base = { id: 'dispute-1', bureau: 'experian', creditor_name: 'Acme Collections', target_recipient: 'bureau' };
 const ok = () => new Response(JSON.stringify({ dispute: {} }), { status: 200 });
 const sentBody = () => JSON.parse(String(vi.mocked(global.fetch).mock.calls[0][1]?.body));
 
@@ -47,6 +47,40 @@ describe('MarkAsSentDialog', () => {
     chooseMethod();
     expect(screen.getByLabelText('Recipient')).toHaveValue('');
     expect(screen.getByRole('button', { name: 'Confirm sent' })).toBeDisabled();
+  });
+
+  it('leaves the recipient empty when the target is unknown', () => {
+    render(<MarkAsSentDialog dispute={{ ...base, target_recipient: null }} open onClose={vi.fn()} onSent={vi.fn()} />);
+    chooseMethod();
+    expect(screen.getByLabelText('Recipient')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Confirm sent' })).toBeDisabled();
+  });
+
+  it('cannot be dismissed while saving, and can again after a failure', async () => {
+    let finish: (response: Response) => void = () => {};
+    vi.mocked(global.fetch).mockReturnValue(new Promise<Response>((resolve) => { finish = resolve; }));
+    const onClose = vi.fn();
+    render(<MarkAsSentDialog dispute={base} open onClose={onClose} onSent={vi.fn()} />);
+    const dismiss = () => {
+      fireEvent.keyDown(document, { key: 'Escape' });
+      fireEvent.mouseDown(screen.getByRole('dialog').parentElement!);
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    };
+    chooseMethod();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm sent' }));
+
+    dismiss();
+    expect(screen.queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    finish(new Response(JSON.stringify({ error: 'no' }), { status: 500 }));
+    await screen.findByRole('alert');
+    // Dialog picks up the new onClose in an effect; let it run before pressing Escape.
+    await act(async () => {});
+    dismiss();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalledTimes(4);
   });
 
   it('records an earlier send date', async () => {

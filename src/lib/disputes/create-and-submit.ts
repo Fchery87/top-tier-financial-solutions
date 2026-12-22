@@ -67,6 +67,8 @@ export function disputeRefusalResponse(error: unknown): NextResponse | null {
  */
 export async function createDisputeDraft(
   input: PersistGeneratedDisputeDraftInput,
+  /** Set to write inside a transaction the caller already holds. */
+  transaction?: Parameters<Parameters<typeof db.transaction>[0]>[0],
 ): Promise<PersistedDisputeDraft> {
   const drafting = evaluateCancellationWindowAction({ inCancellationWindow: true, action: 'draft_dispute_letter' });
   if (!drafting.allowed) throw new DisputeCreationRefusedError(drafting.reason ?? 'Drafting is not allowed');
@@ -85,7 +87,7 @@ export async function createDisputeDraft(
 
   // persistGeneratedDisputeDraft binds the named engagement, the stored one on a regeneration, else the client's sole
   // active credit restoration engagement, and reports which one it wrote.
-  return persistGeneratedDisputeDraft(input);
+  return transaction ? persistGeneratedDisputeDraft(input, transaction) : persistGeneratedDisputeDraft(input);
 }
 
 export interface SubmitDisputeInput {
@@ -201,8 +203,8 @@ export async function submitDispute(input: SubmitDisputeInput): Promise<SubmitDi
   }
   const firstPackage = await db.transaction(async (tx) => {
     await input.beforeLocks?.(tx);
-    // The helper's lock is the first statement: it re-checks the engagement (active, restoration, the client's own)
-    // and serialises concurrent sends, so only one writes the event. The gate is re-evaluated once it is held.
+    // The helper locks the engagement (only the report locks of beforeLocks precede it): it re-checks it (active,
+    // restoration, the client's own) and serialises concurrent sends, so only one writes the event. The gate is re-evaluated once it is held.
     const outcome = await recordFirstDisputePackage(tx, {
       engagementId,
       clientId: dispute.clientId,

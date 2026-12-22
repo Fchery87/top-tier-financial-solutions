@@ -174,7 +174,8 @@ describe('POST /api/workspace/disputes/discrepancies resolve', () => {
     const { POST } = await import('@/app/api/workspace/disputes/discrepancies/route');
     const limitRows = (rows: unknown[]) => ({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue(rows) }) }) });
     // The client exists, but the client-scoped lookup of another client's row finds nothing.
-    dbMock.select.mockReturnValueOnce(limitRows([{ id: 'client-2' }])).mockReturnValueOnce(limitRows([]));
+    const discrepancyWhere = vi.fn((_predicate: unknown) => ({ limit: vi.fn().mockResolvedValue([]) }));
+    dbMock.select.mockReturnValueOnce(limitRows([{ id: 'client-2' }])).mockReturnValueOnce({ from: () => ({ where: discrepancyWhere }) });
 
     const response = await POST(new NextRequest('http://localhost/api/workspace/disputes/discrepancies', {
       method: 'POST',
@@ -183,9 +184,12 @@ describe('POST /api/workspace/disputes/discrepancies resolve', () => {
 
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: 'Discrepancy not found' });
-    expect(drizzleOrmMock.eq).toHaveBeenCalledWith(expect.anything(), 'disc-of-client-1');
-    expect(drizzleOrmMock.eq).toHaveBeenCalledWith(expect.anything(), 'client-2');
-    expect(drizzleOrmMock.and).toHaveBeenCalled();
+    // The lookup's own predicate carries both conditions: the id alone would return another client's row.
+    const { bureauDiscrepancies } = await import('@/db/schema');
+    expect(discrepancyWhere.mock.calls[0]?.[0]).toEqual({ op: 'and', args: [
+      { op: 'eq', args: [bureauDiscrepancies.id, 'disc-of-client-1'] },
+      { op: 'eq', args: [bureauDiscrepancies.clientId, 'client-2'] },
+    ] });
     // No update mock exists on the db: a write would have thrown and answered 500.
   }, 30000);
 });

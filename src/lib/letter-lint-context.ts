@@ -1,4 +1,5 @@
 import type { LetterLintContext } from '@/lib/letter-lint';
+import { readableCreditorName } from '@/lib/db-encryption';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -39,6 +40,9 @@ function parseSnapshot(value: string | null | undefined): LetterLintContext | nu
 
 export function buildLetterLintContextForDispute(input: {
   reasonCodes: string[];
+  /** `disputes.creditor_name` exactly as stored (encrypted, or legacy plaintext). */
+  storedCreditorName?: string | null;
+  /** A creditor name from the dispute's item, used when the stored one is absent or unreadable. */
   creditorName?: string | null;
   originalCreditor?: string | null;
   accountNumber?: string | null;
@@ -46,17 +50,24 @@ export function buildLetterLintContextForDispute(input: {
   identityTheftFlag?: boolean;
   letterContextSnapshot?: string | null;
 }): LetterLintContext {
-  const snapshot = parseSnapshot(input.letterContextSnapshot);
-  if (snapshot) return snapshot;
+  const storedName = readableCreditorName(input.storedCreditorName);
+  // Fails closed: an unreadable stored name with no other creditor would leave the lint's allowlist empty.
+  const checked = (context: LetterLintContext): LetterLintContext =>
+    input.storedCreditorName && !storedName && !context.items.some((item) => item.creditorName || item.originalCreditor)
+      ? { ...context, creditorUnverifiable: true }
+      : context;
 
-  return {
+  const snapshot = parseSnapshot(input.letterContextSnapshot);
+  if (snapshot) return checked(snapshot);
+
+  return checked({
     reasonCodes: input.reasonCodes,
     items: [{
-      creditorName: input.creditorName || undefined,
+      creditorName: storedName || input.creditorName || undefined,
       originalCreditor: input.originalCreditor || undefined,
       accountNumber: input.accountNumber || undefined,
       bureau: input.bureau || undefined,
     }],
     identityTheftFlag: input.identityTheftFlag ?? input.reasonCodes.includes('identity_theft'),
-  };
+  });
 }

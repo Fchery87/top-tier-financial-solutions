@@ -118,7 +118,7 @@ export async function extendDisputesForAnnualReport(tx: Tx, clientId: string, re
       isNotNull(disputes.sentAt),
       isNull(disputes.responseReceivedAt),
       isNull(disputes.outcome),
-      inArray(disputes.status, ['sent', 'in_progress']),
+      inArray(disputes.status, ['sent', 'in_progress', 'responded']),
     ))
     .orderBy(asc(disputes.id))
     .for('update');

@@ -64,7 +64,7 @@ describe('PUT /api/workspace/disputes/[id] outcomes', () => {
   it('records one row, with the creditor name readable, when the locked row has no outcome yet', async () => {
     dbMock.select
       .mockReturnValueOnce(chain([dispute]))
-      .mockReturnValueOnce(chain([{ outcome: null }]))
+      .mockReturnValueOnce(chain([{ outcome: null, responseDeadline: new Date('2026-10-01T00:00:00.000Z') }]))
       .mockReturnValue(chain([{ ...dispute, outcome: 'no_response' }]));
 
     expect((await put()).status).toBe(200);
@@ -75,7 +75,7 @@ describe('PUT /api/workspace/disputes/[id] outcomes', () => {
   it('records nothing when a concurrent request saved the same outcome before the lock was taken', async () => {
     dbMock.select
       .mockReturnValueOnce(chain([dispute]))
-      .mockReturnValueOnce(chain([{ outcome: 'no_response' }]))
+      .mockReturnValueOnce(chain([{ outcome: 'no_response', responseDeadline: new Date('2026-10-01T00:00:00.000Z') }]))
       .mockReturnValue(chain([{ ...dispute, outcome: 'no_response' }]));
 
     expect((await put()).status).toBe(200);
@@ -85,11 +85,29 @@ describe('PUT /api/workspace/disputes/[id] outcomes', () => {
   it('records a new row when the outcome really changed', async () => {
     dbMock.select
       .mockReturnValueOnce(chain([{ ...dispute, outcome: 'verified' }]))
-      .mockReturnValueOnce(chain([{ outcome: 'verified' }]))
+      .mockReturnValueOnce(chain([{ outcome: 'verified', responseDeadline: new Date('2026-10-01T00:00:00.000Z') }]))
       .mockReturnValue(chain([{ ...dispute, outcome: 'no_response' }]));
 
     expect((await put()).status).toBe(200);
     expect(outcomeRows()).toHaveLength(1);
+  });
+
+  it.each([
+    ['was moved later', new Date('2999-01-01T00:00:00.000Z')],
+    ['is gone', null],
+  ])('refuses no_response and writes nothing when the deadline %s before the lock', async (_label, responseDeadline) => {
+    dbMock.select
+      .mockReturnValueOnce(chain([dispute]))
+      .mockReturnValueOnce(chain([{ outcome: null, responseDeadline }]))
+      .mockReturnValue(chain([dispute]));
+
+    const response = await put();
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'No response can be recorded only after the response deadline has elapsed' });
+    expect(inserted).toEqual([]);
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(emailMock).not.toHaveBeenCalled();
   });
 
   it('refuses reasonCodes edits after the dispute was sent with 409', async () => {

@@ -17,6 +17,8 @@ export interface GenerationMetadata {
 }
 
 export interface DisputeWorkflowRow {
+  /** `disputes.creditor_name` as stored, so the lint can tell an unreadable name from no name. */
+  storedCreditorName?: string | null;
   id: string;
   status: string | null;
   sentAt: Date | null;
@@ -106,6 +108,7 @@ function parseLockedDispute(value: unknown): DisputeWorkflowRow | null {
     letterContent: getString(value.letter_content),
     reasonCodes: getReasonCodes(value.reason_codes),
     creditorName: readableCreditorName(getString(value.creditor_name)),
+    storedCreditorName: getString(value.creditor_name),
     originalCreditor: getString(value.original_creditor),
     accountNumber: getString(value.account_number),
     bureau: getString(value.bureau),
@@ -197,6 +200,7 @@ export async function saveDisputeLetterInTransaction(
 
       const lint = lintGeneratedLetter(input.content, buildLetterLintContextForDispute({
         reasonCodes: dispute.reasonCodes,
+        storedCreditorName: dispute.storedCreditorName,
         creditorName: dispute.creditorName,
         originalCreditor: dispute.originalCreditor,
         accountNumber: dispute.accountNumber,

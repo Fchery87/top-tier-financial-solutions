@@ -56,6 +56,11 @@ const ALLOWED_PUT_STATUSES: ReadonlySet<string> = new Set(['draft', 'ready', 'se
 /** What a dispute becomes once a letter has gone out. Only sending (`sent`) may enter this family from an unsent dispute. */
 const POST_SEND_STATUSES: ReadonlySet<string> = new Set(['in_progress', 'responded', 'resolved', 'escalated']);
 
+const DEADLINE_OPEN_ERROR = 'No response can be recorded only after the response deadline has elapsed';
+
+/** The deadline moved past now between the check and the lock. */
+class ResponseDeadlineOpenError extends Error {}
+
 function isResponseReviewOutcome(value: unknown): value is ResponseReviewOutcome {
   return typeof value === 'string' && STRUCTURED_RESPONSE_OUTCOMES.has(value);
 }
@@ -331,7 +336,7 @@ export async function PUT(
           }
         }
         if (!deadline || deadline > new Date()) {
-          return NextResponse.json({ error: 'No response can be recorded only after the response deadline has elapsed' }, { status: 400 });
+          return NextResponse.json({ error: DEADLINE_OPEN_ERROR }, { status: 400 });
         }
         if (responseReceivedAt || responseDocumentId || responseDocumentUrl) {
           return NextResponse.json({
@@ -463,7 +468,7 @@ export async function PUT(
 
     // Decided inside the write transaction from the dispute row as it is once locked: a concurrent request that got
     // there first has committed by then, so only one outcome row and one email of each kind come from the two.
-    let previous: Pick<typeof currentDispute, 'outcome' | 'responseReceivedAt' | 'sentAt'> = currentDispute;
+    let previous: Pick<typeof currentDispute, 'outcome' | 'responseReceivedAt' | 'sentAt' | 'responseDeadline'> = currentDispute;
     let outcomeRecorded = false;
     const underDisputeLock = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
       const [locked] = await tx
@@ -471,6 +476,7 @@ export async function PUT(
           outcome: disputes.outcome,
           responseReceivedAt: disputes.responseReceivedAt,
           sentAt: disputes.sentAt,
+          responseDeadline: disputes.responseDeadline,
           escalationHistory: disputes.escalationHistory,
         })
         .from(disputes)
@@ -478,6 +484,12 @@ export async function PUT(
         .limit(1)
         .for('update');
       if (locked) previous = locked;
+      // The same expiry check as above, on the locked deadline: it may have been extended since. An annual-disclosure
+      // date computed above still counts when it is the later one.
+      if (outcome === 'no_response') {
+        const deadlines = [previous.responseDeadline, reconciledDeadlines?.responseDeadline].filter((value) => value != null);
+        if (deadlines.length === 0 || deadlines.some((value) => value > new Date())) throw new ResponseDeadlineOpenError();
+      }
       const history = locked?.escalationHistory ? JSON.parse(locked.escalationHistory) : [];
       updateData.escalationHistory = JSON.stringify([...history, historyEntry]);
       if (!outcome || previous.outcome === outcome) return;
@@ -660,6 +672,7 @@ export async function PUT(
       message: 'Dispute updated successfully',
     });
   } catch (error) {
+    if (error instanceof ResponseDeadlineOpenError) return NextResponse.json({ error: DEADLINE_OPEN_ERROR }, { status: 400 });
     const refusal = disputeRefusalResponse(error);
     if (refusal) return refusal;
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.error', error: error });

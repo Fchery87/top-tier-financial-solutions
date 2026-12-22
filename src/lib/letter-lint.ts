@@ -12,6 +12,8 @@ export interface LetterLintContext {
   reasonCodes: string[];
   items: LetterLintItemContext[];
   identityTheftFlag?: boolean;
+  /** The dispute names a creditor that cannot be read and nothing else names one, so creditors cannot be checked. */
+  creditorUnverifiable?: boolean;
 }
 
 export type LintSeverity = 'block' | 'warn';
@@ -148,6 +150,14 @@ export function lintGeneratedLetter(letter: string, context: LetterLintContext):
       code: 'statute_not_allowlisted',
       severity: 'warn',
       message: `Letter cites statutes outside the allowlist: ${[...new Set(invalidTokens)].join(', ')}`,
+    });
+  }
+
+  if (context.creditorUnverifiable) {
+    findings.push({
+      code: 'creditor_unverifiable',
+      severity: 'block',
+      message: 'The creditor name stored for this dispute cannot be read, so creditor details in this letter cannot be checked. The dispute record must be repaired first.',
     });
   }
 
