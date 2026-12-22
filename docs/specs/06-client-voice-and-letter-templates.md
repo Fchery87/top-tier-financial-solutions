@@ -54,6 +54,7 @@ Every letter reads as the client's own and states only verified facts. Fixed tem
 - Not adopted: the three FCRA 623 furnisher letters (ADR 0004), the pre-complaint threat letter, and the claim that a dispute was "submitted directly by me".
 - The warning that more than 30 days have passed since a collection notice is for staff only.
 - Our goodwill, pay-for-delete, stop-contact, courtesy, freeze and opt-out letters stay.
+- A client does not have to approve a letter before it is sent (owner, 2026-12-22).
 - Existing gates, lint rules and high-risk claim confirmations still apply to every template.
 - No migration: letter facts are kept in the existing `letter_context_snapshot` and `disputed_fields` columns, encrypted like the letter itself.
 
@@ -64,5 +65,4 @@ Every letter reads as the client's own and states only verified facts. Fixed tem
 
 ## Open questions
 
-- Should a client have to approve a letter before it is sent? Approvals are recorded today and never checked. Not changed by this spec.
 - An attorney should review the final wording before the first real mailing.

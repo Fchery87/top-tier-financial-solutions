@@ -10,6 +10,7 @@ Six bureau templates (first dispute, method of verification, missed deadline, ne
 
 ## Done when
 
+- [ ] Carried from ticket 20: an earlier CFPB complaint is never listed or counted as a dispute with a bureau, and the bureau and rewrite prompts tell the AI to write no enclosure list.
 - [ ] A pure function takes recorded facts and returns a template or the missing fact. It has a test for every row of the spec's table, including refusals.
 - [ ] Follow-ups print the earlier dispute's date, and its tracking number only when recorded.
 - [ ] Missed deadline is refused until the recorded deadline has passed, including 45- and 50-day clocks.

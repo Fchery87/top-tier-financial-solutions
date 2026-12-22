@@ -20,7 +20,7 @@ No letter names the company, speaks about the client in the third person, prints
 - [x] The `no_validation` reason no longer says the FDCPA sets a 30-day deadline for a collector to validate. Impersonal or accusatory reason texts read as the client's own statement. Proof: `client-voice-letters.test.ts` "reason texts".
 - [x] "15 U.S.C. § 1692g" no longer raises the "outside the allowlist: 15" warning, and a really unlisted statute still does. Proof: `client-voice-letters.test.ts` "statute check".
 - [x] In the wizard, choosing Template-Based with an item that has no reason tells staff which item needs one and offers the way back, before Generate. Proof: `templateReason.test.tsx`.
-- [ ] Tests go from the request or screen to the finished letter, and the full check suite passes.
+- [x] Tests go from the request or screen to the finished letter, and the full check suite passes. (2026-12-22, `f0ea2cc`: 5,322 tests, lint, typecheck and build passed; checked in a browser on a throwaway database.)
 
 ## Notes
 
