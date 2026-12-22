@@ -467,3 +467,39 @@ describe('placeholders are checked after the letter is rendered', () => {
     expect(result.source).toBe('template_fallback');
   });
 });
+
+describe('staff notes and reported personal information', () => {
+  const NOTE = 'I have never lived at 42 Former Street.';
+  const personalItem = { creditorName: 'Personal Information', itemType: 'address', bureau: 'experian', disputedValue: '42 Former Street' };
+  const bureau = { disputeType: 'standard', round: 1, targetRecipient: 'bureau' as const, clientData: CLIENT, bureau: 'experian', reasonCodes: ['verification_required'], customReason: NOTE };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    getLLMConfigMock.mockResolvedValue({ provider: 'custom', model: 'm', apiKey: 'test-key', maxTokens: 1000 });
+    generateLetterDraftMock.mockRejectedValue(new Error('provider down'));
+  });
+
+  const prompts = () => generateLetterDraftMock.mock.calls.map(([input]) => input.prompt as string);
+
+  it('keeps staff notes out of a single personal-info prompt', async () => {
+    const result = await generateUniqueDisputeLetter({ ...bureau, itemData: personalItem });
+
+    expect(prompts().length).toBeGreaterThan(0);
+    for (const prompt of prompts()) expect(prompt).not.toContain('42 Former Street');
+    // The code-written fallback never reaches a provider, so it keeps the note.
+    expect(result.letter).toContain(NOTE);
+  });
+
+  it('keeps staff notes out of a combined prompt that includes a personal-info item', async () => {
+    await generateMultiItemDisputeLetter({ ...bureau, items: [ITEM, personalItem] });
+
+    expect(prompts().length).toBeGreaterThan(0);
+    for (const prompt of prompts()) expect(prompt).not.toContain('42 Former Street');
+  });
+
+  it('still sends staff notes when no personal-info item is covered', async () => {
+    await generateUniqueDisputeLetter({ ...bureau, itemData: ITEM });
+
+    expect(prompts()[0]).toContain(NOTE);
+  });
+});

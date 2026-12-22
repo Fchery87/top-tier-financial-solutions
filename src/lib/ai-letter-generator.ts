@@ -372,10 +372,18 @@ function appendEnclosures(letter: string, enclosures?: EvidenceEnclosure[]): str
   return `${withoutModelEnclosures}\n\n${buildEnclosuresSection(enclosures)}`;
 }
 
+/**
+ * Staff notes are free text that can repeat a reported personal value in any wording, which no token replacement can
+ * catch. When the letter covers such a value they are left out of the provider prompt; the code-written template keeps them.
+ */
+function withoutNotesForProvider<T extends { customReason?: string }>(params: T, items: { disputedValue?: string }[]): T {
+  return items.some(item => item.disputedValue) ? { ...params, customReason: undefined } : params;
+}
+
 export async function generateUniqueDisputeLetter(params: GenerateLetterParams): Promise<LetterGenerationResult> {
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
-    buildPrompt: (feedback) => `${buildManualLetterPrompt(params)}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
+    buildPrompt: (feedback) => `${buildManualLetterPrompt(withoutNotesForProvider(params, [params.itemData]))}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
     // The provider only ever sees a placeholder for a disputed personal value. The draft is rendered first (which can
     // drop text such as a model-written Enclosures section), then the placeholders that remain are checked and filled.
     render: (draft) => renderWithReportedInfo(draft, [params.itemData.disputedValue], tagged => renderSingleItemLetter(tagged, params)),
@@ -409,7 +417,7 @@ interface GenerateMultiItemLetterParams {
 export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLetterParams): Promise<LetterGenerationResult> {
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
-    buildPrompt: (feedback) => `${buildMultiItemDisputeLetterPrompt({ ...params, clientData: { name: params.clientData.fullName } })}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
+    buildPrompt: (feedback) => `${buildMultiItemDisputeLetterPrompt({ ...withoutNotesForProvider(params, params.items), clientData: { name: params.clientData.fullName } })}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
     render: (draft) => renderWithReportedInfo(draft, params.items.map(item => item.disputedValue), tagged => renderMultiItemLetter(tagged, params)),
     fallback: () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params),
     lint: (letter) => assertLetterLint(letter, buildMultiItemLetterLintContext(params)),

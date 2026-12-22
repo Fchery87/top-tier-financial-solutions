@@ -109,7 +109,7 @@ describe('already-sent disputes reject Letter Studio writes with 409 and leave l
   });
 
   it('POST letter/rewrite maps a race (sent between read and save) to 409', async () => {
-    dbMock.select.mockReturnValueOnce(selectReturning([{ ...sentDispute, status: 'draft', sentAt: null }]));
+    dbMock.select.mockReturnValueOnce(selectReturning([{ ...sentDispute, status: 'draft', sentAt: null, negativeItemId: 'item-1' }]));
     rewriteLetterMock.mockResolvedValue({ blocked: false, letter: 'Rewritten body.', findings: [], attempts: 1 });
     saveDisputeLetterMock.mockResolvedValue({ kind: 'immutable' });
     const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
