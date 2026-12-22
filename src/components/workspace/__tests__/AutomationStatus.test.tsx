@@ -85,4 +85,29 @@ describe('AutomationStatus', () => {
 
     expect(await screen.findByText(/live run complete/i)).toBeInTheDocument();
   });
+
+  async function runLive(result: Record<string, unknown>) {
+    mockStatsResponse();
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ dry_run: false, checked: 3, escalated: 1, would_escalate: 0, skipped: 0, ...result }) });
+    mockStatsResponse();
+    render(<AutomationStatus />);
+    await userEvent.click(await screen.findByRole('button', { name: /run live/i }));
+  }
+
+  it.each([
+    ['disputes errored', { success: false, errored: 2 }, /live run failed: 2 disputes could not be escalated/i],
+    ['one dispute errored', { success: false, errored: 1 }, /live run failed: 1 dispute could not be escalated/i],
+    ['the run reports no success', { success: false }, /live run failed/i],
+  ])('shows an error, not completion, when %s', async (_label, result, message) => {
+    await runLive(result);
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByText(/live run complete/i)).not.toBeInTheDocument();
+  });
+
+  it('says how many disputes need manual follow-up', async () => {
+    await runLive({ success: true, errored: 0, skip_reasons: [{ dispute_id: 'd-1', reason: 'manual_follow_up' }, { dispute_id: 'd-2', reason: 'not_disputing' }] });
+
+    expect(await screen.findByText(/live run complete.*1 needs manual follow-up/i)).toBeInTheDocument();
+  });
 });

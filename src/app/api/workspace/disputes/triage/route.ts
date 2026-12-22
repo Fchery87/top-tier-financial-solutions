@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
-import { disputeOutcomes } from '@/db/schema';
 import { triageItems } from '@/lib/dispute-triage';
+import { loadCreditorOutcomeRows } from '@/lib/creditor-outcomes';
 import { buildCreditorStrategyInsights } from '@/lib/creditor-strategy-insights';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadItemCrossBureauFindings } from '@/lib/cross-bureau-loader';
@@ -82,14 +82,7 @@ export async function POST(request: NextRequest) {
     // Advisory only — the deterministic policy engine still gates what is allowed.
     let insights = buildCreditorStrategyInsights([]);
     try {
-      const outcomeRows = await db
-        .select({
-          creditorName: disputeOutcomes.creditorName,
-          methodology: disputeOutcomes.methodology,
-          itemType: disputeOutcomes.itemType,
-          outcome: disputeOutcomes.outcome,
-        })
-        .from(disputeOutcomes);
+      const outcomeRows = await loadCreditorOutcomeRows();
       insights = buildCreditorStrategyInsights(outcomeRows);
     } catch (insightError) {
       logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.triage.error', error: insightError });

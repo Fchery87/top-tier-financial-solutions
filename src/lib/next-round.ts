@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { SpecificBureau } from '@/lib/tradeline-matching';
 import { normalizeTypedDisputeItem } from '@/lib/typed-dispute-items';
-import { BIG_THREE_BUREAU_IDS, isKnownBureauId } from '@/lib/typed-dispute-items';
+import { ALL_BUREAU_IDS, BIG_THREE_BUREAU_IDS, isKnownBureauId } from '@/lib/typed-dispute-items';
 
 /**
  * The next-round list: the negative items and bureaus staff picked for the engagement's next
@@ -132,7 +132,7 @@ export function decideAddToRound(input: AddToRoundInput): AddToRoundResult {
 
   const selection = existing
     ? input.existingSelection.map((entry) => (entry === existing
-      ? { ...entry, bureaus: BUREAUS.filter((bureau) => entry.bureaus.includes(bureau) || added.includes(bureau)) }
+      ? { ...entry, bureaus: (ALL_BUREAU_IDS as readonly string[] as readonly SpecificBureau[]).filter((bureau) => entry.bureaus.includes(bureau) || added.includes(bureau)) }
       : entry))
     : [...input.existingSelection, {
       negativeItemId: input.item.id,

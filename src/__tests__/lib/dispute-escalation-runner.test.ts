@@ -17,7 +17,7 @@ vi.mock('@/lib/letter-findings', async (importOriginal) => ({
   loadLetterFindings: async () => [],
 }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
-vi.mock('@/lib/settings-service', () => ({ setSetting: setSettingMock }));
+vi.mock('@/lib/settings-service', () => ({ upsertJsonSetting: setSettingMock }));
 vi.mock('@/lib/dispute-escalation-decision', () => ({
   decideEscalation: decideEscalationMock,
   loadDisputeChain: loadDisputeChainMock,
@@ -184,9 +184,7 @@ describe('runDisputeEscalationAutomation', () => {
     expect(setSettingMock).toHaveBeenCalledWith(
       'automation.dispute_escalations.last_run',
       expect.objectContaining({ skipped: 1, skipReasons: result.skip_reasons }),
-      'json',
-      'compliance',
-      expect.any(String),
+      expect.objectContaining({ category: 'compliance' }),
     );
   });
 
@@ -230,9 +228,7 @@ describe('runDisputeEscalationAutomation', () => {
     expect(setSettingMock).toHaveBeenCalledWith(
       'automation.dispute_escalations.last_run',
       expect.objectContaining({ deferred: 1, nextEligibilityAt: eligibleAt.toISOString() }),
-      'json',
-      'compliance',
-      expect.any(String),
+      expect.objectContaining({ category: 'compliance' }),
     );
     expect(dbMock.update).not.toHaveBeenCalled();
     expect(dbMock.insert).not.toHaveBeenCalled();

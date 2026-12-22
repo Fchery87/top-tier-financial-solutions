@@ -20,6 +20,7 @@ import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
 import { findNotDisputingItemIds, loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { resolveDunningNoticeDate } from '@/lib/disputes/dunning-notice';
+import { bureauMailingAddress } from '@/lib/bureau-address';
 import { bureauLetterReasons } from '@/lib/disputes/bureau-letter-reasons';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/lib/next-round-store';
@@ -283,6 +284,11 @@ async function postHandler(request: NextRequest) {
         { error: 'Client ID and bureau are required' },
         { status: 400 }
       );
+    }
+
+    // A bureau letter is addressed from the bureau list; other recipients carry 'direct' and their own address.
+    if (resolvedRequestedRecipient === 'bureau' && !bureauMailingAddress(String(bureau))) {
+      return NextResponse.json({ error: 'Unknown bureau' }, { status: 400 });
     }
 
     if (isInvalidDunningNoticeDate(dunningNoticeDate)) {

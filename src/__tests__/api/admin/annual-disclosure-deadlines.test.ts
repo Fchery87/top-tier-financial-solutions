@@ -9,6 +9,7 @@ vi.mock('@/db/client', () => ({ db: new Proxy({}, { get: (_t, key) => (holder.db
 vi.mock('@/lib/admin-activity', () => ({ recordAdminActivity: auditMock }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: async () => ({ id: 'staff-1', email: 'staff@example.com' }) }));
 vi.mock('@/lib/email-service', () => ({ triggerAutomation: vi.fn() }));
+vi.mock('@/lib/settings-service', () => ({ upsertJsonSetting: vi.fn() }));
 
 const SENT = new Date('2026-10-01T12:00:00.000Z');
 // Calendar days, as calculateDisputeDeadlines adds them.

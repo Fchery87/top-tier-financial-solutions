@@ -13,6 +13,7 @@ import { PERSONAL_INFO_UNREADABLE_BODY } from '@/lib/disputes/personal-info-refu
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import type { Capability } from '@/lib/capabilities';
+import { getSecondaryBureau } from '@/lib/secondary-bureaus';
 import { decideHighRiskClaims, highRiskConfirmationRequiredBody } from '@/lib/high-risk-claim-gate';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
 import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
@@ -231,6 +232,11 @@ async function postHandler(request: NextRequest) {
       }
     }
 
+    // The agency is the item of a secondary-bureau dispute.
+    if (canonicalItemKind === 'secondary_bureau') {
+      typedItemData = { creditorName: getSecondaryBureau(canonicalItemId)!.name, itemType: 'secondary_bureau' };
+    }
+
     if (resolvedRecipient === 'cfpb') {
       if (typeof negativeItemId !== 'string' || !negativeItemId.trim()) {
         return NextResponse.json({ error: 'CFPB generation requires exactly one item per eligible CRA predecessor', reason: 'one_item_required' }, { status: 409 });
@@ -349,7 +355,7 @@ async function postHandler(request: NextRequest) {
     }]);
 
     // The item's effective creditor name, as the letter states it.
-    const creditorNameValue = negativeItem?.creditorName || null;
+    const creditorNameValue = negativeItem?.creditorName || typedItemData?.creditorName || null;
 
     let persistedDraft: Awaited<ReturnType<typeof createDisputeDraft>>;
     try {

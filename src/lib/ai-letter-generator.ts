@@ -7,12 +7,13 @@ import type { Selection } from './letter-library-selector';
 import { logServerEvent } from '@/lib/server-logger';
 import { renderGeneratedLetter as renderGeneratedLetterDeterministically } from './letter-rendering/render-generated-letter';
 import { buildDisputeLetterPrompt } from './letter-rendering/build-dispute-letter-prompt';
-import { BUREAU_ADDRESSES, getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-rendering/letter-prompt-data';
+import { getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-rendering/letter-prompt-data';
 import { generateLetterDraft, LetterDraftError } from './letter-rendering/provider-adapter';
 import type { LetterConsumerIdentity, LetterResponseFormat } from './letter-rendering/types';
 import { buildMultiItemDisputeLetterPrompt } from './letter-rendering/build-multi-item-dispute-letter-prompt';
 import { formatCalendarDate, formatLetterDate } from './letter-rendering/letter-dates';
 import type { RecipientAddress } from './non-bureau-dispute';
+import { requireBureauMailingAddress } from '@/lib/bureau-address';
 import { buildNonBureauFallbackBody, nonBureauMethodologyFor, ReportedInfoTokenError, renderNonBureauRecipient, renderWithReportedInfo } from './letter-rendering/non-bureau-letter';
 import { GENERIC_DRAFT_FEEDBACK, lintFeedbackForCodes, PLACEHOLDER_FEEDBACK } from './letter-rendering/lint-feedback';
 
@@ -210,7 +211,7 @@ export function getReasonDescriptions(reasonCodes: string[]): string {
 
 function formatRecipientAddress(targetRecipient: GenerateLetterParams['targetRecipient'], bureau: string, creditorName: string, address?: RecipientAddress): string {
   if (targetRecipient === 'bureau') {
-    return BUREAU_ADDRESSES[bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion;
+    return requireBureauMailingAddress(bureau);
   }
   return renderNonBureauRecipient(creditorName, address);
 }
@@ -371,10 +372,18 @@ function appendEnclosures(letter: string, enclosures?: EvidenceEnclosure[]): str
   return `${withoutModelEnclosures}\n\n${buildEnclosuresSection(enclosures)}`;
 }
 
+/**
+ * Staff notes are free text that can repeat a reported personal value in any wording, which no token replacement can
+ * catch. When the letter covers such a value they are left out of the provider prompt; the code-written template keeps them.
+ */
+function withoutNotesForProvider<T extends { customReason?: string }>(params: T, items: { disputedValue?: string }[]): T {
+  return items.some(item => item.disputedValue) ? { ...params, customReason: undefined } : params;
+}
+
 export async function generateUniqueDisputeLetter(params: GenerateLetterParams): Promise<LetterGenerationResult> {
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
-    buildPrompt: (feedback) => `${buildManualLetterPrompt(params)}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
+    buildPrompt: (feedback) => `${buildManualLetterPrompt(withoutNotesForProvider(params, [params.itemData]))}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
     // The provider only ever sees a placeholder for a disputed personal value. The draft is rendered first (which can
     // drop text such as a model-written Enclosures section), then the placeholders that remain are checked and filled.
     render: (draft) => renderWithReportedInfo(draft, [params.itemData.disputedValue], tagged => renderSingleItemLetter(tagged, params)),
@@ -408,7 +417,7 @@ interface GenerateMultiItemLetterParams {
 export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLetterParams): Promise<LetterGenerationResult> {
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
-    buildPrompt: (feedback) => `${buildMultiItemDisputeLetterPrompt({ ...params, clientData: { name: params.clientData.fullName } })}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
+    buildPrompt: (feedback) => `${buildMultiItemDisputeLetterPrompt({ ...withoutNotesForProvider(params, params.items), clientData: { name: params.clientData.fullName } })}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
     render: (draft) => renderWithReportedInfo(draft, params.items.map(item => item.disputedValue), tagged => renderMultiItemLetter(tagged, params)),
     fallback: () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params),
     lint: (letter) => assertLetterLint(letter, buildMultiItemLetterLintContext(params)),
@@ -418,7 +427,7 @@ export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLe
 
 function multiItemRecipientAddress(params: GenerateMultiItemLetterParams): string {
   return params.targetRecipient === 'bureau'
-    ? BUREAU_ADDRESSES[params.bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion
+    ? requireBureauMailingAddress(params.bureau)
     : renderNonBureauRecipient(params.items[0]?.creditorName ?? 'Credit Dispute Department', params.recipientAddress);
 }
 

@@ -82,6 +82,20 @@ describe('PUT /api/workspace/disputes/[id] outcomes', () => {
     expect(outcomeRows()).toHaveLength(0);
   });
 
+  it.each([
+    ['inquiry', 'Acme Bank'],
+    ['personal_info', null],
+    ['secondary_bureau', null],
+  ])('records a response on a %s dispute, keeping only real creditor names in outcomes', async (itemKind, creditorName) => {
+    dbMock.select
+      .mockReturnValueOnce(chain([{ ...dispute, itemKind }]))
+      .mockReturnValueOnce(chain([{ outcome: null, responseDeadline: new Date('2026-10-01T00:00:00.000Z') }]))
+      .mockReturnValue(chain([{ ...dispute, itemKind, outcome: 'no_response' }]));
+
+    expect((await put()).status).toBe(200);
+    expect(outcomeRows()[0].values.creditorName).toBe(creditorName);
+  });
+
   const RESPONDED = 'No response cannot be recorded on a dispute that already has a response';
   const past = new Date('2026-10-01T00:00:00.000Z');
   it.each([

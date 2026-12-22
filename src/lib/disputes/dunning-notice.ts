@@ -48,7 +48,7 @@ export async function resolveDunningNoticeDate(input: {
   return covered ? { letter: covered, record: covered } : { letter: null, record: undefined };
 }
 
-function snapshotItemIds(snapshot: string | null): string[] {
+export function snapshotItemIds(snapshot: string | null): string[] {
   if (!snapshot) return [];
   try {
     const items = (JSON.parse(snapshot) as { items?: Array<{ id?: unknown }> }).items;

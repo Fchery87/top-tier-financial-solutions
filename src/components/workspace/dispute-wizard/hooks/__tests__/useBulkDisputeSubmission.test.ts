@@ -70,4 +70,31 @@ describe('useBulkDisputeSubmission', () => {
     await act(() => result.current.handleBulkMarkAsSent());
     expect(toastError).toHaveBeenCalledWith('Compliance Gate must pass before a dispute is sent: Service agreement signed');
   });
+
+  it('skips letters already sent when the bulk send is retried', async () => {
+    vi.mocked(global.fetch)
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'nope' }), { status: 500 }))
+      .mockResolvedValue(new Response('{}', { status: 200 }));
+    const { result } = setup([letter('d-tu', 'transunion'), letter('d-ex', 'experian')]);
+    act(() => { result.current.setSubmissionMethodsByLetter({ 'd-tu': 'email', 'd-ex': 'email' }); });
+    await act(() => result.current.handleBulkMarkAsSent());
+    await act(() => result.current.handleBulkMarkAsSent());
+
+    expect(bodies().map((body) => body.url)).toEqual(['/api/workspace/disputes/d-tu', '/api/workspace/disputes/d-ex', '/api/workspace/disputes/d-ex']);
+    expect(result.current.bulkSentSuccess).toBe(true);
+  });
+});
+
+describe('useBulkDisputeSubmission sent letters', () => {
+  it('reports the letters it has marked sent, including after a partial failure', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }))
+      .mockResolvedValue(new Response(JSON.stringify({ error: 'nope' }), { status: 500 })));
+    const { result } = setup([letter('d-tu', 'transunion'), letter('d-ex', 'experian')]);
+    act(() => { result.current.setSubmissionMethodsByLetter({ 'd-tu': 'email', 'd-ex': 'email' }); });
+    await act(() => result.current.handleBulkMarkAsSent());
+
+    expect([...result.current.sentLetterIds]).toEqual(['d-tu']);
+  });
 });

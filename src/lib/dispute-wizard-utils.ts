@@ -1,3 +1,4 @@
+import { isSecondaryBureauId } from '@/lib/typed-dispute-items';
 import { WIZARD_REASON_PRESETS } from '@/lib/dispute-reason-codes';
 // Utility functions extracted from Dispute Wizard component
 // These are pure functions that can be tested independently
@@ -48,6 +49,8 @@ export const PRESET_DISPUTE_INSTRUCTIONS: PresetDisputeInstruction[] = WIZARD_RE
  */
 export function itemAppearsOnBureau(item: NegativeItem, bureau: string): boolean {
   const bureauLower = bureau.toLowerCase();
+  // Items are not tracked per secondary consumer reporting agency: every item is in scope for one.
+  if (isSecondaryBureauId(bureauLower)) return true;
 
   // First, check the new per-bureau boolean fields
   if (bureauLower === 'transunion' && item.on_transunion !== undefined) {

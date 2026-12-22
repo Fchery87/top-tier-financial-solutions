@@ -33,4 +33,24 @@ describe('POST /api/workspace/automation/dispute-escalations/run', () => {
     expect(requireCapabilityMock).toHaveBeenCalledWith('settings:write');
     expect(runDisputeEscalationAutomationMock).not.toHaveBeenCalled();
   });
+
+  const run = async (body: string) => {
+    requireCapabilityMock.mockResolvedValue({ id: 'admin-1' });
+    runDisputeEscalationAutomationMock.mockResolvedValue({ success: true });
+    const { POST } = await import('@/app/api/workspace/automation/dispute-escalations/run/route');
+    return POST(new NextRequest('http://localhost/api/workspace/automation/dispute-escalations/run', { method: 'POST', body }));
+  };
+
+  it.each(['null', '', '{"dryRun":', '{}', '[]', '{"dryRun":"false"}', '{"dryRun":0}', '{"dry_run":false}', '{"dryRun":false,"extra":1}'])('refuses %j without starting a run', async (body) => {
+    const response = await run(body);
+
+    expect(response.status).toBe(400);
+    expect(runDisputeEscalationAutomationMock).not.toHaveBeenCalled();
+    expect(writeDisputeEscalationFailureMock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('runs with an explicit dryRun %s', async (dryRun) => {
+    expect((await run(JSON.stringify({ dryRun }))).status).toBe(200);
+    expect(runDisputeEscalationAutomationMock).toHaveBeenCalledWith({ dryRun });
+  });
 });

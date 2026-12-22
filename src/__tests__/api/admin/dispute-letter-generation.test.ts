@@ -91,3 +91,21 @@ describe('POST /api/workspace/disputes/generate-letter', () => {
     expect(generateMultiItemDisputeLetterMock).not.toHaveBeenCalled();
   }, 30000);
 });
+
+describe('POST /api/workspace/disputes/generate-letter to an unknown bureau', () => {
+  it('returns 400 and generates nothing', async () => {
+    vi.resetAllMocks();
+    requireCapabilityMock.mockResolvedValue({ id: 'admin-1', email: 'admin@example.com', role: 'super_admin' });
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+
+    const response = await POST(new NextRequest('http://localhost/api/workspace/disputes/generate-letter', {
+      method: 'POST',
+      body: JSON.stringify({ clientId: 'client-1', bureau: 'acme_bureau', reasonCodes: ['verification_required'] }),
+    }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Unknown bureau' });
+    expect(dbMock.select).not.toHaveBeenCalled();
+    expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
+  }, 30000);
+});

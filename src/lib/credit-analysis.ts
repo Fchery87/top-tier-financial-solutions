@@ -7,8 +7,6 @@ import {
   consumerProfiles,
   bureauDiscrepancies,
   fcraComplianceItems,
-  personalInfoDisputes,
-  inquiryDisputes,
   publicRecords,
   tasks,
 } from '@/db/schema';
@@ -45,10 +43,11 @@ import { loadComparableTradelines } from './cross-bureau-loader';
 import { normalizeCreditReport } from './credit-report-normalization/normalize-report';
 import { requiresNormalizationReview } from './credit-report-normalization/review-gate';
 import { logServerEvent } from '@/lib/server-logger';
+import { recordAdminActivity } from '@/lib/admin-activity';
 import { extendDisputesForAnnualReport } from '@/lib/disputes/annual-disclosure';
 import { toNegativeItemType } from '@/lib/enum-precheck';
 import { onCreditReportImported } from '@/lib/client-requests/hooks';
-import { encryptConsumerProfileData, encryptPersonalInfoDisputeData } from '@/lib/db-encryption';
+import { encryptConsumerProfileData } from '@/lib/db-encryption';
 import { buildPiiDiscrepancies } from '@/lib/credit-analysis-pii';
 import { buildPublicRecordRows, deriveReportDate, resolveInquiryDisputes, resolvePersonalInfoDisputes } from '@/lib/credit-analysis-persistence';
 import { BILLING_PENDING, claimReportForProcessing, releaseReportClaim, ReportBusyError } from '@/lib/credit-report-claim';
@@ -328,7 +327,16 @@ async function persistParsedReport(
       // Disputes already sent on this report get the 45-day dates in the transaction that sets the flag.
       if (reportFacts.isAnnualDisclosure) {
         const extendedDisputes = await extendDisputesForAnnualReport(db, report.clientId, reportId);
-        logServerEvent({ level: 'info', event: 'server.lib.credit.analysis.annual.disclosure.extended', resourceType: 'credit_report', resourceId: reportId, metadata: { extendedDisputes } });
+        // Audited with the writes it describes: a log line here would survive a rollback.
+        if (extendedDisputes > 0) {
+          await recordAdminActivity(db, {
+            actorUserId: null,
+            action: 'credit_report.annual_disclosure_detected',
+            subjectType: 'credit_report',
+            subjectId: reportId,
+            metadata: { clientId: report.clientId, extendedDisputes },
+          });
+        }
       }
       Object.assign(report, reportFacts);
     }
@@ -434,8 +442,6 @@ async function persistParsedReport(
     if (hold) return holdForReview();
 
     // Store negative items and calculate FCRA compliance
-    await db.delete(personalInfoDisputes).where(eq(personalInfoDisputes.creditReportId, reportId));
-    await db.delete(inquiryDisputes).where(eq(inquiryDisputes.creditReportId, reportId));
     await db.delete(publicRecords).where(eq(publicRecords.creditReportId, reportId));
     // CRITICAL FIX: Link negative items to their corresponding credit accounts
     // ENHANCEMENT: Extract per-bureau presence data from ExtendedParsedCreditData
@@ -446,39 +452,33 @@ async function persistParsedReport(
     const inquiryDisputesList = resolveInquiryDisputes(parsedData);
     const publicRecordRows = buildPublicRecordRows(parsedData.publicRecords, { clientId: report.clientId, reportId, reportBureau: report.bureau, now });
     
-    // Persist personal info disputes (names, DOB, addresses, employers)
-    if (personalInfoDisputesList.length > 0) {
-      for (const item of personalInfoDisputesList) {
-        await db.insert(personalInfoDisputes).values(encryptPersonalInfoDisputeData({
-          id: randomUUID(),
-          clientId: report.clientId,
-          creditReportId: reportId,
-          bureau: item.bureau,
-          type: item.type,
-          value: item.value,
-          createdAt: new Date(),
-        }));
-      }
+    // Persist personal info disputes (names, DOB, addresses, employers). A row the report already had keeps its id.
+    for (const item of personalInfoDisputesList) {
+      await reparse.savePersonalInfo({
+        id: randomUUID(),
+        clientId: report.clientId,
+        creditReportId: reportId,
+        bureau: item.bureau,
+        type: item.type,
+        value: item.value,
+        createdAt: new Date(),
+      });
     }
 
     // Persist inquiry disputes with FCRA limit flag
-    if (inquiryDisputesList.length > 0) {
-      for (const inq of inquiryDisputesList) {
-        await db.insert(inquiryDisputes).values({
-          id: randomUUID(),
-          clientId: report.clientId,
-          creditReportId: reportId,
-          creditorName: inq.creditorName,
-          bureau: inq.bureau,
-          inquiryDate: inq.inquiryDate,
-          inquiryType: inq.inquiryType,
-          isPastFcraLimit: inq.isPastFcraLimit,
-          daysSinceInquiry: inq.daysSinceInquiry,
-          createdAt: new Date(),
-        });
-      }
-    }
-    
+    await reparse.saveInquiries(inquiryDisputesList.map((inq) => ({
+      id: randomUUID(),
+      clientId: report.clientId,
+      creditReportId: reportId,
+      creditorName: inq.creditorName,
+      bureau: inq.bureau,
+      inquiryDate: inq.inquiryDate,
+      inquiryType: inq.inquiryType,
+      isPastFcraLimit: inq.isPastFcraLimit,
+      daysSinceInquiry: inq.daysSinceInquiry,
+      createdAt: new Date(),
+    })));
+
     if (publicRecordRows.length > 0) {
       await db.insert(publicRecords).values(publicRecordRows);
     }

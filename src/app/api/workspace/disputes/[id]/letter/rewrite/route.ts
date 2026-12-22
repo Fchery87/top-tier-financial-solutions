@@ -36,6 +36,30 @@ function parseReasonCodes(value: string | null): string[] {
   }
 }
 
+/** The wizard and older rows spell it `personal`. */
+function isPersonalInfoKind(kind: unknown): boolean {
+  return kind === 'personal_info' || kind === 'personal';
+}
+
+/** True when the dispute covers a personal-info item, or nothing on record says it does not. */
+function mayCoverPersonalInfo(dispute: { itemKind?: string | null; negativeItemId: string | null; letterContextSnapshot?: string | null }): boolean {
+  const { itemKind } = dispute;
+  if (isPersonalInfoKind(itemKind)) return true;
+
+  let kinds: unknown[] = [];
+  try {
+    const snapshot: unknown = JSON.parse(dispute.letterContextSnapshot ?? 'null');
+    if (isRecord(snapshot) && Array.isArray(snapshot.items)) {
+      kinds = snapshot.items.map(item => isRecord(item) ? item.kind : undefined);
+    }
+  } catch {
+    // An unreadable snapshot says nothing about what the letter covers.
+  }
+  if (kinds.some(isPersonalInfoKind)) return true;
+  if (kinds.length > 0 && kinds.every(kind => typeof kind === 'string')) return false;
+  return !dispute.negativeItemId && itemKind !== 'inquiry' && itemKind !== 'secondary_bureau';
+}
+
 async function postHandler(request: NextRequest, context: RouteContext) {
   const user = await requireCapability('letters:write');
   if (!user) return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
@@ -83,6 +107,12 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'This letter has already been sent and cannot be rewritten. Start a new round instead.' }, { status: 409 });
     }
 
+    // Personal-info values never reach the provider. A saved letter holds the real value, and staff can reword or
+    // reformat it, so no replacement can prove it is gone: such a letter is edited by hand.
+    if (mayCoverPersonalInfo(dispute)) {
+      return NextResponse.json({ error: 'This letter disputes personal information, or what it covers cannot be checked, so it cannot be rewritten with AI. Edit it by hand.' }, { status: 422 });
+    }
+
     let negativeItem: EffectiveNegativeItem | null = null;
     if (dispute.negativeItemId) {
       // An existing dispute's item: effective values, whatever its current disposition.
@@ -99,6 +129,10 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       bureau: dispute.bureau,
       letterContextSnapshot: dispute.letterContextSnapshot,
     });
+    // The rewrite could not be saved (the lint has no creditor to check it against), so no AI call is made.
+    if (lintContext.creditorUnverifiable) {
+      return NextResponse.json({ error: 'The creditor on this letter cannot be read, so a rewrite cannot be checked. Correct the creditor name first.' }, { status: 422 });
+    }
     let selectedStart: number | undefined = selectionStart;
     let selectedEnd: number | undefined = selectionEnd;
     if ((selectedStart === undefined) !== (selectedEnd === undefined)) {

@@ -9,7 +9,7 @@ import { lockRestorationEngagementShared } from '@/lib/engagement-active';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { deriveTargetRecipient } from '@/lib/dispute-policy-decision';
 import { isControlledEvidenceDocumentKey } from '@/lib/evidence-documents';
-import { BUREAU_ADDRESSES } from '@/lib/letter-rendering/letter-prompt-data';
+import { bureauMailingAddress } from '@/lib/bureau-address';
 import { getFileFromR2 } from '@/lib/r2-storage';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import type { Issue, MailDispatchConnector, Packet } from './index';
@@ -33,12 +33,12 @@ async function loadRound(selection: Selection) {
   return rows;
 }
 
-function recipient(d: Dispute) {
+/** The mailing address of a bureau letter; null for any other recipient or an unknown bureau. */
+export function mailingRecipient(d: Dispute) {
   const policy = d.policyDecision ? JSON.parse(d.policyDecision) : null;
   if (policy && (!policy.approved || policy.targetRecipient !== 'bureau')) return null;
   if (deriveTargetRecipient(d) !== 'bureau') return null;
-  const key = d.bureau.toLowerCase();
-  return Object.hasOwn(BUREAU_ADDRESSES, key) ? BUREAU_ADDRESSES[key] : null;
+  return bureauMailingAddress(d.bureau);
 }
 
 async function collect(rows: Dispute[], audit: Audit) {
@@ -57,7 +57,7 @@ async function collect(rows: Dispute[], audit: Audit) {
   const issues: Issue[] = [];
   let total = 0;
   for (const d of rows) {
-    const address = recipient(d);
+    const address = mailingRecipient(d);
     const letter = decryptDisputeData({ letterContent: d.letterContent }).letterContent;
     if (!address || typeof letter !== 'string' || !letter.trim() || letter === DECRYPTION_FAILED) {
       issues.push({ dispute_id: d.id, code: 'LETTER_OR_RECIPIENT_UNAVAILABLE' });

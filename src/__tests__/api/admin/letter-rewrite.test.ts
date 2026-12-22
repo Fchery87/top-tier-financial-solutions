@@ -181,4 +181,54 @@ describe('POST /api/workspace/disputes/[id]/letter/rewrite', () => {
     expect(dbMock.update).not.toHaveBeenCalled();
     expect(dbMock.insert).not.toHaveBeenCalled();
   });
+
+  it('returns before any AI call when the creditor cannot be verified', async () => {
+    const letterContextSnapshot = JSON.stringify({ version: 1, reasonCodes: ['verification_required'], items: [{ id: 'item-1', kind: 'tradeline' }] });
+    dbMock.select.mockReturnValue(queryChain([{ ...dispute, itemKind: 'tradeline', negativeItemId: null, creditorName: '[decryption-failed]', letterContextSnapshot }]));
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
+    const response = await POST(
+      new NextRequest('http://localhost/api/workspace/disputes/dispute-1/letter/rewrite', { method: 'POST', body: JSON.stringify({ mode: 'rewrite' }) }),
+      { params: Promise.resolve({ id: 'dispute-1' }) },
+    );
+    expect(response.status).toBe(422);
+    expect((await response.json()).error).toContain('The creditor on this letter cannot be read');
+    expect(rewriteLetterMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST letter/rewrite never gives the provider a reported personal-info value', () => {
+  const snapshot = (items: { id: string; kind: string }[]) => JSON.stringify({ version: 1, reasonCodes: ['verification_required'], items });
+  const personal = { id: 'personal-1', kind: 'personal_info' };
+  const tradeline = { id: 'item-1', kind: 'tradeline' };
+
+  it.each([
+    ['a single personal-info letter', { itemKind: 'personal_info', negativeItemId: null, letterContextSnapshot: snapshot([personal]), letterContent: 'Reported information: 42 Former Street' }],
+    ['a legacy personal item kind', { itemKind: 'personal', negativeItemId: null, letterContextSnapshot: null, letterContent: 'Reported information: 42 Former Street' }],
+    ['a combined letter that includes a personal-info item', { itemKind: 'tradeline', negativeItemId: null, letterContextSnapshot: snapshot([tradeline, personal]), letterContent: 'Example Creditor. Reported information: 42 Former Street' }],
+    ['a value staff edited so it no longer matches', { itemKind: 'personal_info', negativeItemId: null, letterContextSnapshot: snapshot([personal]), letterContent: 'I never lived at 42 Former St.' }],
+    ['a value that cannot be read', { itemKind: 'personal_info', negativeItemId: null, letterContextSnapshot: snapshot([personal]), letterContent: 'Reported information: [decryption-failed]' }],
+    ['a letter with no snapshot and no tradeline, whose coverage is unknown', { itemKind: 'tradeline', negativeItemId: null, letterContextSnapshot: null, letterContent: 'Reported information: 42 Former Street' }],
+    ['a letter with an unreadable snapshot and no tradeline', { itemKind: 'tradeline', negativeItemId: null, letterContextSnapshot: '{not json', letterContent: 'Reported information: 42 Former Street' }],
+  ])('refuses %s before any AI call', async (_name, over) => {
+    mockDisputeQueries({ ...dispute, ...over } as unknown as typeof dispute);
+
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
+    const response = await POST(request({ mode: 'custom', instruction: 'Say I never lived at 42 Former Street' }), { params: Promise.resolve({ id: 'dispute-1' }) });
+
+    expect(response.status).toBe(422);
+    expect((await response.json()).error).toContain('Edit it by hand');
+    expect(rewriteLetterMock.mock.calls).toEqual([]);
+    expect(dbMock.update).not.toHaveBeenCalled();
+  });
+
+  it('still rewrites a combined letter of tradelines only, sending exactly the saved text', async () => {
+    const letterContent = 'Please investigate Example Creditor.';
+    mockDisputeQueries({ ...dispute, itemKind: 'tradeline', negativeItemId: null, letterContent, letterContextSnapshot: snapshot([tradeline, { id: 'item-2', kind: 'tradeline' }]) } as unknown as typeof dispute);
+    rewriteLetterMock.mockResolvedValue({ letter: 'x', blocked: true, findings: [], attempts: 1 });
+
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
+    await POST(request({ mode: 'rewrite' }), { params: Promise.resolve({ id: 'dispute-1' }) });
+
+    expect(rewriteLetterMock.mock.calls.map(([params]) => params.currentLetter)).toEqual([letterContent]);
+  });
 });

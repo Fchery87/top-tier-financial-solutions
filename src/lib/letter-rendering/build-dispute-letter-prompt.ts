@@ -1,5 +1,6 @@
 import type { Selection } from '@/lib/letter-library-selector';
-import { BUREAU_ADDRESSES, getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
+import { getNonBureauReasonDescriptions, getPromptReasonDescriptions } from './letter-prompt-data';
+import { requireBureauMailingAddress } from '@/lib/bureau-address';
 import { formatCalendarDate } from './letter-dates';
 import { nonBureauStrategy, type RecipientAddress } from '@/lib/non-bureau-dispute';
 import { nonBureauMethodologyFor, renderNonBureauRecipient, reportedInfoToken } from './non-bureau-letter';
@@ -40,12 +41,6 @@ function formatItemType(type: string): string {
   return type.split('_').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
 }
 
-function getReasonDescriptions(reasonCodes: string[]): string {
-  return reasonCodes
-    .map((code) => REASON_CODE_DESCRIPTIONS[code] || code)
-    .join(' Additionally, ');
-}
-
 function buildMetro2ViolationsSection(violations?: string[]): string {
   if (!violations || violations.length === 0) return '';
   const uniqueViolations = [...new Set(violations.filter(Boolean))];
@@ -64,7 +59,7 @@ function buildMetro2ViolationsSection(violations?: string[]): string {
 
 function formatRecipientAddress(input: DisputeLetterPromptInput): string {
   if (input.targetRecipient === 'bureau') {
-    return BUREAU_ADDRESSES[input.itemData.bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion;
+    return requireBureauMailingAddress(input.itemData.bureau);
   }
 
   return renderNonBureauRecipient(input.itemData.creditorName, input.recipientAddress);
@@ -75,7 +70,7 @@ function formatRecipientAddress(input: DisputeLetterPromptInput): string {
  * It has no database, policy, or provider dependency.
  */
 export function buildDisputeLetterPrompt(params: DisputeLetterPromptInput): string {
-  const reasonDescription = getReasonDescriptions(params.reasonCodes);
+  const reasonDescription = getPromptReasonDescriptions(params.reasonCodes);
   const nonBureauMethodology = nonBureauMethodologyFor(params.targetRecipient, params.methodology);
   const nonBureauReason = nonBureauMethodology ? getNonBureauReasonDescriptions(params.reasonCodes) : '';
   // Metro 2 findings are bureau-dispute material; a furnisher or collector letter does not carry them.

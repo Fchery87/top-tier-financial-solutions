@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { isDisputeReasonCode } from '@/lib/dispute-reason-codes';
+import { ALL_BUREAU_IDS } from '@/lib/typed-dispute-items';
+import type { SpecificBureau } from '@/lib/tradeline-matching';
 import { addToNextRound, loadNextRound, removeFromNextRound } from '@/lib/next-round-store';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -18,7 +20,8 @@ const addSchema = z.object({
 
 const removeSchema = z.object({
   negative_item_id: z.string().min(1).max(200),
-  bureaus: z.array(bureau).min(1).max(3).optional(),
+  // A round-0 or secondary-bureau entry can sit with any agency; only a tradeline is added here, by the big three.
+  bureaus: z.array(z.enum(ALL_BUREAU_IDS)).min(1).max(ALL_BUREAU_IDS.length).optional(),
 }).strict();
 
 type Params = { params: Promise<{ id: string }> };
@@ -94,7 +97,7 @@ export async function DELETE(request: NextRequest, { params }: Params) {
     const result = await removeFromNextRound({
       clientId,
       negativeItemId: parsed.data.negative_item_id,
-      bureaus: parsed.data.bureaus ?? null,
+      bureaus: (parsed.data.bureaus as SpecificBureau[] | undefined) ?? null,
       actorUserId: adminUser.id,
       now: new Date(),
     });

@@ -107,3 +107,36 @@ describe('StepReview Letter Studio integration', () => {
     expect(context.setCurrentStep).toHaveBeenCalledWith(3);
   });
 });
+
+describe('StepReview sent letters', () => {
+  const context = (sent: string[]) => {
+    const base = buildContext();
+    return {
+      ...base,
+      generatedLetters: [{ ...base.generatedLetters[0], id: 'draft-a', bureau: 'experian' }, { ...base.generatedLetters[0], id: 'draft-b', bureau: 'equifax' }],
+      submissionMethodsByLetter: { 'draft-a': 'email', 'draft-b': 'email' },
+      sentLetterIds: new Set(sent),
+    };
+  };
+
+  it('makes a sent letter read-only and says it is sent', () => {
+    useWizardContextMock.mockReturnValue(context(['draft-a']));
+    render(<StepReview />);
+
+    expect(screen.getByLabelText('experian submission method')).toBeDisabled();
+    expect(screen.getByLabelText('experian tracking number')).toHaveAttribute('readonly');
+    expect(screen.getByLabelText('experian tracking number')).toHaveAccessibleDescription(/sent/i);
+    expect(screen.getByLabelText('equifax submission method')).toBeEnabled();
+    expect(screen.getByLabelText('equifax tracking number')).not.toHaveAttribute('readonly');
+    expect(screen.getByLabelText('Send Date')).toBeEnabled();
+    expect(screen.getByRole('button', { name: /mark 1 remaining dispute as sent/i })).toBeEnabled();
+  });
+
+  it('locks the shared date and the button once every letter is sent', () => {
+    useWizardContextMock.mockReturnValue(context(['draft-a', 'draft-b']));
+    render(<StepReview />);
+
+    expect(screen.getByLabelText('Send Date')).toBeDisabled();
+    expect(screen.getByRole('button', { name: /all disputes marked as sent/i })).toBeDisabled();
+  });
+});

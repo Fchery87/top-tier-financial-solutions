@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { recordAdminActivity } from '@/lib/admin-activity';
@@ -8,6 +9,9 @@ import {
   writeDisputeEscalationFailure,
 } from '@/lib/dispute-escalation-runner';
 import { logServerEvent } from '@/lib/server-logger';
+import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
+
+const runSchema = z.strictObject({ dryRun: z.boolean() });
 
 export async function POST(request: NextRequest) {
   const adminUser = await requireCapability('settings:write');
@@ -15,9 +19,11 @@ export async function POST(request: NextRequest) {
     return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
   }
 
+  // A live run drafts letters, so it needs an explicit dryRun: false; anything unreadable starts nothing.
+  const body = await readJsonBody(request, runSchema);
+  if (body.kind !== 'valid') return validationErrorResponse(body);
+  const { dryRun } = body.data;
   try {
-    const body = await request.json().catch(() => ({})) as { dryRun?: boolean };
-    const dryRun = !!body.dryRun;
 
     const result = await runDisputeEscalationAutomation({ dryRun });
     await db.transaction(async (tx) => {
@@ -32,7 +38,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     logServerEvent({ level: 'error', event: 'server.app.api.admin.automation.dispute.escalations.run.error', error: error });
     try {
-      await writeDisputeEscalationFailure(error);
+      await writeDisputeEscalationFailure(dryRun);
     } catch (settingsError) {
       logServerEvent({ level: 'error', event: 'server.app.api.admin.automation.dispute.escalations.run.error', error: settingsError });
     }

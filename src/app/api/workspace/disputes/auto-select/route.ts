@@ -1,15 +1,14 @@
 import { NextResponse } from 'next/server';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
-import { db } from '@/db/client';
 import {
   analyzeNegativeItems,
   consolidateReasonCodes,
   getBestMethodologyForBatch,
 } from '@/lib/ai-letter-generator';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
+import { loadCreditorOutcomeRows } from '@/lib/creditor-outcomes';
 import { buildCreditorStrategyInsights, getRecommendedMethodologyForCreditor } from '@/lib/creditor-strategy-insights';
-import { disputeOutcomes } from '@/db/schema';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadClientResidenceState } from '@/lib/letter-consumer-identity';
 import { toAnalysisInput } from '@/lib/disputes/item-analysis';
@@ -65,14 +64,7 @@ export async function POST(request: Request) {
     );
 
     try {
-      const outcomeRows = await db
-        .select({
-          creditorName: disputeOutcomes.creditorName,
-          methodology: disputeOutcomes.methodology,
-          itemType: disputeOutcomes.itemType,
-          outcome: disputeOutcomes.outcome,
-        })
-        .from(disputeOutcomes);
+      const outcomeRows = await loadCreditorOutcomeRows();
       const insights = buildCreditorStrategyInsights(outcomeRows);
       const prioritizedCreditor = items.find(item => recommendedItemIds.includes(item.id))?.creditorName ?? items[0]?.creditorName;
       const historicalMethodology = prioritizedCreditor

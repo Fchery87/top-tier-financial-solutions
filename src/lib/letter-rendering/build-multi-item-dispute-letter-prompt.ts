@@ -1,5 +1,6 @@
 import type { Selection } from '@/lib/letter-library-selector';
-import { BUREAU_ADDRESSES, getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-prompt-data';
+import { getNonBureauReasonDescriptions, getPromptReasonDescriptions } from './letter-prompt-data';
+import { requireBureauMailingAddress } from '@/lib/bureau-address';
 import { formatCalendarDate } from './letter-dates';
 import { nonBureauStrategy, type RecipientAddress } from '@/lib/non-bureau-dispute';
 import { nonBureauMethodologyFor, renderNonBureauRecipient, reportedInfoToken } from './non-bureau-letter';
@@ -39,12 +40,6 @@ function formatItemType(type: string): string {
   return type.split('_').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
 }
 
-function getReasonDescriptions(reasonCodes: string[]): string {
-  return reasonCodes
-    .map((code) => REASON_CODE_DESCRIPTIONS[code] || code)
-    .join(' Additionally, ');
-}
-
 function buildMetro2ViolationsSection(violations?: string[]): string {
   if (!violations || violations.length === 0) return '';
   const uniqueViolations = [...new Set(violations.filter(Boolean))];
@@ -66,12 +61,12 @@ function buildMetro2ViolationsSection(violations?: string[]): string {
  * It does not query data or decide policy, eligibility, or persistence.
  */
 export function buildMultiItemDisputeLetterPrompt(params: MultiItemDisputeLetterPromptInput): string {
-  const reasonDescription = getReasonDescriptions(params.reasonCodes);
+  const reasonDescription = getPromptReasonDescriptions(params.reasonCodes);
   const nonBureauMethodology = nonBureauMethodologyFor(params.targetRecipient, params.methodology);
   const nonBureauReason = nonBureauMethodology ? getNonBureauReasonDescriptions(params.reasonCodes) : '';
   const metro2Section = nonBureauMethodology ? '' : buildMetro2ViolationsSection(params.metro2Violations);
   const recipientAddress = params.targetRecipient === 'bureau'
-    ? (BUREAU_ADDRESSES[params.bureau.toLowerCase()] || BUREAU_ADDRESSES.transunion)
+    ? requireBureauMailingAddress(params.bureau)
     : renderNonBureauRecipient(params.items[0]?.creditorName ?? 'Credit Dispute Department', params.recipientAddress);
   const itemsList = params.items.map((item, index) => {
     const maskedAccountNumber = item.accountNumber ? `****${item.accountNumber.slice(-4)}` : '';

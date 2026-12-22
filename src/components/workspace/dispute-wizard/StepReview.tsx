@@ -38,12 +38,16 @@ export function StepReview() {
     setGeneratedLetters,
     trackingNumbersByLetter, setTrackingNumbersByLetter,
     submissionMethodsByLetter, setSubmissionMethodsByLetter, bulkSendDate, setBulkSendDate,
-    markingAsSent, bulkSentSuccess, handleBulkMarkAsSent,
+    markingAsSent, bulkSentSuccess, sentLetterIds, handleBulkMarkAsSent,
     selectedEvidenceIds, evidenceDocuments,
     setShowEvidenceUploadModal,
     handleRemoveEvidence, copyToClipboard, downloadLetter,
     renderValidationMessages,
   } = ctx;
+
+  const sentCount = generatedLetters.filter((letter) => sentLetterIds?.has(letter.id)).length;
+  const unsentCount = generatedLetters.length - sentCount;
+  const allSent = generatedLetters.length > 0 && unsentCount === 0;
 
   return (
     <div className="space-y-4">
@@ -133,25 +137,38 @@ export function StepReview() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div>
-            <label className="text-sm font-medium mb-1 block">Send Date</label>
-            <Input type="date" value={bulkSendDate} onChange={(e) => setBulkSendDate(e.target.value)} />
-            <p className="text-xs text-muted-foreground mt-1">Defaults to today if not set</p>
+            <label htmlFor="bulk-send-date" className="text-sm font-medium mb-1 block">Send Date</label>
+            <Input id="bulk-send-date" type="date" value={bulkSendDate} disabled={allSent} onChange={(e) => setBulkSendDate(e.target.value)} />
+            <p className="text-xs text-muted-foreground mt-1">
+              {sentCount > 0 ? 'Applies only to letters not yet marked sent' : 'Defaults to today if not set'}
+            </p>
           </div>
           <div className="space-y-2">
             <p className="text-sm font-medium">Submission method and tracking number by letter</p>
-            {letterLabels(generatedLetters, ctx.targetRecipient).map(({ id, label }) => (
+            {letterLabels(generatedLetters, ctx.targetRecipient).map(({ id, label }) => {
+              const sent = sentLetterIds?.has(id) ?? false;
+              const sentNoteId = sent ? `sent-note-${id}` : undefined;
+              return (
               <div key={id} className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
-                <span className="text-sm truncate">{label}</span>
-                <select aria-label={`${label} submission method`} value={submissionMethodsByLetter?.[id] ?? ''} onChange={(event) => setSubmissionMethodsByLetter?.({ ...(submissionMethodsByLetter ?? {}), [id]: event.target.value })} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+                <div className="min-w-0">
+                  <span className="text-sm truncate block">{label}</span>
+                  {sent && <span id={sentNoteId} className="text-xs text-success flex items-center gap-1"><CheckCircle className="w-3 h-3" aria-hidden="true" />Sent. These details can no longer be changed here.</span>}
+                </div>
+                <select aria-label={`${label} submission method`} aria-describedby={sentNoteId} disabled={sent} value={submissionMethodsByLetter?.[id] ?? ''} onChange={(event) => setSubmissionMethodsByLetter?.({ ...(submissionMethodsByLetter ?? {}), [id]: event.target.value })} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50">
                   <option value="" disabled>Choose a method</option>
                   {SUBMISSION_METHODS.map((method) => <option key={method.value} value={method.value}>{method.label}</option>)}
                 </select>
-                <Input aria-label={`${label} tracking number`} placeholder="Tracking number (optional)" value={trackingNumbersByLetter?.[id] ?? ''} onChange={(event) => setTrackingNumbersByLetter?.({ ...(trackingNumbersByLetter ?? {}), [id]: event.target.value })} />
+                <Input aria-label={`${label} tracking number`} aria-describedby={sentNoteId} readOnly={sent} placeholder="Tracking number (optional)" value={trackingNumbersByLetter?.[id] ?? ''} onChange={(event) => setTrackingNumbersByLetter?.({ ...(trackingNumbersByLetter ?? {}), [id]: event.target.value })} />
               </div>
-            ))}
+              );
+            })}
           </div>
-          <Button className="w-full" onClick={handleBulkMarkAsSent} disabled={markingAsSent || generatedLetters.length === 0 || generatedLetters.some((letter) => !submissionMethodsByLetter?.[letter.id])}>
-            {markingAsSent ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Saving Disputes...</> : <><CheckCircle className="w-4 h-4 mr-2" />Mark All {generatedLetters.length} Disputes as Sent</>}
+          <Button className="w-full" onClick={handleBulkMarkAsSent} disabled={markingAsSent || generatedLetters.length === 0 || allSent || generatedLetters.some((letter) => !submissionMethodsByLetter?.[letter.id])}>
+            {markingAsSent ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Saving Disputes...</> : <><CheckCircle className="w-4 h-4 mr-2" />{allSent
+              ? 'All disputes marked as sent'
+              : sentCount > 0
+                ? `Mark ${unsentCount} remaining ${unsentCount === 1 ? 'dispute' : 'disputes'} as sent`
+                : `Mark All ${generatedLetters.length} Disputes as Sent`}</>}
           </Button>
           {bulkSentSuccess && (
             <div className="p-3 rounded-lg bg-success/10 border border-success/30 text-success text-sm flex items-center gap-2">

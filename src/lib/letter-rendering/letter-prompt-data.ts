@@ -1,31 +1,5 @@
 import { REASON_CODE_LETTER_DESCRIPTIONS, REASON_CODE_NON_BUREAU_DESCRIPTIONS } from '@/lib/dispute-reason-codes';
 
-export const BUREAU_ADDRESSES: Record<string, string> = {
-  transunion: `TransUnion Consumer Solutions
-P.O. Box 2000
-Chester, PA 19016-2000`,
-  experian: `Experian
-P.O. Box 4500
-Allen, TX 75013`,
-  equifax: `Equifax Information Services LLC
-P.O. Box 740256
-Atlanta, GA 30374-0256`,
-  lexisnexis: `LexisNexis Risk Solutions Consumer Center
-P.O. Box 105108
-Atlanta, GA 30348-5108`,
-  innovis: `Innovis Consumer Assistance
-P.O. Box 530088
-Atlanta, GA 30353-0088`,
-  chexsystems: `Chex Systems, Inc.
-Attn: Consumer Relations
-P.O. Box 583399
-Minneapolis, MN 55458`,
-  ews: `Early Warning Services, LLC
-Attn: Consumer Services
-5801 N. Pima Road
-Scottsdale, AZ 85250`,
-};
-
 export const REASON_CODE_DESCRIPTIONS: Record<string, string> = REASON_CODE_LETTER_DESCRIPTIONS;
 
 /**
@@ -38,7 +12,15 @@ export const NON_BUREAU_REASON_DESCRIPTIONS: Record<string, string> = REASON_COD
 /** The recipient-safe statement of each reason code that has one; empty when none does. */
 export function getNonBureauReasonDescriptions(reasonCodes: string[]): string {
   return [...new Set(reasonCodes)]
-    .map(code => NON_BUREAU_REASON_DESCRIPTIONS[code])
+    .map(code => Object.hasOwn(NON_BUREAU_REASON_DESCRIPTIONS, code) ? NON_BUREAU_REASON_DESCRIPTIONS[code] : '')
     .filter((text): text is string => Boolean(text))
     .join(' ');
+}
+
+/** What a provider prompt says about the reason codes. An unknown code is left out: it may be free text. */
+export function getPromptReasonDescriptions(reasonCodes: string[]): string {
+  return reasonCodes
+    .filter(code => Object.hasOwn(REASON_CODE_DESCRIPTIONS, code))
+    .map(code => REASON_CODE_DESCRIPTIONS[code])
+    .join(' Additionally, ');
 }
