@@ -1,3 +1,4 @@
+import { COMPANY_NAME } from '@/lib/company';
 import { OWNERSHIP_CLAIM_TYPES } from '@/lib/high-risk-claim-registry';
 
 export interface LetterLintItemContext {
@@ -74,9 +75,49 @@ const claimsValidationWindow = (text: string) => text.split(/(?<=[.!?])\s+|\n+/)
   VALIDATION_WINDOW_PATTERNS.some(pattern => pattern.test(sentence))
   || (COLLECTION_NOTICE_PATTERN.test(sentence) && DAY_COUNT_PATTERN.test(sentence)));
 
+/**
+ * A letter is the client's own, filed under the client's name: it never names this business or speaks for the client
+ * as a representative. The patterns are narrow, so "your firm" and "on behalf of my late father" stay allowed.
+ */
+const COMPANY_VOICE_PATTERNS = [
+  /\btop[\s-]+tier[\s-]+financial\b/i,
+  /\b(?:my|our)\s+clients?\b/i,
+  /\bour\s+(?:law\s+)?firm\b/i,
+  /\bwe\s+(?:represent\b|are\s+(?:writing|disputing)\s+on\s+behalf\b|have\s+been\s+(?:retained|hired|authori[sz]ed)\b)/i,
+  /\b(?:this\s+firm|our\s+(?:office|agency))\s+(?:represents|has\s+been\s+(?:retained|hired|authori[sz]ed))\b/i,
+  /\bon\s+behalf\s+of\s+(?:(?:the|our|my|this|above[- ]named|undersigned)\s+)*(?:client|consumer|customer)\b/i,
+];
+
+const collapse = (text: string) => text.replace(/\s+/g, ' ').toLowerCase();
+
+/** Whether the text is in the company's voice. A creditor's own name is taken out first, so it never counts. */
+function speaksAsCompany(text: string, creditorNames: Array<string | undefined>, consumerName?: string): boolean {
+  const names = creditorNames.map(name => collapse(name ?? '').trim()).filter(name => name.length > 2)
+    .sort((a, b) => b.length - a.length);
+  const own = names.reduce((rest, name) => rest.split(name).join(' '), collapse(text));
+  if (COMPANY_VOICE_PATTERNS.some(pattern => pattern.test(own)) || own.includes(collapse(COMPANY_NAME))) return true;
+  return Boolean(consumerName) && own.includes(`on behalf of ${collapse(consumerName as string)}`);
+}
+
+/** The name in the header a rendered letter opens with, if the text has one. */
+function headerName(letter: string): string | undefined {
+  const first = letter.split('\n')[0].trim();
+  return first && first.length <= 80 && !/[:.,]$|^re\b/i.test(first) ? first : undefined;
+}
+
 /** The block findings that apply to any text going into a letter, whether a whole letter or a note staff typed. */
-export function lintLetterText(text: string, options: { nonBureau?: boolean; debtValidation?: boolean }): LetterLintFinding[] {
+export function lintLetterText(
+  text: string,
+  options: { nonBureau?: boolean; debtValidation?: boolean; creditorNames?: Array<string | undefined>; consumerName?: string },
+): LetterLintFinding[] {
   const findings: LetterLintFinding[] = [];
+  if (speaksAsCompany(text, options.creditorNames ?? [], options.consumerName)) {
+    findings.push({
+      code: 'company_voice',
+      severity: 'block',
+      message: 'A letter is the client\'s own. It may not name the company or speak for the client, as in "my client", "on behalf of the client" or "our firm".',
+    });
+  }
   if (STAFF_WARNING_PATTERN.test(text)) {
     findings.push({ code: 'staff_warning', severity: 'block', message: 'Text carries a warning meant for staff. Remove it before it goes into a letter.' });
   }
@@ -105,7 +146,8 @@ const ORIGINAL_CREDITOR_LINE_PATTERN = /^Original Creditor:\s*(.+)$/gim;
 const STATUTE_PATTERNS = [
   /15\s+U\.S\.C\.\s*§+\s*([\dA-Za-z\-]+(?:\([a-z0-9]+\))*)/gi,
   /FCRA\s*(?:Section|§)\s*([\dA-Za-z\-]+(?:\([a-z0-9]+\))*)/gi,
-  /FDCPA\s*(?:Section|§)?\s*([\dA-Za-z\-]+(?:\([a-z0-9]+\))*)/gi,
+  // "FDCPA 15 U.S.C. § 1692g" cites 1692g, which the first pattern reads; "15" is the title, not a section.
+  /FDCPA\s*(?:Section|§)?\s*(?!\d+\s+U\.S\.C)([\dA-Za-z\-]+(?:\([a-z0-9]+\))*)/gi,
 ];
 
 const ALLOWED_STATUTE_TOKENS = new Set([
@@ -213,7 +255,12 @@ export function lintGeneratedLetter(letter: string, context: LetterLintContext):
   }
 
   // Enclosure names are file names, not claims the letter makes.
-  findings.push(...lintLetterText(letter.split(/^Enclosures:\s*$/m)[0], { nonBureau: context.nonBureau, debtValidation: context.debtValidation }));
+  findings.push(...lintLetterText(letter.split(/^Enclosures:\s*$/m)[0], {
+    nonBureau: context.nonBureau,
+    debtValidation: context.debtValidation,
+    creditorNames: context.items.flatMap(item => [item.creditorName, item.originalCreditor]),
+    consumerName: headerName(letter),
+  }));
 
   if (context.creditorUnverifiable) {
     findings.push({

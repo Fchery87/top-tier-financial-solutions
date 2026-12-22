@@ -9,6 +9,7 @@
  * If no provider is configured, emails are logged but not sent (dev mode).
  */
 
+import { COMPANY_NAME } from '@/lib/company';
 import { db } from '@/db/client';
 import { 
   emailTemplates, 
@@ -89,7 +90,7 @@ export interface SendEmailOptions {
 
 // Company info from environment or defaults
 const getCompanyInfo = () => ({
-  company_name: process.env.COMPANY_NAME || 'Top Tier Financial Solutions',
+  company_name: COMPANY_NAME,
   company_phone: process.env.COMPANY_PHONE || '',
   company_email: process.env.COMPANY_EMAIL || process.env.EMAIL_FROM || '',
   company_address: process.env.COMPANY_ADDRESS || '',
