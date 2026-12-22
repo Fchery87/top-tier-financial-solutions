@@ -1,5 +1,9 @@
+import { companyStrategyRefusal } from '@/lib/disputes/strategy-recipient';
+import { lintRefusalBody } from '@/lib/letter-rendering/lint-refusal';
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { REASON_CODE_DESCRIPTIONS } from '@/lib/letter-rendering/letter-prompt-data';
 import { db } from '@/db/client';
 import { clients, inquiryDisputes, personalInfoDisputes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
@@ -29,7 +33,7 @@ import { cfpbRefusalResponse } from '@/lib/cfpb-packets/refusal';
 import { decryptDisputeData, decryptPersonalInfoDisputeData, readableDecryptedValue } from '@/lib/db-encryption';
 import { PERSONAL_INFO_UNREADABLE_BODY } from '@/lib/disputes/personal-info-refusal';
 import { isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
-import { RECIPIENT_ADDRESS_REQUIRED_BODY, RECIPIENT_NAME_MISMATCH_BODY, recipientNameMismatch, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
+import { RECIPIENT_NAME_MISMATCH_BODY, recipientNameMismatch, recipientAddressRequired, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
 import { normalizeCreditorName } from '@/lib/creditor-address-store';
 
 import { normalizeDisputeItemKind, type DisputeItemKind } from '@/lib/high-risk-claim-registry';
@@ -52,6 +56,8 @@ interface DisputeItemPayload {
   dateReported?: string | null;
   riskSeverity?: string | null;
 }
+
+const itemInstructionsSchema = z.record(z.string(), z.string().max(2000));
 
 /** The canonical item kind (typed-dispute-items vocabulary) of a payload's `kind`. */
 function canonicalItemKind(kind: DisputeItemPayload['kind']): 'tradeline' | 'personal_info' | 'inquiry' | 'secondary_bureau' {
@@ -171,11 +177,13 @@ async function checkDisputeCycle(body: Record<string, unknown>, clientId: string
   }
 
   const bureauKey = bureau.toLowerCase();
-  if (roundRefs.some((ref) => ref.kind !== 'tradeline')) return { ok: true, cycle };
+  // Only tradelines have a per-bureau report to check; an inquiry or personal item lettered with them changes nothing.
+  const tradelineIds = [...new Set(roundRefs.filter((ref) => ref.kind === 'tradeline').map((ref) => ref.id))];
+  if (tradelineIds.length === 0) return { ok: true, cycle };
   if ((body.targetRecipient ?? 'bureau') !== 'bureau' || !(bureauKey in BUREAU_FLAGS)) return { ok: true, cycle };
   const flag = BUREAU_FLAGS[bureauKey as keyof typeof BUREAU_FLAGS];
 
-  const notInEntry = roundIds.filter((id) => !entries.get(id)?.bureaus.includes(bureauKey as never));
+  const notInEntry = tradelineIds.filter((id) => !entries.get(id)?.bureaus.includes(bureauKey as never));
   if (notInEntry.length > 0) {
     return { ok: false, response: NextResponse.json({
       error: `This item is not in the round list for ${BUREAU_LABELS[bureauKey as keyof typeof BUREAU_FLAGS]}`,
@@ -185,9 +193,9 @@ async function checkDisputeCycle(body: Record<string, unknown>, clientId: string
   }
 
   // Only this client's items: a round entry naming another client's item is refused, not lettered.
-  const byId = await loadClientNegativeItems(clientId, roundIds);
+  const byId = await loadClientNegativeItems(clientId, tradelineIds);
   if (!byId) return { ok: false, response: NextResponse.json(NEGATIVE_ITEM_NOT_FOUND_BODY, { status: 404 }) };
-  const dropped = roundIds.filter((id) => byId.get(id)?.[flag] !== true);
+  const dropped = tradelineIds.filter((id) => byId.get(id)?.[flag] !== true);
   if (dropped.length > 0) {
     const names = dropped.map((id) => byId.get(id)?.creditorName || 'An item').join(', ');
     return { ok: false, response: NextResponse.json({
@@ -239,7 +247,7 @@ async function resolveLetterRecipient(input: {
     entityType: input.recipient === 'collector' ? 'collector' : 'furnisher',
     inline: input.inline,
   });
-  if (!address) return { ok: false, response: NextResponse.json(RECIPIENT_ADDRESS_REQUIRED_BODY, { status: 400 }) };
+  if (!address) return { ok: false, response: NextResponse.json(recipientAddressRequired(creditor), { status: 400 }) };
   return { ok: true, address };
 }
 
@@ -275,6 +283,8 @@ async function postHandler(request: NextRequest) {
       priorDisputeId,
       recipientAddress: inlineRecipientAddress,
       dunningNoticeDate,
+      generationMethod,
+      perItemInstructions,
     } = body;
     const engagementIdFromBody: string | null = typeof body.serviceEngagementId === 'string' && body.serviceEngagementId ? body.serviceEngagementId : null;
     const resolvedRequestedRecipient = deriveTargetRecipient({ targetRecipient, disputeType, methodology });
@@ -291,8 +301,30 @@ async function postHandler(request: NextRequest) {
       return NextResponse.json({ error: 'Unknown bureau' }, { status: 400 });
     }
 
+    if (generationMethod !== undefined && generationMethod !== 'ai' && generationMethod !== 'template') {
+      return NextResponse.json({ error: 'generationMethod must be ai or template' }, { status: 400 });
+    }
+    const templateOnly = generationMethod === 'template';
+    const instructions = itemInstructionsSchema.safeParse(perItemInstructions ?? {});
+    if (!instructions.success) {
+      return NextResponse.json({ error: 'perItemInstructions must be text of up to 2000 characters per item' }, { status: 400 });
+    }
+
+    const strategyRefusal = companyStrategyRefusal({ methodology, disputeType, targetRecipient });
+    if (strategyRefusal) {
+      return NextResponse.json({ error: strategyRefusal }, { status: 400 });
+    }
     if (isInvalidDunningNoticeDate(dunningNoticeDate)) {
-      return NextResponse.json({ error: 'dunningNoticeDate must be a valid date' }, { status: 400 });
+      return NextResponse.json({ error: 'dunningNoticeDate must be a past or present date as YYYY-MM-DD' }, { status: 400 });
+    }
+    // One notice date belongs to one debt and only a debt-validation letter states it. Every item a letter lists is
+    // one of the debts it asks about.
+    const debtCount = new Set(letterItemRefs(body).map(ref => ref.id)).size;
+    if (typeof dunningNoticeDate === 'string' && methodology !== 'debt_validation') {
+      return NextResponse.json({ error: 'A collection notice date applies only to a debt-validation letter' }, { status: 400 });
+    }
+    if (typeof dunningNoticeDate === 'string' && debtCount > 1) {
+      return NextResponse.json({ error: 'One collection notice date cannot cover several debts. Send it with one debt at a time.' }, { status: 400 });
     }
 
     const archived = await clientArchivedResponse(clientId);
@@ -303,6 +335,12 @@ async function postHandler(request: NextRequest) {
         { error: 'At least one reason code is required' },
         { status: 400 }
       );
+    }
+    // An unknown code is dropped, never printed or sent to a provider.
+    const knownReasonCodes: string[] = (Array.isArray(requestedReasonCodes) ? requestedReasonCodes : [])
+      .filter((code: unknown): code is string => typeof code === 'string' && Object.hasOwn(REASON_CODE_DESCRIPTIONS, code));
+    if (knownReasonCodes.length === 0) {
+      return NextResponse.json({ error: 'Choose a reason from the list', code: 'INVALID_VALUE' }, { status: 400 });
     }
 
     // A not-disputing item never goes into a letter, whichever way the request names it: the server
@@ -365,8 +403,8 @@ async function postHandler(request: NextRequest) {
     // Cross-Bureau Mismatches, Item Timeline and tradeline findings. A request's own metro2Violations are not used.
     const tradelineIds = letterItemRefs(body).filter(ref => ref.kind === 'tradeline').map(ref => ref.id);
     const crossBureau = resolvedRequestedRecipient === 'bureau'
-      ? await bureauLetterReasons({ clientId, itemIds: tradelineIds, bureau, round: typeof round === 'number' ? round : 1, reasonCodes: requestedReasonCodes })
-      : { reasonCodes: requestedReasonCodes, metro2Violations: requestedMetro2Violations };
+      ? await bureauLetterReasons({ clientId, itemIds: tradelineIds, bureau, round: typeof round === 'number' ? round : 1, reasonCodes: knownReasonCodes })
+      : { reasonCodes: knownReasonCodes, metro2Violations: requestedMetro2Violations };
     const { reasonCodes, metro2Violations } = crossBureau;
 
     // Policy is decided here from the database; a caller-supplied
@@ -388,10 +426,15 @@ async function postHandler(request: NextRequest) {
     }
     const { policyDecision, evidencePacketIds } = claimDecision;
     const resolvedRecipient = policyDecision.targetRecipient;
-    // A request that leaves the dunning notice date out reuses the one recorded for the same recipient (a regeneration).
-    const dunningFor = async (creditorName: string | null | undefined) => recipientNeedsAddress(resolvedRecipient)
-      ? resolveDunningNoticeDate({ requested: dunningNoticeDate, clientId, itemIds: letterItemRefs(body).map(ref => ref.id), creditorName })
-      : { letter: typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null, record: parseDunningNoticeDate(dunningNoticeDate) };
+    // The collection notice date is recorded on the dispute only: no letter or prompt carries it. A request that leaves
+    // it out keeps the one recorded for the same recipient (a regeneration), where a date sent now would be accepted.
+    const noticeDateApplies = methodology === 'debt_validation' && debtCount <= 1;
+    const dunningFor = async (creditorName: string | null | undefined) => {
+      if (!noticeDateApplies && dunningNoticeDate !== null) return undefined;
+      return recipientNeedsAddress(resolvedRecipient)
+        ? resolveDunningNoticeDate({ requested: dunningNoticeDate, clientId, itemIds: letterItemRefs(body).map(ref => ref.id), creditorName })
+        : parseDunningNoticeDate(dunningNoticeDate);
+    };
 
     if (resolvedRecipient === 'cfpb') {
       // The packet carries the client's records: reading it needs clients:read as well, like the mail packet routes.
@@ -568,10 +611,10 @@ async function postHandler(request: NextRequest) {
       });
       if (!combinedRecipient.ok) return combinedRecipient.response;
       const recipientAddress = combinedRecipient.address;
-      const dunning = await dunningFor(validItems[0] ? mapPayloadToItemData(validItems[0]).creditorName : null);
+      const dunningRecord = await dunningFor(validItems[0] ? mapPayloadToItemData(validItems[0]).creditorName : null);
 
-      // Generate combined letter
-      const combinedSelection = await selectLibraryForGeneration({
+      // Generate combined letter. A template uses no library entry, so none is chosen or credited for it.
+      const combinedSelection = templateOnly ? undefined : await selectLibraryForGeneration({
         round: typeof round === 'number' ? round : 1,
         targetRecipient: resolvedRecipient,
         bureau,
@@ -586,13 +629,15 @@ async function postHandler(request: NextRequest) {
         clientData: consumer,
         items: validItems.map(item => ({
           ...mapPayloadToItemData(item),
+          // Only the deterministic template prints an item's instruction; a provider never receives it.
+          instruction: templateOnly && Object.hasOwn(instructions.data, item.id) ? instructions.data[item.id].trim() || undefined : undefined,
         })),
+        templateOnly,
         bureau: bureau,
         reasonCodes: reasonCodes,
         customReason: customReason,
          methodology: methodology,
          recipientAddress,
-         dunningNoticeDate: dunning.letter,
         metro2Violations: metro2Violations,
         enclosures: enclosures,
         librarySelection: combinedSelection,
@@ -624,7 +669,7 @@ async function postHandler(request: NextRequest) {
         actorUserId: adminUser.id,
          evidencePacketIds,
          enclosureIds,
-         dunningNoticeDate: dunning.record,
+         dunningNoticeDate: dunningRecord,
         disputeCycleId: disputeCycle?.id,
       });
       await markRoundLettersGenerated(disputeCycle, adminUser.id);
@@ -679,8 +724,8 @@ async function postHandler(request: NextRequest) {
     });
     if (!singleRecipient.ok) return singleRecipient.response;
     const recipientAddress = singleRecipient.address;
-    const dunning = await dunningFor(payloadData.creditorName);
-    const selection = await selectLibraryForGeneration({
+    const dunningRecord = await dunningFor(payloadData.creditorName);
+    const selection = templateOnly ? undefined : await selectLibraryForGeneration({
       round: typeof round === 'number' ? round : 1,
       targetRecipient: resolvedRecipient,
       bureau,
@@ -712,8 +757,8 @@ async function postHandler(request: NextRequest) {
       reasonCodes: reasonCodes,
        customReason: customReason,
        recipientAddress,
-       dunningNoticeDate: dunning.letter,
        librarySelection: selection,
+       templateOnly,
     });
 
     const snapshotItem: DisputeItemPayload = itemPayload || {
@@ -752,7 +797,7 @@ async function postHandler(request: NextRequest) {
       actorUserId: adminUser.id,
        evidencePacketIds,
        enclosureIds,
-       dunningNoticeDate: dunning.record,
+       dunningNoticeDate: dunningRecord,
       disputeCycleId: disputeCycle?.id,
     });
     await markRoundLettersGenerated(disputeCycle, adminUser.id);
@@ -773,7 +818,7 @@ async function postHandler(request: NextRequest) {
     });
   } catch (error) {
     if (isLetterLintBlockedError(error)) {
-      return NextResponse.json({ error: 'LETTER_LINT_BLOCKED' }, { status: 422 });
+      return NextResponse.json(lintRefusalBody(error), { status: 422 });
     }
     const refusal = disputeRefusalResponse(error);
     if (refusal) return refusal;

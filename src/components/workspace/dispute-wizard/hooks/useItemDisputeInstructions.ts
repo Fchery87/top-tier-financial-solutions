@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { ItemDisputeInstruction } from '../types';
-import { PRESET_DISPUTE_INSTRUCTIONS } from '../types';
+import { typedStaffText } from '@/lib/letter-rendering/staff-text';
 
 /**
  * The reason code a staff member chose for an item's instruction: the preset's
@@ -28,12 +28,10 @@ export function useItemDisputeInstructions() {
     });
   }, []);
 
+  /** What a letter may carry: only text staff typed. A preset is sent as its reason code. */
   const getInstructionText = React.useCallback((itemId: string): string => {
     const instruction = itemDisputeInstructions.get(itemId);
-    if (!instruction) return '';
-    if (instruction.instructionType === 'custom') return instruction.customText || '';
-    const preset = PRESET_DISPUTE_INSTRUCTIONS.find(p => p.code === instruction.presetCode);
-    return preset?.description || '';
+    return instruction?.instructionType === 'custom' ? typedStaffText(instruction.customText) ?? '' : '';
   }, [itemDisputeInstructions]);
 
   const updateItemCustomReasonCode = React.useCallback((itemId: string, reasonCode: string) => {

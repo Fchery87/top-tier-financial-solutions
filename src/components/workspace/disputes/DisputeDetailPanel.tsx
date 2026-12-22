@@ -66,6 +66,8 @@ interface DisputeDetailPanelProps {
   dispute: Dispute | null;
   onClose: () => void;
   onResponseLogged: () => void;
+  /** `details` shows the dispute without the response form; staff open the form from it. */
+  view?: 'response' | 'details';
 }
 
 function getErrorMessage(payload: unknown, fallback: string): string {
@@ -155,7 +157,10 @@ function formatEvidenceDocumentLabel(document: EvidenceDocument): string {
   return `${document.file_name} · ${document.file_type || 'other'} · ${uploadedOn}`;
 }
 
-export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged }: DisputeDetailPanelProps) {
+export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged, view = 'response' }: DisputeDetailPanelProps) {
+  const [loggingResponse, setLoggingResponse] = React.useState(false);
+  React.useEffect(() => { setLoggingResponse(false); }, [dispute, view]);
+  const showForm = view === 'response' || loggingResponse;
   const [responseOutcome, setResponseOutcome] = React.useState('');
   const [responseNotes, setResponseNotes] = React.useState('');
   const [responseDate, setResponseDate] = React.useState('');
@@ -360,7 +365,7 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged }:
           >
             <Card className="border-border bg-card shadow-2xl">
               <CardHeader>
-                <CardTitle>Review bureau response</CardTitle>
+                <CardTitle>{showForm ? 'Review bureau response' : 'Dispute details'}</CardTitle>
                 <CardDescription>
                   {dispute.client_name} · {dispute.bureau.toUpperCase()} · Round {dispute.round}
                 </CardDescription>
@@ -391,131 +396,135 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged }:
                   </div>
                 )}
 
-                <div>
-                  <label htmlFor="response-outcome" className="text-sm font-medium">Response outcome *</label>
-                  <select
-                    id="response-outcome"
-                    value={responseOutcome}
-                    onChange={(event) => {
-                      setResponseOutcome(event.target.value);
-                      setRecommendation(null);
-                    }}
-                    className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                  >
-                    {OUTCOME_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>{option.label}</option>
-                    ))}
-                  </select>
-                </div>
-
-                {isNoResponse ? (
-                  <div className="rounded-lg border border-warning/30 bg-warning/10 p-3">
-                    <p className="text-sm font-medium text-foreground">No bureau response recorded</p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Record this only after the recorded response deadline has elapsed. Do not add a fictitious receipt date, channel, or response document.
-                    </p>
-                  </div>
-                ) : (
+                {showForm && (
                   <>
-                    <div>
-                      <label htmlFor="response-date" className="text-sm font-medium">Response date *</label>
-                      <Input
-                        id="response-date"
-                        type="date"
-                        value={responseDate}
-                        onChange={(event) => setResponseDate(event.target.value)}
-                        className="mt-1"
-                      />
-                    </div>
+                  <div>
+                    <label htmlFor="response-outcome" className="text-sm font-medium">Response outcome *</label>
+                    <select
+                      id="response-outcome"
+                      value={responseOutcome}
+                      onChange={(event) => {
+                        setResponseOutcome(event.target.value);
+                        setRecommendation(null);
+                      }}
+                      className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                    >
+                      {OUTCOME_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>{option.label}</option>
+                      ))}
+                    </select>
+                  </div>
 
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {isNoResponse ? (
+                    <div className="rounded-lg border border-warning/30 bg-warning/10 p-3">
+                      <p className="text-sm font-medium text-foreground">No bureau response recorded</p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Record this only after the recorded response deadline has elapsed. Do not add a fictitious receipt date, channel, or response document.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
                       <div>
-                        <label htmlFor="response-channel" className="text-sm font-medium">Response channel</label>
-                        <select
-                          id="response-channel"
-                          value={responseChannel}
-                          onChange={(event) => setResponseChannel(event.target.value)}
-                          className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                        >
-                          <option value="mail">Mail</option>
-                          <option value="online">Online portal</option>
-                          <option value="email">Email</option>
-                          <option value="phone">Phone</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label htmlFor="score-impact" className="text-sm font-medium">Score impact (points)</label>
+                        <label htmlFor="response-date" className="text-sm font-medium">Response date *</label>
                         <Input
-                          id="score-impact"
-                          type="number"
-                          placeholder="e.g. 15"
-                          value={scoreImpact}
-                          onChange={(event) => setScoreImpact(event.target.value)}
+                          id="response-date"
+                          type="date"
+                          value={responseDate}
+                          onChange={(event) => setResponseDate(event.target.value)}
                           className="mt-1"
                         />
                       </div>
-                    </div>
 
-                    <div className="rounded-lg border border-border bg-muted/20 p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label htmlFor="response-document" className="text-sm font-medium">Response document *</label>
-                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-primary hover:text-primary/80">
-                          {uploadingEvidence ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-                          Upload response evidence
-                          <input
-                            className="sr-only"
-                            type="file"
-                            accept="application/pdf,text/plain,image/jpeg,image/png,image/gif,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                            onChange={handleEvidenceUpload}
-                            disabled={uploadingEvidence}
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        <div>
+                          <label htmlFor="response-channel" className="text-sm font-medium">Response channel</label>
+                          <select
+                            id="response-channel"
+                            value={responseChannel}
+                            onChange={(event) => setResponseChannel(event.target.value)}
+                            className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                          >
+                            <option value="mail">Mail</option>
+                            <option value="online">Online portal</option>
+                            <option value="email">Email</option>
+                            <option value="phone">Phone</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label htmlFor="score-impact" className="text-sm font-medium">Score impact (points)</label>
+                          <Input
+                            id="score-impact"
+                            type="number"
+                            placeholder="e.g. 15"
+                            value={scoreImpact}
+                            onChange={(event) => setScoreImpact(event.target.value)}
+                            className="mt-1"
                           />
-                        </label>
+                        </div>
                       </div>
-                      <select
-                        id="response-document"
-                        value={responseDocumentId}
-                        onChange={(event) => setResponseDocumentId(event.target.value)}
-                        disabled={loadingEvidence || uploadingEvidence}
-                        className="mt-2 h-10 w-full rounded-md border border-input bg-background px-3 text-sm disabled:cursor-not-allowed disabled:opacity-60"
-                      >
-                        <option value="">{loadingEvidence ? 'Loading controlled evidence…' : 'Select a controlled document'}</option>
-                        {evidenceDocuments.map((document) => (
-                          <option key={document.id} value={document.id}>
-                            {formatEvidenceDocumentLabel(document)}
-                          </option>
-                        ))}
-                      </select>
-                      <p className="mt-2 text-xs text-muted-foreground">
-                        Select an existing client-owned document or upload the bureau response. Files remain private controlled evidence.
-                      </p>
-                    </div>
-                  </>
-                )}
 
-                {isNoResponse && (
+                      <div className="rounded-lg border border-border bg-muted/20 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label htmlFor="response-document" className="text-sm font-medium">Response document *</label>
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-primary hover:text-primary/80">
+                            {uploadingEvidence ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                            Upload response evidence
+                            <input
+                              className="sr-only"
+                              type="file"
+                              accept="application/pdf,text/plain,image/jpeg,image/png,image/gif,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                              onChange={handleEvidenceUpload}
+                              disabled={uploadingEvidence}
+                            />
+                          </label>
+                        </div>
+                        <select
+                          id="response-document"
+                          value={responseDocumentId}
+                          onChange={(event) => setResponseDocumentId(event.target.value)}
+                          disabled={loadingEvidence || uploadingEvidence}
+                          className="mt-2 h-10 w-full rounded-md border border-input bg-background px-3 text-sm disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          <option value="">{loadingEvidence ? 'Loading controlled evidence…' : 'Select a controlled document'}</option>
+                          {evidenceDocuments.map((document) => (
+                            <option key={document.id} value={document.id}>
+                              {formatEvidenceDocumentLabel(document)}
+                            </option>
+                          ))}
+                        </select>
+                        <p className="mt-2 text-xs text-muted-foreground">
+                          Select an existing client-owned document or upload the bureau response. Files remain private controlled evidence.
+                        </p>
+                      </div>
+                    </>
+                  )}
+
+                  {isNoResponse && (
+                    <div>
+                      <label htmlFor="score-impact" className="text-sm font-medium">Score impact (points)</label>
+                      <Input
+                        id="score-impact"
+                        type="number"
+                        placeholder="e.g. 15"
+                        value={scoreImpact}
+                        onChange={(event) => setScoreImpact(event.target.value)}
+                        className="mt-1"
+                      />
+                    </div>
+                  )}
+
                   <div>
-                    <label htmlFor="score-impact" className="text-sm font-medium">Score impact (points)</label>
-                    <Input
-                      id="score-impact"
-                      type="number"
-                      placeholder="e.g. 15"
-                      value={scoreImpact}
-                      onChange={(event) => setScoreImpact(event.target.value)}
-                      className="mt-1"
+                    <label htmlFor="response-notes" className="text-sm font-medium">Notes</label>
+                    <textarea
+                      id="response-notes"
+                      value={responseNotes}
+                      onChange={(event) => setResponseNotes(event.target.value)}
+                      placeholder="Any details about this review..."
+                      className="mt-1 min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
                     />
                   </div>
+                  </>
                 )}
-
-                <div>
-                  <label htmlFor="response-notes" className="text-sm font-medium">Notes</label>
-                  <textarea
-                    id="response-notes"
-                    value={responseNotes}
-                    onChange={(event) => setResponseNotes(event.target.value)}
-                    placeholder="Any details about this review..."
-                    className="mt-1 min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                  />
-                </div>
 
                 <div className="rounded-lg border border-border/80 bg-muted/20 p-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -565,11 +574,15 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged }:
                 )}
 
                 <div className="flex gap-2 pt-4">
-                  <Button variant="outline" className="flex-1" onClick={onClose}>Cancel</Button>
-                  <Button className="flex-1" onClick={handleSubmitResponse} disabled={!responseOutcome || submitting}>
-                    {submitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                    Save response review
-                  </Button>
+                  <Button variant="outline" className="flex-1" onClick={onClose}>{showForm ? 'Cancel' : 'Close'}</Button>
+                  {showForm ? (
+                    <Button className="flex-1" onClick={handleSubmitResponse} disabled={!responseOutcome || submitting}>
+                      {submitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                      Save response review
+                    </Button>
+                  ) : !['draft', 'ready'].includes(dispute.status) && (
+                    <Button className="flex-1" onClick={() => setLoggingResponse(true)}>Log response</Button>
+                  )}
                 </div>
               </CardContent>
             </Card>

@@ -1,3 +1,5 @@
+import { buildLetterLintContextForDispute } from '../letter-lint-context';
+import { lintLetterText } from '@/lib/letter-lint';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const getLLMConfigMock = vi.hoisted(() => vi.fn());
@@ -8,7 +10,8 @@ vi.mock('@/lib/letter-rendering/provider-adapter', async (importOriginal) => ({
   generateLetterDraft: generateLetterDraftMock,
 }));
 
-import { generateMultiItemDisputeLetter, generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
+import { generateMultiItemDisputeLetter, generateUniqueDisputeLetter, getReasonDescriptions } from '@/lib/ai-letter-generator';
+import { DISPUTE_REASON_CODES } from '@/lib/dispute-reason-codes';
 import { buildDisputeLetterPrompt } from '@/lib/letter-rendering/build-dispute-letter-prompt';
 import { buildMultiItemDisputeLetterPrompt } from '@/lib/letter-rendering/build-multi-item-dispute-letter-prompt';
 import { lintGeneratedLetter } from '@/lib/letter-lint';
@@ -132,18 +135,53 @@ describe('non-bureau letters', () => {
     for (const prompt of prompts) expect(prompt).not.toContain('Request the method of verification from the bureau');
   });
 
-  it('cites FDCPA 1692g and the elapsed 30-day window in the debt validation letter', async () => {
-    const old = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
-    const prompt = buildDisputeLetterPrompt({ ...single('debt_validation', { dunningNoticeDate: old }), clientData: { name: 'Jane Sample' } });
-    expect(prompt).toContain('1692g');
-    expect(prompt).toContain('30-day FDCPA validation window has elapsed');
+  it('keeps the notice date and the 30-day warning out of the debt validation prompt and letter', async () => {
+    const old = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    // The generator takes no notice date; one handed to it anyway must reach neither the provider nor the letter.
+    const params = { ...single('debt_validation'), dunningNoticeDate: old };
+    const prompt = buildDisputeLetterPrompt({ ...params, clientData: { name: 'Jane Sample' } });
+    const { letter } = await generateUniqueDisputeLetter(params);
 
-    const result = await generateUniqueDisputeLetter(single('debt_validation', { dunningNoticeDate: old }));
-    expect(result.letter).toContain('1692g');
-    expect(result.letter).toContain('30-day FDCPA validation window has elapsed');
+    for (const text of [prompt, letter]) {
+      expect(text).toContain('1692g');
+      expect(text).not.toContain(old);
+      expect(text).not.toMatch(/(?:30|thirty)[\s-]*days? (?:have|has) passed|within (?:the )?(?:30|thirty)[\s-]*day|INFORMATIONAL NOTICE/i);
+    }
+  });
 
-    const recent = await generateUniqueDisputeLetter(single('debt_validation', { dunningNoticeDate: new Date().toISOString() }));
-    expect(recent.letter).not.toContain('has elapsed');
+  const debtLetter = { nonBureau: true, debtValidation: true };
+
+  it.each([
+    'I am sending this request within the 30-day validation period.',
+    'I dispute this debt within thirty days of receiving your notice.',
+    'More than 30 days have passed since the recorded collection notice date.',
+    'This request is timely under 15 U.S.C. § 1692g.',
+    'The validation period has not expired.',
+    'The dispute period remains open.',
+    'I received your notice on March 3, 2026.',
+    'I received your collection letter on 3/3/2026.',
+  ])('blocks a debt validation letter that says where the window stands: %s', (sentence) => {
+    expect(lintLetterText(sentence, debtLetter).map(finding => finding.code)).toEqual(['validation_window_claim']);
+    expect(lintLetterText(sentence, { nonBureau: true })).toEqual([]);
+    expect(lintLetterText(sentence, {})).toEqual([]);
+  });
+
+  it.each([
+    'I was never more than 30 days past due on this account.',
+    'Please reply within 30 days of receiving this notice.',
+    'Please reply in writing within 30 days.',
+    'The account was 30 days late once, in March.',
+  ])('lets a debt validation letter say: %s', (sentence) => {
+    expect(lintLetterText(sentence, debtLetter)).toEqual([]);
+  });
+
+  it('keeps the reason code out of a goodwill letter, which claims no inaccuracy', async () => {
+    const params = { ...single('goodwill'), reasonCodes: ['never_late'] };
+    const prompt = buildDisputeLetterPrompt({ ...params, clientData: { name: 'Jane Sample' } });
+    const { letter } = await generateUniqueDisputeLetter(params);
+
+    expect(letter).not.toMatch(/inaccurate|Reason for this request/i);
+    expect(prompt).not.toMatch(/why it is inaccurate|factual credit dispute|Reason Description/i);
   });
 
   it('keeps bureau letters on the bureau strategy', () => {
@@ -311,7 +349,7 @@ describe('recipient-safe reasons on non-bureau letters', () => {
   it('states a factual reason from the reason code in the multi-item fallback', async () => {
     const result = await generateMultiItemDisputeLetter({
       disputeType: 'standard', round: 1, targetRecipient: 'collector', clientData: CLIENT, items: [ITEM], bureau: 'experian',
-      reasonCodes: ['wrong_balance'], methodology: 'goodwill', recipientAddress: ADDRESS,
+      reasonCodes: ['wrong_balance'], methodology: 'direct_dispute', recipientAddress: ADDRESS,
     });
     expect(result.letter).toContain('The reported balance and/or payment amounts are incorrect');
     for (const pattern of FORBIDDEN_TERMS) expect(result.letter).not.toMatch(pattern);
@@ -526,5 +564,27 @@ describe('unknown reason codes', () => {
       expect(prompt).not.toContain('42 Former Street');
       expect(prompt).not.toContain('native code');
     }
+  });
+});
+
+describe('reason code descriptions in templates', () => {
+  it('leaves an unknown code out instead of printing it', () => {
+    expect(getReasonDescriptions(['not_mine', 'please print this'])).toBe(getReasonDescriptions(['not_mine']));
+    expect(getReasonDescriptions(['made_up'])).toBe('');
+  });
+
+  it('has a description for every code staff can choose', () => {
+    for (const { code } of DISPUTE_REASON_CODES) expect(getReasonDescriptions([code]), code).not.toBe('');
+  });
+});
+
+describe('a saved letter is judged by its own strategy', () => {
+  it.each([
+    [{ methodology: 'debt_validation' }, true],
+    [{ disputeType: 'debt_validation' }, true],
+    [{ methodology: 'goodwill' }, false],
+  ])('%o', (strategy, blocked) => {
+    const context = buildLetterLintContextForDispute({ reasonCodes: [], escalationPath: 'collector', ...strategy });
+    expect(lintGeneratedLetter('The validation period has not expired.', context).blocked).toBe(blocked);
   });
 });

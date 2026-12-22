@@ -6,6 +6,7 @@ import { lockRestorationEngagementShared, soleActiveRestorationEngagementId } fr
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { upsertJsonSetting } from '@/lib/settings-service';
+import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { buildEscalationPlan, type EscalationPlan } from '@/lib/dispute-automation';
 import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
 import { decideHighRiskClaims } from '@/lib/high-risk-claim-gate';
@@ -34,7 +35,7 @@ function postgresErrorCode(error: unknown): string | null {
   return null;
 }
 
-/** Why a candidate was skipped, when staff must act on it. */
+/** Why a candidate was skipped, when staff must act on it. The automation screen words each reason. */
 export type EscalationSkipReason =
   | { dispute_id: string; reason: 'letter_identity_incomplete'; missing: LetterIdentityField[] }
   | { dispute_id: string; reason: 'engagement_refused' }
@@ -45,6 +46,8 @@ export type EscalationSkipReason =
   | { dispute_id: string; reason: 'not_disputing' }
   /** Not a tradeline, so no next round is drafted automatically; staff follow up by hand. */
   | { dispute_id: string; reason: 'manual_follow_up'; item_kind: ManualFollowUpKind | 'combined' }
+  /** The letter went to a creditor or collector: it never becomes a bureau letter, so staff follow up by hand. */
+  | { dispute_id: string; reason: 'company_letter' }
   /** An unexpected failure; the dispute is unchanged and the next run picks it up again. */
   | { dispute_id: string; reason: 'error' };
 
@@ -90,7 +93,7 @@ export function buildEscalationLetterParams(input: EscalationLetterParamsInput) 
       bureau: input.dispute.bureau,
     },
     reasonCodes: input.plan.reasonCodes,
-    customReason: input.plan.customReason,
+    customReason: input.plan.letterDetail,
   };
 }
 
@@ -128,6 +131,8 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
     .limit(1);
 
   if (existingChild) return { kind: 'skipped' };
+
+  if (isCompanyDispute(dispute)) return skip({ dispute_id: dispute.id, reason: 'company_letter' });
 
   const manualKind = MANUAL_FOLLOW_UP_KINDS.find((kind) => kind === dispute.itemKind);
   if (manualKind) return skip({ dispute_id: dispute.id, reason: 'manual_follow_up', item_kind: manualKind });

@@ -27,6 +27,8 @@ export async function GET(_request: NextRequest, { params }: Params) {
       client: cycle.client,
       items: cycle.selection.map((entry) => ({
         negativeItemId: entry.negativeItemId,
+        itemKind: entry.itemKind,
+        itemId: entry.itemId,
         bureaus: entry.bureaus,
         reasonCode: entry.reasonCode,
         reasonText: entry.reasonText,

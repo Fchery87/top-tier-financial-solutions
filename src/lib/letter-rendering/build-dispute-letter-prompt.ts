@@ -27,7 +27,6 @@ export interface DisputeLetterPromptInput {
   demandDeletion?: boolean;
   methodology?: string;
   recipientAddress?: RecipientAddress;
-  dunningNoticeDate?: string | Date | null;
 }
 
 function formatCurrency(cents: number): string {
@@ -72,7 +71,7 @@ function formatRecipientAddress(input: DisputeLetterPromptInput): string {
 export function buildDisputeLetterPrompt(params: DisputeLetterPromptInput): string {
   const reasonDescription = getPromptReasonDescriptions(params.reasonCodes);
   const nonBureauMethodology = nonBureauMethodologyFor(params.targetRecipient, params.methodology);
-  const nonBureauReason = nonBureauMethodology ? getNonBureauReasonDescriptions(params.reasonCodes) : '';
+  const nonBureauReason = nonBureauMethodology ? getNonBureauReasonDescriptions(params.reasonCodes, nonBureauMethodology) : '';
   // Metro 2 findings are bureau-dispute material; a furnisher or collector letter does not carry them.
   const metro2Section = nonBureauMethodology ? '' : buildMetro2ViolationsSection(params.metro2Violations);
   const recipientAddress = formatRecipientAddress(params);
@@ -80,7 +79,7 @@ export function buildDisputeLetterPrompt(params: DisputeLetterPromptInput): stri
     ? params.itemData.bureau.toUpperCase()
     : params.itemData.creditorName;
   const deterministicStrategy = nonBureauMethodology
-    ? nonBureauStrategy(nonBureauMethodology, params.dunningNoticeDate)
+    ? nonBureauStrategy(nonBureauMethodology)
     : null;
   const defaultStrategy = deterministicStrategy ?? (params.demandDeletion
     ? 'No timely response was received. Request deletion of information that was not investigated and cannot be verified; do not request a method of verification.'
@@ -105,14 +104,14 @@ export function buildDisputeLetterPrompt(params: DisputeLetterPromptInput): stri
     ? `\nRELEVANT AUTHORITY\nGround the request in: ${legalCitations.join(', ')}.\nCite at most two, in plain language. Do not stack citations.\n`
     : '';
 
-  return `Write a factual credit dispute letter in plain text only.
+  return `${nonBureauMethodology === 'goodwill' ? 'Write a goodwill request letter' : 'Write a factual credit dispute letter'} in plain text only.
 
 RULES
 - Do not threaten legal action, damages, or punishment.
 - Do not claim identity theft, fraud, or ownership denial unless the provided reasons explicitly support it.
 - Do not cite Metro 2 field numbers. Refer only to segment and field names when needed.
 - Keep the tone professional, specific, and factual.
-- For each disputed detail, name the reported value and why it is inaccurate or incomplete, using only values given in the account details, reasons, or violations above. Never state a reported value that is not provided. Do not fall back to a bare demand for verification when the data shows a specific problem.
+${nonBureauMethodology === 'goodwill' ? '- This is a request for a courtesy, not a dispute. Do not say or suggest that anything reported is inaccurate, incomplete or unverified.' : '- For each disputed detail, name the reported value and why it is inaccurate or incomplete, using only values given in the account details, reasons, or violations above. Never state a reported value that is not provided. Do not fall back to a bare demand for verification when the data shows a specific problem.'}
 ${nonBureauMethodology ? '' : '- Do not demand original contracts, ledgers, or other documents from a credit bureau. The FCRA requires a reasonable reinvestigation, not production of documents.\n'}${params.itemData.disputedValue ? '- The reported information is the placeholder [[REPORTED_INFO_1]]. Write it exactly once, exactly as written; it is replaced with the real value after you write. Never write the value yourself.\n' : ''}- Begin at the "Re:" subject line or the salutation. Do not write a sender header, the client's address, a date line, or the recipient's address; those are added to the letter separately.
 - End with "Sincerely," followed by the client's name.
 ${requestRules}

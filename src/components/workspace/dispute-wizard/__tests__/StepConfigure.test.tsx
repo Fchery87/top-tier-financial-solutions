@@ -46,6 +46,7 @@ function buildContext(targetRecipient: 'bureau' | 'creditor' | 'collector' | 'cf
     discrepancySummary: null,
     loadingDiscrepancies: false,
     renderValidationMessages: () => null,
+    getInstructionText: () => '',
   };
 }
 

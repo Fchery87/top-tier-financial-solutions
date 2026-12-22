@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCreateDisputeRequestBody } from '../buildCreateDisputeRequestBody';
+import { buildCreateDisputeRequestBody, CREATE_DISPUTE_TYPE_OPTIONS } from '../buildCreateDisputeRequestBody';
 
 const form = {
   clientId: 'client-1',
@@ -15,7 +15,25 @@ describe('buildCreateDisputeRequestBody', () => {
     expect(buildCreateDisputeRequestBody(form).targetRecipient).toBe('bureau');
   });
 
-  it.each(['furnisher', 'collector'] as const)('sends the chosen %s recipient so the server derives the policy from it', (targetRecipient) => {
-    expect(buildCreateDisputeRequestBody({ ...form, targetRecipient })).toMatchObject({ targetRecipient, reasonCodes: ['verification_required'] });
+  it.each(['furnisher', 'collector'] as const)('sends a courtesy request to the chosen %s with its strategy', (targetRecipient) => {
+    expect(buildCreateDisputeRequestBody({ ...form, disputeType: 'direct_creditor', targetRecipient }))
+      .toMatchObject({ targetRecipient, methodology: 'direct_dispute', reasonCodes: ['verification_required'] });
+  });
+
+  it('never addresses a goodwill letter to a bureau or a collector', () => {
+    for (const targetRecipient of [undefined, 'bureau', 'collector', 'furnisher'] as const) {
+      expect(buildCreateDisputeRequestBody({ ...form, disputeType: 'goodwill', targetRecipient }))
+        .toMatchObject({ targetRecipient: 'furnisher', methodology: 'goodwill' });
+    }
+  });
+
+  it('does not offer Method of Verification, which needs the prior dispute', () => {
+    expect(CREATE_DISPUTE_TYPE_OPTIONS.map(option => option.value)).toEqual(['standard', 'direct_creditor', 'goodwill']);
+  });
+
+  it.each(['standard', 'method_of_verification'])('keeps a %s dispute with the bureau and sends no strategy', (disputeType) => {
+    const body = buildCreateDisputeRequestBody({ ...form, disputeType, targetRecipient: 'furnisher' });
+    expect(body.targetRecipient).toBe('bureau');
+    expect(body).not.toHaveProperty('methodology');
   });
 });

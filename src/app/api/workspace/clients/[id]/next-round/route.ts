@@ -20,6 +20,8 @@ const addSchema = z.object({
 
 const removeSchema = z.object({
   negative_item_id: z.string().min(1).max(200),
+  /** The draft the screen showed. Without it the draft is chosen as before. */
+  cycle_id: z.string().min(1).max(200).optional(),
   // A round-0 or secondary-bureau entry can sit with any agency; only a tradeline is added here, by the big three.
   bureaus: z.array(z.enum(ALL_BUREAU_IDS)).min(1).max(ALL_BUREAU_IDS.length).optional(),
 }).strict();
@@ -97,6 +99,7 @@ export async function DELETE(request: NextRequest, { params }: Params) {
     const result = await removeFromNextRound({
       clientId,
       negativeItemId: parsed.data.negative_item_id,
+      ...(parsed.data.cycle_id ? { cycleId: parsed.data.cycle_id } : {}),
       bureaus: (parsed.data.bureaus as SpecificBureau[] | undefined) ?? null,
       actorUserId: adminUser.id,
       now: new Date(),

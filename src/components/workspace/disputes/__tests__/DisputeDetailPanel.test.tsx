@@ -205,3 +205,15 @@ describe('DisputeDetailPanel Mark as Sent', () => {
     expect(JSON.parse(String(put[1]?.body))).toMatchObject({ status: 'sent', submissionRecipient: 'Fixture Bank' });
   });
 });
+
+describe('DisputeDetailPanel details view', () => {
+  it('shows the dispute without the response form until staff ask to log one', () => {
+    render(<DisputeDetailPanel open view="details" dispute={dispute} onClose={vi.fn()} onResponseLogged={vi.fn()} />);
+    expect(screen.getByText('Dispute details')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Response outcome *')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Log response' }));
+    expect(screen.getByLabelText('Response outcome *')).toBeInTheDocument();
+    expect(screen.getByText('Review bureau response')).toBeInTheDocument();
+  });
+});

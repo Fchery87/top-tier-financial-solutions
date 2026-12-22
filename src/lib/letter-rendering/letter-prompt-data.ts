@@ -10,7 +10,9 @@ export const REASON_CODE_DESCRIPTIONS: Record<string, string> = REASON_CODE_LETT
 export const NON_BUREAU_REASON_DESCRIPTIONS: Record<string, string> = REASON_CODE_NON_BUREAU_DESCRIPTIONS;
 
 /** The recipient-safe statement of each reason code that has one; empty when none does. */
-export function getNonBureauReasonDescriptions(reasonCodes: string[]): string {
+export function getNonBureauReasonDescriptions(reasonCodes: string[], methodology?: string): string {
+  // A goodwill letter asks for a courtesy; stating a reason code would also claim the reporting is inaccurate.
+  if (methodology === 'goodwill') return '';
   return [...new Set(reasonCodes)]
     .map(code => Object.hasOwn(NON_BUREAU_REASON_DESCRIPTIONS, code) ? NON_BUREAU_REASON_DESCRIPTIONS[code] : '')
     .filter((text): text is string => Boolean(text))

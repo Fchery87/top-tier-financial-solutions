@@ -834,6 +834,11 @@ export const loadCanWriteClient = cache(async (): Promise<boolean> => {
   return Boolean(await requireCapability('clients:write'));
 });
 
+/** Whether the signed-in staff member may change disputes. Never throws; it only gates which controls render. */
+export const loadCanWriteDisputes = cache(async (): Promise<boolean> => {
+  return Boolean(await requireCapability('disputes:write'));
+});
+
 /** Team members a client can be assigned to (the contact card's Assigned staff list). Empty without clients:write. */
 export const loadAssignableStaff = cache(async (): Promise<Array<{ id: string; name: string }>> => {
   if (!(await loadCanWriteClient())) return [];

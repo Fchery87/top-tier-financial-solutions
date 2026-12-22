@@ -40,7 +40,7 @@ describe('resolveDunningNoticeDate', () => {
   it('pages past other recipients\' newer records to find a matching older date', async () => {
     queries.results = [[Array.from({ length: 25 }, (_, n) => other(n)), [...Array.from({ length: 4 }, (_, n) => other(100 + n)), alpha(5)]]];
 
-    await expect(ask()).resolves.toEqual({ letter: D(5), record: D(5) });
+    await expect(ask()).resolves.toEqual(D(5));
     expect(queries.offsets).toEqual([0, 25]);
   });
 
@@ -48,37 +48,37 @@ describe('resolveDunningNoticeDate', () => {
     const fullPages = Array.from({ length: 21 }, (_, page) => Array.from({ length: 25 }, (_, n) => other(page * 100 + n)));
     queries.results = [[...fullPages, [alpha(5)]]];
 
-    await expect(ask()).resolves.toEqual({ letter: D(5), record: D(5) });
+    await expect(ask()).resolves.toEqual(D(5));
     expect(queries.offsets.at(-1)).toBe(21 * 25);
   });
 
   it('reuses nothing from another recipient', async () => {
     queries.results = [[Array.from({ length: 3 }, (_, n) => other(n))], [[other(9)]]];
 
-    await expect(ask()).resolves.toEqual({ letter: null, record: undefined });
+    await expect(ask()).resolves.toBeUndefined();
   });
 
   it('uses the item-specific date even when a newer combined letter for other items of the same creditor exists', async () => {
     queries.results = [[[alpha(5)]], [[alpha(20, ['item-b', 'item-c'])]]];
 
-    await expect(ask()).resolves.toEqual({ letter: D(5), record: D(5) });
+    await expect(ask()).resolves.toEqual(D(5));
   });
 
   it('reuses a combined letter\'s date when that letter covers the item', async () => {
     queries.results = [[[]], [[alpha(20, ['item-b', 'item-c']), alpha(12, ['item-a', 'item-b'])]]];
 
-    await expect(ask()).resolves.toEqual({ letter: D(12), record: D(12) });
+    await expect(ask()).resolves.toEqual(D(12));
   });
 
   it('never reuses a legacy combined record that recorded no item ids', async () => {
     queries.results = [[[]], [[alpha(20), alpha(15, [])]]];
 
-    await expect(ask()).resolves.toEqual({ letter: null, record: undefined });
+    await expect(ask()).resolves.toBeUndefined();
   });
 
   it('lets an explicit date or null take precedence without reading records', async () => {
     const { resolveDunningNoticeDate } = await import('@/lib/disputes/dunning-notice');
-    await expect(resolveDunningNoticeDate({ requested: null, clientId: 'c1', itemIds: ['item-a'], creditorName: 'Alpha Collections' })).resolves.toEqual({ letter: null, record: null });
+    await expect(resolveDunningNoticeDate({ requested: null, clientId: 'c1', itemIds: ['item-a'], creditorName: 'Alpha Collections' })).resolves.toBeNull();
     expect(queries.calls).toBe(0);
   });
 });

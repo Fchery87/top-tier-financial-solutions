@@ -81,6 +81,16 @@ describe('StepReview Letter Studio integration', () => {
     expect(screen.getByRole('button', { name: /mark all 2 disputes as sent/i })).toBeDisabled();
   });
 
+  it('locks every send field while saving', () => {
+    useWizardContextMock.mockReturnValue({ ...twoLetters(), markingAsSent: true });
+    render(<StepReview />);
+    expect(screen.getByLabelText('Send Date')).toBeDisabled();
+    for (const creditor of ['Acme Collections', 'Beta Recovery']) {
+      expect(screen.getByLabelText(`${creditor} submission method`)).toBeDisabled();
+      expect(screen.getByLabelText(`${creditor} tracking number`)).toBeDisabled();
+    }
+  });
+
   it('labels CFPB letters "CFPB", the recipient they are recorded as sent to', () => {
     useWizardContextMock.mockReturnValue({ ...twoLetters(), targetRecipient: 'cfpb' });
     render(<StepReview />);
@@ -138,5 +148,20 @@ describe('StepReview sent letters', () => {
 
     expect(screen.getByLabelText('Send Date')).toBeDisabled();
     expect(screen.getByRole('button', { name: /all disputes marked as sent/i })).toBeDisabled();
+  });
+});
+
+describe('StepReview analysis summary', () => {
+  it('shows the strategy the letters were written with, not a recommendation that was not used', () => {
+    useWizardContextMock.mockReturnValue({
+      ...buildContext(),
+      aiAnalysisSummary: { itemCount: 1, averageConfidence: 0.9, recommendedMethodology: 'metro2_compliance', allReasonCodes: [], allMetro2Violations: [] },
+      selectedMethodology: 'goodwill', targetRecipient: 'creditor', disputeRound: 1, methodologies: [],
+    });
+
+    render(<StepReview />);
+
+    expect(screen.getByText('goodwill')).toBeInTheDocument();
+    expect(screen.queryByText('metro2 compliance')).toBeNull();
   });
 });

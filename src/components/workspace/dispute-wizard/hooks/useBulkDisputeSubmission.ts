@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { toast } from 'sonner';
+import { sentAtFor } from '@/lib/disputes/sent-date';
 import { defaultSubmissionRecipient, readSubmissionRefusal } from '@/lib/disputes/submission-form';
 import type { Client, GeneratedLetter, TargetRecipient } from '../types';
 
@@ -36,7 +37,7 @@ export function useBulkDisputeSubmission({
     setMarkingAsSent(true);
     setBulkSentSuccess(false);
     try {
-      const sendDate = bulkSendDate ? new Date(bulkSendDate) : new Date();
+      const sendDate = new Date(sentAtFor(bulkSendDate));
       const responseDeadline = new Date(sendDate);
       responseDeadline.setDate(responseDeadline.getDate() + 30);
 

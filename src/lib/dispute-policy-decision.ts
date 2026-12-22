@@ -1,4 +1,4 @@
-import { HIGH_RISK_CLAIM_TYPES } from '@/lib/dispute-evidence';
+import { HIGH_RISK_CLAIM_TYPES } from '@/lib/high-risk-claim-registry';
 
 export type ClaimRisk = 'ordinary' | 'high';
 export type TargetRecipient = 'bureau' | 'furnisher' | 'collector' | 'creditor' | 'cfpb';
@@ -65,11 +65,14 @@ const EXPLICIT_RECIPIENTS: Record<string, TargetRecipient> = {
 };
 
 // Dispute types and strategy methodologies whose configured audience is a single non-bureau recipient
-// (config/dispute-strategies.yaml: debt_validation -> collector, goodwill -> creditor).
+// (config/dispute-strategies.yaml). A courtesy direct dispute may go to either, so it falls back to the furnisher.
 const STRATEGY_RECIPIENTS: Record<string, TargetRecipient> = {
   direct_creditor: 'furnisher',
   goodwill: 'furnisher',
+  direct_dispute: 'furnisher',
   debt_validation: 'collector',
+  pay_for_delete: 'collector',
+  cease_desist: 'collector',
 };
 
 /**
@@ -84,6 +87,19 @@ export function deriveTargetRecipient(hints: DisputeRecipientHints = {}): Target
     if (value && Object.hasOwn(STRATEGY_RECIPIENTS, value)) return STRATEGY_RECIPIENTS[value];
   }
   return 'bureau';
+}
+
+/**
+ * True when a stored dispute's letter went to a creditor, furnisher or collector. Such a letter never escalates to a
+ * bureau and never counts as a bureau dispute: that bureau was never contacted (its `bureau` column is a placeholder).
+ */
+export function isCompanyDispute(stored: {
+  escalationPath?: string | null;
+  disputeType?: string | null;
+  methodology?: string | null;
+}): boolean {
+  const recipient = deriveTargetRecipient(stored);
+  return recipient !== 'bureau' && recipient !== 'cfpb';
 }
 
 export interface DisputePolicyRequest {

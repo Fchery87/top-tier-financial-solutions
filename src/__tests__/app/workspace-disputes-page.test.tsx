@@ -30,8 +30,8 @@ vi.mock('@/components/workspace/disputes/DisputeFilters', () => ({
   DisputeFilters: () => null,
 }));
 vi.mock('@/components/workspace/disputes/DisputeDetailPanel', () => ({
-  DisputeDetailPanel: ({ open, dispute }: { open: boolean; dispute: { id: string } | null }) => (
-    open ? <div data-testid="dispute-detail-panel">{dispute?.id}</div> : null
+  DisputeDetailPanel: ({ open, dispute, view }: { open: boolean; dispute: { id: string } | null; view?: string }) => (
+    open ? <div data-testid="dispute-detail-panel" data-view={view}>{dispute?.id}</div> : null
   ),
 }));
 vi.mock('@/components/workspace/disputes/MarkAsSentDialog', () => ({
@@ -109,6 +109,20 @@ describe('Workspace disputes deep links', () => {
     await waitFor(() => {
       expect(screen.getByTestId('dispute-detail-panel')).toHaveTextContent('dispute-deep-link');
     });
+  });
+
+  it('opens a followed link the saved filters hide, as details', async () => {
+    searchParams.set('dispute', 'hidden-1');
+    vi.mocked(global.fetch).mockImplementation((input) => Promise.resolve(new Response(
+      JSON.stringify(String(input) === '/api/workspace/disputes/hidden-1' ? { dispute: { ...dispute, id: 'hidden-1' } } : { disputes: [] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )));
+
+    render(<DisputesPage />);
+
+    const panel = await screen.findByTestId('dispute-detail-panel');
+    expect(panel).toHaveTextContent('hidden-1');
+    expect(panel).toHaveAttribute('data-view', 'details');
   });
 
   it.each(['draft', 'ready'])('opens the Mark as Sent dialog from a %s row without opening the detail panel', async (status) => {

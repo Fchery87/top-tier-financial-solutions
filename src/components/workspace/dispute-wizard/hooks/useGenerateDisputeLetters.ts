@@ -15,6 +15,7 @@ import type {
   Client,
   GenerationMethod,
   InquiryItem,
+  Methodology,
   NegativeItem,
   PersonalInfoItem,
   TargetRecipient,
@@ -35,6 +36,8 @@ interface UseGenerateDisputeLettersOptions {
   aiAnalysisResults: AIAnalysisResult[];
   aiAnalysisSummary: AIAnalysisSummary | null;
   selectedMethodology: string;
+  /** The loaded strategy list, so an AI recommendation that does not fit is left out. */
+  strategies?: Methodology[];
   selectedBureaus: string[];
   targetRecipient: TargetRecipient;
   priorDisputeId: string;
@@ -53,6 +56,7 @@ interface UseGenerateDisputeLettersOptions {
   /** Round list prefill: the dispute cycle sent with each letter request. */
   disputeCycleId?: string | null;
   recipientAddress?: RecipientAddress | null;
+  dunningNoticeDate?: string;
   generateLettersFromPlan: (
     requests: LetterGenerationRequestPlan[],
     options?: { onError?: (error: unknown, request: LetterGenerationRequestPlan) => void },
@@ -81,6 +85,7 @@ export function useGenerateDisputeLetters({
   aiAnalysisResults,
   aiAnalysisSummary,
   selectedMethodology,
+  strategies,
   selectedBureaus,
   targetRecipient,
   priorDisputeId,
@@ -97,6 +102,7 @@ export function useGenerateDisputeLetters({
   itemBureaus,
   disputeCycleId,
   recipientAddress,
+  dunningNoticeDate,
   generateLettersFromPlan,
   setCurrentStep,
   reviewStepId,
@@ -118,6 +124,7 @@ export function useGenerateDisputeLetters({
       effectiveAnalyses: aiAnalysisResults,
       effectiveSummary: aiAnalysisSummary,
       selectedMethodology,
+      strategies,
       selectedBureaus,
       targetRecipient,
       priorDisputeId,
@@ -134,6 +141,7 @@ export function useGenerateDisputeLetters({
       itemBureaus,
       disputeCycleId,
       recipientAddress,
+      dunningNoticeDate,
     };
   }, [
     selectedClient,
@@ -148,6 +156,7 @@ export function useGenerateDisputeLetters({
     aiAnalysisResults,
     aiAnalysisSummary,
     selectedMethodology,
+    strategies,
     selectedBureaus,
     targetRecipient,
     priorDisputeId,
@@ -164,6 +173,7 @@ export function useGenerateDisputeLetters({
     itemBureaus,
     disputeCycleId,
     recipientAddress,
+    dunningNoticeDate,
   ]);
 
   const highRiskTargets = React.useMemo(() => (builderInput ? highRiskClaimTargets(builderInput) : []), [builderInput]);
@@ -220,7 +230,9 @@ export function useGenerateDisputeLetters({
           return;
         }
         console.error(request.combined ? 'Error generating combined letter:' : 'Error generating letter:', error);
-        const message = `Could not generate the ${request.bureau} letter: ${error instanceof Error ? error.message : 'Unknown error'}`;
+        // A creditor or collector letter has no bureau, so it is named by its creditor.
+        const company = request.body.targetRecipient === 'creditor' || request.body.targetRecipient === 'collector';
+        const message = `Could not generate the ${(company && request.items[0]?.creditorName) || request.bureau} letter: ${error instanceof Error ? error.message : 'Unknown error'}`;
         toast.error(message);
         firstFailure ??= message;
       },

@@ -24,6 +24,11 @@ function toDate(value: string | Date): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
+/** The New York business date of `now` as YYYY-MM-DD, the value of a date input. */
+export function businessDate(now: Date = new Date()): string {
+  return now.toLocaleDateString('en-CA', { timeZone: BUSINESS_TIME_ZONE });
+}
+
 /** A stored calendar date as M/D/YYYY, e.g. '2026-05-01' -> '5/1/2026'. Unparseable input is returned as given. */
 export function formatCalendarDate(value: string | Date): string {
   const date = toDate(value);

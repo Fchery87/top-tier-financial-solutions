@@ -159,11 +159,15 @@ async function findShownDraft(executor: Pick<typeof db, 'select'>, clientId: str
  */
 async function lockShownDraft(tx: Tx, clientId: string): Promise<DraftCycle | null> {
   const shown = await findShownDraft(tx, clientId);
-  if (!shown) return null;
+  return shown ? lockClientDraft(tx, clientId, shown.id) : null;
+}
+
+/** Locks one of this client's draft cycles; null for another client's cycle or one already past draft. */
+async function lockClientDraft(tx: Tx, clientId: string, cycleId: string): Promise<DraftCycle | null> {
   const [row] = await tx
     .select({ id: disputeCycles.id, cycleNumber: disputeCycles.cycleNumber, itemSelection: disputeCycles.itemSelection })
     .from(disputeCycles)
-    .where(and(eq(disputeCycles.id, shown.id), eq(disputeCycles.clientId, clientId), eq(disputeCycles.status, 'draft')))
+    .where(and(eq(disputeCycles.id, cycleId), eq(disputeCycles.clientId, clientId), eq(disputeCycles.status, 'draft')))
     .for('update');
   return row ? { id: row.id, cycleNumber: row.cycleNumber, selection: parseSelection(row.itemSelection) } : null;
 }
@@ -205,7 +209,14 @@ export async function addToNextRound(input: {
       }
 
       const openDisputes = await tx
-        .select({ negativeItemId: disputes.negativeItemId, bureau: disputes.bureau, status: disputes.status })
+        .select({
+          negativeItemId: disputes.negativeItemId,
+          bureau: disputes.bureau,
+          status: disputes.status,
+          escalationPath: disputes.escalationPath,
+          disputeType: disputes.disputeType,
+          methodology: disputes.methodology,
+        })
         .from(disputes)
         .where(and(eq(disputes.clientId, input.clientId), eq(disputes.negativeItemId, input.negativeItemId)));
       // Effective bureau flags, so a staff correction of on_experian counts. Disposition comes from the locked row.
@@ -256,6 +267,7 @@ export async function addToNextRound(input: {
 export async function removeFromNextRound(input: {
   clientId: string;
   negativeItemId: string;
+  cycleId?: string;
   bureaus: SpecificBureau[] | null;
   actorUserId: string;
   now: Date;
@@ -265,7 +277,9 @@ export async function removeFromNextRound(input: {
     return await db.transaction(async (tx) => {
       const item = await lockRoundItem(tx, input.clientId, input.negativeItemId);
       let draft: DraftCycle | null;
-      if (item) {
+      if (input.cycleId) {
+        draft = await lockClientDraft(tx, input.clientId, input.cycleId);
+      } else if (item) {
         const engagementId = await roundEngagementFor(tx, input.clientId, item.reportEngagementId);
         if (!engagementId) return notFound();
         draft = await loadDraftCycle(engagementId, tx, { lock: true });

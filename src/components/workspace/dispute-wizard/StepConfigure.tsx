@@ -9,6 +9,9 @@ import { toast } from 'sonner';
 import { useWizardContext } from './WizardContext';
 import { EvidenceDocumentPicker } from './EvidenceDocumentPicker';
 import { HighRiskConfirmationPanel } from './HighRiskConfirmationPanel';
+import { businessDate } from '@/lib/letter-rendering/letter-dates';
+import { dunningWindowNotice } from '@/lib/non-bureau-dispute';
+import { companyRecipientForItem, isCompanyRecipient, selectedForStrategy, strategyFits, unsuitedItems } from './services/strategyFit';
 import { BUREAUS, SECONDARY_BUREAUS, type RecipientAddress } from './types';
 
 interface CfpbEligibilityPreview {
@@ -23,16 +26,27 @@ const ROUND_OPTIONS = [
   { key: 'bureau-2', round: 2, target: 'bureau', label: 'Round 2 - Method of Verification', desc: 'Ask the bureau how it verified an item it reported as Verified' },
   { key: 'bureau-3', round: 3, target: 'bureau', label: 'Round 3 - New-Evidence Bureau Dispute', desc: 'Dispute again with the bureau, only with information no earlier letter cited' },
   { key: 'cfpb-3', round: 3, target: 'cfpb', label: 'Regulator Complaint (CFPB)', desc: 'Complaint packet when a Verified item has no new information' },
-  { key: 'direct', round: 2, target: 'creditor', label: 'Direct Dispute to Furnisher (courtesy)', desc: 'Manual letter only. The furnisher may ignore it because we prepared it' },
+  { key: 'company', round: 1, target: 'creditor', label: 'Letter to a Creditor or Collector', desc: 'Manual letter to the company, not the bureau. The strategy below decides what it asks for' },
 ] as const;
+
+/** What each creditor or collector letter asks for, shown under the recipient rows. */
+const COMPANY_ADVISORIES: Record<string, string> = {
+  debt_validation: 'Debt validation request to the collector under FDCPA 15 U.S.C. § 1692g. It asks the collector to validate the debt and the authority to collect it.',
+  goodwill: 'Goodwill request to the creditor. It asks for a voluntary adjustment, which the creditor may refuse.',
+  pay_for_delete: 'Proposal to the collector. It asks for a written agreement to request deletion after a cleared payment, and promises no payment.',
+  cease_desist: 'Notice to the collector to stop further communications except where the law permits.',
+  direct_dispute: 'Courtesy letter to the furnisher. It asks the furnisher to review its reporting and does not claim a duty to investigate.',
+};
 
 export function StepConfigure() {
   const ctx = useWizardContext();
   const {
     selectedClient,
     selectedBureaus, disputeRound, setDisputeRound, targetRecipient, setTargetRecipient, priorDisputeId, setPriorDisputeId,
+    dunningNoticeDate, setDunningNoticeDate,
     selectedMethodology, setSelectedMethodology, recommendedMethodology,
-    methodologies, loadingMethodologies,
+    methodologies, loadingMethodologies, methodologiesFailed, fetchMethodologies,
+    negativeItems, personalInfoItems, inquiryItems,
     generationMethod, setGenerationMethod, combineItemsPerBureau, setCombineItemsPerBureau,
     requestManualReview, setRequestManualReview,
     handleToggleBureau,
@@ -44,8 +58,14 @@ export function StepConfigure() {
     creditReports, selectedReportId, setSelectedReportId,
     discrepancySummary, loadingDiscrepancies,
     renderValidationMessages,
+    getInstructionText,
   } = ctx;
 
+  const today = businessDate();
+  const futureNotice = Boolean(dunningNoticeDate) && dunningNoticeDate > today;
+  const windowNotice = dunningWindowNotice(dunningNoticeDate);
+  // Only template letters carry what staff typed for an item.
+  const unusedInstructions = generationMethod === 'ai' && selectedItems.some(id => getInstructionText(id));
   const totalSelected = selectedItems.length + selectedPersonalItems.length + selectedInquiryItems.length;
   const selectedCfpbItemIds = React.useMemo(
     () => [...selectedItems, ...selectedPersonalItems, ...selectedInquiryItems],
@@ -65,12 +85,31 @@ export function StepConfigure() {
       .catch(() => { setRecipientAddresses([]); toast.error('Unable to load creditor addresses'); });
   }, [targetRecipient]);
 
+  // The server sends a company letter with no company strategy as a courtesy direct dispute.
+  const advisoryKey = Object.hasOwn(COMPANY_ADVISORIES, selectedMethodology) ? selectedMethodology : 'direct_dispute';
+  const recipientEntityType = targetRecipient === 'collector' ? 'collector' : 'furnisher';
+
+  const strategy = isCompanyRecipient(targetRecipient) ? methodologies.find(entry => entry.code === selectedMethodology) : undefined;
+  const selected = selectedForStrategy({ negativeItems, selectedItems, personalInfoItems, selectedPersonalItems, inquiryItems, selectedInquiryItems });
+  const unsuited = unsuitedItems(strategy, selected);
+  // Each creditor's letter is addressed by its own entry, so its address is saved as that creditor's kind of company.
+  const addressees = selected.flatMap(item => {
+    const recipient = strategy && companyRecipientForItem(strategy, item.kind, item.itemType);
+    return recipient ? [{ name: item.name.trim().toLowerCase(), entityType: recipient === 'collector' ? 'collector' as const : 'furnisher' as const }] : [];
+  });
+  const listedEntityTypes: string[] = addressees.length > 0 ? addressees.map(entry => entry.entityType) : [recipientEntityType];
+  const listedAddresses = recipientAddresses.filter(address => listedEntityTypes.includes(address.entityType));
+
   async function createInlineRecipient(event: React.FormEvent) {
     event.preventDefault();
-    const response = await fetch('/api/workspace/creditor-addresses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newRecipient) });
-    if (!response.ok) { toast.error('Enter a complete, valid recipient address'); return; }
-    const data = await response.json();
-    setRecipientAddresses(current => [...current, data.address]);
+    const matching = addressees.filter(entry => entry.name === newRecipient.normalizedName.trim().toLowerCase()).map(entry => entry.entityType);
+    const saved: RecipientAddress[] = [];
+    for (const entityType of new Set(matching.length > 0 ? matching : [recipientEntityType])) {
+      const response = await fetch('/api/workspace/creditor-addresses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...newRecipient, entityType }) });
+      if (!response.ok) { toast.error('Enter a complete, valid recipient address'); return; }
+      saved.push((await response.json()).address);
+    }
+    setRecipientAddresses(current => [...current, ...saved]);
     setShowNewRecipient(false);
     setNewRecipient({ normalizedName: '', entityType: 'furnisher', street: '', city: '', state: '', zip: '' });
     toast.success('Address saved');
@@ -213,19 +252,21 @@ export function StepConfigure() {
           </div>
         ) : targetRecipient !== 'bureau' ? (
           <div data-testid="direct-dispute-advisory" className="p-3 rounded-lg bg-secondary/10 border border-secondary/20 text-sm text-foreground">
-            Courtesy letter to the furnisher. It asks the furnisher to review its reporting and does not claim a duty to investigate.
-            <p className="mt-2 text-xs text-muted-foreground">Under Regulation V, a furnisher may ignore a direct dispute that a credit repair organization prepared or supplied, so this letter creates no duty to investigate. A bureau dispute is the path that does.</p>
+            {COMPANY_ADVISORIES[advisoryKey]}
+            {advisoryKey === 'direct_dispute' && (
+              <p className="mt-2 text-xs text-muted-foreground">Under Regulation V, a furnisher may ignore a direct dispute that a credit repair organization prepared or supplied, so this letter creates no duty to investigate. A bureau dispute is the path that does.</p>
+            )}
             <div className="mt-4 space-y-2">
               <p className="block text-sm font-medium">Recipient addresses on file</p>
-              {recipientAddresses.filter(address => address.entityType === (targetRecipient === 'collector' ? 'collector' : 'furnisher')).length > 0 && (
+              {listedAddresses.length > 0 && (
                 <ul className="space-y-1 text-xs text-muted-foreground">
-                  {recipientAddresses.filter(address => address.entityType === (targetRecipient === 'collector' ? 'collector' : 'furnisher')).map(address => <li key={`${address.normalizedName}-${address.street}`}>{address.normalizedName} — {address.city}, {address.state}</li>)}
+                  {listedAddresses.map(address => <li key={`${address.normalizedName}-${address.street}`}>{address.normalizedName} — {address.city}, {address.state}</li>)}
                 </ul>
               )}
               <p className="text-xs text-muted-foreground">Each letter is sent to the address saved for its own creditor. A creditor with no saved address is refused until you add one here.</p>
               <button type="button" className="text-xs text-secondary hover:underline" onClick={() => setShowNewRecipient(value => !value)}>{showNewRecipient ? 'Cancel' : 'Add address inline'}</button>
               {showNewRecipient && <form onSubmit={createInlineRecipient} className="grid gap-2 rounded-md border border-border p-3 md:grid-cols-2">
-                <Input aria-label="Inline recipient name" placeholder="Recipient name" value={newRecipient.normalizedName} onChange={event => setNewRecipient({ ...newRecipient, normalizedName: event.target.value, entityType: targetRecipient === 'collector' ? 'collector' : 'furnisher' })} />
+                <Input aria-label="Inline recipient name" placeholder="Recipient name" value={newRecipient.normalizedName} onChange={event => setNewRecipient({ ...newRecipient, normalizedName: event.target.value })} />
                 <Input aria-label="Inline recipient street" placeholder="Street" value={newRecipient.street} onChange={event => setNewRecipient({ ...newRecipient, street: event.target.value })} />
                 <Input aria-label="Inline recipient city" placeholder="City" value={newRecipient.city} onChange={event => setNewRecipient({ ...newRecipient, city: event.target.value })} />
                 <Input aria-label="Inline recipient state" placeholder="State" value={newRecipient.state} onChange={event => setNewRecipient({ ...newRecipient, state: event.target.value.toUpperCase() })} />
@@ -241,9 +282,9 @@ export function StepConfigure() {
           <label className="text-sm font-medium">Dispute Round</label>
           <div className="space-y-2">
             {ROUND_OPTIONS.map(({ key, round, target, label, desc }) => {
-              const selected = disputeRound === round && (target === 'creditor'
-                ? targetRecipient !== 'bureau' && targetRecipient !== 'cfpb'
-                : targetRecipient === target);
+              const selected = target === 'creditor'
+                ? isCompanyRecipient(targetRecipient)
+                : disputeRound === round && targetRecipient === target;
               return (
               <div key={key} className={`p-4 rounded-lg border cursor-pointer transition-all ${selected ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => { setDisputeRound(round); setTargetRecipient(target); }}>
                 <div className="flex items-center gap-3">
@@ -266,11 +307,23 @@ export function StepConfigure() {
               </button>
             )}
           </div>
+          {unsuited.notices.length > 0 && (
+            <div data-testid="unsuited-items" role="status" className="rounded-md bg-warning/10 p-3 text-sm text-warning">
+              {unsuited.notices.map((notice, index) => <p key={index}>{notice}</p>)}
+              {unsuited.noneSuit && <p className="mt-1 font-medium">No letter can be generated. Choose another strategy or other items.</p>}
+            </div>
+          )}
+          {methodologiesFailed && (
+            <div role="alert" className="flex items-center justify-between gap-3 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+              <span>The dispute strategies could not be loaded.</span>
+              <Button variant="outline" size="sm" onClick={() => void fetchMethodologies()}>Retry</Button>
+            </div>
+          )}
           {loadingMethodologies ? (
             <div className="flex items-center justify-center py-4"><Loader2 className="w-5 h-5 animate-spin text-secondary" /></div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {methodologies.filter(m => m.roundRange.includes(disputeRound)).map((methodology) => (
+              {methodologies.filter(m => strategyFits(m, targetRecipient, disputeRound)).map((methodology) => (
                 <div key={methodology.code} className={`p-4 rounded-lg border cursor-pointer transition-all ${selectedMethodology === methodology.code ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => setSelectedMethodology(methodology.code)}>
                   <div className="flex items-start gap-3">
                     <div className={`w-4 h-4 mt-0.5 rounded-full border-2 flex-shrink-0 ${selectedMethodology === methodology.code ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
@@ -293,6 +346,25 @@ export function StepConfigure() {
             </div>
           )}
         </div>
+
+        {selectedMethodology === 'debt_validation' && targetRecipient !== 'cfpb' && selectedItems.length === 1 && (
+          <div className="space-y-2">
+            <label htmlFor="dunningNoticeDate" className="block text-sm font-medium">Collection notice date (optional)</label>
+            <Input
+              id="dunningNoticeDate"
+              type="date"
+              className="max-w-xs"
+              max={today}
+              value={dunningNoticeDate}
+              aria-invalid={futureNotice}
+              aria-describedby="dunningNoticeDate-help"
+              onChange={event => setDunningNoticeDate(event.target.value)}
+            />
+            <p id="dunningNoticeDate-help" className="text-xs text-muted-foreground">The date on the collector&apos;s first notice to the client. It is recorded on the dispute. If more than 30 days have passed since this date, you see a warning here. It is for staff and is not printed in the letter.</p>
+            {futureNotice && <p role="alert" className="text-sm text-destructive">The collection notice date cannot be in the future.</p>}
+            {windowNotice && <p role="status" className="rounded-md bg-warning/10 p-3 text-sm text-warning">{windowNotice} The 30-day validation window runs from the day the client received the notice, so confirm when that was.</p>}
+          </div>
+        )}
 
         {/* Manual review preference */}
         <div className="space-y-3 p-4 rounded-lg bg-secondary/10 border border-secondary/20">
@@ -355,6 +427,9 @@ export function StepConfigure() {
                 </div>
               </div>
             </div>
+          )}
+          {unusedInstructions && (
+            <p role="status" className="rounded-md bg-warning/10 p-3 text-sm text-warning">AI letters will not use the instructions typed for individual items. Choose Template-Based to include them.</p>
           )}
         </div>
 

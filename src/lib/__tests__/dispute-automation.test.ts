@@ -82,6 +82,7 @@ describe('dispute automation helpers', () => {
       methodology: 'factual',
       reasonCodes: ['previously_disputed', 'new_evidence'],
       customReason: 'Item still verified after Round 2. Disputing again with equifax on information the earlier disputes did not include: Client-supplied payment record (1 document) not included in an earlier dispute.',
+      letterDetail: 'Information my earlier disputes did not include: payment record (1 document).',
     });
   });
 

@@ -6,6 +6,7 @@ import { disputes, emailSendLog, emailAutomationRules } from '@/db/schema';
 import { and, or, gte, count, desc, eq, inArray, isNull, lte } from 'drizzle-orm';
 import { getSetting } from '@/lib/settings-service';
 import { getEscalationHealthStatus } from '@/lib/dispute-automation';
+import { manualFollowUpFrom } from '@/lib/escalation-follow-up';
 import { logServerEvent } from '@/lib/server-logger';
 
 const ESCALATION_LAST_RUN_SETTING_KEY = 'automation.dispute_escalations.last_run';
@@ -145,6 +146,7 @@ export async function GET(_request: NextRequest) {
         lastRunSkipped: runMeta?.skipped ?? null,
         lastRunError: runMeta?.error ?? null,
         health: escalationHealth,
+        manualFollowUp: manualFollowUpFrom(escalationLastRunSetting),
       },
       recentFailures: recentFailuresResult.map((f) => ({
         id: f.id,

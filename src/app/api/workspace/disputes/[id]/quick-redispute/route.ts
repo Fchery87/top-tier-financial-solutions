@@ -1,3 +1,4 @@
+import { lintRefusalBody } from '@/lib/letter-rendering/lint-refusal';
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { loadTypedSubject, type TypedSubject } from '@/lib/disputes/typed-subject';
@@ -15,6 +16,7 @@ import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/creat
 import { loadEffectiveAccountNumber } from '@/lib/disputes/effective-account-number';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { DOCUMENT_TYPE_LABELS } from '@/lib/dispute-evidence';
+import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { decideHighRiskClaims, highRiskConfirmationRequiredBody } from '@/lib/high-risk-claim-gate';
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
@@ -45,6 +47,13 @@ export async function POST(
 
     const archived = await clientArchivedResponse(currentDispute.clientId);
     if (archived) return archived;
+
+    if (isCompanyDispute(currentDispute)) {
+      return NextResponse.json({
+        error: 'This letter went to a creditor or collector, so it cannot be escalated to a credit bureau. Follow up with the company, or start a new bureau dispute for the item.',
+        code: 'COMPANY_LETTER',
+      }, { status: 409 });
+    }
 
     if (currentDispute.outcome !== 'verified' && currentDispute.outcome !== 'no_response') {
       return NextResponse.json({ error: 'A verified or no-response review is required before creating a next-cycle draft' }, { status: 400 });
@@ -222,7 +231,7 @@ export async function POST(
         bureau: currentDispute.bureau,
       },
       reasonCodes: letterReasons.reasonCodes,
-      customReason: escalationPlan.customReason,
+      customReason: escalationPlan.letterDetail,
       demandDeletion: escalationPlan.disputeType === 'demand_deletion',
       metro2Violations: letterReasons.metro2Violations,
       enclosures,
@@ -284,7 +293,7 @@ export async function POST(
     });
   } catch (error) {
     if (isLetterLintBlockedError(error)) {
-      return NextResponse.json({ error: 'LETTER_LINT_BLOCKED' }, { status: 422 });
+      return NextResponse.json(lintRefusalBody(error), { status: 422 });
     }
     const refusal = disputeRefusalResponse(error);
     if (refusal) return refusal;

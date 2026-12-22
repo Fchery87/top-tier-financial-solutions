@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { clientSecondaryBureauFreezes, clients } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
@@ -16,7 +16,14 @@ const freezeSchema = z.object({
   freeze_status: z.enum(['not_requested', 'requested', 'active', 'lifted', 'declined']).optional(),
   opt_out_requested: z.boolean().optional(),
   notes: z.string().trim().max(2000).nullable().optional(),
+  /** `updated_at` of the row the change was made on; null when there was no row. */
+  expected_updated_at: z.string().max(40).nullable().optional(),
 }).strict();
+
+const staleVersion = () => NextResponse.json(
+  { error: 'Someone else saved this agency first. Your change was not saved.', code: 'STALE_VERSION' },
+  { status: 409 },
+);
 
 function serialize(row: typeof clientSecondaryBureauFreezes.$inferSelect) {
   return {
@@ -63,10 +70,17 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const [existing] = await db.select().from(clientSecondaryBureauFreezes)
       .where(and(eq(clientSecondaryBureauFreezes.clientId, clientId), eq(clientSecondaryBureauFreezes.bureau, body.bureau)))
       .limit(1);
-    const status = body.freeze_status ?? existing?.freezeStatus ?? (body.opt_out_requested ? 'requested' : 'not_requested');
+    const expected = body.expected_updated_at;
+    if (expected !== undefined && (existing?.updatedAt?.toISOString() ?? null) !== expected) return staleVersion();
+    // An opt-out is not a freeze: it never changes the freeze status.
+    const status = body.freeze_status ?? existing?.freezeStatus ?? 'not_requested';
+    // A freeze asked for again (after it was lifted, declined or never asked for) is a new request with a new date.
+    const requestedAgain = body.freeze_status === 'requested' && existing !== undefined && !['requested', 'active'].includes(existing.freezeStatus);
     const optOutRequested = body.opt_out_requested ?? existing?.optOutRequested ?? false;
     const requestedAt = body.freeze_status !== undefined || body.opt_out_requested !== undefined
-      ? (status === 'requested' || optOutRequested ? existing?.requestedAt ?? now : null)
+      // A freeze that moves on to active or lifted keeps the date it was requested.
+      ? requestedAgain ? now : (status === 'requested' || optOutRequested ? existing?.requestedAt ?? now
+        : status === 'not_requested' ? null : existing?.requestedAt ?? null)
       : existing?.requestedAt ?? null;
     const confirmedAt = body.freeze_status !== undefined
       ? (status === 'active' ? existing?.confirmedAt ?? now : null)
@@ -84,6 +98,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       updatedAt: now,
     }).onConflictDoUpdate({
       target: [clientSecondaryBureauFreezes.clientId, clientSecondaryBureauFreezes.bureau],
+      // A save that lands between the read above and this write makes the change stale too.
+      ...(expected !== undefined
+        ? { setWhere: existing?.updatedAt ? eq(clientSecondaryBureauFreezes.updatedAt, existing.updatedAt) : sql`false` }
+        : {}),
       // Only the fields the request provided: an omitted field keeps its stored value.
       set: {
         updatedAt: now,
@@ -93,6 +111,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         ...(body.notes !== undefined ? { notes: body.notes } : {}),
       },
     }).returning();
+    if (!row) return staleVersion();
     return NextResponse.json({ freeze: serialize(row) }, { status: 201 });
   } catch (error) {
     logServerEvent({ level: 'error', event: 'workspace.secondary_bureau_freezes.write_failed', actorUserId: adminUser.id, resourceId: clientId, error });

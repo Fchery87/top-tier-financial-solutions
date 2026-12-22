@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { businessDate } from '@/lib/letter-rendering/letter-dates';
 
 export const NON_BUREAU_METHODOLOGIES = [
   'debt_validation',
@@ -64,16 +65,11 @@ export function isNonBureauMethodology(value: unknown): value is NonBureauMethod
   return typeof value === 'string' && (NON_BUREAU_METHODOLOGIES as readonly string[]).includes(value);
 }
 
-export function nonBureauStrategy(
-  methodology: string | undefined,
-  dunningNoticeDate?: string | Date | null,
-): string | null {
+export function nonBureauStrategy(methodology: string | undefined): string | null {
   if (!isNonBureauMethodology(methodology)) return null;
   switch (methodology) {
-    case 'debt_validation': {
-      const elapsed = dunningWindowNotice(dunningNoticeDate);
-      return `This is a debt-validation request under FDCPA 15 U.S.C. § 1692g. Request validation of the debt, the amount claimed, the name of the current creditor, and the authority to collect. Keep this request focused on collection validation.${elapsed ? ` INFORMATIONAL NOTICE: ${elapsed}` : ''}`;
-    }
+    case 'debt_validation':
+      return 'This is a debt-validation request under FDCPA 15 U.S.C. § 1692g. Request validation of the debt, the amount claimed, the name of the current creditor, and the authority to collect. Keep this request focused on collection validation. Do not say or suggest when a collection notice was sent or received, or that this request is inside or outside any time period.';
     case 'goodwill':
       return 'This is a goodwill request based on the account history and the consumer’s circumstances. Ask the creditor to consider a voluntary courtesy adjustment and keep the request focused on a voluntary accommodation.';
     case 'pay_for_delete':
@@ -85,10 +81,16 @@ export function nonBureauStrategy(
   }
 }
 
-/** True when the request sent a dunning notice date that is not a valid date (the route answers 400). */
+export const BUREAU_STRATEGY_ERROR = 'This strategy is for a letter to a creditor or collector and cannot be sent to a credit bureau. Choose a bureau strategy, or address the letter to the company.';
+
+/** True when the request sent a dunning notice date that is not a valid date, or is in the future (the route answers 400). */
 export function isInvalidDunningNoticeDate(value: unknown): boolean {
   if (value === undefined || value === null) return false;
-  return typeof value !== 'string' || !value.trim() || Number.isNaN(new Date(value).valueOf());
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return true;
+  // The round trip refuses a day that does not exist, such as February 30.
+  const date = new Date(`${value}T00:00:00.000Z`);
+  if (Number.isNaN(date.valueOf()) || date.toISOString().slice(0, 10) !== value) return true;
+  return value > businessDate();
 }
 
 /**
@@ -105,6 +107,8 @@ export function parseDunningNoticeDate(value: unknown): Date | null | undefined 
 export function dunningWindowNotice(dunningNoticeDate?: string | Date | null, now = new Date()): string | null {
   if (!dunningNoticeDate) return null;
   const date = new Date(dunningNoticeDate);
-  if (Number.isNaN(date.valueOf()) || now.valueOf() - date.valueOf() <= 30 * 24 * 60 * 60 * 1000) return null;
-  return 'The initial 30-day FDCPA validation window has elapsed based on the recorded dunning notice date.';
+  if (Number.isNaN(date.valueOf())) return null;
+  // Both ends are calendar days: the notice date as recorded, and today in New York.
+  const days = (Date.parse(businessDate(now)) - Date.parse(date.toISOString().slice(0, 10))) / (24 * 60 * 60 * 1000);
+  return days > 30 ? 'More than 30 days have passed since the recorded collection notice date.' : null;
 }

@@ -1,4 +1,5 @@
 import { isHighRiskClaimType } from '@/lib/high-risk-claim-registry';
+import { companyRecipientForItem, isCompanyRecipient, methodologyUsed } from './strategyFit';
 import type { AIAnalysisSummary, DisputeItemKind, DisputeItemPayload, InquiryItem, NegativeItem, PersonalInfoItem } from '../types';
 import type {
   LetterGenerationBuilderInput,
@@ -110,7 +111,8 @@ function buildPerItemInstructions(input: LetterGenerationBuilderInput): Record<s
   if (input.generationMethod !== 'template') return perItemInstructions;
 
   input.selectedItems.forEach(itemId => {
-    if (input.hasItemInstruction(itemId)) perItemInstructions[itemId] = input.getInstructionText(itemId);
+    const typed = input.hasItemInstruction(itemId) ? input.getInstructionText(itemId) : '';
+    if (typed) perItemInstructions[itemId] = typed;
   });
 
   return perItemInstructions;
@@ -125,9 +127,9 @@ function itemAppliesToBureau(input: LetterGenerationBuilderInput, entry: Selecte
   return entry.payload.bureau?.toLowerCase() === bureau.toLowerCase();
 }
 
-/** A tradeline from the round list (prefill). Only letters made of these carry the cycle id. */
+/** An item from the round list (prefill). Only letters made of these carry the cycle id. */
 function isRoundEntry(input: LetterGenerationBuilderInput, entry: SelectedDisputeItemEntry): boolean {
-  return entry.kind === 'tradeline' && Boolean(input.itemBureaus?.[entry.payload.id]);
+  return Boolean(input.itemBureaus?.[entry.payload.id]);
 }
 
 /**
@@ -143,8 +145,24 @@ function evidenceDocumentIds(input: LetterGenerationBuilderInput): string[] | un
   return input.selectedEvidenceIds.length > 0 ? input.selectedEvidenceIds : undefined;
 }
 
+/** Date-only, exactly as typed, so no time zone moves it. */
+function dunningField(input: LetterGenerationBuilderInput, entries: SelectedDisputeItemEntry[], methodologyToUse: string): { dunningNoticeDate?: string } {
+  // One date belongs to one debt: it goes only with the letter about the single selected tradeline.
+  const isThatDebt = input.selectedItems.length === 1 && entries.length === 1 && entries[0].payload.id === input.selectedItems[0];
+  return isThatDebt && methodologyToUse === 'debt_validation' && input.dunningNoticeDate
+    ? { dunningNoticeDate: input.dunningNoticeDate }
+    : {};
+}
+
 function methodology(input: LetterGenerationBuilderInput, summary: AIAnalysisSummary | null): string {
-  return input.generationMethod === 'ai' ? (summary?.recommendedMethodology || input.selectedMethodology) : input.selectedMethodology;
+  return methodologyUsed({
+    generationMethod: input.generationMethod,
+    recommended: summary?.recommendedMethodology,
+    selected: input.selectedMethodology,
+    recipient: input.targetRecipient,
+    round: input.disputeRound,
+    strategies: input.strategies,
+  });
 }
 
 interface RequestContext {
@@ -183,10 +201,12 @@ function combinedRequests(
         combineItems: true,
         methodology: context.methodologyToUse,
         perItemInstructions: context.perItemInstructions,
+        generationMethod: input.generationMethod,
         // No metro2Violations: a combined letter's findings are decided by the server for this bureau's items only.
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
         ...cycleField(input, entriesForThisBureau),
+        ...dunningField(input, entriesForThisBureau, context.methodologyToUse),
       },
     };
   });
@@ -202,7 +222,17 @@ function singleRequests(
     return context.bureausToUse.filter(bureau => itemAppliesToBureau(input, entry, bureau)).map(bureau => ({ entry, bureau }));
   });
 
-  return itemBureauPairs.map(({ entry, bureau }) => {
+  // A creditor or collector letter has its own recipient per item; an item the strategy does not suit gets none.
+  const strategy = isCompanyRecipient(input.targetRecipient)
+    ? input.strategies?.find(candidate => candidate.code === context.methodologyToUse)
+    : undefined;
+  const addressed = itemBureauPairs.flatMap(pair => {
+    if (!strategy) return [{ ...pair, recipient: input.targetRecipient }];
+    const recipient = companyRecipientForItem(strategy, pair.entry.kind, pair.entry.payload.itemType);
+    return recipient ? [{ ...pair, recipient }] : [];
+  });
+
+  return addressed.map(({ entry, bureau, recipient }) => {
     const itemInstruction = input.generationMethod === 'template' && entry.kind === 'tradeline'
       ? input.getInstructionText(entry.payload.id)
       : input.customReason || undefined;
@@ -220,7 +250,7 @@ function singleRequests(
         bureau: input.targetRecipient === 'bureau' ? bureau : entry.payload.bureau || 'transunion',
         disputeType: input.selectedDisputeType,
         round: input.disputeRound,
-        targetRecipient: input.targetRecipient,
+        targetRecipient: recipient,
         priorDisputeId: input.priorDisputeId || undefined,
         reasonCodes: entryReasonCodes(input, entry),
         customReason: itemInstruction || undefined,
@@ -229,6 +259,7 @@ function singleRequests(
         amount: entry.payload.amount,
         methodology: context.methodologyToUse,
         disputeInstruction: itemInstruction,
+        generationMethod: input.generationMethod,
         // A bureau letter's findings are decided by the server, which ignores the request's list; only other recipients use it.
         metro2Violations: input.generationMethod === 'ai' && entry.kind === 'tradeline' && input.targetRecipient !== 'bureau'
           ? input.effectiveAnalyses.find(analysis => analysis.itemId === entry.payload.id)?.metro2Violations
@@ -236,6 +267,7 @@ function singleRequests(
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
         ...cycleField(input, [entry]),
+        ...dunningField(input, [entry], context.methodologyToUse),
       },
     };
   });

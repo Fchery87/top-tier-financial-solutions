@@ -18,8 +18,9 @@ import { useLetterExportActions } from './hooks/useLetterExportActions';
 import { useWizardValidation } from './hooks/useWizardValidation';
 import { useWizardDraftRecovery } from './hooks/useWizardDraftRecovery';
 import { useWizardOperationError } from './hooks/useWizardOperationError';
-import { PREFILL_UNAVAILABLE, useWizardInitialLoad, type PrefillCycle, type WizardPrefill } from './hooks/useWizardInitialLoad';
+import { PREFILL_CLIENT_UNAVAILABLE, PREFILL_UNAVAILABLE, useWizardInitialLoad, type PrefillCycle, type PrefillCycleClient, type WizardPrefill } from './hooks/useWizardInitialLoad';
 import { planCyclePrefill } from './services/cyclePrefill';
+import { companyLetterBlocker, selectedForStrategy } from './services/strategyFit';
 import { useSelectedClientDataLoad } from './hooks/useSelectedClientDataLoad';
 import { useGenerateDisputeLetters, type GenerateLettersAnalysis, type GenerateLettersOptions } from './hooks/useGenerateDisputeLetters';
 import { useWizardKeyboardNavigation } from './hooks/useWizardKeyboardNavigation';
@@ -105,6 +106,7 @@ interface WizardContextValue {
   selectedMethodology: string;
   setSelectedMethodology: React.Dispatch<React.SetStateAction<string>>;
   recommendedMethodology: string | null;
+  methodologiesFailed: boolean;
   setRecommendedMethodology: React.Dispatch<React.SetStateAction<string | null>>;
   loadingMethodologies: boolean;
   setLoadingMethodologies: React.Dispatch<React.SetStateAction<boolean>>;
@@ -175,6 +177,8 @@ interface WizardContextValue {
   setSelectedReasonCodes: React.Dispatch<React.SetStateAction<string[]>>;
   selectedDisputeType: string;
   recipientAddress: RecipientAddress | null;
+  dunningNoticeDate: string;
+  setDunningNoticeDate: React.Dispatch<React.SetStateAction<string>>;
   setRecipientAddress: React.Dispatch<React.SetStateAction<RecipientAddress | null>>;
 
   generatedLetters: GeneratedLetter[];
@@ -298,6 +302,8 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     selectedDisputeType,
     customReason,
     recipientAddress,
+    dunningNoticeDate,
+    setDunningNoticeDate,
     setRecipientAddress,
     handleToggleBureau,
   } = useDisputeWizardOptions();
@@ -340,6 +346,9 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     setSelectedClient,
     setItemDisputeInstructions,
   });
+  // A collection notice date belongs to one debt; it never carries over to another client or selection.
+  const selectionKey = selectedItems.join(',');
+  React.useEffect(() => { setDunningNoticeDate(''); }, [selectedClient?.id, selectionKey, setDunningNoticeDate]);
 
   const getDisputeRoundForIntelligence = React.useCallback(() => disputeRound, [disputeRound]);
   const {
@@ -361,12 +370,14 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     setSelectedMethodology,
     recommendedMethodology,
     setRecommendedMethodology,
+    applyRecommendedMethodology,
     loadingMethodologies,
     setLoadingMethodologies,
     reasonCodes,
     fetchReasonCodes,
     fetchMethodologies,
-  } = useDisputeMethodologies({ selectedItems, negativeItems, disputeRound, historicalRecommendations });
+    methodologiesFailed,
+  } = useDisputeMethodologies({ selectedItems, negativeItems, disputeRound, historicalRecommendations, targetRecipient, setTargetRecipient });
 
   const {
     generatedLetters,
@@ -389,8 +400,8 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
   const getSelectedItemsForAnalysis = React.useCallback(() => selectedItems, [selectedItems]);
   const getDisputeRoundForAnalysis = React.useCallback(() => disputeRound, [disputeRound]);
   const handleRecommendedMethodology = React.useCallback((methodology: string) => {
-    setSelectedMethodology(methodology);
-  }, [setSelectedMethodology]);
+    applyRecommendedMethodology(methodology);
+  }, [applyRecommendedMethodology]);
 
   const {
     aiAnalysisResults,
@@ -435,7 +446,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     getNegativeItemCount: getNegativeItemCountForAutoSelection,
     setSelectedItems,
     setItemDisputeInstructions,
-    setSelectedMethodology,
+    setSelectedMethodology: applyRecommendedMethodology,
     setRecommendedMethodology,
     setSelectedReasonCodes,
     setAiAnalysisResults,
@@ -528,6 +539,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     aiAnalysisResults,
     aiAnalysisSummary,
     selectedMethodology,
+    strategies: methodologies,
     selectedBureaus,
     targetRecipient,
     priorDisputeId,
@@ -544,6 +556,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     itemBureaus,
     disputeCycleId,
     recipientAddress,
+    dunningNoticeDate,
     generateLettersFromPlan,
     setCurrentStep,
     reviewStepId,
@@ -575,6 +588,10 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     discrepancySummary,
     generatedLetters,
     requirePriorSteps: disputeCycleId !== null,
+    recipientBlocker: companyLetterBlocker({
+      targetRecipient, methodologies, selectedMethodology,
+      selected: selectedForStrategy({ negativeItems, selectedItems, personalInfoItems, selectedPersonalItems, inquiryItems, selectedInquiryItems }),
+    }),
   });
 
   const clearCycle = React.useCallback(() => {
@@ -610,11 +627,13 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
   React.useEffect(() => {
     if (!pendingCycle) return;
     setPendingCycle(null);
-    const plan = planCyclePrefill(pendingCycle, negativeItems, itemAppearsOnBureau);
+    const plan = planCyclePrefill(pendingCycle, negativeItems, itemAppearsOnBureau, personalInfoItems, inquiryItems);
     setShowDraftRecovery(false);
     setPrefillNotices(plan.notices);
-    if (plan.selectedItems.length === 0) {
-      setPrefillNotices([...plan.notices, 'Nothing in this round list can be sent now. Choose items to dispute.']);
+    if (plan.selectedItems.length + plan.selectedPersonalItems.length + plan.selectedInquiryItems.length === 0) {
+      // An agency entry has no items of its own: keep the agency and let staff choose what it covers.
+      if (plan.selectedBureaus.length > 0) setSelectedBureaus(plan.selectedBureaus);
+      else setPrefillNotices([...plan.notices, 'Nothing in this round list can be sent now. Choose items to dispute.']);
       setCurrentStep(2);
       return;
     }
@@ -626,6 +645,8 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
       updateItemCustomReasonCode(reason.itemId, reason.reasonCode);
     }
     setSelectedItems(plan.selectedItems);
+    setSelectedPersonalItems(plan.selectedPersonalItems);
+    setSelectedInquiryItems(plan.selectedInquiryItems);
     setSelectedBureaus(plan.selectedBureaus);
     setSelectedEvidenceIds(plan.selectedEvidenceIds);
     // Letters go out as round 1-3; a later round list number is left for staff to map (owner's call).
@@ -638,14 +659,27 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     setDisputeCycleId(pendingCycle.id);
     setCurrentStep(3);
   }, [
-    pendingCycle, negativeItems, setShowDraftRecovery, setCurrentStep, setGenerationMethod, setItemDisputeInstructions,
+    pendingCycle, negativeItems, personalInfoItems, inquiryItems, setSelectedPersonalItems, setSelectedInquiryItems, setShowDraftRecovery, setCurrentStep, setGenerationMethod, setItemDisputeInstructions,
     updateItemInstruction, updateItemCustomReasonCode, setSelectedItems, setSelectedBureaus, setSelectedEvidenceIds, setDisputeRound,
   ]);
 
   const applyPrefill = React.useCallback((cycle: PrefillCycle) => { void preselectFromCycle(cycle); }, [preselectFromCycle]);
   const onPrefillUnavailable = React.useCallback((message: string) => setPrefillNotices([message]), []);
 
-  useWizardInitialLoad({ fetchClients, fetchReasonCodes, fetchMethodologies, prefill, applyPrefill, onPrefillUnavailable });
+  /** `?client=&bureau=`: the checklist's "Start factual dispute". Items are still chosen by staff. */
+  const applyBureauPrefill = React.useCallback(async (client: PrefillCycleClient, bureau: string) => {
+    clearCycle();
+    selectClientResettingItems({ ...client, status: client.status ?? 'active' });
+    setSelectedBureaus([bureau]);
+    if (!(await fetchNegativeItems(client.id))) {
+      setPrefillNotices([PREFILL_CLIENT_UNAVAILABLE]);
+      return;
+    }
+    setShowDraftRecovery(false);
+    setCurrentStep(2);
+  }, [clearCycle, selectClientResettingItems, setSelectedBureaus, fetchNegativeItems, setShowDraftRecovery, setCurrentStep]);
+
+  useWizardInitialLoad({ fetchClients, fetchReasonCodes, fetchMethodologies, prefill, applyPrefill, applyBureauPrefill, onPrefillUnavailable });
 
   useSelectedClientDataLoad({
     selectedClientId: selectedClient?.id,
@@ -666,7 +700,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     activeTab, setActiveTab, loadingItems, setLoadingItems, creditReports, setCreditReports, selectedReportId, setSelectedReportId, itemDisputeInstructions, setItemDisputeInstructions,
     disputeRound, setDisputeRound, targetRecipient, setTargetRecipient, priorDisputeId, setPriorDisputeId, selectedBureaus, setSelectedBureaus,
     generationMethod, setGenerationMethod, combineItemsPerBureau, setCombineItemsPerBureau, requestManualReview, setRequestManualReview,
-    methodologies, setMethodologies, selectedMethodology, setSelectedMethodology, recommendedMethodology, setRecommendedMethodology, loadingMethodologies, setLoadingMethodologies,
+    methodologies, setMethodologies, selectedMethodology, setSelectedMethodology, recommendedMethodology, setRecommendedMethodology, loadingMethodologies, setLoadingMethodologies, methodologiesFailed,
     aiAnalysisResults, setAiAnalysisResults, aiAnalysisSummary, setAiAnalysisSummary, analyzingItems, setAnalyzingItems,
     analysisProgress, setAnalysisProgress, analysisTotalItems, setAnalysisTotalItems, estimatedTimeRemaining, setEstimatedTimeRemaining,
     autoSelecting, setAutoSelecting, autoSelectSummary, setAutoSelectSummary,
@@ -680,7 +714,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     operationError, setOperationError, showErrorModal, setShowErrorModal,
     showDraftRecovery, setShowDraftRecovery, draftMetadata, setDraftMetadata,
      selectedReasonCodes, setSelectedReasonCodes, selectedDisputeType,
-     recipientAddress, setRecipientAddress,
+     recipientAddress, setRecipientAddress, dunningNoticeDate, setDunningNoticeDate,
     generatedLetters, setGeneratedLetters, generating, setGenerating, generationProgress, setGenerationProgress,
     trackingNumbersByLetter, setTrackingNumbersByLetter, submissionMethodsByLetter, setSubmissionMethodsByLetter, bulkSendDate, setBulkSendDate, markingAsSent, setMarkingAsSent, bulkSentSuccess, setBulkSentSuccess, sentLetterIds,
     fetchClients, fetchNegativeItems, fetchDiscrepancies, fetchTriage, fetchEvidence, fetchMethodologies, fetchReasonCodes,

@@ -21,6 +21,7 @@ import { ResponseReviewQueue } from '@/components/workspace/disputes/ResponseRev
 import { findDisputeFromQuery } from '@/lib/workspace-dispute-navigation';
 import { toast } from 'sonner';
 import { letterGenerationNotice } from '@/lib/letter-generation-notice';
+import { SECONDARY_BUREAU_IDS, SECONDARY_BUREAU_LABELS } from '@/lib/typed-dispute-items';
 
 interface Dispute {
   id: string; client_id: string; client_name: string; negative_item_id: string | null;
@@ -33,6 +34,7 @@ interface Dispute {
   analysis_confidence?: number | null; auto_selected?: boolean;
   creditor_name: string | null; account_number: string | null; created_at: string;
   target_recipient?: string | null;
+  company_letter?: boolean;
 }
 
 const STATUS_OPTIONS = [
@@ -44,10 +46,7 @@ const STATUS_OPTIONS = [
 const BUREAU_OPTIONS = [
   { value: 'all', label: 'All Bureaus' }, { value: 'transunion', label: 'TransUnion' },
   { value: 'experian', label: 'Experian' }, { value: 'equifax', label: 'Equifax' },
-  { value: 'lexisnexis', label: 'LexisNexis' }, { value: 'innovis', label: 'Innovis' },
-  { value: 'sagestream', label: 'SageStream' }, { value: 'ars', label: 'ARS' },
-  { value: 'corelogic', label: 'CoreLogic' }, { value: 'chexsystems', label: 'ChexSystems' },
-  { value: 'ews', label: 'Early Warning Services' },
+  ...SECONDARY_BUREAU_IDS.map((value) => ({ value, label: SECONDARY_BUREAU_LABELS[value] })),
 ];
 
 function readPref<T>(key: string, prefKey: string, field: string, fallback: T): T {
@@ -105,6 +104,7 @@ export default function DisputesPage() {
   });
   const [selectedDispute, setSelectedDispute] = React.useState<Dispute | null>(null);
   const [showResponseModal, setShowResponseModal] = React.useState(false);
+  const [panelView, setPanelView] = React.useState<'response' | 'details'>('response');
   const [disputeToSend, setDisputeToSend] = React.useState<Dispute | null>(null);
   const [quickEscalatingId, setQuickEscalatingId] = React.useState<string | null>(null);
 
@@ -139,15 +139,31 @@ export default function DisputesPage() {
 
   React.useEffect(() => { fetchDisputes(); }, [fetchDisputes]);
 
+  // A followed link opens its dispute once, read by id when the current filters hide it.
+  const openedLink = React.useRef<string | null>(null);
   React.useEffect(() => {
-    const requestedDispute = findDisputeFromQuery(disputes, disputeIdFromUrl);
-    if (!requestedDispute) return;
-
-    setSelectedDispute(requestedDispute);
-    setShowResponseModal(true);
-  }, [disputes, disputeIdFromUrl]);
+    if (loading || !disputeIdFromUrl || openedLink.current === disputeIdFromUrl) return;
+    openedLink.current = disputeIdFromUrl;
+    const open = (dispute: Dispute) => {
+      setSelectedDispute(dispute);
+      setPanelView('details');
+      setShowResponseModal(true);
+    };
+    const listed = findDisputeFromQuery(disputes, disputeIdFromUrl);
+    if (listed) return open(listed);
+    void (async () => {
+      try {
+        const response = await fetch(`/api/workspace/disputes/${encodeURIComponent(disputeIdFromUrl)}`);
+        if (!response.ok) throw new Error('not found');
+        open(((await response.json()) as { dispute: Dispute }).dispute);
+      } catch {
+        toast.error('Could not open that dispute.');
+      }
+    })();
+  }, [loading, disputes, disputeIdFromUrl]);
 
   const handleLogResponse = (dispute: Dispute) => {
+    setPanelView('response');
     setSelectedDispute(dispute);
     setShowResponseModal(true);
   };
@@ -306,7 +322,7 @@ export default function DisputesPage() {
                           <StatusBadge status={dispute.status} variant={getStatusVariant(dispute.status)} />
                           {['draft', 'ready'].includes(dispute.status) && <Button size="sm" onClick={(e) => { e.stopPropagation(); setDisputeToSend(dispute); }}>Mark as Sent</Button>}
                           {dispute.status === 'sent' && !dispute.outcome && <Button size="sm" onClick={(e) => { e.stopPropagation(); handleLogResponse(dispute); }}>Log Response</Button>}
-                          {(dispute.outcome === 'verified' || dispute.outcome === 'no_response') && (
+                          {!dispute.company_letter && (dispute.outcome === 'verified' || dispute.outcome === 'no_response') && (
                             <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); handleQuickRedispute(dispute); }} disabled={quickEscalatingId === dispute.id}>
                               {quickEscalatingId === dispute.id ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <RotateCcw className="w-4 h-4 mr-2" />}Create recommended draft
                             </Button>
@@ -323,7 +339,7 @@ export default function DisputesPage() {
       </div>
 
       <MarkAsSentDialog dispute={disputeToSend} open={disputeToSend !== null} onClose={() => setDisputeToSend(null)} onSent={() => { setDisputeToSend(null); fetchDisputes(); }} />
-      <DisputeDetailPanel open={showResponseModal} dispute={selectedDispute} onClose={() => { setShowResponseModal(false); setSelectedDispute(null); }} onResponseLogged={fetchDisputes} />
+      <DisputeDetailPanel open={showResponseModal} view={panelView} dispute={selectedDispute} onClose={() => { setShowResponseModal(false); setSelectedDispute(null); }} onResponseLogged={fetchDisputes} />
     </div>
   );
 }

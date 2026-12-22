@@ -1,3 +1,4 @@
+import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 export type EscalationTrigger = 'verified' | 'no_response';
 
 /**
@@ -14,7 +15,10 @@ export interface EscalationPlan {
   disputeType: 'method_of_verification' | 'new_evidence' | 'fcra_violation_notice' | 'demand_deletion';
   methodology: 'method_of_verification' | 'factual';
   reasonCodes: string[];
+  /** Why this plan was chosen, for staff. It is never letter text. */
   customReason: string;
+  /** What the letter itself may add to the reason codes' approved wording. */
+  letterDetail?: string;
 }
 
 export type EscalationHealthStatus = 'healthy' | 'warning' | 'error' | 'disabled';
@@ -33,7 +37,7 @@ export function calculateDisputeDeadlines(sentAt: Date, escalationPath?: string 
   const responseDeadline = new Date(sentAt);
   responseDeadline.setDate(responseDeadline.getDate() + (isAnnualDisclosure ? 45 : 30));
 
-  const escalationDays = isAnnualDisclosure ? 50 : escalationPath === 'creditor' || escalationPath === 'collector' ? 45 : 35;
+  const escalationDays = isAnnualDisclosure ? 50 : isCompanyDispute({ escalationPath }) ? 45 : 35;
   const escalationReadyAt = new Date(sentAt);
   escalationReadyAt.setDate(escalationReadyAt.getDate() + escalationDays);
 
@@ -42,6 +46,11 @@ export function calculateDisputeDeadlines(sentAt: Date, escalationPath?: string 
 
 // Never a Direct Dispute: a furnisher may ignore one this business prepares
 // (12 CFR 1022.43(b)(2)). See ADR 0004.
+/** A fact as the consumer would state it: without the staff wording about who supplied it or what it is new to. */
+function factForLetter(fact: string): string {
+  return fact.replace(/^client-supplied /i, '').replace(/ not included in an earlier dispute$/i, '').replace(/\.+$/, '');
+}
+
 export function buildEscalationPlan(input: EscalationPlanInput): EscalationPlan {
   const nextRound = Math.min((input.currentRound || 1) + 1, 4);
 
@@ -65,6 +74,7 @@ export function buildEscalationPlan(input: EscalationPlanInput): EscalationPlan 
         methodology: 'factual',
         reasonCodes: ['previously_disputed', 'new_evidence'],
         customReason: `Item still verified after Round ${input.currentRound}. Disputing again with ${input.currentBureau} on information the earlier disputes did not include: ${input.newFacts.join('; ')}.`,
+        letterDetail: `Information my earlier disputes did not include: ${input.newFacts.map(factForLetter).join('; ')}.`,
       };
     }
 

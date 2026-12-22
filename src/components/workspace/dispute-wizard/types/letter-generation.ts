@@ -5,6 +5,7 @@ import type {
   DisputeItemPayload,
   GenerationMethod,
   InquiryItem,
+  Methodology,
   NegativeItem,
   PersonalInfoItem,
   TargetRecipient,
@@ -30,6 +31,7 @@ export interface LetterGenerationBuilderInput {
   effectiveAnalyses: AIAnalysisResult[];
   effectiveSummary: AIAnalysisSummary | null;
   selectedMethodology: string;
+  strategies?: Methodology[];
   selectedBureaus: string[];
   targetRecipient: TargetRecipient;
   priorDisputeId?: string;
@@ -54,6 +56,8 @@ export interface LetterGenerationBuilderInput {
   /** Round list prefill: the dispute cycle the letters are generated from. */
   disputeCycleId?: string | null;
   recipientAddress?: RecipientAddress | null;
+  /** The collection notice date as typed (YYYY-MM-DD), for debt-validation letters only. */
+  dunningNoticeDate?: string;
 }
 
 export interface LetterGenerationRequestBody {
@@ -69,6 +73,8 @@ export interface LetterGenerationRequestBody {
   combineItems?: boolean;
   methodology: string;
   perItemInstructions?: Record<string, string>;
+  /** Template mode makes no provider call. */
+  generationMethod: GenerationMethod;
   metro2Violations?: string[];
   evidenceDocumentIds?: string[];
   requestManualReview: boolean;
@@ -79,6 +85,7 @@ export interface LetterGenerationRequestBody {
   /** The round list (dispute cycle) the letter comes from; the server re-checks it. */
   disputeCycleId?: string;
   recipientAddress?: RecipientAddress;
+  dunningNoticeDate?: string;
 }
 
 export interface LetterGenerationRequestPlan {

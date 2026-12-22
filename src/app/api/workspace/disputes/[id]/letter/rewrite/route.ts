@@ -128,6 +128,9 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       accountNumber: dispute.accountNumber || await loadEffectiveAccountNumber(dispute.negativeItemId),
       bureau: dispute.bureau,
       letterContextSnapshot: dispute.letterContextSnapshot,
+      escalationPath: dispute.escalationPath,
+      methodology: dispute.methodology,
+      disputeType: dispute.disputeType,
     });
     // The rewrite could not be saved (the lint has no creditor to check it against), so no AI call is made.
     if (lintContext.creditorUnverifiable) {

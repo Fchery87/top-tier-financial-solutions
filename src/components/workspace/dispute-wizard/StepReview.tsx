@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { useWizardContext } from './WizardContext';
+import { methodologyUsed } from './services/strategyFit';
 import { calculateLetterStrength } from '@/lib/letter-strength-calculator';
 import { type DisputeItemPayload, formatPersonalInfoType } from './types';
 import { formatCurrency, formatItemType } from '@/lib/format';
@@ -44,6 +45,11 @@ export function StepReview() {
     handleRemoveEvidence, copyToClipboard, downloadLetter,
     renderValidationMessages,
   } = ctx;
+  // What the letters were written with, which is not always what the analysis recommended.
+  const usedMethodology = methodologyUsed({
+    generationMethod, recommended: aiAnalysisSummary?.recommendedMethodology, selected: ctx.selectedMethodology,
+    recipient: ctx.targetRecipient, round: ctx.disputeRound, strategies: ctx.methodologies,
+  });
 
   const sentCount = generatedLetters.filter((letter) => sentLetterIds?.has(letter.id)).length;
   const unsentCount = generatedLetters.length - sentCount;
@@ -79,7 +85,7 @@ export function StepReview() {
           <CardContent className="space-y-3">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
               <div className="p-2 rounded bg-muted/50"><p className="text-muted-foreground">Items Analyzed</p><p className="font-semibold">{aiAnalysisSummary.itemCount}</p></div>
-              <div className="p-2 rounded bg-muted/50"><p className="text-muted-foreground">Methodology</p><p className="font-semibold capitalize">{aiAnalysisSummary.recommendedMethodology.replace(/_/g, ' ')}</p></div>
+              <div className="p-2 rounded bg-muted/50"><p className="text-muted-foreground">Methodology</p><p className="font-semibold capitalize">{usedMethodology.replace(/_/g, ' ')}</p></div>
               <div className="p-2 rounded bg-muted/50"><p className="text-muted-foreground">Reason Codes</p><p className="font-semibold">{aiAnalysisSummary.allReasonCodes.length}</p></div>
               <div className="p-2 rounded bg-muted/50"><p className="text-muted-foreground">Violations Found</p><p className="font-semibold">{aiAnalysisSummary.allMetro2Violations.length}</p></div>
             </div>
@@ -125,7 +131,7 @@ export function StepReview() {
 
       {/* Letter Strength Score */}
       {generationMethod === 'ai' && aiAnalysisResults.length > 0 && (() => {
-        const strength = calculateLetterStrength(aiAnalysisResults, selectedEvidenceIds.length > 0, selectedEvidenceIds.length, ctx.disputeRound, aiAnalysisSummary?.recommendedMethodology || 'factual');
+        const strength = calculateLetterStrength(aiAnalysisResults, selectedEvidenceIds.length > 0, selectedEvidenceIds.length, ctx.disputeRound, usedMethodology);
         return strength && <LetterStrengthCard strength={strength} />;
       })()}
 
@@ -138,7 +144,7 @@ export function StepReview() {
         <CardContent className="space-y-4">
           <div>
             <label htmlFor="bulk-send-date" className="text-sm font-medium mb-1 block">Send Date</label>
-            <Input id="bulk-send-date" type="date" value={bulkSendDate} disabled={allSent} onChange={(e) => setBulkSendDate(e.target.value)} />
+            <Input id="bulk-send-date" type="date" value={bulkSendDate} disabled={allSent || markingAsSent} onChange={(e) => setBulkSendDate(e.target.value)} />
             <p className="text-xs text-muted-foreground mt-1">
               {sentCount > 0 ? 'Applies only to letters not yet marked sent' : 'Defaults to today if not set'}
             </p>
@@ -154,11 +160,11 @@ export function StepReview() {
                   <span className="text-sm truncate block">{label}</span>
                   {sent && <span id={sentNoteId} className="text-xs text-success flex items-center gap-1"><CheckCircle className="w-3 h-3" aria-hidden="true" />Sent. These details can no longer be changed here.</span>}
                 </div>
-                <select aria-label={`${label} submission method`} aria-describedby={sentNoteId} disabled={sent} value={submissionMethodsByLetter?.[id] ?? ''} onChange={(event) => setSubmissionMethodsByLetter?.({ ...(submissionMethodsByLetter ?? {}), [id]: event.target.value })} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50">
+                <select aria-label={`${label} submission method`} aria-describedby={sentNoteId} disabled={sent || markingAsSent} value={submissionMethodsByLetter?.[id] ?? ''} onChange={(event) => setSubmissionMethodsByLetter?.({ ...(submissionMethodsByLetter ?? {}), [id]: event.target.value })} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50">
                   <option value="" disabled>Choose a method</option>
                   {SUBMISSION_METHODS.map((method) => <option key={method.value} value={method.value}>{method.label}</option>)}
                 </select>
-                <Input aria-label={`${label} tracking number`} aria-describedby={sentNoteId} readOnly={sent} placeholder="Tracking number (optional)" value={trackingNumbersByLetter?.[id] ?? ''} onChange={(event) => setTrackingNumbersByLetter?.({ ...(trackingNumbersByLetter ?? {}), [id]: event.target.value })} />
+                <Input aria-label={`${label} tracking number`} aria-describedby={sentNoteId} readOnly={sent} disabled={markingAsSent} placeholder="Tracking number (optional)" value={trackingNumbersByLetter?.[id] ?? ''} onChange={(event) => setTrackingNumbersByLetter?.({ ...(trackingNumbersByLetter ?? {}), [id]: event.target.value })} />
               </div>
               );
             })}

@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AutomationStatus } from '@/components/workspace/AutomationStatus';
 
@@ -109,5 +109,53 @@ describe('AutomationStatus', () => {
     await runLive({ success: true, errored: 0, skip_reasons: [{ dispute_id: 'd-1', reason: 'manual_follow_up' }, { dispute_id: 'd-2', reason: 'not_disputing' }] });
 
     expect(await screen.findByText(/live run complete.*1 needs manual follow-up/i)).toBeInTheDocument();
+  });
+});
+
+describe('AutomationStatus manual follow-up list', () => {
+  const stats = (manualFollowUp: unknown, extra: Record<string, unknown> = {}) => ({
+    ok: true,
+    json: async () => ({
+      emailsSentToday: 0, emailsFailedToday: 0, pendingEmails: 0, automationsActive: 0, recentFailures: [],
+      disputeEscalations: {
+        eligibleNow: 0, escalatedLast24h: 0, lastRunAt: new Date().toISOString(), lastRunSuccess: true, lastRunDryRun: false,
+        lastRunChecked: 2, lastRunEscalated: 0, lastRunWouldEscalate: 0, lastRunSkipped: 2, lastRunError: null,
+        health: 'healthy', manualFollowUp, ...extra,
+      },
+    }),
+  });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  it('lists each dispute from the daily run with a plain reason and a link, without a manual run', async () => {
+    fetchMock.mockResolvedValue(stats({
+      total: 27,
+      items: [
+        { dispute_id: 'aaaaaaaa-1', reason: 'letter_identity_incomplete' },
+        { dispute_id: 'bbbbbbbb-2', reason: 'manual_follow_up', item_kind: 'personal_info' },
+      ],
+    }));
+    render(<AutomationStatus />);
+
+    expect(await screen.findByRole('heading', { name: 'Needs manual follow-up (27)' })).toBeInTheDocument();
+    const rows = within(screen.getByRole('list', { name: 'Disputes needing manual follow-up' })).getAllByRole('listitem');
+    expect(rows[0]).toHaveTextContent('The client name or address is incomplete');
+    expect(rows[1]).toHaveTextContent('Personal-information disputes are not escalated automatically');
+    expect(screen.getByRole('link', { name: 'Open dispute aaaaaaaa' })).toHaveAttribute('href', '/workspace/disputes?dispute=aaaaaaaa-1');
+    expect(screen.getByText('Showing 2 of 27.')).toBeInTheDocument();
+  });
+
+  it('says when nothing needs follow-up', async () => {
+    fetchMock.mockResolvedValue(stats({ total: 0, items: [] }));
+    render(<AutomationStatus />);
+    expect(await screen.findByText('Nothing from the last live run needs follow-up.')).toBeInTheDocument();
+  });
+
+  it('says when the status cannot be loaded', async () => {
+    fetchMock.mockResolvedValue({ ok: false, json: async () => ({}) });
+    render(<AutomationStatus />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load automation status');
   });
 });
