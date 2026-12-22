@@ -1,4 +1,4 @@
-import { HIGH_RISK_CLAIM_TYPES } from '@/lib/dispute-evidence';
+import { HIGH_RISK_CLAIM_TYPES } from '@/lib/high-risk-claim-registry';
 
 export type ClaimRisk = 'ordinary' | 'high';
 export type TargetRecipient = 'bureau' | 'furnisher' | 'collector' | 'creditor' | 'cfpb';
