@@ -133,6 +133,13 @@ describe('next-round route', () => {
     expect(storeMock.removeFromNextRound).toHaveBeenLastCalledWith(expect.objectContaining({ bureaus: ['experian'] }));
   });
 
+  it('passes an optional cycle id to the removal', async () => {
+    storeMock.removeFromNextRound.mockResolvedValue({ result: 'removed', cycleId: 'cycle-9' });
+    const { DELETE } = await import('@/app/api/workspace/clients/[id]/next-round/route');
+    expect((await DELETE(request('DELETE', { negative_item_id: 'n-1', cycle_id: 'cycle-9' }), ctx)).status).toBe(200);
+    expect(storeMock.removeFromNextRound).toHaveBeenLastCalledWith(expect.objectContaining({ cycleId: 'cycle-9' }));
+  });
+
   it('validates the delete body and maps a missing entry to 404', async () => {
     const { DELETE } = await import('@/app/api/workspace/clients/[id]/next-round/route');
     expect((await DELETE(request('DELETE', { negative_item_id: 'n-1', bureaus: [] }), ctx)).status).toBe(400);

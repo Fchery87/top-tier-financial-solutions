@@ -322,6 +322,32 @@ describe('next-round store', () => {
     });
   });
 
+  describe('removeFromNextRound with a named cycle', () => {
+    const input = { clientId: 'c1', negativeItemId: 'n1', cycleId: 'cycle-1', bureaus: null, actorUserId: 'u1', now };
+
+    it('locks that client\'s draft, without choosing one', async () => {
+      const draftChain = queryChain([draftRow([entry('n1', ['experian'])])]);
+      dbMock.select.mockReturnValueOnce(queryChain([lockedItem])).mockReturnValueOnce(draftChain);
+      const update = queryChain(undefined);
+      dbMock.update.mockReturnValue(update);
+      dbMock.insert.mockReturnValue(queryChain(undefined));
+      const { removeFromNextRound } = await import('@/lib/next-round-store');
+
+      await expect(removeFromNextRound(input)).resolves.toEqual({ result: 'removed', cycleId: 'cycle-1' });
+      expect(dbMock.select).toHaveBeenCalledTimes(2);
+      expect(draftChain.for).toHaveBeenCalledWith('update');
+      expect(renderedWhere(draftChain).params).toEqual(expect.arrayContaining(['cycle-1', 'c1', 'draft']));
+    });
+
+    it('returns 404 and writes nothing for a cycle that is not the client\'s draft', async () => {
+      dbMock.select.mockReturnValueOnce(queryChain([lockedItem])).mockReturnValueOnce(queryChain([]));
+      const { removeFromNextRound } = await import('@/lib/next-round-store');
+
+      await expect(removeFromNextRound(input)).resolves.toMatchObject({ status: 404, code: 'NOT_FOUND' });
+      expect(dbMock.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('status moves', () => {
     it('markCycleReady only moves a draft', async () => {
       const update = queryChain(undefined);
