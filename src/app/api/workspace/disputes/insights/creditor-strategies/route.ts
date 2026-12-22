@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
-import { db } from '@/db/client';
-import { disputeOutcomes } from '@/db/schema';
+import { loadCreditorOutcomeRows } from '@/lib/creditor-outcomes';
 import { buildCreditorStrategyInsights } from '@/lib/creditor-strategy-insights';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -13,14 +12,7 @@ export async function GET() {
   }
 
   try {
-    const rows = await db
-      .select({
-        creditorName: disputeOutcomes.creditorName,
-        methodology: disputeOutcomes.methodology,
-        itemType: disputeOutcomes.itemType,
-        outcome: disputeOutcomes.outcome,
-      })
-      .from(disputeOutcomes);
+    const rows = await loadCreditorOutcomeRows();
 
     const summary = buildCreditorStrategyInsights(rows);
 
