@@ -110,7 +110,8 @@ function buildPerItemInstructions(input: LetterGenerationBuilderInput): Record<s
   if (input.generationMethod !== 'template') return perItemInstructions;
 
   input.selectedItems.forEach(itemId => {
-    if (input.hasItemInstruction(itemId)) perItemInstructions[itemId] = input.getInstructionText(itemId);
+    const typed = input.hasItemInstruction(itemId) ? input.getInstructionText(itemId) : '';
+    if (typed) perItemInstructions[itemId] = typed;
   });
 
   return perItemInstructions;

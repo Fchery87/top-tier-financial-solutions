@@ -2,7 +2,8 @@ import { assessMedicalDebt, isStateRuleCounselReviewed } from './medical-dispute
 import { checkSingleTradeline } from './single-tradeline-checks';
 import { daysUntilExpiration, getObsolescenceClock, type ObsolescenceClockConfidence } from './fcra-clock';
 import { getLLMConfig, type LLMConfig } from './settings-service';
-import { lintGeneratedLetter } from './letter-lint';
+import { lintGeneratedLetter, lintLetterText } from './letter-lint';
+import { typedStaffText } from './letter-rendering/staff-text';
 import type { Selection } from './letter-library-selector';
 import { logServerEvent } from '@/lib/server-logger';
 import { renderGeneratedLetter as renderGeneratedLetterDeterministically } from './letter-rendering/render-generated-letter';
@@ -323,7 +324,23 @@ function buildLetterLintContext(params: GenerateLetterParams) {
       bureau: params.itemData.bureau,
     }],
     identityTheftFlag: params.reasonCodes.includes('identity_theft'),
+    nonBureau: isNonBureauRecipient(params.targetRecipient),
   };
+}
+
+function isNonBureauRecipient(targetRecipient: string): boolean {
+  return targetRecipient !== 'bureau' && targetRecipient !== 'cfpb';
+}
+
+/**
+ * Checks what staff typed on its own, before any template or provider sees it, so nothing else the letter says can
+ * excuse it.
+ */
+function assertStaffText(targetRecipient: string, texts: Array<string | undefined>): void {
+  const findings = lintLetterText(texts.filter(Boolean).join('\n'), { nonBureau: isNonBureauRecipient(targetRecipient) });
+  if (findings.length === 0) return;
+  const codes = findings.map(finding => finding.code);
+  throw new LetterLintBlockedError(`Letter lint failed: ${codes.join(', ')}`, codes);
 }
 
 function buildMultiItemLetterLintContext(params: GenerateMultiItemLetterParams) {
@@ -337,6 +354,7 @@ function buildMultiItemLetterLintContext(params: GenerateMultiItemLetterParams) 
       bureau: params.bureau,
     })),
     identityTheftFlag: params.reasonCodes.includes('identity_theft'),
+    nonBureau: isNonBureauRecipient(params.targetRecipient),
   };
 }
 
@@ -391,7 +409,9 @@ function withoutNotesForProvider<T extends { customReason?: string }>(params: T,
   return items.some(item => item.disputedValue) ? { ...params, customReason: undefined } : params;
 }
 
-export async function generateUniqueDisputeLetter(params: GenerateLetterParams): Promise<LetterGenerationResult> {
+export async function generateUniqueDisputeLetter(input: GenerateLetterParams): Promise<LetterGenerationResult> {
+  const params = { ...input, customReason: typedStaffText(input.customReason) };
+  assertStaffText(params.targetRecipient, [params.customReason]);
   if (params.templateOnly) {
     return renderTemplate(
       () => renderSingleItemLetter(buildNeutralFallbackLetter(params), params),
@@ -432,7 +452,13 @@ interface GenerateMultiItemLetterParams {
   templateOnly?: boolean;
 }
 
-export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLetterParams): Promise<LetterGenerationResult> {
+export async function generateMultiItemDisputeLetter(input: GenerateMultiItemLetterParams): Promise<LetterGenerationResult> {
+  const params = {
+    ...input,
+    customReason: typedStaffText(input.customReason),
+    items: input.items.map(item => ({ ...item, instruction: typedStaffText(item.instruction) })),
+  };
+  assertStaffText(params.targetRecipient, [params.customReason, ...params.items.map(item => item.instruction)]);
   if (params.templateOnly) {
     return renderTemplate(
       () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params),

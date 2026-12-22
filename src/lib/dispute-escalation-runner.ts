@@ -90,7 +90,7 @@ export function buildEscalationLetterParams(input: EscalationLetterParamsInput) 
       bureau: input.dispute.bureau,
     },
     reasonCodes: input.plan.reasonCodes,
-    customReason: input.plan.customReason,
+    customReason: input.plan.letterDetail,
   };
 }
 

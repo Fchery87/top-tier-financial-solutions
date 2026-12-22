@@ -222,7 +222,7 @@ export async function POST(
         bureau: currentDispute.bureau,
       },
       reasonCodes: letterReasons.reasonCodes,
-      customReason: escalationPlan.customReason,
+      customReason: escalationPlan.letterDetail,
       demandDeletion: escalationPlan.disputeType === 'demand_deletion',
       metro2Violations: letterReasons.metro2Violations,
       enclosures,

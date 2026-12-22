@@ -30,6 +30,7 @@ export interface DisputeWorkflowRow {
   bureau: string | null;
   identityTheftFlag: boolean;
   letterContextSnapshot: string | null;
+  escalationPath?: string | null;
 }
 
 export interface DisputeWorkflowRevisionInput {
@@ -114,6 +115,7 @@ function parseLockedDispute(value: unknown): DisputeWorkflowRow | null {
     bureau: getString(value.bureau),
     identityTheftFlag: value.identity_theft_flag === true,
     letterContextSnapshot: getString(value.letter_context_snapshot),
+    escalationPath: getString(value.escalation_path),
   };
 }
 
@@ -132,7 +134,8 @@ export function createDatabaseLetterTransaction(tx: Parameters<Parameters<typeof
             disputes.account_number,
             disputes.bureau,
             false AS identity_theft_flag,
-            disputes.letter_context_snapshot
+            disputes.letter_context_snapshot,
+            disputes.escalation_path
           FROM disputes
           LEFT JOIN negative_items ON negative_items.id = disputes.negative_item_id
           WHERE disputes.id = ${disputeId}
@@ -207,6 +210,7 @@ export async function saveDisputeLetterInTransaction(
         bureau: dispute.bureau,
         identityTheftFlag: dispute.identityTheftFlag,
         letterContextSnapshot: dispute.letterContextSnapshot,
+        escalationPath: dispute.escalationPath,
       }));
       if (lint.blocked) return { kind: 'blocked', findings: lint.findings };
 

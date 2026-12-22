@@ -47,6 +47,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       accountNumber: dispute.accountNumber,
       bureau: dispute.bureau,
       letterContextSnapshot: dispute.letterContextSnapshot,
+      escalationPath: dispute.escalationPath,
     }));
     return NextResponse.json({ ...lint, preview: true });
   } catch (error) {

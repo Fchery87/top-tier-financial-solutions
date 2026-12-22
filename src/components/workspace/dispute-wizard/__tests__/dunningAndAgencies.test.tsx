@@ -59,6 +59,15 @@ describe('generation method in the payload', () => {
   });
 });
 
+describe('item instructions in the payload', () => {
+  it('sends no empty instruction for an item with a preset reason', () => {
+    const overrides = { selectedMethodology: 'factual', targetRecipient: 'bureau' as const, hasItemInstruction: () => true };
+    const combined = buildLetterGenerationPayload(builder({ ...overrides, combineItemsPerBureau: true })).requests[0];
+    expect(combined.body.perItemInstructions).toEqual({});
+    expect(buildLetterGenerationPayload(builder(overrides)).requests[0].body.customReason).toBeUndefined();
+  });
+});
+
 function context(overrides: Record<string, unknown> = {}) {
   return {
     selectedClient: null, selectedBureaus: ['experian'], disputeRound: 2, setDisputeRound: vi.fn(),

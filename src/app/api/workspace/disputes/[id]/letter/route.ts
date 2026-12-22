@@ -111,6 +111,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       accountNumber: dispute.accountNumber,
       bureau: dispute.bureau,
       letterContextSnapshot: dispute.letterContextSnapshot,
+      escalationPath: dispute.escalationPath,
     }));
 
     const latestRevision = revisions[0] || null;
