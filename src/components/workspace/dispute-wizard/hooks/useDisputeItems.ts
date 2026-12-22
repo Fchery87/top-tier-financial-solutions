@@ -26,6 +26,7 @@ export function useDisputeItems({ getGenerationMethod, setSelectedClient, setIte
   const [creditReports, setCreditReports] = React.useState<CreditReportSummary[]>([]);
   const [selectedReportId, setSelectedReportId] = React.useState<string | null>(null);
   const loadedClientIdRef = React.useRef<string | null>(null);
+  const loadedItemIdsRef = React.useRef<ReadonlySet<string> | null>(null);
 
   /** Loads the client's items; resolves true when they loaded. */
   const fetchNegativeItems = React.useCallback(async (clientId: string): Promise<boolean> => {
@@ -35,6 +36,7 @@ export function useDisputeItems({ getGenerationMethod, setSelectedClient, setIte
       if (response.ok) {
         const data = await response.json();
         setNegativeItems(data.negative_items || []);
+        loadedItemIdsRef.current = new Set(((data.negative_items || []) as NegativeItem[]).map(item => item.id));
         setPersonalInfoItems(data.personal_info_disputes || []);
         setInquiryItems(data.inquiry_disputes || []);
         if (loadedClientIdRef.current !== clientId) {
@@ -57,8 +59,15 @@ export function useDisputeItems({ getGenerationMethod, setSelectedClient, setIte
     }
   }, []);
 
+  /** The saved ids that are still on the loaded client's file; all of them when nothing has loaded to check against. */
+  const keepLoadedItems = React.useCallback(
+    (ids: string[]) => ids.filter(id => loadedItemIdsRef.current?.has(id) ?? true),
+    [],
+  );
+
   const handleSelectClient = React.useCallback((client: Client) => {
     loadedClientIdRef.current = null;
+    loadedItemIdsRef.current = null;
     setSelectedClient(client);
     setSelectedItems([]);
     setSelectedPersonalItems([]);
@@ -115,6 +124,7 @@ export function useDisputeItems({ getGenerationMethod, setSelectedClient, setIte
     selectedReportId,
     setSelectedReportId,
     fetchNegativeItems,
+    keepLoadedItems,
     handleSelectClient,
     handleToggleItem,
   };

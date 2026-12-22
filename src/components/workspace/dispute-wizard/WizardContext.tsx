@@ -202,6 +202,7 @@ interface WizardContextValue {
 
   fetchClients: () => void;
   fetchNegativeItems: (clientId: string) => Promise<boolean>;
+  keepLoadedItems: (ids: string[]) => string[];
   fetchDiscrepancies: (clientId: string, reportId?: string | null) => Promise<void>;
   fetchTriage: (clientId: string) => Promise<void>;
   fetchEvidence: (clientId: string) => Promise<void>;
@@ -339,6 +340,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     selectedReportId,
     setSelectedReportId,
     fetchNegativeItems,
+    keepLoadedItems,
     handleSelectClient: selectClientResettingItems,
     handleToggleItem,
   } = useDisputeItems({
@@ -719,7 +721,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
      recipientAddress, setRecipientAddress, dunningNoticeDate, setDunningNoticeDate,
     generatedLetters, setGeneratedLetters, generating, setGenerating, generationProgress, setGenerationProgress,
     trackingNumbersByLetter, setTrackingNumbersByLetter, submissionMethodsByLetter, setSubmissionMethodsByLetter, bulkSendDate, setBulkSendDate, markingAsSent, setMarkingAsSent, bulkSentSuccess, setBulkSentSuccess, sentLetterIds,
-    fetchClients, fetchNegativeItems, fetchDiscrepancies, fetchTriage, fetchEvidence, fetchMethodologies, fetchReasonCodes,
+    fetchClients, fetchNegativeItems, keepLoadedItems, fetchDiscrepancies, fetchTriage, fetchEvidence, fetchMethodologies, fetchReasonCodes,
     analyzeItemsWithAI, autoSelectDisputableItems, generateLetters, generationFailure, handleSelectClient, handleToggleItem, handleToggleBureau,
     handleUploadEvidence, handleRemoveEvidence, handleBulkMarkAsSent,
     validateCurrentStep, canProceed, getStepValidation, updateItemInstruction, updateItemCustomReasonCode, getInstructionText, copyToClipboard, downloadLetter,

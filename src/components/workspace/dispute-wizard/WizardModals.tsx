@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { motion } from 'framer-motion';
 import { AlertCircle, Loader2, Paperclip, Zap } from 'lucide-react';
+import { toast } from 'sonner';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { EvidenceUploadModal } from '@/components/workspace/EvidenceUploadModal';
@@ -18,7 +19,7 @@ export function WizardModals() {
     showDraftRecovery, setShowDraftRecovery, draftMetadata,
     clients, wizardDraft,
     setClientSearch, setSelectedClient,
-    fetchNegativeItems, setSelectedItems, setSelectedPersonalItems, setSelectedInquiryItems,
+    fetchNegativeItems, keepLoadedItems, setSelectedItems, setSelectedPersonalItems, setSelectedInquiryItems,
     setActiveTab, setItemDisputeInstructions, setDisputeRound, setTargetRecipient,
     setSelectedBureaus, setGenerationMethod, setCombineItemsPerBureau, setSelectedMethodology,
     setRequestManualReview, setSelectedEvidenceIds, setCurrentStep, setSelectedReasonCodes,
@@ -102,7 +103,12 @@ export function WizardModals() {
                       }
                       if (clientToRestore) { setSelectedClient(clientToRestore); await fetchNegativeItems(clientToRestore.id); }
                     }
-                    if (draft.selectedItems) setSelectedItems(draft.selectedItems);
+                    if (draft.selectedItems) {
+                      const kept = keepLoadedItems(draft.selectedItems);
+                      const gone = draft.selectedItems.length - kept.length;
+                      if (gone > 0) toast.info(`${gone} saved account${gone === 1 ? ' is' : 's are'} no longer on this client's file and ${gone === 1 ? 'was' : 'were'} left out.`);
+                      setSelectedItems(kept);
+                    }
                     if (draft.selectedPersonalItems) setSelectedPersonalItems(draft.selectedPersonalItems);
                     if (draft.selectedInquiryItems) setSelectedInquiryItems(draft.selectedInquiryItems);
                     if (draft.activeTab) setActiveTab(draft.activeTab);

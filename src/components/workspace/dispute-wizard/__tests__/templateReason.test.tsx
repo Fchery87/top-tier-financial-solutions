@@ -1,7 +1,9 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WizardProvider, useWizardContext } from '../WizardContext';
 import { WizardGenerateControls } from '../WizardGenerateControls';
+import { WizardModals } from '../WizardModals';
+import { clearWizardDraftMemory, useWizardDraft } from '@/hooks/useWizardDraft';
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
 
@@ -45,5 +47,32 @@ describe('template mode with an item that has no reason', () => {
     expect(generate).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Back to items' }));
     expect(wizard.currentStep).toBe(2);
+  });
+});
+
+describe('a recovered draft holding an item that is gone', () => {
+  afterEach(() => clearWizardDraftMemory());
+
+  it('leaves the item out, so no reason error names an id nobody can clear', async () => {
+    const client = { id: 'c-1', first_name: 'Jane', last_name: 'Client' };
+    await renderHook(() => useWizardDraft()).result.current.saveDraft({
+      selectedClientId: 'c-1', clientSearch: 'Jane', currentStep: 3, generationMethod: 'template',
+      selectedItems: ['n-1', 'n-gone'],
+      itemDisputeInstructions: new Map([['n-1', { itemId: 'n-1', instructionType: 'preset' as const, presetCode: 'wrong_balance' }]]),
+    });
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url === '/api/workspace/clients/c-1'
+        ? { client, negative_items: [item], personal_info_disputes: [], inquiry_disputes: [], credit_reports: [] }
+        : url.startsWith('/api/workspace/clients?') ? { items: [client] } : {};
+      return { ok: true, status: 200, json: async () => body };
+    }) as never;
+    render(<WizardProvider><ConfigureStep /><WizardModals /></WizardProvider>);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume Draft' }));
+    await waitFor(() => expect(wizard.currentStep).toBe(3));
+
+    expect(wizard.selectedItems).toEqual(['n-1']);
+    expect(screen.queryByText(/n-gone/)).not.toBeInTheDocument();
   });
 });
