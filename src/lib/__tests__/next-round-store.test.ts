@@ -309,7 +309,7 @@ describe('next-round store', () => {
     });
 
     it.each([
-      ['no item', [[]]],
+      ['no item', [[], []]],
       ['no draft', [[lockedItem], [restoration], []]],
       ['item not in the round', [[lockedItem], [restoration], [draftRow([entry('n2', ['experian'])])]]],
       ['bureau not in the round', [[lockedItem], [restoration], [draftRow([entry('n1', ['transunion'])])]]],

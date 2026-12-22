@@ -4,6 +4,8 @@ import { disputes, clients, negativeItems, creditScoreHistory } from '@/db/schem
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { eq, and, gte, desc } from 'drizzle-orm';
+import { PERSONAL_INFORMATION_NAME } from '@/lib/disputes/typed-subject';
+import { getSecondaryBureau } from '@/lib/secondary-bureaus';
 import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { decryptDisputeData, decryptNegativeItemData, DECRYPTION_FAILED } from '@/lib/db-encryption';
@@ -11,16 +13,28 @@ import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { withLiveCorrections } from '@/lib/report-view/effective-items';
 import { ALL_BUREAU_IDS } from '@/lib/typed-dispute-items';
 
+/** The reporting category of a deleted dispute: its item kind, or the tradeline's item type. */
+function resultItemType(row: { dispute: { itemKind: string | null }; negativeItem: { itemType: string } | null }): string {
+  const kind = row.dispute.itemKind;
+  return kind && kind !== 'tradeline' ? kind : row.negativeItem?.itemType || 'unknown';
+}
+
+/** A dispute without a stored name still says what it was about. */
+function fallbackName(dispute: { itemKind: string | null; itemId: string | null }): string {
+  if (dispute.itemKind === 'personal_info') return PERSONAL_INFORMATION_NAME;
+  return (dispute.itemKind === 'secondary_bureau' && dispute.itemId ? getSecondaryBureau(dispute.itemId)?.name : null) || 'Unknown';
+}
+
 /** creditorName is an encrypted column on both rows: decrypt before it leaves the server. */
 function decryptedCreditorName(
   negativeItem: { creditorName: string | null } | null,
-  dispute: { creditorName: string | null },
+  dispute: { creditorName: string | null; itemKind: string | null; itemId: string | null },
 ): string {
   const fromItem = negativeItem ? decryptNegativeItemData({ creditorName: negativeItem.creditorName }).creditorName : null;
   const fromDispute = decryptDisputeData({ creditorName: dispute.creditorName }).creditorName;
   return (typeof fromItem === 'string' && fromItem !== DECRYPTION_FAILED && fromItem)
     || (typeof fromDispute === 'string' && fromDispute !== DECRYPTION_FAILED && fromDispute)
-    || 'Unknown';
+    || fallbackName(dispute);
 }
 
 function toISOStringSafe(value: unknown): string | null {
@@ -124,13 +138,7 @@ export async function GET(request: NextRequest) {
     // Group by item type
     const byItemType: Record<string, number> = {};
     for (const d of filteredDisputes) {
-      const itemType = d.dispute.itemKind === 'personal_info'
-        ? 'personal_info'
-        : d.dispute.itemKind === 'inquiry'
-          ? 'inquiry'
-          : d.dispute.itemKind === 'secondary_bureau'
-            ? 'secondary_bureau'
-            : d.negativeItem?.itemType || 'unknown';
+      const itemType = resultItemType(d);
       byItemType[itemType] = (byItemType[itemType] || 0) + 1;
     }
 
@@ -192,7 +200,7 @@ export async function GET(request: NextRequest) {
       client_id: d.dispute.clientId,
       client_name: d.client ? decryptClientName(d.client.firstName, d.client.lastName).fullName : 'Unknown',
        creditor_name: decryptedCreditorName(effectiveById.get(d.negativeItem?.id || '') || d.negativeItem, d.dispute),
-      item_type: d.negativeItem?.itemType || 'unknown',
+      item_type: resultItemType(d),
       bureau: d.dispute.bureau,
       amount: d.negativeItem?.amount || null,
       deleted_at: toISOStringSafe(d.dispute.responseReceivedAt) || toISOStringSafe(d.dispute.updatedAt) || '',

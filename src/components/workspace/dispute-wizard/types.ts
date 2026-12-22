@@ -1,3 +1,4 @@
+import { isSecondaryBureauId } from '@/lib/typed-dispute-items';
 import { Users, FileText, Target, CheckCircle } from 'lucide-react';
 import { WIZARD_REASON_PRESETS } from '@/lib/dispute-reason-codes';
 import type { HighRiskClaimType, ItemClaimConfirmation } from '@/lib/high-risk-claim-registry';
@@ -219,7 +220,7 @@ export const SECONDARY_BUREAUS = [
 ];
 
 export function isSecondaryBureau(bureau: string): boolean {
-  return SECONDARY_BUREAUS.some(b => b.code === bureau.toLowerCase());
+  return isSecondaryBureauId(bureau.toLowerCase());
 }
 
 export function itemAppearsOnBureau(item: NegativeItem, bureau: string): boolean {

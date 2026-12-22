@@ -186,4 +186,43 @@ describe('POST /api/workspace/dispute-cycles', () => {
     expect(where.params).toContain('client-1');
     expect(where.params).toEqual(expect.arrayContaining(['item-1', 'foreign-item']));
   });
+
+  const typed = (item_kind: string, item_id: string, bureau: string) => ({ item_kind, item_id, bureau, reason_code: 'not_mine', reason_text: 'Not mine' });
+  const beforeItems = () => dbMock.select
+    .mockReturnValueOnce(queryChain([{ id: 'engagement-1', clientId: 'client-1' }]))
+    .mockReturnValueOnce(queryChain([]));
+  const stored = { id: 'cycle-1', clientId: 'client-1', serviceEngagementId: 'engagement-1', cycleNumber: 1, status: 'draft', itemSelection: '[]', createdAt: new Date(), updatedAt: new Date() };
+
+  it.each([
+    ['personal_info', 'pi-1', 'equifax'],
+    ['inquiry', 'inq-1', 'experian'],
+  ])('enrolls a %s item the client owns', async (kind, id, bureau) => {
+    const { POST } = await import('@/app/api/workspace/dispute-cycles/route');
+    beforeItems().mockReturnValueOnce(queryChain([{ id }]));
+    dbMock.insert.mockReturnValue(queryChain([stored]));
+    expect((await POST(post({ ...validBody, item_selection: [typed(kind, id, bureau)] }))).status).toBe(201);
+    expect(dbMock.insert).toHaveBeenCalledOnce();
+  });
+
+  it.each(['lexisnexis', 'innovis', 'sagestream', 'ars', 'corelogic', 'chexsystems', 'ews'])('enrolls a %s secondary-bureau item', async (agency) => {
+    const { POST } = await import('@/app/api/workspace/dispute-cycles/route');
+    beforeItems();
+    dbMock.insert.mockReturnValue(queryChain([stored]));
+    expect((await POST(post({ ...validBody, item_selection: [typed('secondary_bureau', agency, agency)] }))).status).toBe(201);
+  });
+
+  it.each(['personal_info', 'inquiry'])('refuses another client\'s %s id with 400', async (kind) => {
+    const { POST } = await import('@/app/api/workspace/dispute-cycles/route');
+    beforeItems().mockReturnValueOnce(queryChain([]));
+    const response = await POST(post({ ...validBody, item_selection: [typed(kind, 'foreign', 'experian')] }));
+    expect(response.status).toBe(400);
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unknown bureau with 400', async () => {
+    const { POST } = await import('@/app/api/workspace/dispute-cycles/route');
+    const response = await POST(post({ ...validBody, item_selection: [typed('inquiry', 'inq-1', 'acme')] }));
+    expect(response.status).toBe(400);
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
 });

@@ -522,7 +522,10 @@ export async function PUT(
         methodology: currentDispute.methodology,
         disputeType: currentDispute.disputeType,
         itemType: negativeItem?.itemType || null,
-        creditorName: readableCreditorName(currentDispute.creditorName) || readableCreditorName(negativeItem?.creditorName),
+        // Outcomes are grouped by furnisher: a personal-information or secondary-bureau dispute names none.
+        creditorName: currentDispute.itemKind === 'personal_info' || currentDispute.itemKind === 'secondary_bureau'
+          ? null
+          : readableCreditorName(currentDispute.creditorName) || readableCreditorName(negativeItem?.creditorName),
         analysisConfidence: analysisConfidence !== undefined
           ? Math.round(analysisConfidence)
           : currentDispute.analysisConfidence ?? null,

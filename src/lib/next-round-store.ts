@@ -6,6 +6,9 @@ import { recordAdminActivity } from '@/lib/admin-activity';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { selectPrimaryEngagement } from '@/lib/client-workspace/stage-steps';
 import { decideAddToRound, parseSelection, removeFromRound, trayCounts, type RoundRefusal, type SelectionEntry } from '@/lib/next-round';
+import { readableCreditorName } from '@/lib/db-encryption';
+import { PERSONAL_INFORMATION_NAME } from '@/lib/disputes/typed-subject';
+import { getSecondaryBureau } from '@/lib/secondary-bureaus';
 import { loadEffectiveNegativeItems } from '@/lib/report-view/effective-items';
 import { logServerEvent } from '@/lib/server-logger';
 import type { SpecificBureau } from '@/lib/tradeline-matching';
@@ -132,6 +135,22 @@ async function lockOrCreateDraft(tx: Tx, clientId: string, engagementId: string,
   return raced;
 }
 
+/**
+ * The client's locked draft holding a round-0 or secondary-bureau entry with this item id. Those
+ * entries have no negative item row to lock first; the search is scoped to the client's drafts.
+ */
+async function lockDraftWithTypedEntry(tx: Tx, clientId: string, itemId: string): Promise<DraftCycle | null> {
+  const rows = await tx
+    .select({ id: disputeCycles.id, cycleNumber: disputeCycles.cycleNumber, itemSelection: disputeCycles.itemSelection })
+    .from(disputeCycles)
+    .where(and(eq(disputeCycles.clientId, clientId), eq(disputeCycles.status, 'draft')))
+    .orderBy(disputeCycles.id)
+    .for('update');
+  return rows
+    .map((row) => ({ id: row.id, cycleNumber: row.cycleNumber, selection: parseSelection(row.itemSelection) }))
+    .find((draft) => draft.selection.some((entry) => entry.negativeItemId === itemId && entry.itemKind && entry.itemKind !== 'tradeline')) ?? null;
+}
+
 export type AddToNextRoundResult =
   | { result: 'added'; cycleId: string; added: SpecificBureau[]; refused: RoundRefusal[] }
   | (Rejected<400 | 404 | 409> & { refused?: RoundRefusal[] });
@@ -228,10 +247,14 @@ export async function removeFromNextRound(input: {
   try {
     return await db.transaction(async (tx) => {
       const item = await lockRoundItem(tx, input.clientId, input.negativeItemId);
-      if (!item) return notFound();
-      const engagementId = await roundEngagementFor(tx, input.clientId, item.reportEngagementId);
-      if (!engagementId) return notFound();
-      const draft = await loadDraftCycle(engagementId, tx, { lock: true });
+      let draft: DraftCycle | null;
+      if (item) {
+        const engagementId = await roundEngagementFor(tx, input.clientId, item.reportEngagementId);
+        if (!engagementId) return notFound();
+        draft = await loadDraftCycle(engagementId, tx, { lock: true });
+      } else {
+        draft = await lockDraftWithTypedEntry(tx, input.clientId, input.negativeItemId);
+      }
       const entry = draft?.selection.find((candidate) => candidate.negativeItemId === input.negativeItemId);
       if (!draft || !entry) return notFound();
       if (input.bureaus && !input.bureaus.some((bureau) => entry.bureaus.includes(bureau))) return notFound();
@@ -403,12 +426,14 @@ async function buildView(clientId: string, engagementId: string | null, draft: D
       const itemId = entry.itemId || entry.negativeItemId;
       const personal = personalById.get(itemId);
       const inquiry = inquiryById.get(itemId);
+      const agency = entry.itemKind === 'secondary_bureau' ? getSecondaryBureau(itemId) : null;
       return {
         negative_item_id: entry.negativeItemId,
         item_kind: entry.itemKind,
         item_id: entry.itemId,
-        creditor_name: item?.creditorName ?? inquiry?.creditorName ?? personal?.type ?? null,
-        item_type: item?.itemType ?? personal?.type ?? (inquiry ? 'inquiry' : null),
+        creditor_name: item?.creditorName ?? agency?.name
+          ?? (inquiry ? readableCreditorName(inquiry.creditorName) : personal ? PERSONAL_INFORMATION_NAME : null),
+        item_type: item?.itemType ?? personal?.type ?? (inquiry ? 'inquiry' : agency ? 'secondary_bureau' : null),
         bureaus: entry.bureaus,
         reason_code: entry.reasonCode,
         reason_text: entry.reasonText,

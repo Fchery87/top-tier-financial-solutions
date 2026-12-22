@@ -1,5 +1,8 @@
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
+import { loadTypedSubject, type TypedSubject } from '@/lib/disputes/typed-subject';
+import { PERSONAL_INFO_UNREADABLE_BODY } from '@/lib/disputes/personal-info-refusal';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
@@ -88,17 +91,38 @@ export async function POST(
     }
 
     const [client] = await db.select().from(clients).where(eq(clients.id, currentDispute.clientId)).limit(1);
-    const [negativeItem] = currentDispute.negativeItemId
+    // Round-0 and secondary-bureau disputes have no negative item: their subject is loaded by kind and item id.
+    const itemKind = currentDispute.itemKind ?? 'tradeline';
+    const [negativeItem] = itemKind === 'tradeline' && currentDispute.negativeItemId
       ? await loadEffectiveNegativeItems({ ids: [currentDispute.negativeItemId] }, { includeNotDisputing: true })
       : [];
 
-    if (!client || !negativeItem) {
-      return NextResponse.json({ error: 'Client or negative item missing for escalation' }, { status: 400 });
+    if (!client || (itemKind === 'tradeline' ? !negativeItem : !currentDispute.itemId)) {
+      return NextResponse.json({ error: 'Client or dispute item missing for escalation' }, { status: 400 });
     }
     // A not-disputing item never gets a next-round draft.
-    if (negativeItem.disposition === 'not_disputing') {
+    if (negativeItem?.disposition === 'not_disputing') {
       return NextResponse.json(NOT_DISPUTABLE_BODY, { status: 409 });
     }
+    let typed: TypedSubject | null = null;
+    if (itemKind !== 'tradeline') {
+      const subject = await loadTypedSubject(currentDispute.clientId, itemKind, currentDispute.itemId!);
+      if (subject === 'not_found') return NextResponse.json({ error: 'Dispute item not found' }, { status: 404 });
+      if (subject === 'unreadable') {
+        return NextResponse.json(itemKind === 'personal_info' ? PERSONAL_INFO_UNREADABLE_BODY : { error: 'The stored creditor name cannot be read' }, { status: 422 });
+      }
+      typed = subject;
+      if (itemKind === 'personal_info') {
+        await recordSensitiveRead(db, {
+          actorUserId: adminUser.id,
+          route: '/api/workspace/disputes/[id]/quick-redispute',
+          requestId: _request.headers.get('x-request-id') ?? crypto.randomUUID(),
+          kind: 'client_record',
+          clientId: currentDispute.clientId,
+        });
+      }
+    }
+    const itemId = negativeItem?.id ?? currentDispute.itemId!;
 
     const reportGate = await requireLatestApprovedReportForClient(currentDispute.clientId);
     if (!reportGate.allowed) {
@@ -114,6 +138,10 @@ export async function POST(
     }
 
     if (escalationPlan.targetRecipient === 'cfpb') {
+      // A CFPB packet is built around one tradeline, as POST /api/workspace/disputes requires.
+      if (itemKind !== 'tradeline') {
+        return NextResponse.json({ error: 'CFPB generation requires exactly one item per eligible CRA predecessor', reason: 'one_item_required' }, { status: 409 });
+      }
       const decision = decideEscalation({
         plan: escalationPlan,
         history: await loadDisputeChain(currentDispute.id),
@@ -125,14 +153,15 @@ export async function POST(
     if (escalationPlan.targetRecipient === 'bureau' && !bureauMailingAddress(currentDispute.bureau)) {
       return NextResponse.json({ error: 'Unknown bureau' }, { status: 400 });
     }
-    const letterReasons = escalationPlan.targetRecipient === 'bureau'
+    const letterReasons = escalationPlan.targetRecipient === 'bureau' && negativeItem
       ? await bureauLetterReasons({ clientId: currentDispute.clientId, itemIds: [negativeItem.id], bureau: currentDispute.bureau, round: escalationPlan.nextRound, reasonCodes: escalationPlan.reasonCodes })
       : { reasonCodes: escalationPlan.reasonCodes, metro2Violations: undefined };
     // A high-risk code needs the item's client-confirmed packet (ADR 0001).
     const claimDecision = await decideHighRiskClaims({
       clientId: currentDispute.clientId,
       reasonCodes: letterReasons.reasonCodes,
-      items: [{ kind: 'tradeline', id: negativeItem.id }],
+      // An evidence packet cannot yet name a secondary-bureau item, so a high-risk code stays blocked for one.
+      items: itemKind === 'secondary_bureau' ? [] : [{ kind: itemKind, id: itemId }],
       recipient: { targetRecipient: escalationPlan.targetRecipient, disputeType: escalationPlan.disputeType, methodology: escalationPlan.methodology },
     });
     if (claimDecision.kind === 'confirmation_required') {
@@ -155,13 +184,15 @@ export async function POST(
       round: escalationPlan.nextRound,
       targetRecipient: escalationPlan.targetRecipient,
       bureau: currentDispute.bureau,
-      itemType: negativeItem.itemType,
+      itemType: negativeItem?.itemType ?? typed!.itemType,
       reasonCodes: letterReasons.reasonCodes,
       methodology: escalationPlan.methodology,
     });
 
     // The account number is the linked credit account's Effective Value (staff corrections applied).
-    const accountNumber = await loadEffectiveAccountNumber(negativeItem.id);
+    const accountNumber = negativeItem ? await loadEffectiveAccountNumber(negativeItem.id) : null;
+    const creditorName = negativeItem?.creditorName ?? typed!.creditorName;
+    const dateReported = (negativeItem ? negativeItem.dateReported : typed!.dateReported)?.toISOString();
 
     // A new-evidence letter encloses the client's evidence documents that make it a new fact.
     const enclosureIds = escalationPlan.disputeType === 'new_evidence'
@@ -181,12 +212,13 @@ export async function POST(
       methodology: escalationPlan.methodology,
       clientData: identityResult.identity,
       itemData: {
-        creditorName: negativeItem.creditorName,
-        originalCreditor: negativeItem.originalCreditor || undefined,
+        creditorName,
+        originalCreditor: negativeItem?.originalCreditor || undefined,
         accountNumber: accountNumber || undefined,
-        itemType: negativeItem.itemType,
-        amount: negativeItem.amount || undefined,
-        dateReported: negativeItem.dateReported?.toISOString(),
+        itemType: negativeItem?.itemType ?? typed!.itemType,
+        amount: negativeItem?.amount || undefined,
+        dateReported,
+        disputedValue: typed?.disputedValue,
         bureau: currentDispute.bureau,
       },
       reasonCodes: letterReasons.reasonCodes,
@@ -202,7 +234,9 @@ export async function POST(
       serviceEngagementId: currentDispute.serviceEngagementId,
       citedFindings: letterReasons.metro2Violations,
       clientId: currentDispute.clientId,
-      negativeItemId: currentDispute.negativeItemId,
+      negativeItemId: negativeItem ? currentDispute.negativeItemId : null,
+      itemKind,
+      itemId,
       bureau: currentDispute.bureau,
       disputeReason: escalationPlan.customReason,
       disputeType: escalationPlan.disputeType,
@@ -210,7 +244,7 @@ export async function POST(
       escalationPath: escalationPlan.targetRecipient,
       letterContent: generation.letter,
       generatedByAi: generation.source === 'ai',
-      creditorName: negativeItem.creditorName,
+      creditorName,
       accountNumber,
       methodology: escalationPlan.methodology,
       reasonCodes: letterReasons.reasonCodes,
@@ -219,14 +253,14 @@ export async function POST(
       analysisConfidence: currentDispute.analysisConfidence,
       autoSelected: currentDispute.autoSelected ?? false,
       items: [{
-        kind: 'tradeline',
+        kind: itemKind,
         bureau: currentDispute.bureau,
-        creditorName: negativeItem.creditorName,
-        originalCreditor: negativeItem.originalCreditor,
+        creditorName,
+        originalCreditor: negativeItem?.originalCreditor ?? null,
         accountNumber,
-        itemType: negativeItem.itemType,
-        amount: negativeItem.amount,
-        dateReported: negativeItem.dateReported?.toISOString(),
+        itemType: negativeItem?.itemType ?? typed!.itemType,
+        amount: negativeItem?.amount ?? null,
+        dateReported,
       }],
       selection: librarySelection,
       actorUserId: adminUser.id,

@@ -1,3 +1,4 @@
+import { itemAppearsOnBureau as wizardTypesAppears } from '@/components/workspace/dispute-wizard/types';
 import { describe, it, expect } from 'vitest';
 import {
   itemAppearsOnBureau,
@@ -598,5 +599,13 @@ describe('dispute-wizard-utils - buildStepStatuses', () => {
 
     expect(statuses).toHaveLength(4);
     expect(statuses.map(s => s.stepId)).toEqual([1, 2, 3, 4]);
+  });
+});
+
+describe('dispute-wizard-utils - secondary consumer reporting agencies', () => {
+  it.each(['lexisnexis', 'innovis', 'sagestream', 'ars', 'corelogic', 'chexsystems', 'ews'])('puts every item in scope for %s, in both copies of the check', (agency) => {
+    const item = { id: 'item-1', creditor_name: 'Acme', on_transunion: true };
+    expect(itemAppearsOnBureau(item, agency)).toBe(true);
+    expect(wizardTypesAppears(item as never, agency)).toBe(true);
   });
 });
