@@ -4,6 +4,7 @@
  * finding is described by a fixed sentence keyed on its code, and nothing is taken from the letter.
  */
 const FINDING_FEEDBACK: Record<string, string> = {
+  company_voice: 'Write in the first person as the client. Do not name a company, firm or representative, and do not write "my client", "our client" or "on behalf of" the client.',
   ownership_denial: 'Remove language denying ownership of the account; no approved reason supports it.',
   unapproved_never_late: 'Remove the claim that the account was never late; no approved reason supports it.',
   unapproved_unauthorized_inquiry: 'Remove the claim that an inquiry was unauthorized; no approved reason supports it.',

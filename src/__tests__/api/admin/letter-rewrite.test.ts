@@ -232,3 +232,106 @@ describe('POST letter/rewrite never gives the provider a reported personal-info 
     expect(rewriteLetterMock.mock.calls.map(([params]) => params.currentLetter)).toEqual([letterContent]);
   });
 });
+
+describe('a rewrite stays the client’s own letter', () => {
+  const header = 'Jane Sample\n100 Main St\nAlbany, NY 12207\n\nOctober 8, 2026\n\nExample Creditor\n1 Way\nBuffalo, NY 14201';
+  const body = 'Re: Request\n\nPlease review Example Creditor.\n\nSincerely,\n\nJane Sample';
+
+  it('keeps one signature and adds no enclosure list to a company letter', async () => {
+    mockDisputeQueries({ ...dispute, letterContent: `${header}\n\n${body}`, escalationPath: 'collector' } as typeof dispute);
+    dbMock.execute.mockResolvedValue({ rows: [{ ...dispute, sent_at: null, escalation_path: 'collector', letter_content: `${header}\n\n${body}`, reason_codes: dispute.reasonCodes, creditor_name: dispute.creditorName, account_number: dispute.accountNumber }] });
+    rewriteLetterMock.mockResolvedValue({ letter: `${body}\nDispute Specialist\nTop Tier\n\nEnclosures:\n- Copy of ID`, blocked: false, findings: [], attempts: 1 });
+
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
+    const response = await POST(request({ mode: 'rewrite' }), { params: Promise.resolve({ id: 'dispute-1' }) });
+
+    expect((await response.json()).letter).toBe(`${header}\n\n${body}`);
+  });
+
+  it('refuses to save a rewrite or a manual edit in the company’s voice', async () => {
+    mockDisputeQueries({ ...dispute, letterContent: `${header}\n\n${body}` });
+    const voiced = `${header}\n\nRe: Request\n\nOur firm writes for our client.\n\nSincerely,\n\nJane Sample`;
+    rewriteLetterMock.mockResolvedValue({ letter: voiced.slice(header.length + 2), blocked: false, findings: [], attempts: 1 });
+
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
+    const response = await POST(request({ mode: 'rewrite' }), { params: Promise.resolve({ id: 'dispute-1' }) });
+    const { saveDisputeLetter } = await import('@/lib/dispute-letter-workflow');
+    dbMock.select.mockReturnValue(queryChain([{ revision: 1 }]));
+    const manual = await saveDisputeLetter({ disputeId: 'dispute-1', content: voiced, source: 'manual', actorUserId: 'admin-1' } as Parameters<typeof saveDisputeLetter>[0]);
+
+    expect(response.status).toBe(422);
+    for (const result of [await response.json(), manual]) {
+      expect(result.findings).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'company_voice' })]));
+    }
+    expect(recordLetterRevisionMock).not.toHaveBeenCalled();
+    expect(dbMock.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('what a rewrite may not change', () => {
+  const consumer = 'Jane Sample\n100 Main St\nAlbany, NY 12207';
+  const identified = `${consumer}\nDate of Birth: 04/05/1990\nSSN (last 4): XXX-XX-6789`;
+  const address = 'October 8, 2026\n\nExample Creditor\n1 Way\nBuffalo, NY 14201';
+  const text = 'Re: Request\n\nPlease review Example Creditor.';
+  const signature = 'Sincerely,\n\nJane Sample';
+  const enclosed = 'Enclosures:\n- Copy of government-issued identification\n- Proof of current address';
+
+  async function rewrite(stored: string, answer: string, escalationPath?: string) {
+    mockDisputeQueries({ ...dispute, letterContent: stored, escalationPath } as typeof dispute);
+    dbMock.execute.mockResolvedValue({ rows: [{ ...dispute, sent_at: null, escalation_path: escalationPath, letter_content: stored, reason_codes: dispute.reasonCodes, creditor_name: dispute.creditorName, account_number: dispute.accountNumber }] });
+    rewriteLetterMock.mockResolvedValue({ letter: answer, blocked: false, findings: [], attempts: 1 });
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
+    const response = await POST(request({ mode: 'rewrite' }), { params: Promise.resolve({ id: 'dispute-1' }) });
+    return (await response.json()).letter as string;
+  }
+
+  it('keeps the enclosure list of a bureau letter as it was, not the provider’s', async () => {
+    const stored = `${identified}\n\n${address}\n\n${text}\n\n${signature}\n\n${enclosed}`;
+
+    const letter = await rewrite(stored, `${text}\n\n${signature}\n\nEnclosures:\n- A bank statement\n- A police report`);
+
+    expect(letter).toBe(stored);
+  });
+
+  it('adds no list to a bureau letter that had none', async () => {
+    const stored = `${identified}\n\n${address}\n\n${text}\n\n${signature}`;
+
+    expect(await rewrite(stored, `${text}\n\n${signature}\n\nEnclosures:\n- A police report`)).toBe(stored);
+  });
+
+  it('signs once after a closing the provider chose', async () => {
+    const stored = `${consumer}\n\n${address}\n\n${text}\n\n${signature}`;
+
+    const letter = await rewrite(stored, `${text}\n\nVery truly yours,\nJane Sample\nThank you`, 'collector');
+
+    expect(letter).toBe(`${consumer}\n\n${address}\n\n${text}\n\nVery truly yours,\nJane Sample`);
+  });
+
+  it('signs above the list when the provider wrote a list and no closing', async () => {
+    const list = 'Enclosures:\n- Copy of government-issued identification\n- Proof of current address';
+    const stored = `${consumer}\n\n${address}\n\n${text}\n\n${signature}\n\n${list}`;
+
+    expect(await rewrite(stored, `${text}\n\n${list}`)).toBe(stored);
+  });
+
+  it('drops the birth date and SSN lines of an older company letter', async () => {
+    const stored = `${identified}\n\n${address}\n\n${text}\n\n${signature}`;
+
+    const letter = await rewrite(stored, `${text}\n\n${signature}`, 'collector');
+
+    expect(letter).toBe(`${consumer}\n\n${address}\n\n${text}\n\n${signature}`);
+  });
+
+  it('warns, without blocking, when a manual save or a revert keeps them in a company letter', async () => {
+    const content = `${identified}\n\n${address}\n\n${text}\n\n${signature}`;
+    dbMock.execute.mockResolvedValue({ rows: [{ ...dispute, sent_at: null, escalation_path: 'collector', letter_content: content, reason_codes: dispute.reasonCodes, creditor_name: dispute.creditorName, account_number: dispute.accountNumber }] });
+    dbMock.select.mockReturnValue(queryChain([{ revision: 1 }]));
+    const { saveDisputeLetter } = await import('@/lib/dispute-letter-workflow');
+
+    for (const source of ['manual', 'revert']) {
+      const result = await saveDisputeLetter({ disputeId: 'dispute-1', content, source, actorUserId: 'admin-1' } as Parameters<typeof saveDisputeLetter>[0]);
+      expect(result).toMatchObject({ kind: 'warnings', findings: [expect.objectContaining({ code: 'identifiers_to_company', severity: 'warn' })] });
+    }
+    expect(dbMock.update).not.toHaveBeenCalled();
+  });
+});

@@ -1,8 +1,10 @@
 import * as React from 'react';
+import { Button } from '@/components/ui/Button';
 import { AlertCircle, AlertTriangle } from 'lucide-react';
 import {
   validateStep1,
   validateStep2,
+  getStep2ItemErrors,
   validateStep3,
   validateStep4,
 } from '@/lib/dispute-wizard-validation';
@@ -43,6 +45,10 @@ interface UseWizardValidationOptions {
   requirePriorSteps?: boolean;
   /** Why a creditor or collector letter cannot be generated from this selection and strategy. */
   recipientBlocker?: string | null;
+  /** Creditor names by item id, so a missing reason names the account. */
+  itemNames?: Record<string, string>;
+  /** The way back to the item step from the Configure step. */
+  onBackToItems?: () => void;
 }
 
 export function useWizardValidation({
@@ -61,9 +67,26 @@ export function useWizardValidation({
   generatedLetters,
   requirePriorSteps = false,
   recipientBlocker = null,
+  itemNames,
+  onBackToItems,
 }: UseWizardValidationOptions) {
   const [validationErrors, setValidationErrors] = React.useState<Record<number, string[]>>({});
   const [validationWarnings, setValidationWarnings] = React.useState<Record<number, string[]>>({});
+
+  /** A template prints the reason staff chose, so each account needs one. The method can be changed on Configure. */
+  const templateReasonErrors = React.useCallback((): string[] => {
+    if (generationMethod !== 'template') return [];
+    // A custom instruction counts only when it has text and the staff member chose its reason code; free text is
+    // never a reason code.
+    return selectedItems.flatMap(itemId => {
+      const instruction = itemDisputeInstructions.get(itemId);
+      const blank = instruction?.instructionType === 'custom' && !instruction.customText?.trim();
+      const reasonCode = blank ? null : getInstructionReasonCode(instruction);
+      const codes = reasonCode ? [reasonCode] : [];
+      const name = itemNames?.[itemId];
+      return name ? getStep2ItemErrors(itemId, codes, { creditor_name: name }) : validateStep2([itemId], { [itemId]: codes }).errors;
+    });
+  }, [generationMethod, itemDisputeInstructions, itemNames, selectedItems]);
 
   const getStepValidation = React.useCallback((step: number): { errors: string[]; warnings: string[] } => {
     let validationResult: { errors: string[]; warnings: string[] } | null = null;
@@ -79,17 +102,12 @@ export function useWizardValidation({
       }
 
       if (generationMethod === 'template' && selectedItems.length > 0) {
-        // A custom instruction counts only when it has text and the staff
-        // member chose its reason code; free text is never a reason code.
-        const itemReasonCodes = Object.fromEntries(selectedItems.map(itemId => {
-          const instruction = itemDisputeInstructions.get(itemId);
-          if (instruction?.instructionType === 'custom' && !instruction.customText?.trim()) return [itemId, []];
-          const reasonCode = getInstructionReasonCode(instruction);
+        stepErrors.push(...templateReasonErrors());
+        const chosen = Object.fromEntries(selectedItems.map(itemId => {
+          const reasonCode = getInstructionReasonCode(itemDisputeInstructions.get(itemId));
           return [itemId, reasonCode ? [reasonCode] : []];
         }));
-        const templateValidation = validateStep2(selectedItems, itemReasonCodes);
-        stepErrors.push(...templateValidation.errors);
-        stepWarnings.push(...templateValidation.warnings);
+        stepWarnings.push(...validateStep2(selectedItems, chosen).warnings);
       }
       return { errors: stepErrors, warnings: stepWarnings };
     };
@@ -105,6 +123,8 @@ export function useWizardValidation({
       case 3:
         if (requirePriorSteps) {
           errors.push(...validateStep1(selectedClient?.id ?? null).errors, ...itemStepErrors().errors);
+        } else {
+          errors.push(...templateReasonErrors());
         }
         validationResult = validateStep3(selectedBureaus, disputeRound);
         if (recipientBlocker) errors.push(recipientBlocker);
@@ -135,6 +155,7 @@ export function useWizardValidation({
     selectedItems,
     selectedPersonalItems.length,
     targetRecipient,
+    templateReasonErrors,
   ]);
 
   const validateCurrentStep = React.useCallback((): boolean => {
@@ -151,7 +172,9 @@ export function useWizardValidation({
   const canProceed = React.useCallback((): boolean => getStepValidation(currentStep).errors.length === 0, [currentStep, getStepValidation]);
 
   const renderValidationMessages = React.useCallback(() => {
-    const errors = validationErrors[currentStep] || [];
+    // Shown as soon as the method is chosen, because the Generate button it holds back cannot be pressed to ask.
+    const missingReasons = currentStep === 3 ? templateReasonErrors() : [];
+    const errors = [...new Set([...(validationErrors[currentStep] || []), ...missingReasons])];
     const warnings = validationWarnings[currentStep] || [];
     return (
       <>
@@ -159,7 +182,7 @@ export function useWizardValidation({
           <div className="bg-destructive/10 border border-destructive/25 rounded-lg p-4 mb-4">
             <div className="flex gap-3">
               <AlertCircle className="w-5 h-5 text-destructive flex-shrink-0 mt-0.5" />
-              <div className="flex-1"><h3 className="font-semibold text-destructive mb-2">Validation Errors</h3><ul className="space-y-1">{errors.map((error, idx) => <li key={idx} className="text-destructive text-sm">• {error}</li>)}</ul></div>
+              <div className="flex-1"><h3 className="font-semibold text-destructive mb-2">Validation Errors</h3><ul className="space-y-1">{errors.map((error, idx) => <li key={idx} className="text-destructive text-sm">• {error}</li>)}</ul>{missingReasons.length > 0 && onBackToItems && <Button variant="outline" size="sm" className="mt-3" onClick={onBackToItems}>Back to items</Button>}</div>
             </div>
           </div>
         )}
@@ -173,7 +196,7 @@ export function useWizardValidation({
         )}
       </>
     );
-  }, [currentStep, validationErrors, validationWarnings]);
+  }, [currentStep, onBackToItems, templateReasonErrors, validationErrors, validationWarnings]);
 
   const buildStepStatuses = React.useCallback((): StepStatus[] => {
     return WIZARD_STEPS.map((step) => {

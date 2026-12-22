@@ -457,7 +457,7 @@ reason_codes:
       
     - code: "no_validation"
       label: "Unvalidated Debt"
-      description: "Collector failed to validate debt within 30 days as required by FDCPA."
+      description: "The collector has not validated the debt."
       methodology_fit: ["debt_validation", "consumer_law"]
       fcra_section: "FDCPA 809"
       dispute_strength: "strong"

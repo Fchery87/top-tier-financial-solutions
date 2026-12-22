@@ -204,7 +204,7 @@ export const REASON_CODE_REGISTRY: readonly ReasonCodeDefinition[] = [
   },
   {
     code: "changed_after_verification",
-    letter: "You reported this account as verified, but its details have changed since then. The information you verified was not accurate, so it must be reinvestigated.",
+    letter: "You reported this account to me as verified, but its details have changed since then. I am asking you to reinvestigate it.",
   },
   {
     code: "missing_dispute_flag",
@@ -217,7 +217,7 @@ export const REASON_CODE_REGISTRY: readonly ReasonCodeDefinition[] = [
   },
   {
     code: "previously_disputed",
-    letter: "This item has already been disputed previously and remains under challenge because the prior response did not resolve the reporting concerns.",
+    letter: "I have disputed this item before, and the response did not resolve my concerns about how it is reported.",
   },
   {
     code: "request_verification_method",
@@ -233,31 +233,31 @@ export const REASON_CODE_REGISTRY: readonly ReasonCodeDefinition[] = [
   },
   {
     code: "repeat_verification",
-    letter: "This item has been repeatedly verified without sufficient supporting detail or documentation to show that the reporting is complete and accurate.",
+    letter: "I have disputed this item before and it was reported as verified, but I have not been shown enough detail to see that the reporting is complete and accurate.",
   },
   {
     code: "fcra_non_compliance",
-    letter: "Your handling of this dispute appears inconsistent with the investigation and accuracy duties required under the Fair Credit Reporting Act, so I am requesting corrective action and a compliant response.",
+    letter: "I do not believe my earlier dispute was handled as the Fair Credit Reporting Act requires, so I am asking you to correct this and respond to me in writing.",
   },
   {
     code: "settled_not_updated",
-    letter: "This account was settled but the status has not been updated.",
+    letter: "I settled this account, but its status has not been updated.",
   },
   {
     code: "no_validation",
-    letter: "Collector failed to validate debt within 30 days as required by FDCPA.",
+    letter: "I have not received validation of this debt from the collector, so I dispute it.",
   },
   {
     code: "invalid_status_code",
-    letter: "Account status code does not match account condition.",
+    letter: "I dispute the status reported for this account. The status code does not match the condition of the account.",
   },
   {
     code: "payment_rating_mismatch",
-    letter: "Payment rating does not match actual payment history.",
+    letter: "I dispute the payment rating reported for this account. It does not match my payment history.",
   },
   {
     code: "balance_exceeds_limit",
-    letter: "Reported balance exceeds reported credit limit, indicating data error.",
+    letter: "I dispute the balance on this account. It is reported as higher than the credit limit reported for it.",
   },
   {
     code: "method_of_verification",

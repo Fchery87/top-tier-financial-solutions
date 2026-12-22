@@ -29,6 +29,11 @@ const dispute = {
   responseDocumentId: null, responseDocumentUrl: null, submissionProofDocumentUrl: null, citedFindings: null,
 };
 const AUDIT = { actorUserId: 'staff-1', route: '/test', requestId: 'req-1' };
+const bundleMock = vi.hoisted(() => vi.fn());
+vi.mock('./pdf', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./pdf')>()),
+  renderCfpbEvidenceBundle: bundleMock,
+}));
 
 beforeAll(() => {
   process.env.ENCRYPTION_KEY = '07'.repeat(32);
@@ -41,6 +46,7 @@ beforeEach(() => {
   rowsByTable.set(clients, [{ firstName: 'Jane', lastName: 'Client' }]);
   dbMock.select.mockImplementation(() => ({ from: (table: unknown) => queryChain(rowsByTable.get(table) ?? []) }));
   assertSubmissionAllowedMock.mockResolvedValue({ engagementId: 'eng-1' });
+  bundleMock.mockResolvedValue(new Uint8Array());
 });
 
 describe('buildCfpbPacket', () => {
@@ -91,5 +97,38 @@ describe('buildCfpbPacket', () => {
     expect(refusal?.status).toBe(422);
     expect(await refusal?.json()).toMatchObject({ code: 'UNSUPPORTED_ENCLOSURE_FORMAT' });
     expect(new CfpbEnclosureFormatError('doc', 'scan.gif').fileName).toBe('scan.gif');
+  });
+});
+
+describe('the complaint’s earlier disputes', () => {
+  const draft = { ...dispute, id: 'cra-2', status: 'draft', sentAt: null, trackingNumber: null, letterContent: 'Unsent draft letter' };
+  const complaint = { ...dispute, id: 'cfpb-1', escalationPath: 'cfpb', status: 'draft', sentAt: null, trackingNumber: null, round: 3, letterContent: 'The complaint itself' };
+  const sent = { ...dispute, letterContent: 'Sent bureau letter' };
+
+  it('lists and counts only disputes that were sent, never the complaint being filed', async () => {
+    // The first row read is the dispute being filed; the history read returns all of them.
+    rowsByTable.set(disputes, [complaint, sent, draft]);
+    rowsByTable.set(negativeItems, [{ creditorName: 'Midland Funding' }]);
+    const { buildCfpbPacket } = await import('./store');
+
+    const { packet } = await buildCfpbPacket('cfpb-1', AUDIT);
+
+    expect(packet.narrative).toContain('I have included 1 earlier dispute record with');
+    expect(packet.narrative).toContain('My earlier disputes:\n1. experian (round 1); sent ');
+    expect(packet.narrative).not.toContain('\n2. ');
+    expect(packet.narrative).toContain('What is still wrong:\nPlease see my earlier disputes, included with this complaint, for what I believe is wrong.');
+    expect(packet.narrative).not.toMatch(/Objective Findings/i);
+    // An unsent draft is no earlier dispute, so its letter is not enclosed either.
+    expect(bundleMock.mock.calls[0][0].letters.map((letter: { disputeId: string }) => letter.disputeId).sort()).toEqual(['cfpb-1', 'cra-1']);
+  });
+
+  it('counts the sent bureau dispute a packet is prepared from', async () => {
+    rowsByTable.set(disputes, [sent]);
+    rowsByTable.set(negativeItems, [{ creditorName: 'Midland Funding' }]);
+    const { buildCfpbPacket } = await import('./store');
+
+    const { packet } = await buildCfpbPacket('cra-1', AUDIT, { allowCraPredecessor: true });
+
+    expect(packet.narrative).toContain('I have included 1 earlier dispute record with');
   });
 });

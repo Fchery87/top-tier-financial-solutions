@@ -158,7 +158,6 @@ export function buildNonBureauFallbackBody(input: {
   /** The recipient-safe statement of the reason codes; see `getNonBureauReasonDescriptions`. */
   reasonDescription?: string;
   customReason?: string;
-  enclosures: string;
 }): string {
   const blocks = input.items.map((item, index) => [
     input.items.length > 1 ? `ACCOUNT ${index + 1}:` : 'ACCOUNT INFORMATION:',
@@ -173,6 +172,6 @@ export function buildNonBureauFallbackBody(input: {
   ];
   if (input.reasonDescription) sections.push(`Reason for this request: ${input.reasonDescription}`);
   if (input.customReason) sections.push(`Additional Information: ${input.customReason}`);
-  sections.push('Thank you for your attention to this matter.', 'Sincerely,', input.clientName, input.enclosures);
+  sections.push('Thank you for your attention to this matter.', 'Sincerely,', input.clientName);
   return sections.join('\n\n');
 }

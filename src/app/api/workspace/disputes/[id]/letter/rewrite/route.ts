@@ -11,7 +11,7 @@ import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadEffectiveNegativeItems, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { loadEffectiveAccountNumber } from '@/lib/disputes/effective-account-number';
-import { splitRenderedLetter } from '@/lib/letter-rendering/render-generated-letter';
+import { dropPersonalIdentifiers, hasSignOff, keepEnclosureList, signRewrittenBody, splitRenderedLetter } from '@/lib/letter-rendering/render-generated-letter';
 import { sensitiveLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 
@@ -182,9 +182,19 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'This rewrite references data that is not in the client file.', findings, attempts: result.attempts }, { status: 422 });
     }
 
-    const updatedLetter = selectedStart !== undefined && selectedEnd !== undefined
+    const splicedLetter = selectedStart !== undefined && selectedEnd !== undefined
       ? `${dispute.letterContent.slice(0, selectedStart)}${result.letter}${dispute.letterContent.slice(selectedEnd)}`
       : rendered ? `${rendered.header}\n\n${result.letter}` : result.letter;
+    // The provider rewrote the signature when it rewrote the whole body or wrote a closing: it is signed once again.
+    const resigned = selectedStart === undefined || hasSignOff(result.letter);
+    const spliced = rendered ? splitRenderedLetter(splicedLetter) : null;
+    let updatedLetter = splicedLetter;
+    if (spliced) {
+      const signed = resigned ? signRewrittenBody(spliced.header, spliced.body) : spliced.body;
+      const body = keepEnclosureList(signed, rendered!.body);
+      if (body !== spliced.body) updatedLetter = `${spliced.header}\n\n${body}`;
+    }
+    if (rendered && lintContext.nonBureau) updatedLetter = dropPersonalIdentifiers(updatedLetter);
     const saveResult = await saveDisputeLetter({
       disputeId: id,
       content: updatedLetter,

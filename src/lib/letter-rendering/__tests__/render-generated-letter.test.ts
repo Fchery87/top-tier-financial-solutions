@@ -59,7 +59,7 @@ Jane Sample`;
 describe('renderGeneratedLetter', () => {
   it('prepends the exact consumer header, the letter date and the recipient', () => {
     expect(renderGeneratedLetter({
-      draftText: 'To Whom It May Concern:\n\nPlease investigate this account.\n\nSincerely,\n\nJane Sample',
+      bodySource: 'draft', draftText: 'To Whom It May Concern:\n\nPlease investigate this account.\n\nSincerely,\n\nJane Sample',
       consumer,
       renderedOn: 'October 8, 2026',
       recipientAddress: EXPERIAN,
@@ -76,7 +76,7 @@ Jane Sample`);
 
   it('omits the date-of-birth and SSN lines when they are absent', () => {
     expect(renderGeneratedLetter({
-      draftText: 'To Whom It May Concern:\n\nPlease investigate this account.\n\nSincerely,\n\nJane Sample',
+      bodySource: 'draft', draftText: 'To Whom It May Concern:\n\nPlease investigate this account.\n\nSincerely,\n\nJane Sample',
       consumer: { fullName: 'Jane Sample', streetAddress: '100 Main St', city: 'Albany', state: 'NY', zip: '12207' },
       renderedOn: 'October 8, 2026',
       recipientAddress: EXPERIAN,
@@ -99,7 +99,7 @@ Jane Sample`);
 
   it('removes the header a real model draft already wrote, so nothing is duplicated', () => {
     const letter = renderGeneratedLetter({
-      draftText: REAL_DEEPSEEK_DRAFT,
+      bodySource: 'draft', draftText: REAL_DEEPSEEK_DRAFT,
       consumer,
       renderedOn: 'October 9, 2026',
       recipientAddress: EXPERIAN,
@@ -114,14 +114,14 @@ Jane Sample`);
 
   it('keeps an opening paragraph that is prose, not a header', () => {
     const draft = 'I am writing to dispute the accuracy of the Example Bank account.\n\nSincerely,\n\nJane Sample';
-    const letter = renderGeneratedLetter({ draftText: draft, consumer, renderedOn: 'October 8, 2026', recipientAddress: EXPERIAN });
+    const letter = renderGeneratedLetter({ bodySource: 'draft', draftText: draft, consumer, renderedOn: 'October 8, 2026', recipientAddress: EXPERIAN });
 
     expect(letter).toBe(`${EXPECTED_HEADER}\n\n${draft}`);
   });
 
   it('signs with the consumer name, replacing a bracketed placeholder', () => {
     const letter = renderGeneratedLetter({
-      draftText: '[Your Name]\n[Your Address]\n\nRe: Dispute\n\nPlease investigate.\n\nSincerely,\n[Your Name]',
+      bodySource: 'draft', draftText: '[Your Name]\n[Your Address]\n\nRe: Dispute\n\nPlease investigate.\n\nSincerely,\n[Your Name]',
       consumer,
       renderedOn: 'October 8, 2026',
       recipientAddress: EXPERIAN,
@@ -132,7 +132,7 @@ Jane Sample`);
 
   it('adds a signature block when the draft has none', () => {
     const letter = renderGeneratedLetter({
-      draftText: 'Re: Dispute\n\nPlease investigate.',
+      bodySource: 'draft', draftText: 'Re: Dispute\n\nPlease investigate.',
       consumer,
       renderedOn: 'October 8, 2026',
       recipientAddress: EXPERIAN,
@@ -145,7 +145,7 @@ Jane Sample`);
 describe('splitRenderedLetter', () => {
   it('separates the code-rendered header from the body', () => {
     const letter = renderGeneratedLetter({
-      draftText: 'Re: Dispute\n\nPlease investigate.\n\nSincerely,\n\nJane Sample',
+      bodySource: 'draft', draftText: 'Re: Dispute\n\nPlease investigate.\n\nSincerely,\n\nJane Sample',
       consumer,
       renderedOn: 'October 8, 2026',
       recipientAddress: EXPERIAN,

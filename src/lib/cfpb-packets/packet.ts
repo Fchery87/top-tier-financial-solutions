@@ -54,19 +54,19 @@ export function assembleCfpbPacket(input: CfpbPacketInput): CfpbPacket {
       `response ${date(entry.response_received_at)}`,
     ].join('; ')).join('\n');
   const unresolved = findings.length === 0
-    ? 'No unresolved Objective Findings were recorded.'
+    ? 'Please see my earlier disputes, included with this complaint, for what I believe is wrong.'
     : findings.map(finding => `- ${finding.bureau}: “${finding.text.trim()}”`).join('\n');
   const narrative = [
-    `Complaint summary for ${input.client_name}`,
-    `The consumer disputes the unresolved reporting of ${input.item_label}. ${input.prior_dispute_count} prior CRA dispute record${input.prior_dispute_count === 1 ? '' : 's'} are included for review.`,
+    `My name is ${input.client_name}. I am filing this complaint about how ${input.item_label} is reported on my credit report.`,
+    `I have included ${input.prior_dispute_count} earlier dispute record${input.prior_dispute_count === 1 ? '' : 's'} with the credit reporting agencies for review.`,
     '',
-    'Prior CRA dispute chronology:',
+    'My earlier disputes:',
     chronology,
     '',
-    'Unresolved Objective Findings:',
+    'What is still wrong:',
     unresolved,
     '',
-    `Requested resolution: investigate the documented reporting failure, correct or delete inaccurate information, and provide the consumer with the investigation result.`,
+    `Requested resolution: I ask that the reporting described above be investigated, that inaccurate information be corrected or deleted, and that I be sent the result of the investigation.`,
   ].join('\n');
   return { ...input, timeline, findings, narrative };
 }
