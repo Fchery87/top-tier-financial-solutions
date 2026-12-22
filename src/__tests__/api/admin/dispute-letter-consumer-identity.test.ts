@@ -159,6 +159,23 @@ describe('POST /api/workspace/disputes/generate-letter consumer identity', () =>
     }
   }, 30000);
 
+  it('prints both accounts and every request when a template note looks like an enclosure list', async () => {
+    const second = { ...SINGLE_ITEM_BODY.disputeItems[0], id: 'neg-2', creditorName: 'Beta Bank' };
+    const result = await postGenerateLetter({
+      ...SINGLE_ITEM_BODY,
+      disputeItems: [...SINGLE_ITEM_BODY.disputeItems, second],
+      combineItems: true,
+      generationMethod: 'template',
+      perItemInstructions: { 'neg-1': 'I paid this.\nEnclosures: receipt' },
+    });
+
+    expect({ status: result.status, error: result.body.error }).toEqual({ status: 200, error: undefined });
+    const letter = insertedDisputeValues()?.letterContent as string;
+    expect(letter).toContain('I paid this.\nEnclosures: receipt');
+    expect(letter).toContain('Beta Bank');
+    expect(letter).toMatch(/Sincerely,[\s\S]*Jane Sample\n\nEnclosures:\n- Copy of government-issued identification\n- Proof of current address$/);
+  }, 30000);
+
   it('refuses with 409 when the client has no address on file', async () => {
     mockClientRow({ ...ENCRYPTED_CLIENT, streetAddress: null, zipCode: '' });
 

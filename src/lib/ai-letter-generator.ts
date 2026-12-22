@@ -391,9 +391,10 @@ export function safeParseJsonObject<T>(raw: string): T | null {
   }
 }
 
-function renderSingleItemLetter(body: string, params: GenerateLetterParams): string {
+function renderSingleItemLetter(body: string, params: GenerateLetterParams, bodySource: 'draft' | 'template'): string {
   const letter = renderGeneratedLetterDeterministically({
     draftText: body,
+    bodySource,
     consumer: params.clientData,
     renderedOn: formatLetterDate(),
     recipientAddress: formatRecipientAddress(params.targetRecipient, params.itemData.bureau, params.itemData.creditorName, params.recipientAddress),
@@ -421,7 +422,7 @@ export async function generateUniqueDisputeLetter(input: GenerateLetterParams): 
   assertStaffText(params, [params.itemData], [params.customReason]);
   if (params.templateOnly) {
     return renderTemplate(
-      () => renderSingleItemLetter(buildNeutralFallbackLetter(params), params),
+      () => renderSingleItemLetter(buildNeutralFallbackLetter(params), params, 'template'),
       (letter) => assertLetterLint(letter, buildLetterLintContext(params)),
     );
   }
@@ -430,8 +431,8 @@ export async function generateUniqueDisputeLetter(input: GenerateLetterParams): 
     buildPrompt: (feedback) => `${buildManualLetterPrompt(withoutNotesForProvider(params, [params.itemData]))}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
     // The provider only ever sees a placeholder for a disputed personal value. The draft is rendered first (which can
     // drop text such as a model-written Enclosures section), then the placeholders that remain are checked and filled.
-    render: (draft) => renderWithReportedInfo(draft, [params.itemData.disputedValue], tagged => renderSingleItemLetter(tagged, params)),
-    fallback: () => renderSingleItemLetter(buildNeutralFallbackLetter(params), params),
+    render: (draft) => renderWithReportedInfo(draft, [params.itemData.disputedValue], tagged => renderSingleItemLetter(tagged, params, 'draft')),
+    fallback: () => renderSingleItemLetter(buildNeutralFallbackLetter(params), params, 'template'),
     lint: (letter) => assertLetterLint(letter, buildLetterLintContext(params)),
     librarySelection: params.librarySelection,
   });
@@ -467,15 +468,15 @@ export async function generateMultiItemDisputeLetter(input: GenerateMultiItemLet
   assertStaffText(params, params.items, [params.customReason, ...params.items.map(item => item.instruction)]);
   if (params.templateOnly) {
     return renderTemplate(
-      () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params),
+      () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params, 'template'),
       (letter) => assertLetterLint(letter, buildMultiItemLetterLintContext(params)),
     );
   }
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
     buildPrompt: (feedback) => `${buildMultiItemDisputeLetterPrompt({ ...withoutNotesForProvider(params, params.items), clientData: { name: params.clientData.fullName } })}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
-    render: (draft) => renderWithReportedInfo(draft, params.items.map(item => item.disputedValue), tagged => renderMultiItemLetter(tagged, params)),
-    fallback: () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params),
+    render: (draft) => renderWithReportedInfo(draft, params.items.map(item => item.disputedValue), tagged => renderMultiItemLetter(tagged, params, 'draft')),
+    fallback: () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params, 'template'),
     lint: (letter) => assertLetterLint(letter, buildMultiItemLetterLintContext(params)),
     librarySelection: params.librarySelection,
   });
@@ -487,9 +488,10 @@ function multiItemRecipientAddress(params: GenerateMultiItemLetterParams): strin
     : renderNonBureauRecipient(params.items[0]?.creditorName ?? 'Credit Dispute Department', params.recipientAddress);
 }
 
-function renderMultiItemLetter(body: string, params: GenerateMultiItemLetterParams): string {
+function renderMultiItemLetter(body: string, params: GenerateMultiItemLetterParams, bodySource: 'draft' | 'template'): string {
   const letter = renderGeneratedLetterDeterministically({
     draftText: body,
+    bodySource,
     consumer: params.clientData,
     renderedOn: formatLetterDate(),
     recipientAddress: multiItemRecipientAddress(params),

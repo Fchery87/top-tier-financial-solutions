@@ -244,3 +244,107 @@ describe('the CFPB narrative', () => {
     expect(narrative).not.toMatch(/the consumer|my client|on behalf/i);
   });
 });
+
+describe('staff text in a template is printed whole', () => {
+  const NOTE = 'I paid this.\nEnclosures: receipt';
+
+  it('keeps the second account, the reasons and every request after a note that looks like a list', async () => {
+    const items = [{ ...ITEM, bureau: 'experian', instruction: NOTE }, { ...ITEM, bureau: 'experian', creditorName: 'Beta Bank' }];
+    const { letter } = await generateMultiItemDisputeLetter(multi('bureau', { templateOnly: true, items }));
+    const plain = await generateMultiItemDisputeLetter(multi('bureau', { templateOnly: true }));
+
+    expect(letter).toContain(NOTE);
+    expect(letter).toContain('Beta Bank');
+    const squeeze = (text: string) => text.replace(/\n{2,}/g, '\n');
+    expect(squeeze(letter.replace(`Details: ${NOTE}`, ''))).toBe(squeeze(plain.letter));
+  });
+
+  it('keeps a one-item note that starts a line with Attachments', async () => {
+    const note = 'I paid this in March.\nAttachments: receipt and bank letter';
+    const { letter } = await generateUniqueDisputeLetter(single('bureau', { templateOnly: true, customReason: note }));
+
+    expect(letter).toContain(note);
+    expect(letter).toMatch(/Sincerely,\n\n?Jane Sample\n\nEnclosures:\n- Copy of government-issued identification\n- Proof of current address$/);
+  });
+});
+
+describe('a list an AI draft writes itself', () => {
+  const draft = (tail: string) => `Re: Dispute\n\nTo Whom It May Concern:\n\nThe balance on this account is wrong.\n\n${tail}`;
+  const CODE_LIST = 'Enclosures:\n- Copy of government-issued identification\n- Proof of current address';
+
+  it('leaves a mid-letter Attachments heading and the paragraph under it', async () => {
+    provider(draft('Attachments\nMy bank statement shows the payment cleared on March 3.\n\nPlease correct the balance.\n\nSincerely,\n\nJane Sample'));
+    const { letter, source } = await generateUniqueDisputeLetter(single('bureau'));
+
+    expect(source).toBe('ai');
+    expect(letter).toContain('Attachments\nMy bank statement shows the payment cleared on March 3.\n\nPlease correct the balance.');
+  });
+
+  it('removes only the list’s own lines after the closing, so a copy line and a postscript stay', async () => {
+    provider(draft('Sincerely,\n\nJane Sample\n\nEnclosures:\n- Copy of passport\n- A utility bill\n\ncc: my records\n\nP.S. Please reply to me in writing.'));
+    const { letter } = await generateUniqueDisputeLetter(single('bureau'));
+
+    expect(letter.slice(letter.indexOf('Sincerely'))).toBe(`Sincerely,\n\nJane Sample\n\ncc: my records\n\nP.S. Please reply to me in writing.\n\n${CODE_LIST}`);
+  });
+
+  it('removes a list that ends a draft with no closing', async () => {
+    provider(draft('Enclosures:\n- Copy of passport'));
+    const { letter } = await generateUniqueDisputeLetter(single('bureau'));
+
+    expect(letter).not.toContain('passport');
+    expect(letter.match(/Enclosures:/g)).toHaveLength(1);
+  });
+
+  it('keeps a sentence that begins with the words Dispute Round, and drops a bare label', async () => {
+    provider(draft('Dispute Round: 2\nDispute Round 1 ended on March 3 without a reply.\n\nSincerely,\n\nJane Sample'));
+    const { letter } = await generateUniqueDisputeLetter(single('bureau'));
+
+    expect(letter).toContain('Dispute Round 1 ended on March 3 without a reply.');
+    expect(letter).not.toContain('Dispute Round: 2');
+  });
+});
+
+const CLOSINGS = [
+  'Yours sincerely,', 'Sincerely yours,', 'Yours faithfully,', 'Warm regards,', 'Warmest regards,', 'With regards,', 'Very truly yours,', 'Very sincerely,', 'Cordially,', 'Respectfully submitted,', 'Best,', 'Many thanks,',
+];
+
+describe('a draft that already closes', () => {
+  it.each(CLOSINGS)('is signed once after "%s"', async (closing) => {
+    provider(`Re: Dispute\n\nTo Whom It May Concern:\n\nThe balance on this account is wrong.\n\n${closing}\nJane Sample`);
+    const { letter, source } = await generateUniqueDisputeLetter(single('collector'));
+
+    expect(source).toBe('ai');
+    expect(letter.endsWith(`The balance on this account is wrong.\n\n${closing}\nJane Sample`)).toBe(true);
+  });
+
+  it('does not sign again after a thank you under the signature', async () => {
+    provider('Re: Dispute\n\nTo Whom It May Concern:\n\nThe balance on this account is wrong.\n\nSincerely,\nJane Sample\nThank you');
+    const { letter } = await generateUniqueDisputeLetter(single('collector'));
+
+    expect(letter.endsWith('The balance on this account is wrong.\n\nSincerely,\nJane Sample')).toBe(true);
+    expect(letter.match(/Jane Sample/g)).toHaveLength(2); // the header and one signature
+  });
+});
+
+describe('company voice: what a client writes about their own life', () => {
+  it.each([
+    'I lost my clients when my shop closed in May.',
+    'You collect on behalf of Consumer Portfolio Services.',
+    'This was reported on behalf of the consumer reporting agency.',
+    'We represent a household of four.',
+    'I am the authorized representative of my late mother.',
+  ])('is allowed: %s', (sentence) => {
+    expect(lintLetterText(sentence, { consumerName: 'Jane Sample' })).toEqual([]);
+  });
+
+  it.each([
+    'I am the authorized representative of Jane Sample.',
+    'I write on behalf of Ms. Sample.',
+    'TopTier Financial Solutions is helping with this.',
+    'Our company disputes this for the consumer.',
+    'We submit this on behalf of our clients.',
+    'We represent the consumer in this matter.',
+  ])('is refused: %s', (sentence) => {
+    expect(lintLetterText(sentence, { consumerName: 'Jane Sample' }).map(finding => finding.code)).toEqual(['company_voice']);
+  });
+});

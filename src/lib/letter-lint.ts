@@ -1,5 +1,6 @@
 import { COMPANY_NAME } from '@/lib/company';
 import { OWNERSHIP_CLAIM_TYPES } from '@/lib/high-risk-claim-registry';
+import { PERSONAL_IDENTIFIER_LINE } from '@/lib/letter-rendering/render-generated-letter';
 
 export interface LetterLintItemContext {
   creditorName?: string;
@@ -80,13 +81,20 @@ const claimsValidationWindow = (text: string) => text.split(/(?<=[.!?])\s+|\n+/)
  * as a representative. The patterns are narrow, so "your firm" and "on behalf of my late father" stay allowed.
  */
 const COMPANY_VOICE_PATTERNS = [
-  /\btop[\s-]+tier[\s-]+financial\b/i,
-  /\b(?:my|our)\s+clients?\b/i,
+  /\btop[\s-]*tier[\s-]+financial\b/i,
+  // Singular only: "I lost my clients" is a sentence a client writes about their own business.
+  /\b(?:my|our)\s+client\b/i,
   /\bour\s+(?:law\s+)?firm\b/i,
-  /\bwe\s+(?:represent\b|are\s+(?:writing|disputing)\s+on\s+behalf\b|have\s+been\s+(?:retained|hired|authori[sz]ed)\b)/i,
+  /\bwe\s+(?:are\s+(?:writing|disputing)\s+on\s+behalf\b|have\s+been\s+(?:retained|hired|authori[sz]ed)\b)/i,
+  /\bwe\s+represent\s+(?:the|our|this|the\s+above[- ]named)\s+(?:client|consumer|customer|account\s*holder|undersigned)\b/i,
   /\b(?:this\s+firm|our\s+(?:office|agency))\s+(?:represents|has\s+been\s+(?:retained|hired|authori[sz]ed))\b/i,
-  /\bon\s+behalf\s+of\s+(?:(?:the|our|my|this|above[- ]named|undersigned)\s+)*(?:client|consumer|customer)\b/i,
+  /\bour\s+(?:company|office|agency|organi[sz]ation)\s+(?:is\s+)?(?:disput(?:es|ing)|writ(?:es|ing)|submit(?:s|ting))\b[^.\n]{0,60}\b(?:for|on\s+behalf\s+of)\s+(?:the|our|this)\s+(?:consumer|client|customer)\b/i,
+  /\bon\s+behalf\s+of\s+(?:(?:the|our|my|this|above[- ]named|undersigned)\s+)*clients?\b/i,
+  // "the consumer reporting agency" and a company called "Consumer ..." are not the person being written for.
+  /\bon\s+behalf\s+of\s+(?:(?:the|our|my|this|above[- ]named|undersigned)\s+)+(?:consumer|customer)s?\b(?!\s+(?:reporting|credit|financial|protection|portfolio))/i,
 ];
+/** Two capitalised words after "we represent" are a person's name; "we represent a household of four" is not. */
+const REPRESENTS_A_PERSON = /\b[Ww]e\s+represent\s+[A-Z][a-z]+\s+[A-Z][a-z]+/;
 
 const collapse = (text: string) => text.replace(/\s+/g, ' ').toLowerCase();
 
@@ -96,7 +104,17 @@ function speaksAsCompany(text: string, creditorNames: Array<string | undefined>,
     .sort((a, b) => b.length - a.length);
   const own = names.reduce((rest, name) => rest.split(name).join(' '), collapse(text));
   if (COMPANY_VOICE_PATTERNS.some(pattern => pattern.test(own)) || own.includes(collapse(COMPANY_NAME))) return true;
-  return Boolean(consumerName) && own.includes(`on behalf of ${collapse(consumerName as string)}`);
+  if (REPRESENTS_A_PERSON.test(text)) return true;
+  return Boolean(consumerName) && speaksFor(own, consumerName as string);
+}
+
+/** Speaking for the person who signs: by full name, or by title and surname. */
+function speaksFor(text: string, consumerName: string): boolean {
+  const name = collapse(consumerName).trim();
+  const surname = name.split(' ').filter(part => !/^(?:jr|sr|ii|iii|iv)\.?$/.test(part)).pop() ?? name;
+  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const person = `(?:${escape(name)}|(?:mr|ms|mrs|mx|miss)\\.?\\s+(?:[\\w'-]+\\s+)?${escape(surname)})(?![\\w'-])`;
+  return new RegExp(`\\b(?:on behalf of|(?:authori[sz]ed )?representative (?:of|for)|we represent) ${person}`).test(text);
 }
 
 /** The name in the header a rendered letter opens with, if the text has one. */
@@ -251,6 +269,14 @@ export function lintGeneratedLetter(letter: string, context: LetterLintContext):
       code: 'statute_not_allowlisted',
       severity: 'warn',
       message: `Letter cites statutes outside the allowlist: ${[...new Set(invalidTokens)].join(', ')}`,
+    });
+  }
+
+  if (context.nonBureau && letter.split('\n\n')[0].split('\n').some(line => PERSONAL_IDENTIFIER_LINE.test(line.trim()))) {
+    findings.push({
+      code: 'identifiers_to_company',
+      severity: 'warn',
+      message: 'The header gives this company the client\'s birth date or SSN digits, which only a bureau needs. Remove those lines.',
     });
   }
 
