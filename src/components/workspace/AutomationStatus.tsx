@@ -1,11 +1,13 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { motion } from 'framer-motion';
 import { Zap, Loader2, Mail, Bell, CheckCircle2, Clock, AlertTriangle } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { formatTimeAgo } from '@/lib/format';
+import type { FollowUpItemKind, ManualFollowUpItem } from '@/lib/escalation-follow-up';
 
 interface AutomationFailure {
   id: string;
@@ -33,8 +35,27 @@ interface AutomationStats {
     lastRunSkipped: number | null;
     lastRunError: string | null;
     health: 'healthy' | 'warning' | 'error' | 'disabled';
+    manualFollowUp?: { total: number; items: ManualFollowUpItem[] };
   };
   recentFailures: AutomationFailure[];
+}
+
+const ITEM_KIND_WORDS: Record<FollowUpItemKind, string> = {
+  personal_info: 'Personal-information disputes',
+  inquiry: 'Inquiry disputes',
+  secondary_bureau: 'Secondary agency disputes',
+  combined: 'Combined letters',
+};
+
+function followUpReason({ reason, item_kind }: ManualFollowUpItem): string {
+  switch (reason) {
+    case 'letter_identity_incomplete': return 'The client name or address is incomplete, so no letter was drafted.';
+    case 'engagement_refused': return 'There is no active service engagement for this dispute.';
+    case 'letter_generation_refused': return 'A letter could not be drafted under the dispute rules.';
+    case 'not_disputing': return 'The item is marked not disputing.';
+    case 'manual_follow_up': return `${item_kind ? ITEM_KIND_WORDS[item_kind] : 'These disputes'} are not escalated automatically.`;
+    case 'error': return 'Something went wrong. The next run tries again.';
+  }
 }
 
 export function AutomationStatus() {
@@ -42,6 +63,7 @@ export function AutomationStatus() {
   const [loading, setLoading] = React.useState(true);
   const [runLoading, setRunLoading] = React.useState<'dry' | 'live' | null>(null);
   const [runMessage, setRunMessage] = React.useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = React.useState(false);
 
   const fetchAutomationStats = React.useCallback(async () => {
     try {
@@ -50,8 +72,9 @@ export function AutomationStatus() {
         const data: AutomationStats = await response.json();
         setStats(data);
       }
-    } catch (error) {
-      console.error('Error fetching automation stats:', error);
+      setLoadFailed(!response.ok);
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -173,6 +196,25 @@ export function AutomationStatus() {
           ? 'text-muted-foreground'
           : 'text-warning';
 
+  // Without any figures there is nothing truthful to show, so no zeros and no "operational" badge.
+  if (loadFailed && !stats) {
+    return (
+      <Card className="bg-card border border-border">
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+            <Zap aria-hidden="true" className="h-4 w-4 text-secondary" />
+            Automations
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p role="alert" className="text-sm text-destructive">Could not load automation status.</p>
+          <Button size="sm" variant="outline" onClick={() => void fetchAutomationStats()}>Try again</Button>
+        </CardContent>
+      </Card>
+    );
+  }
+  const followUp = stats?.disputeEscalations.manualFollowUp;
+
   return (
     <Card className="bg-card border border-border">
       <CardHeader className="pb-3">
@@ -285,6 +327,37 @@ export function AutomationStatus() {
               </p>
             ) : null}
           </div>
+
+          {followUp && (
+            <div className="space-y-1">
+              <h3 className="text-xs font-medium flex items-center gap-1">
+                {followUp.total > 0
+                  ? <AlertTriangle aria-hidden="true" className="w-3 h-3 text-warning" />
+                  : <CheckCircle2 aria-hidden="true" className="w-3 h-3 text-success" />}
+                Needs manual follow-up ({followUp.total})
+              </h3>
+              {followUp.total === 0 ? (
+                <p className="text-xs text-muted-foreground">Nothing from the last live run needs follow-up.</p>
+              ) : (
+                <ul aria-label="Disputes needing manual follow-up" className="space-y-1">
+                  {followUp.items.map((item) => (
+                    <li key={item.dispute_id} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-3 py-2 text-xs">
+                      <span className="min-w-0 flex-1">{followUpReason(item)}</span>
+                      <Link
+                        href={`/workspace/disputes?${new URLSearchParams({ dispute: item.dispute_id }).toString()}`}
+                        className="rounded-sm font-medium text-secondary underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        Open dispute {item.dispute_id.slice(0, 8)}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {followUp.total > followUp.items.length && (
+                <p className="text-xs text-muted-foreground">Showing {followUp.items.length} of {followUp.total}.</p>
+              )}
+            </div>
+          )}
 
           {stats && stats.recentFailures.length > 0 && (
             <div className="space-y-1">

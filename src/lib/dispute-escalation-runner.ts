@@ -34,7 +34,7 @@ function postgresErrorCode(error: unknown): string | null {
   return null;
 }
 
-/** Why a candidate was skipped, when staff must act on it. */
+/** Why a candidate was skipped, when staff must act on it. The automation screen words each reason. */
 export type EscalationSkipReason =
   | { dispute_id: string; reason: 'letter_identity_incomplete'; missing: LetterIdentityField[] }
   | { dispute_id: string; reason: 'engagement_refused' }
