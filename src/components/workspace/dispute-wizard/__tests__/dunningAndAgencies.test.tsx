@@ -50,6 +50,15 @@ describe('collection notice date in the payload', () => {
   });
 });
 
+describe('generation method in the payload', () => {
+  it.each(['template', 'ai'] as const)('sends %s for single and combined letters', (generationMethod) => {
+    const methods = [false, true].flatMap((combineItemsPerBureau) =>
+      buildLetterGenerationPayload(builder({ generationMethod, targetRecipient: 'bureau', combineItemsPerBureau }))
+        .requests.map((request) => request.body.generationMethod));
+    expect(methods).toEqual([generationMethod, generationMethod]);
+  });
+});
+
 function context(overrides: Record<string, unknown> = {}) {
   return {
     selectedClient: null, selectedBureaus: ['experian'], disputeRound: 2, setDisputeRound: vi.fn(),

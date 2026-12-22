@@ -8,7 +8,8 @@ vi.mock('@/lib/letter-rendering/provider-adapter', async (importOriginal) => ({
   generateLetterDraft: generateLetterDraftMock,
 }));
 
-import { generateMultiItemDisputeLetter, generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
+import { generateMultiItemDisputeLetter, generateUniqueDisputeLetter, getReasonDescriptions } from '@/lib/ai-letter-generator';
+import { DISPUTE_REASON_CODES } from '@/lib/dispute-reason-codes';
 import { buildDisputeLetterPrompt } from '@/lib/letter-rendering/build-dispute-letter-prompt';
 import { buildMultiItemDisputeLetterPrompt } from '@/lib/letter-rendering/build-multi-item-dispute-letter-prompt';
 import { lintGeneratedLetter } from '@/lib/letter-lint';
@@ -526,5 +527,16 @@ describe('unknown reason codes', () => {
       expect(prompt).not.toContain('42 Former Street');
       expect(prompt).not.toContain('native code');
     }
+  });
+});
+
+describe('reason code descriptions in templates', () => {
+  it('leaves an unknown code out instead of printing it', () => {
+    expect(getReasonDescriptions(['not_mine', 'please print this'])).toBe(getReasonDescriptions(['not_mine']));
+    expect(getReasonDescriptions(['made_up'])).toBe('');
+  });
+
+  it('has a description for every code staff can choose', () => {
+    for (const { code } of DISPUTE_REASON_CODES) expect(getReasonDescriptions([code]), code).not.toBe('');
   });
 });

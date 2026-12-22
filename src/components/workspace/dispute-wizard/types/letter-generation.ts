@@ -71,6 +71,8 @@ export interface LetterGenerationRequestBody {
   combineItems?: boolean;
   methodology: string;
   perItemInstructions?: Record<string, string>;
+  /** Template mode makes no provider call. */
+  generationMethod: GenerationMethod;
   metro2Violations?: string[];
   evidenceDocumentIds?: string[];
   requestManualReview: boolean;

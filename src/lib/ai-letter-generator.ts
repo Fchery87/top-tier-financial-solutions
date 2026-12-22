@@ -7,7 +7,7 @@ import type { Selection } from './letter-library-selector';
 import { logServerEvent } from '@/lib/server-logger';
 import { renderGeneratedLetter as renderGeneratedLetterDeterministically } from './letter-rendering/render-generated-letter';
 import { buildDisputeLetterPrompt } from './letter-rendering/build-dispute-letter-prompt';
-import { getNonBureauReasonDescriptions, REASON_CODE_DESCRIPTIONS } from './letter-rendering/letter-prompt-data';
+import { getNonBureauReasonDescriptions, getPromptReasonDescriptions } from './letter-rendering/letter-prompt-data';
 import { generateLetterDraft, LetterDraftError } from './letter-rendering/provider-adapter';
 import type { LetterConsumerIdentity, LetterResponseFormat } from './letter-rendering/types';
 import { buildMultiItemDisputeLetterPrompt } from './letter-rendering/build-multi-item-dispute-letter-prompt';
@@ -42,7 +42,8 @@ export type LetterFallbackReason =
   | 'provider_error'
   | 'lint_failed';
 
-export type LetterGenerationSource = 'ai' | 'template_fallback';
+/** `template` was asked for; `template_fallback` stands in for a failed AI draft. */
+export type LetterGenerationSource = 'ai' | 'template' | 'template_fallback';
 
 export interface LetterGenerationResult {
   letter: string;
@@ -95,6 +96,13 @@ async function renderWithFallback(options: {
   return result;
 }
 
+/** Template mode: the deterministic letter, linted like any other. No provider configuration is read and none is called. */
+function renderTemplate(fallback: () => string, lint: (letter: string) => void): LetterGenerationResult {
+  const letter = fallback();
+  lint(letter);
+  return { letter, source: 'template' };
+}
+
 async function generateOrFallBack(
   options: { llmConfig: LLMConfig; buildPrompt: (feedback?: string) => string; render: (draft: string) => string; lint: (letter: string) => void },
   fallbackResult: (failureReason: LetterFallbackReason, error?: unknown) => LetterGenerationResult,
@@ -144,6 +152,8 @@ interface NegativeItemInfo {
   dateReported?: string;
   /** A personal-information value under dispute; it is not an account number and is never masked as one. */
   disputedValue?: string;
+  /** What staff wrote about this item of a combined letter. Template mode only; it never reaches a provider. */
+  instruction?: string;
   bureau: string;
 }
 
@@ -169,6 +179,8 @@ interface GenerateLetterParams {
   librarySelection?: Selection;
   recipientAddress?: RecipientAddress;
   dunningNoticeDate?: string | Date | null;
+  /** The staff member chose the template: no provider is called. */
+  templateOnly?: boolean;
 }
 
 async function recordLibraryUsage(selection?: Selection): Promise<void> {
@@ -203,10 +215,9 @@ function buildEnclosuresSection(enclosures?: EvidenceEnclosure[]): string {
 ${enclosureLines.join('\n')}`;
 }
 
+/** What a template says about the reason codes. An unknown code is left out: it may be free text. */
 export function getReasonDescriptions(reasonCodes: string[]): string {
-  return reasonCodes
-    .map(code => REASON_CODE_DESCRIPTIONS[code] || code)
-    .join(' Additionally, ');
+  return getPromptReasonDescriptions(reasonCodes);
 }
 
 function formatRecipientAddress(targetRecipient: GenerateLetterParams['targetRecipient'], bureau: string, creditorName: string, address?: RecipientAddress): string {
@@ -381,6 +392,12 @@ function withoutNotesForProvider<T extends { customReason?: string }>(params: T,
 }
 
 export async function generateUniqueDisputeLetter(params: GenerateLetterParams): Promise<LetterGenerationResult> {
+  if (params.templateOnly) {
+    return renderTemplate(
+      () => renderSingleItemLetter(buildNeutralFallbackLetter(params), params),
+      (letter) => assertLetterLint(letter, buildLetterLintContext(params)),
+    );
+  }
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
     buildPrompt: (feedback) => `${buildManualLetterPrompt(withoutNotesForProvider(params, [params.itemData]))}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
@@ -412,9 +429,16 @@ interface GenerateMultiItemLetterParams {
   librarySelection?: Selection;
   recipientAddress?: RecipientAddress;
   dunningNoticeDate?: string | Date | null;
+  templateOnly?: boolean;
 }
 
 export async function generateMultiItemDisputeLetter(params: GenerateMultiItemLetterParams): Promise<LetterGenerationResult> {
+  if (params.templateOnly) {
+    return renderTemplate(
+      () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params),
+      (letter) => assertLetterLint(letter, buildMultiItemLetterLintContext(params)),
+    );
+  }
   return renderWithFallback({
     llmConfig: await getLLMConfig(),
     buildPrompt: (feedback) => `${buildMultiItemDisputeLetterPrompt({ ...withoutNotesForProvider(params, params.items), clientData: { name: params.clientData.fullName } })}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
@@ -451,7 +475,7 @@ function generateMultiItemFallbackLetter(params: GenerateMultiItemLetterParams):
       clientName: params.clientData.fullName,
       items: params.items,
       reasonDescription: getNonBureauReasonDescriptions(params.reasonCodes),
-      customReason: params.customReason,
+      customReason: [params.customReason, ...params.items.map(item => item.instruction)].filter(Boolean).join('\n'),
       dunningNoticeDate: params.dunningNoticeDate,
       enclosures: buildEnclosuresSection(params.enclosures),
     });
@@ -469,7 +493,7 @@ ${maskedAccountNumber ? `Account Number: ${maskedAccountNumber}` : ''}
 ${item.disputedValue ? `Reported information: ${item.disputedValue}` : ''}
 Item Type: ${formatItemType(item.itemType)}
 ${item.amount ? `Reported Amount: ${formatCurrency(item.amount)}` : ''}
-${item.dateReported ? `Date Reported: ${formatCalendarDate(item.dateReported)}` : ''}`;
+${item.dateReported ? `Date Reported: ${formatCalendarDate(item.dateReported)}` : ''}${item.instruction ? `\nDetails: ${item.instruction}` : ''}`;
   }).join('\n');
   const creditorList = params.items.map(item => item.creditorName).join(', ');
   let metro2ViolationsText = '';

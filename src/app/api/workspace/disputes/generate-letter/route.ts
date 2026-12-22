@@ -1,5 +1,7 @@
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { REASON_CODE_DESCRIPTIONS } from '@/lib/letter-rendering/letter-prompt-data';
 import { db } from '@/db/client';
 import { clients, inquiryDisputes, personalInfoDisputes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
@@ -52,6 +54,8 @@ interface DisputeItemPayload {
   dateReported?: string | null;
   riskSeverity?: string | null;
 }
+
+const itemInstructionsSchema = z.record(z.string(), z.string().max(2000));
 
 /** The canonical item kind (typed-dispute-items vocabulary) of a payload's `kind`. */
 function canonicalItemKind(kind: DisputeItemPayload['kind']): 'tradeline' | 'personal_info' | 'inquiry' | 'secondary_bureau' {
@@ -275,6 +279,8 @@ async function postHandler(request: NextRequest) {
       priorDisputeId,
       recipientAddress: inlineRecipientAddress,
       dunningNoticeDate,
+      generationMethod,
+      perItemInstructions,
     } = body;
     const engagementIdFromBody: string | null = typeof body.serviceEngagementId === 'string' && body.serviceEngagementId ? body.serviceEngagementId : null;
     const resolvedRequestedRecipient = deriveTargetRecipient({ targetRecipient, disputeType, methodology });
@@ -291,6 +297,15 @@ async function postHandler(request: NextRequest) {
       return NextResponse.json({ error: 'Unknown bureau' }, { status: 400 });
     }
 
+    if (generationMethod !== undefined && generationMethod !== 'ai' && generationMethod !== 'template') {
+      return NextResponse.json({ error: 'generationMethod must be ai or template' }, { status: 400 });
+    }
+    const templateOnly = generationMethod === 'template';
+    const instructions = itemInstructionsSchema.safeParse(perItemInstructions ?? {});
+    if (!instructions.success) {
+      return NextResponse.json({ error: 'perItemInstructions must be text of up to 2000 characters per item' }, { status: 400 });
+    }
+
     if (isInvalidDunningNoticeDate(dunningNoticeDate)) {
       return NextResponse.json({ error: 'dunningNoticeDate must be a valid date' }, { status: 400 });
     }
@@ -303,6 +318,12 @@ async function postHandler(request: NextRequest) {
         { error: 'At least one reason code is required' },
         { status: 400 }
       );
+    }
+    // An unknown code is dropped, never printed or sent to a provider.
+    const knownReasonCodes: string[] = (Array.isArray(requestedReasonCodes) ? requestedReasonCodes : [])
+      .filter((code: unknown): code is string => typeof code === 'string' && Object.hasOwn(REASON_CODE_DESCRIPTIONS, code));
+    if (knownReasonCodes.length === 0) {
+      return NextResponse.json({ error: 'Choose a reason from the list', code: 'INVALID_VALUE' }, { status: 400 });
     }
 
     // A not-disputing item never goes into a letter, whichever way the request names it: the server
@@ -365,8 +386,8 @@ async function postHandler(request: NextRequest) {
     // Cross-Bureau Mismatches, Item Timeline and tradeline findings. A request's own metro2Violations are not used.
     const tradelineIds = letterItemRefs(body).filter(ref => ref.kind === 'tradeline').map(ref => ref.id);
     const crossBureau = resolvedRequestedRecipient === 'bureau'
-      ? await bureauLetterReasons({ clientId, itemIds: tradelineIds, bureau, round: typeof round === 'number' ? round : 1, reasonCodes: requestedReasonCodes })
-      : { reasonCodes: requestedReasonCodes, metro2Violations: requestedMetro2Violations };
+      ? await bureauLetterReasons({ clientId, itemIds: tradelineIds, bureau, round: typeof round === 'number' ? round : 1, reasonCodes: knownReasonCodes })
+      : { reasonCodes: knownReasonCodes, metro2Violations: requestedMetro2Violations };
     const { reasonCodes, metro2Violations } = crossBureau;
 
     // Policy is decided here from the database; a caller-supplied
@@ -570,8 +591,8 @@ async function postHandler(request: NextRequest) {
       const recipientAddress = combinedRecipient.address;
       const dunning = await dunningFor(validItems[0] ? mapPayloadToItemData(validItems[0]).creditorName : null);
 
-      // Generate combined letter
-      const combinedSelection = await selectLibraryForGeneration({
+      // Generate combined letter. A template uses no library entry, so none is chosen or credited for it.
+      const combinedSelection = templateOnly ? undefined : await selectLibraryForGeneration({
         round: typeof round === 'number' ? round : 1,
         targetRecipient: resolvedRecipient,
         bureau,
@@ -586,7 +607,10 @@ async function postHandler(request: NextRequest) {
         clientData: consumer,
         items: validItems.map(item => ({
           ...mapPayloadToItemData(item),
+          // Only the deterministic template prints an item's instruction; a provider never receives it.
+          instruction: templateOnly && Object.hasOwn(instructions.data, item.id) ? instructions.data[item.id].trim() || undefined : undefined,
         })),
+        templateOnly,
         bureau: bureau,
         reasonCodes: reasonCodes,
         customReason: customReason,
@@ -680,7 +704,7 @@ async function postHandler(request: NextRequest) {
     if (!singleRecipient.ok) return singleRecipient.response;
     const recipientAddress = singleRecipient.address;
     const dunning = await dunningFor(payloadData.creditorName);
-    const selection = await selectLibraryForGeneration({
+    const selection = templateOnly ? undefined : await selectLibraryForGeneration({
       round: typeof round === 'number' ? round : 1,
       targetRecipient: resolvedRecipient,
       bureau,
@@ -714,6 +738,7 @@ async function postHandler(request: NextRequest) {
        recipientAddress,
        dunningNoticeDate: dunning.letter,
        librarySelection: selection,
+       templateOnly,
     });
 
     const snapshotItem: DisputeItemPayload = itemPayload || {
