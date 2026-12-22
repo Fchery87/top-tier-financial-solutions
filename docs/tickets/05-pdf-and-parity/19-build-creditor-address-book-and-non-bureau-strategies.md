@@ -10,14 +10,16 @@ Give staff a real Creditor/Collector Address Book (eliminating blank non-bureau 
 
 ## Done when
 
-- [ ] Migration adds `creditor_addresses` table (normalized name, entity type `furnisher`/`collector`, street, city, state, zip, notes) and an optional `dunning_notice_date` column on `disputes`, plus a seed helper for common major furnishers and debt collectors.
-- [ ] `/workspace/settings` (and inline lookup/create during dispute creation) lets staff search, create, and edit creditor/collector mailing addresses.
-- [ ] Non-bureau dispute generation (`debt_validation`, `goodwill`, `pay_for_delete`, `cease_desist`, manual `direct_dispute`) resolves the recipient's full street/city/state/zip from `creditor_addresses` or inline request fields, refusing with HTTP 400 `RECIPIENT_ADDRESS_REQUIRED` if missing (never printing `${creditorName}\nCredit Dispute Department` with no street address).
-- [ ] `src/lib/letter-rendering/build-dispute-letter-prompt.ts` and fallback templates implement distinct deterministic strategies for `debt_validation` (FDCPA 15 U.S.C. § 1692g, tracking optional `dunning_notice_date` 30-day window), `goodwill`, `pay_for_delete`, `cease_desist`, and courtesy `direct_dispute`, and never inject bureau reinvestigation / MOV demands or `FCRA § 623(a)(8)` claims into non-bureau letters (ADR 0004).
-- [ ] Unhappy paths handled: missing recipient address returns HTTP 400; invalid ZIP/state fails Zod validation; `debt_validation` with `dunning_notice_date` older than 30 days surfaces a clear informational notice that the initial 30-day FDCPA validation window has elapsed.
+- [x] Migration adds `creditor_addresses` table (normalized name, entity type `furnisher`/`collector`, street, city, state, zip, notes) and an optional `dunning_notice_date` column on `disputes`, plus a seed helper for common major furnishers and debt collectors.
+- [x] `/workspace/settings` (and inline lookup/create during dispute creation) lets staff search, create, and edit creditor/collector mailing addresses.
+- [x] Non-bureau dispute generation (`debt_validation`, `goodwill`, `pay_for_delete`, `cease_desist`, manual `direct_dispute`) resolves the recipient's full street/city/state/zip from `creditor_addresses` or inline request fields, refusing with HTTP 400 `RECIPIENT_ADDRESS_REQUIRED` if missing (never printing `${creditorName}\nCredit Dispute Department` with no street address).
+- [x] `src/lib/letter-rendering/build-dispute-letter-prompt.ts` and fallback templates implement distinct deterministic strategies for `debt_validation` (FDCPA 15 U.S.C. § 1692g, tracking optional `dunning_notice_date` 30-day window), `goodwill`, `pay_for_delete`, `cease_desist`, and courtesy `direct_dispute`, and never inject bureau reinvestigation / MOV demands or `FCRA § 623(a)(8)` claims into non-bureau letters (ADR 0004).
+- [x] Unhappy paths handled: missing recipient address returns HTTP 400; invalid ZIP/state fails Zod validation; `debt_validation` with `dunning_notice_date` older than 30 days surfaces a clear informational notice that the initial 30-day FDCPA validation window has elapsed.
 - [ ] Tests cover address book CRUD, `RECIPIENT_ADDRESS_REQUIRED` 400 refusal, each non-bureau prompt/fallback strategy, and ADR 0004 lint compliance, and the full check suite passes.
 
 ## Notes
 
 - Verify `generateMultiItemFallbackLetter` also respects `targetRecipient` and `methodology` instead of unconditionally emitting FCRA reinvestigation/MOV language.
 - Collection notice date field in the wizard (audit batch D2): design mode INHERIT. Source: the labelled fields and inline status text of `StepConfigure.tsx` under `docs/DESIGN-SYSTEM.md`. Shown for the debt_validation strategy only, sent date-only as `dunningNoticeDate`, never a future date.
+- The elapsed-window notice (2026-12-22) counts New York calendar days and says more than 30 days have passed since the recorded notice date. It does not call the window elapsed: the legal window runs from the day the client received the notice.
+- Unticked: the full-suite box awaits a full run.

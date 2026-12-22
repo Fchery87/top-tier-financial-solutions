@@ -62,3 +62,28 @@ describe('planCyclePrefill', () => {
     ]);
   });
 });
+
+describe('planCyclePrefill entries that get no letter', () => {
+  const agency = (bureau: string) => ({ ...roundEntry('', [bureau]), itemKind: 'secondary_bureau' as const });
+  const inquiry = (id: string, bureaus: string[]) => ({ ...roundEntry(id, bureaus), itemKind: 'inquiry' as const, itemId: id });
+  const inquiryItem = (id: string, bureau: string) => ({ id, creditor_name: `Lender ${id}`, bureau }) as never;
+
+  it('says an agency in a mixed round list gets no letter, and does not preselect it', () => {
+    const plan = planCyclePrefill(cycle([roundEntry('n-1', ['experian']), agency('ars')]), [negative('n-1')], itemAppearsOnBureau);
+    expect(plan.selectedBureaus).toEqual(['experian']);
+    expect(plan.notices).toHaveLength(1);
+    expect(plan.notices[0]).toMatch(/ARS.*no .*letter will be generated/i);
+  });
+
+  it('records round inquiries so their letters carry the cycle', () => {
+    const plan = planCyclePrefill(cycle([inquiry('iq-1', ['experian'])]), [], itemAppearsOnBureau, [], [inquiryItem('iq-1', 'experian')]);
+    expect(plan.itemBureaus).toEqual({ 'iq-1': ['experian'] });
+    expect(plan.notices).toEqual([]);
+  });
+
+  it('says an inquiry reported by no selected bureau gets no letter', () => {
+    const plan = planCyclePrefill(cycle([inquiry('iq-1', ['experian'])]), [], itemAppearsOnBureau, [], [inquiryItem('iq-1', 'equifax')]);
+    expect(plan.notices).toHaveLength(1);
+    expect(plan.notices[0]).toMatch(/Lender iq-1.*no letter will be generated/);
+  });
+});

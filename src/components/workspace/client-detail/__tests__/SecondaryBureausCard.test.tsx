@@ -7,7 +7,7 @@ import { SecondaryBureausCard } from '../SecondaryBureausCard';
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 const IDS = ['lexisnexis', 'innovis', 'sagestream', 'ars', 'corelogic', 'chexsystems', 'ews'];
-const bureaus = IDS.map((id) => ({ id: id as 'ars', name: `Agency ${id}`, address: `Agency ${id}\nPO Box 1\nAllen, TX 75013`, phone: '', online_dispute: '' }));
+const bureaus = IDS.map((id) => ({ id: id as 'ars', name: `Agency ${id}`, address: `Agency ${id}\nPO Box 1\nAllen, TX 75013`, phone: '', online_dispute: '', optOutLetter: true }));
 const saved = {
   bureau: 'ars', freeze_status: 'active', opt_out_requested: true, notes: 'Phoned',
   requested_at: '2026-10-01T16:00:00.000Z', confirmed_at: '2026-10-09T16:00:00.000Z',
@@ -62,7 +62,7 @@ describe('SecondaryBureausCard', () => {
 
     expect(ews.getByLabelText('Freeze status')).toBeDisabled();
     expect(ews.getByLabelText('Notes')).toBeDisabled();
-    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ bureau: 'ews', freeze_status: 'requested' });
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ bureau: 'ews', freeze_status: 'requested', expected_updated_at: null });
     finish(ok({ freeze: { bureau: 'ews', freeze_status: 'requested', opt_out_requested: false, notes: null, requested_at: '2026-12-22T16:00:00.000Z', confirmed_at: null } }));
 
     expect(await ews.findByText('Requested: Dec 22, 2026')).toBeInTheDocument();
@@ -119,5 +119,36 @@ describe('SecondaryBureausCard', () => {
 
     expect(await row('ars').findByRole('alert')).toHaveTextContent('Client address is required');
     expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+});
+
+describe('SecondaryBureausCard letters and stale saves', () => {
+  it('offers an opt-out letter only where the wording is confirmed', async () => {
+    render(<SecondaryBureausCard clientId="c-1" bureaus={bureaus.map((bureau) => ({ ...bureau, optOutLetter: bureau.id === ('innovis' as string) }))} canWrite />);
+    await screen.findAllByRole('listitem');
+    expect(row('innovis').getByRole('button', { name: 'Download opt-out letter for Agency innovis' })).toBeInTheDocument();
+    expect(row('ars').queryByRole('button', { name: 'Download opt-out letter for Agency ars' })).toBeNull();
+    expect(row('ars').getByText('Opt-out wording not confirmed for this agency')).toBeInTheDocument();
+    expect(row('ars').getByLabelText('Opt-out requested')).toBeEnabled();
+    expect(screen.getByText(/enclose no ID or proof of address/)).toBeInTheDocument();
+  });
+
+  it('sends the version it was based on, and keeps nothing quiet when that is stale', async () => {
+    const current = { ...saved, updated_at: '2026-10-09T16:00:00.000Z' };
+    fetchMock.mockResolvedValue(ok({ freezes: [current] }));
+    render(<SecondaryBureausCard clientId="c-1" bureaus={bureaus} canWrite />);
+    await screen.findAllByRole('listitem');
+    const ars = row('ars');
+    fireEvent.change(ars.getByLabelText('Notes'), { target: { value: 'Mine' } });
+    fetchMock.mockResolvedValueOnce(failure({ error: 'Someone else saved this agency first. Your change was not saved.', code: 'STALE_VERSION' }))
+      .mockResolvedValueOnce(ok({ freezes: [{ ...current, notes: 'Theirs', updated_at: '2026-10-10T16:00:00.000Z' }] }));
+    fireEvent.click(ars.getByRole('button', { name: 'Save Agency ars' }));
+
+    expect(await ars.findByRole('alert')).toHaveTextContent('was not saved');
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({ expected_updated_at: current.updated_at });
+    expect(ars.getByLabelText('Notes')).toHaveValue('Mine');
+    fireEvent.click(ars.getByRole('button', { name: 'Load the latest' }));
+    await waitFor(() => expect(ars.getByLabelText('Notes')).toHaveValue('Theirs'));
+    expect(ars.queryByRole('alert')).toBeNull();
   });
 });

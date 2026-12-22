@@ -1,4 +1,4 @@
-import { formatLetterDate } from '@/lib/letter-rendering/letter-dates';
+import { formatDateOfBirth, formatLetterDate } from '@/lib/letter-rendering/letter-dates';
 import type { LetterConsumerIdentity } from '@/lib/letter-rendering/types';
 import type { SecondaryBureau } from '@/lib/secondary-bureaus';
 
@@ -33,7 +33,7 @@ export function buildSecondaryBureauLetter({ kind, bureau, identity, date }: {
 }): { sender: string; recipient: string; letter: string } {
   const { subject, body } = WORDING[kind];
   const identifiers = [
-    identity.dateOfBirth ? `Date of birth: ${identity.dateOfBirth}` : null,
+    identity.dateOfBirth ? `Date of birth: ${formatDateOfBirth(identity.dateOfBirth)}` : null,
     identity.ssnLast4 ? `Social Security number (last 4): ${identity.ssnLast4}` : null,
   ].filter(Boolean);
   return {

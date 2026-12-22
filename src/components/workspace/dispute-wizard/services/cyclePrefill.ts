@@ -51,6 +51,7 @@ export function planCyclePrefill(
         continue;
       }
       if (!selected.includes(id)) selected.push(id);
+      plan.itemBureaus[id] = entry.bureaus;
       entry.bureaus.forEach((bureau) => bureaus.add(bureau));
       entry.evidenceDocumentIds.forEach((documentId) => evidence.add(documentId));
       continue;
@@ -78,9 +79,28 @@ export function planCyclePrefill(
     entry.evidenceDocumentIds.forEach((id) => evidence.add(id));
   }
 
-  if (plan.selectedItems.length + plan.selectedPersonalItems.length + plan.selectedInquiryItems.length === 0) {
-    for (const agency of agencies) {
+  // A personal item or inquiry is lettered to the bureau that reports it, so one outside the round's bureaus gets none.
+  const unlettered = [
+    ...personalInfoItems.filter((item) => plan.selectedPersonalItems.includes(item.id)).map((item) => ({ bureau: item.bureau, name: 'A personal information item' })),
+    ...inquiryItems.filter((item) => plan.selectedInquiryItems.includes(item.id)).map((item) => ({ bureau: item.bureau, name: `The ${item.creditor_name} inquiry` })),
+  ];
+  for (const item of unlettered) {
+    if (item.bureau && bureaus.has(item.bureau.toLowerCase())) continue;
+    const where = item.bureau ? `by ${bureauLabel(item.bureau.toLowerCase())}, which this round list does not include` : 'by no known bureau';
+    plan.notices.push(`${item.name} is reported ${where}, so no letter will be generated for it.`);
+  }
+
+  const nothingSelected = plan.selectedItems.length + plan.selectedPersonalItems.length + plan.selectedInquiryItems.length === 0;
+  const covered = new Set([
+    ...plan.selectedItems.flatMap((id) => plan.itemBureaus[id] ?? []),
+    ...unlettered.map((item) => item.bureau?.toLowerCase()),
+  ]);
+  for (const agency of agencies) {
+    if (nothingSelected) {
       plan.notices.push(`${bureauLabel(agency)} is preselected for this round; choose the items its letter should cover.`);
+    } else if (!covered.has(agency)) {
+      bureaus.delete(agency);
+      plan.notices.push(`${bureauLabel(agency)} is in this round list, but none of its items goes to it, so no ${bureauLabel(agency)} letter will be generated. Start that letter separately from the client's Secondary Bureaus checklist.`);
     }
   }
   plan.selectedBureaus = ALL_BUREAUS.map((bureau) => bureau.code).filter((code) => bureaus.has(code));

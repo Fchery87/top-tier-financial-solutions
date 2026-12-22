@@ -73,6 +73,30 @@ describe('POST /api/workspace/clients/[id]/secondary-bureau-freezes', () => {
     expect(set.requestedAt).toEqual(EXISTING.requestedAt);
   });
 
+  it('never changes the freeze status for an opt-out, on a new row too', async () => {
+    rowsByTable.set(clientSecondaryBureauFreezes, []);
+    await save({ bureau: 'ars', opt_out_requested: true });
+    expect(upsert.values.mock.calls[0][0]).toMatchObject({ freezeStatus: 'not_requested', optOutRequested: true });
+    expect(upsert.values.mock.calls[0][0].requestedAt).toBeInstanceOf(Date);
+  });
+
+  it.each(['lifted', 'declined', 'not_requested'])('dates a freeze requested again after %s', async (freezeStatus) => {
+    rowsByTable.set(clientSecondaryBureauFreezes, [{ ...EXISTING, freezeStatus, optOutRequested: false }]);
+    const set = await save({ bureau: 'lexisnexis', freeze_status: 'requested' });
+    expect((set.requestedAt as Date).getTime()).toBeGreaterThan(EXISTING.requestedAt.getTime());
+  });
+
+  it('refuses a save based on an older version', async () => {
+    const { POST } = await import('@/app/api/workspace/clients/[id]/secondary-bureau-freezes/route');
+    for (const expected_updated_at of ['2026-01-02T00:00:00.000Z', null]) {
+      const response = await POST(post({ bureau: 'lexisnexis', notes: 'mine', expected_updated_at }), { params: Promise.resolve({ id: 'client-1' }) });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'STALE_VERSION' });
+    }
+    expect(dbMock.insert).not.toHaveBeenCalled();
+    await save({ bureau: 'lexisnexis', notes: 'mine', expected_updated_at: EXISTING.updatedAt.toISOString() });
+  });
+
   it('clears the requested date only when nothing is requested', async () => {
     const set = await save({ bureau: 'lexisnexis', freeze_status: 'not_requested', opt_out_requested: false });
     expect(set.requestedAt).toBeNull();

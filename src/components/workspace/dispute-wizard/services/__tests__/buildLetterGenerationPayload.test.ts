@@ -414,3 +414,14 @@ describe('buildLetterGenerationPayload from a round list', () => {
     });
   });
 });
+
+describe('a round list inquiry', () => {
+  it('carries the cycle id on its letter', () => {
+    const inquiry = { id: 'iq-1', creditorName: 'Lender', bureau: 'experian' } as never;
+    const plan = buildLetterGenerationPayload(baseInput({
+      negativeItems: [], selectedItems: [], inquiryItems: [inquiry], selectedInquiryItems: ['iq-1'],
+      disputeCycleId: 'cycle-1', itemBureaus: { 'iq-1': ['experian'] }, selectedBureaus: ['experian'], combineItemsPerBureau: false,
+    }));
+    expect(plan.requests.map(request => request.body.disputeCycleId)).toEqual(['cycle-1']);
+  });
+});

@@ -222,6 +222,8 @@ bureaus:
   # Addresses verified June 2026 against each agency's consumer site / CFPB CRA list.
   lexisnexis:
     name: "LexisNexis Risk Solutions"
+    # The opt-out letter wording (prescreened offers and marketing) is confirmed only where this is set.
+    opt_out_letter: true
     address: |
       LexisNexis Risk Solutions Consumer Center
       P.O. Box 105108
@@ -238,6 +240,8 @@ bureaus:
 
   innovis:
     name: "Innovis"
+    # The opt-out letter wording (prescreened offers and marketing) is confirmed only where this is set.
+    opt_out_letter: true
     address: |
       Innovis Consumer Assistance
       P.O. Box 530088

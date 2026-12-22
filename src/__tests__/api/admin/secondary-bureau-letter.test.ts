@@ -24,7 +24,7 @@ vi.mock('@/lib/disputes/create-and-submit', () => ({
   assertSubmissionAllowed: mocks.assertSubmissionAllowed,
   disputeRefusalResponse: (error: unknown) => (error instanceof Error && error.message === 'refused'
     ? NextResponse.json({ error: 'The Cancellation Window is still open', code: 'CANCELLATION_WINDOW_OPEN' }, { status: 409 })
-    : null),
+    : (error as { response?: Response } | null)?.response ?? null),
 }));
 
 const identity = { fullName: 'Pat Doe', streetAddress: '1 Test St', city: 'Austin', state: 'TX', zip: '78701' };
@@ -101,5 +101,35 @@ describe('GET /api/workspace/clients/[id]/secondary-bureau-freezes/letter', () =
     const response = await download();
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'Client address is required before generating a letter', code: 'LETTER_IDENTITY_INCOMPLETE', missing: ['zip'] });
+  });
+});
+
+describe('secondary bureau opt-out letters and several engagements', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.requireCapability.mockResolvedValue({ id: 'staff-1' });
+    mocks.limit.mockResolvedValue({ success: true });
+    mocks.tryLoadLetterConsumerIdentity.mockResolvedValue({ ok: true, identity });
+    mocks.select.mockImplementation(() => ({ from: () => queryChain([{ id: 'c-1' }]) }));
+  });
+
+  it.each(['lexisnexis', 'innovis'])('prints an opt-out letter for %s', async (bureau) => {
+    expect((await download(`bureau=${bureau}&type=opt_out`)).status).toBe(200);
+  });
+
+  it.each(['chexsystems', 'ews', 'corelogic', 'ars', 'sagestream'])('refuses an opt-out letter for %s', async (bureau) => {
+    const response = await download(`bureau=${bureau}&type=opt_out`);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'Opt-out wording not confirmed for this agency' });
+    expect(mocks.tryLoadLetterConsumerIdentity).not.toHaveBeenCalled();
+  });
+
+  it('says why when the client has several active engagements', async () => {
+    mocks.assertSubmissionAllowed.mockRejectedValue(Object.assign(new Error('several'), {
+      response: NextResponse.json({ error: 'A service engagement is required to record a submission', code: 'ENGAGEMENT_REQUIRED' }, { status: 409 }),
+    }));
+    const response = await download();
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toMatch(/more than one active credit restoration engagement/);
   });
 });

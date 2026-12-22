@@ -96,7 +96,10 @@ async function postHandler(request: NextRequest) {
       );
     }
     if (isInvalidDunningNoticeDate(dunningNoticeDate)) {
-      return NextResponse.json({ error: 'dunningNoticeDate must be a valid date' }, { status: 400 });
+      return NextResponse.json({ error: 'dunningNoticeDate must be a past or present date as YYYY-MM-DD' }, { status: 400 });
+    }
+    if (typeof dunningNoticeDate === 'string' && methodology !== 'debt_validation') {
+      return NextResponse.json({ error: 'A collection notice date applies only to a debt-validation letter' }, { status: 400 });
     }
 
     if (!isKnownBureauId(bureau) || !typedDisputeItemSchema.shape.item_kind.safeParse(canonicalItemKind).success) {

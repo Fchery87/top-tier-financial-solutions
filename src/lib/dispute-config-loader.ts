@@ -52,6 +52,7 @@ export interface BureauConfig {
   specific_requirements: string[];
   response_timeframe_days: number;
   investigation_methods: string[];
+  opt_out_letter?: boolean;
 }
 
 export interface ReasonCode {

@@ -289,6 +289,20 @@ describe('POST generate-letter with a dispute cycle', () => {
     expect(storeMock.moveCycleToReady).not.toHaveBeenCalled();
   });
 
+  it('still checks the bureau of a round tradeline lettered together with a round inquiry', async () => {
+    arrange(item({ onExperian: false }));
+    storeMock.loadDisputeCycle.mockResolvedValue(cycle({ selection: [
+      entry('item-1', ['experian']), { ...entry('iq-1', ['experian']), itemKind: 'inquiry', itemId: 'iq-1' },
+    ] }));
+    const result = await generate(generateBody({
+      combineItems: true,
+      disputeItems: [{ id: 'item-1', kind: 'tradeline', creditorName: 'Midland', itemType: 'collection' }, { id: 'iq-1', kind: 'inquiry', creditorName: 'Alpha', itemType: 'inquiry' }],
+    }));
+    expect(result.status).toBe(409);
+    expect(result.body).toMatchObject({ code: 'BUREAU_NOT_REPORTED' });
+    expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+  });
+
   it('without a cycle, persists no cycle id and moves nothing', async () => {
     const result = await generate(generateBody({ disputeCycleId: undefined }));
     expect(result.status).toBe(200);

@@ -305,8 +305,6 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     setRecipientAddress,
     handleToggleBureau,
   } = useDisputeWizardOptions();
-  // A collection notice date belongs to one client's debt; it never carries over to another client.
-  React.useEffect(() => { setDunningNoticeDate(''); }, [selectedClient?.id, setDunningNoticeDate]);
 
 
   // Round list prefill (`?client=&cycle=`): only preselection; every step check and server gate still runs.
@@ -346,6 +344,9 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     setSelectedClient,
     setItemDisputeInstructions,
   });
+  // A collection notice date belongs to one debt; it never carries over to another client or selection.
+  const selectionKey = selectedItems.join(',');
+  React.useEffect(() => { setDunningNoticeDate(''); }, [selectedClient?.id, selectionKey, setDunningNoticeDate]);
 
   const getDisputeRoundForIntelligence = React.useCallback(() => disputeRound, [disputeRound]);
   const {

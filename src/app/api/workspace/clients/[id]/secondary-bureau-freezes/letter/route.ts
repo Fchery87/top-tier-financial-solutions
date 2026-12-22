@@ -7,6 +7,7 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { assertSubmissionAllowed, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
+import { ENGAGEMENT_REQUIRED_CODE } from '@/lib/engagement-active';
 import { renderPackets } from '@/lib/mail-dispatch/pdf';
 import { getRateLimitKey, sensitiveLimiter } from '@/lib/rate-limit';
 import { buildSecondaryBureauLetter, SECONDARY_LETTER_KINDS } from '@/lib/secondary-bureau-letters';
@@ -43,6 +44,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       .where(and(eq(clients.id, clientId), isNull(clients.archivedAt))).limit(1);
     const bureau = getSecondaryBureau(bureauId);
     if (!client || !bureau) return NextResponse.json({ error: 'Client not found' }, { status: 404 });
+    if (type === 'opt_out' && !bureau.optOutLetter) {
+      return NextResponse.json({ error: 'Opt-out wording not confirmed for this agency' }, { status: 409 });
+    }
     await assertSubmissionAllowed({ clientId, serviceEngagementId: null });
     await recordSensitiveRead(db, { actorUserId: actor.id, requestId: crypto.randomUUID(), route: ROUTE, kind: 'client_record', clientId });
     const loaded = await tryLoadLetterConsumerIdentity(clientId);
@@ -59,7 +63,13 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     } });
   } catch (error) {
     const refusal = disputeRefusalResponse(error);
-    if (refusal) return refusal;
+    if (refusal) {
+      const { code } = (await refusal.clone().json()) as { code?: string };
+      // The letter belongs to no dispute, so nothing says which engagement it is for and none is guessed.
+      return code === ENGAGEMENT_REQUIRED_CODE
+        ? NextResponse.json({ error: 'This client has more than one active credit restoration engagement, so the letter cannot be tied to one. Leave only one active, then download it again.', code }, { status: 409 })
+        : refusal;
+    }
     logServerEvent({ level: 'error', event: 'workspace.secondary_bureau_letter.download_failed', actorUserId: actor.id, resourceId: clientId, error });
     return NextResponse.json({ error: 'Could not prepare the letter' }, { status: 500 });
   }

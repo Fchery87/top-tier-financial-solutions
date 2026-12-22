@@ -18,7 +18,7 @@ describe('secondary agency freeze and opt-out letters', () => {
       expect(packet.sender).toBe('Pat Doe\n1 Test St\nAustin, TX 78701');
       expect(packet.recipient).toBe(bureau.address.trim());
       expect(packet.letter).toContain('December 22, 2026');
-      expect(packet.letter).toContain('Date of birth: 1990-02-03');
+      expect(packet.letter).toContain('Date of birth: 02/03/1990');
       expect(packet.letter).toContain('Social Security number (last 4): 1234');
       expect(packet.letter).toContain(kind === 'freeze' ? 'security freeze' : 'opt me out');
       expect(packet.letter).not.toMatch(/U\.?S\.?C|FCRA|§|Fair Credit|section \d/i);

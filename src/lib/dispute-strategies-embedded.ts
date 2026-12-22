@@ -368,6 +368,7 @@ export const EMBEDDED_STRATEGIES_CONFIG: DisputeStrategiesConfig = {
     },
     "lexisnexis": {
       "name": "LexisNexis Risk Solutions",
+      "opt_out_letter": true,
       "address": "LexisNexis Risk Solutions Consumer Center\nP.O. Box 105108\nAtlanta, GA 30348-5108\n",
       "phone": "1-888-497-0011",
       "online_dispute": "https://consumer.risk.lexisnexis.com/",
@@ -383,6 +384,7 @@ export const EMBEDDED_STRATEGIES_CONFIG: DisputeStrategiesConfig = {
     },
     "innovis": {
       "name": "Innovis",
+      "opt_out_letter": true,
       "address": "Innovis Consumer Assistance\nP.O. Box 530088\nAtlanta, GA 30353-0088\n",
       "phone": "1-800-540-2505",
       "online_dispute": "https://www.innovis.com/personal/disputeResolution",

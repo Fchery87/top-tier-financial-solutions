@@ -47,11 +47,14 @@ export function StepConfigure() {
     creditReports, selectedReportId, setSelectedReportId,
     discrepancySummary, loadingDiscrepancies,
     renderValidationMessages,
+    getInstructionText,
   } = ctx;
 
   const today = businessDate();
   const futureNotice = Boolean(dunningNoticeDate) && dunningNoticeDate > today;
   const windowNotice = dunningWindowNotice(dunningNoticeDate);
+  // Only template letters carry what staff typed for an item.
+  const unusedInstructions = generationMethod === 'ai' && selectedItems.some(id => getInstructionText(id));
   const totalSelected = selectedItems.length + selectedPersonalItems.length + selectedInquiryItems.length;
   const selectedCfpbItemIds = React.useMemo(
     () => [...selectedItems, ...selectedPersonalItems, ...selectedInquiryItems],
@@ -300,7 +303,7 @@ export function StepConfigure() {
           )}
         </div>
 
-        {selectedMethodology === 'debt_validation' && targetRecipient !== 'cfpb' && (
+        {selectedMethodology === 'debt_validation' && targetRecipient !== 'cfpb' && selectedItems.length === 1 && (
           <div className="space-y-2">
             <label htmlFor="dunningNoticeDate" className="block text-sm font-medium">Collection notice date (optional)</label>
             <Input
@@ -313,9 +316,9 @@ export function StepConfigure() {
               aria-describedby="dunningNoticeDate-help"
               onChange={event => setDunningNoticeDate(event.target.value)}
             />
-            <p id="dunningNoticeDate-help" className="text-xs text-muted-foreground">The date on the collector&apos;s first notice to the client. The letter states its 30-day window from it.</p>
+            <p id="dunningNoticeDate-help" className="text-xs text-muted-foreground">The date on the collector&apos;s first notice to the client. If more than 30 days have passed since this date, the letter says so.</p>
             {futureNotice && <p role="alert" className="text-sm text-destructive">The collection notice date cannot be in the future.</p>}
-            {windowNotice && <p role="status" className="rounded-md bg-warning/10 p-3 text-sm text-warning">{windowNotice}</p>}
+            {windowNotice && <p role="status" className="rounded-md bg-warning/10 p-3 text-sm text-warning">{windowNotice} The 30-day validation window runs from the day the client received the notice, so confirm when that was.</p>}
           </div>
         )}
 
@@ -380,6 +383,9 @@ export function StepConfigure() {
                 </div>
               </div>
             </div>
+          )}
+          {unusedInstructions && (
+            <p role="status" className="rounded-md bg-warning/10 p-3 text-sm text-warning">AI letters will not use the instructions typed for individual items. Choose Template-Based to include them.</p>
           )}
         </div>
 

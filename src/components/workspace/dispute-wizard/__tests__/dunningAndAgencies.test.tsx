@@ -50,6 +50,47 @@ describe('collection notice date in the payload', () => {
   });
 });
 
+describe('one collection notice date for one debt', () => {
+  it('is not sent when several debts are selected', () => {
+    const negativeItems = [item('n-1'), item('n-2')] as never;
+    for (const combineItemsPerBureau of [false, true]) {
+      const { requests } = buildLetterGenerationPayload(builder({ negativeItems, selectedItems: ['n-1', 'n-2'], targetRecipient: 'bureau', combineItemsPerBureau }));
+      expect(requests.length).toBeGreaterThan(0);
+      for (const request of requests) expect(request.body).not.toHaveProperty('dunningNoticeDate');
+    }
+  });
+
+  it.each([
+    ['two debts', ['n-1', 'n-2']],
+    ['no debt', []],
+  ])('is not offered with %s selected', (_name, selectedItems) => {
+    useWizardContextMock.mockReturnValue(context({ selectedItems }));
+    render(<StepConfigure />);
+    expect(screen.queryByLabelText('Collection notice date (optional)')).toBeNull();
+  });
+
+  it('says what the date does, and how the window is measured', () => {
+    useWizardContextMock.mockReturnValue(context({ dunningNoticeDate: '2026-01-01' }));
+    render(<StepConfigure />);
+    expect(screen.getByLabelText('Collection notice date (optional)')).toHaveAccessibleDescription(/If more than 30 days have passed since this date, the letter says so/);
+    expect(screen.getByRole('status')).toHaveTextContent('runs from the day the client received the notice');
+  });
+});
+
+describe('typed item instructions and the AI method', () => {
+  it('says the instructions will not be used', () => {
+    useWizardContextMock.mockReturnValue(context({ generationMethod: 'ai', getInstructionText: () => 'Paid on March 3.' }));
+    render(<StepConfigure />);
+    expect(screen.getByRole('status')).toHaveTextContent('will not use the instructions typed for individual items');
+  });
+
+  it.each([['template', 'Paid on March 3.'], ['ai', '']])('stays quiet for %s with "%s"', (generationMethod, typed) => {
+    useWizardContextMock.mockReturnValue(context({ generationMethod, getInstructionText: () => typed }));
+    render(<StepConfigure />);
+    expect(screen.queryByText(/will not use the instructions/)).toBeNull();
+  });
+});
+
 describe('generation method in the payload', () => {
   it.each(['template', 'ai'] as const)('sends %s for single and combined letters', (generationMethod) => {
     const methods = [false, true].flatMap((combineItemsPerBureau) =>
@@ -80,7 +121,7 @@ function context(overrides: Record<string, unknown> = {}) {
     loadingEvidence: false, setShowEvidenceUploadModal: vi.fn(), highRiskClaims: [], requestingConfirmationKey: null,
     requestClientConfirmation: vi.fn(), refreshClientConfirmation: vi.fn(), creditReports: [], selectedReportId: null,
     setSelectedReportId: vi.fn(), discrepancySummary: null, loadingDiscrepancies: false,
-    renderValidationMessages: () => null, aiAnalysisSummary: null, dunningNoticeDate: '', setDunningNoticeDate: vi.fn(),
+    renderValidationMessages: () => null, aiAnalysisSummary: null, getInstructionText: () => '', dunningNoticeDate: '', setDunningNoticeDate: vi.fn(),
     ...overrides,
   };
 }
@@ -104,13 +145,13 @@ describe('collection notice date field', () => {
     expect(field).toHaveAttribute('max', '2026-12-21');
     fireEvent.change(field, { target: { value: '2026-12-01' } });
     expect(state.setDunningNoticeDate).toHaveBeenCalledWith('2026-12-01');
-    expect(screen.queryByText(/validation window has elapsed/)).toBeNull();
+    expect(screen.queryByText(/More than 30 days have passed since the recorded/)).toBeNull();
   });
 
   it('shows the elapsed-window notice for an old date', () => {
     useWizardContextMock.mockReturnValue(context({ dunningNoticeDate: '2026-10-01' }));
     render(<StepConfigure />);
-    expect(screen.getByRole('status')).toHaveTextContent('30-day FDCPA validation window has elapsed');
+    expect(screen.getByRole('status')).toHaveTextContent('More than 30 days have passed since the recorded collection notice date.');
   });
 
   it('refuses a future date with a visible reason', () => {
@@ -149,9 +190,10 @@ describe('round list prefill of non-tradeline entries', () => {
 
     expect(plan.selectedPersonalItems).toEqual(['p-1']);
     expect(plan.selectedInquiryItems).toEqual(['q-1']);
-    expect(plan.selectedBureaus).toEqual(['transunion', 'equifax', 'ars']);
+    // Neither item is reported by ARS, so it gets no letter and says so.
+    expect(plan.selectedBureaus).toEqual(['transunion', 'equifax']);
     expect(plan.selectedEvidenceIds).toEqual(['doc-1']);
-    expect(plan.notices).toEqual([]);
+    expect(plan.notices).toEqual([expect.stringMatching(/ARS.*no .*letter will be generated/)]);
   });
 
   it('asks staff to choose items for an agency entry that has none', () => {

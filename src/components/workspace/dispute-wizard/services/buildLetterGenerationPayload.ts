@@ -126,9 +126,9 @@ function itemAppliesToBureau(input: LetterGenerationBuilderInput, entry: Selecte
   return entry.payload.bureau?.toLowerCase() === bureau.toLowerCase();
 }
 
-/** A tradeline from the round list (prefill). Only letters made of these carry the cycle id. */
+/** An item from the round list (prefill). Only letters made of these carry the cycle id. */
 function isRoundEntry(input: LetterGenerationBuilderInput, entry: SelectedDisputeItemEntry): boolean {
-  return entry.kind === 'tradeline' && Boolean(input.itemBureaus?.[entry.payload.id]);
+  return Boolean(input.itemBureaus?.[entry.payload.id]);
 }
 
 /**
@@ -145,8 +145,10 @@ function evidenceDocumentIds(input: LetterGenerationBuilderInput): string[] | un
 }
 
 /** Date-only, exactly as typed, so no time zone moves it. */
-function dunningField(input: LetterGenerationBuilderInput, methodologyToUse: string): { dunningNoticeDate?: string } {
-  return methodologyToUse === 'debt_validation' && input.dunningNoticeDate
+function dunningField(input: LetterGenerationBuilderInput, entries: SelectedDisputeItemEntry[], methodologyToUse: string): { dunningNoticeDate?: string } {
+  // One date belongs to one debt: it goes only with the letter about the single selected tradeline.
+  const isThatDebt = input.selectedItems.length === 1 && entries.length === 1 && entries[0].payload.id === input.selectedItems[0];
+  return isThatDebt && methodologyToUse === 'debt_validation' && input.dunningNoticeDate
     ? { dunningNoticeDate: input.dunningNoticeDate }
     : {};
 }
@@ -196,7 +198,7 @@ function combinedRequests(
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
         ...cycleField(input, entriesForThisBureau),
-        ...dunningField(input, context.methodologyToUse),
+        ...dunningField(input, entriesForThisBureau, context.methodologyToUse),
       },
     };
   });
@@ -247,7 +249,7 @@ function singleRequests(
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
         ...cycleField(input, [entry]),
-        ...dunningField(input, context.methodologyToUse),
+        ...dunningField(input, [entry], context.methodologyToUse),
       },
     };
   });

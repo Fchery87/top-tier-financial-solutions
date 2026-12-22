@@ -175,11 +175,13 @@ async function checkDisputeCycle(body: Record<string, unknown>, clientId: string
   }
 
   const bureauKey = bureau.toLowerCase();
-  if (roundRefs.some((ref) => ref.kind !== 'tradeline')) return { ok: true, cycle };
+  // Only tradelines have a per-bureau report to check; an inquiry or personal item lettered with them changes nothing.
+  const tradelineIds = [...new Set(roundRefs.filter((ref) => ref.kind === 'tradeline').map((ref) => ref.id))];
+  if (tradelineIds.length === 0) return { ok: true, cycle };
   if ((body.targetRecipient ?? 'bureau') !== 'bureau' || !(bureauKey in BUREAU_FLAGS)) return { ok: true, cycle };
   const flag = BUREAU_FLAGS[bureauKey as keyof typeof BUREAU_FLAGS];
 
-  const notInEntry = roundIds.filter((id) => !entries.get(id)?.bureaus.includes(bureauKey as never));
+  const notInEntry = tradelineIds.filter((id) => !entries.get(id)?.bureaus.includes(bureauKey as never));
   if (notInEntry.length > 0) {
     return { ok: false, response: NextResponse.json({
       error: `This item is not in the round list for ${BUREAU_LABELS[bureauKey as keyof typeof BUREAU_FLAGS]}`,
@@ -189,9 +191,9 @@ async function checkDisputeCycle(body: Record<string, unknown>, clientId: string
   }
 
   // Only this client's items: a round entry naming another client's item is refused, not lettered.
-  const byId = await loadClientNegativeItems(clientId, roundIds);
+  const byId = await loadClientNegativeItems(clientId, tradelineIds);
   if (!byId) return { ok: false, response: NextResponse.json(NEGATIVE_ITEM_NOT_FOUND_BODY, { status: 404 }) };
-  const dropped = roundIds.filter((id) => byId.get(id)?.[flag] !== true);
+  const dropped = tradelineIds.filter((id) => byId.get(id)?.[flag] !== true);
   if (dropped.length > 0) {
     const names = dropped.map((id) => byId.get(id)?.creditorName || 'An item').join(', ');
     return { ok: false, response: NextResponse.json({
@@ -307,7 +309,16 @@ async function postHandler(request: NextRequest) {
     }
 
     if (isInvalidDunningNoticeDate(dunningNoticeDate)) {
-      return NextResponse.json({ error: 'dunningNoticeDate must be a valid date' }, { status: 400 });
+      return NextResponse.json({ error: 'dunningNoticeDate must be a past or present date as YYYY-MM-DD' }, { status: 400 });
+    }
+    // One notice date belongs to one debt and only a debt-validation letter states it. Every item a letter lists is
+    // one of the debts it asks about.
+    const debtCount = new Set(letterItemRefs(body).map(ref => ref.id)).size;
+    if (typeof dunningNoticeDate === 'string' && methodology !== 'debt_validation') {
+      return NextResponse.json({ error: 'A collection notice date applies only to a debt-validation letter' }, { status: 400 });
+    }
+    if (typeof dunningNoticeDate === 'string' && debtCount > 1) {
+      return NextResponse.json({ error: 'One collection notice date cannot cover several debts. Send it with one debt at a time.' }, { status: 400 });
     }
 
     const archived = await clientArchivedResponse(clientId);
@@ -410,7 +421,11 @@ async function postHandler(request: NextRequest) {
     const { policyDecision, evidencePacketIds } = claimDecision;
     const resolvedRecipient = policyDecision.targetRecipient;
     // A request that leaves the dunning notice date out reuses the one recorded for the same recipient (a regeneration).
-    const dunningFor = async (creditorName: string | null | undefined) => recipientNeedsAddress(resolvedRecipient)
+    // A recorded date is carried forward only where a date sent with this request would be accepted.
+    const noticeDateApplies = methodology === 'debt_validation' && debtCount <= 1;
+    const dunningFor = async (creditorName: string | null | undefined) => !noticeDateApplies && dunningNoticeDate !== null
+      ? { letter: null, record: undefined }
+      : recipientNeedsAddress(resolvedRecipient)
       ? resolveDunningNoticeDate({ requested: dunningNoticeDate, clientId, itemIds: letterItemRefs(body).map(ref => ref.id), creditorName })
       : { letter: typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null, record: parseDunningNoticeDate(dunningNoticeDate) };
 

@@ -89,8 +89,11 @@ export function nonBureauStrategy(
 /** True when the request sent a dunning notice date that is not a valid date, or is in the future (the route answers 400). */
 export function isInvalidDunningNoticeDate(value: unknown): boolean {
   if (value === undefined || value === null) return false;
-  if (typeof value !== 'string' || !value.trim() || Number.isNaN(new Date(value).valueOf())) return true;
-  return value.trim().slice(0, 10) > businessDate();
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return true;
+  // The round trip refuses a day that does not exist, such as February 30.
+  const date = new Date(`${value}T00:00:00.000Z`);
+  if (Number.isNaN(date.valueOf()) || date.toISOString().slice(0, 10) !== value) return true;
+  return value > businessDate();
 }
 
 /**
@@ -107,6 +110,8 @@ export function parseDunningNoticeDate(value: unknown): Date | null | undefined 
 export function dunningWindowNotice(dunningNoticeDate?: string | Date | null, now = new Date()): string | null {
   if (!dunningNoticeDate) return null;
   const date = new Date(dunningNoticeDate);
-  if (Number.isNaN(date.valueOf()) || now.valueOf() - date.valueOf() <= 30 * 24 * 60 * 60 * 1000) return null;
-  return 'The initial 30-day FDCPA validation window has elapsed based on the recorded dunning notice date.';
+  if (Number.isNaN(date.valueOf())) return null;
+  // Both ends are calendar days: the notice date as recorded, and today in New York.
+  const days = (Date.parse(businessDate(now)) - Date.parse(date.toISOString().slice(0, 10))) / (24 * 60 * 60 * 1000);
+  return days > 30 ? 'More than 30 days have passed since the recorded collection notice date.' : null;
 }

@@ -27,6 +27,7 @@ interface Freeze {
   requested_at: string | null;
   confirmed_at: string | null;
   notes: string | null;
+  updated_at?: string | null;
 }
 
 const emptyFreeze = (bureau: string): Freeze => ({
@@ -74,7 +75,7 @@ export function SecondaryBureausCard({ clientId, bureaus, canWrite }: {
           <ShieldCheck aria-hidden="true" className="h-4 w-4 text-secondary" />
           <h2>Secondary Bureaus</h2>
         </CardTitle>
-        <CardDescription>Security freezes, opt-outs and factual disputes for the seven secondary agencies.</CardDescription>
+        <CardDescription>Security freezes, opt-outs and factual disputes for the seven secondary agencies. Freeze and opt-out letters enclose no ID or proof of address, so add any the agency asks for before mailing.</CardDescription>
       </CardHeader>
       <CardContent>
         {failed ? (
@@ -122,6 +123,7 @@ function BureauRow({ clientId, url, bureau, saved, canWrite, onSaved }: {
   const [saving, setSaving] = React.useState(false);
   const [downloading, setDownloading] = React.useState<string | null>(null);
   const [downloadError, setDownloadError] = React.useState<string | null>(null);
+  const [staleError, setStaleError] = React.useState<string | null>(null);
 
   // Only what staff changed is sent, so saving a note never restamps a status.
   const changes = {
@@ -131,23 +133,45 @@ function BureauRow({ clientId, url, bureau, saved, canWrite, onSaved }: {
   };
   const dirty = Object.keys(changes).length > 0;
 
+  function show(freeze: Freeze) {
+    setStatus(freeze.freeze_status);
+    setOptOut(freeze.opt_out_requested);
+    setNotes(freeze.notes ?? '');
+    onSaved(freeze);
+  }
+
+  /** Replaces what is typed with what is stored now, after a save was refused as out of date. */
+  async function loadLatest() {
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error('load failed');
+      const { freezes } = (await response.json()) as { freezes: Freeze[] };
+      show(freezes.find((freeze) => freeze.bureau === bureau.id) ?? emptyFreeze(bureau.id));
+      setStaleError(null);
+    } catch {
+      toast.error('Could not load the latest version. Try again.');
+    }
+  }
+
   async function save() {
     setSaving(true);
     try {
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ bureau: bureau.id, ...changes }),
+        body: JSON.stringify({ bureau: bureau.id, ...changes, expected_updated_at: saved.updated_at ?? null }),
       });
+      if (response.status === 409) {
+        setStaleError(await errorMessage(response, 'This agency changed. Your change was not saved.'));
+        return;
+      }
       if (!response.ok) {
         toast.error(await errorMessage(response, 'Could not save this agency.'));
         return;
       }
       const { freeze } = (await response.json()) as { freeze: Freeze };
-      setStatus(freeze.freeze_status);
-      setOptOut(freeze.opt_out_requested);
-      setNotes(freeze.notes ?? '');
-      onSaved(freeze);
+      show(freeze);
+      setStaleError(null);
       toast.success(`${bureau.name} saved`);
     } catch {
       toast.error('Could not save this agency. Check your connection and try again.');
@@ -218,7 +242,7 @@ function BureauRow({ clientId, url, bureau, saved, canWrite, onSaved }: {
               {saving && <Loader2 aria-hidden="true" className="mr-2 h-4 w-4 animate-spin" />}
               Save
             </Button>
-            {([['freeze', 'freeze letter'], ['opt_out', 'opt-out letter']] as const).map(([type, label]) => (
+            {([['freeze', 'freeze letter'], ...(bureau.optOutLetter ? [['opt_out', 'opt-out letter'] as const] : [])] as const).map(([type, label]) => (
               <Button
                 key={type}
                 size="sm"
@@ -241,6 +265,13 @@ function BureauRow({ clientId, url, bureau, saved, canWrite, onSaved }: {
               Start factual dispute
             </Link>
           </div>
+          {!bureau.optOutLetter && <p className="text-xs text-muted-foreground">Opt-out wording not confirmed for this agency</p>}
+          {staleError && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p role="alert" className="text-sm text-destructive">{staleError}</p>
+              <Button size="sm" variant="outline" onClick={() => void loadLatest()}>Load the latest</Button>
+            </div>
+          )}
           {downloadError && <p role="alert" className="text-sm text-destructive">{downloadError}</p>}
         </>
       ) : (

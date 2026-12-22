@@ -137,11 +137,11 @@ describe('non-bureau letters', () => {
     const old = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
     const prompt = buildDisputeLetterPrompt({ ...single('debt_validation', { dunningNoticeDate: old }), clientData: { name: 'Jane Sample' } });
     expect(prompt).toContain('1692g');
-    expect(prompt).toContain('30-day FDCPA validation window has elapsed');
+    expect(prompt).toContain('More than 30 days have passed since the recorded collection notice date');
 
     const result = await generateUniqueDisputeLetter(single('debt_validation', { dunningNoticeDate: old }));
     expect(result.letter).toContain('1692g');
-    expect(result.letter).toContain('30-day FDCPA validation window has elapsed');
+    expect(result.letter).toContain('More than 30 days have passed since the recorded collection notice date');
 
     const recent = await generateUniqueDisputeLetter(single('debt_validation', { dunningNoticeDate: new Date().toISOString() }));
     expect(recent.letter).not.toContain('has elapsed');

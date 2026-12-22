@@ -103,6 +103,7 @@ export default function DisputesPage() {
   });
   const [selectedDispute, setSelectedDispute] = React.useState<Dispute | null>(null);
   const [showResponseModal, setShowResponseModal] = React.useState(false);
+  const [panelView, setPanelView] = React.useState<'response' | 'details'>('response');
   const [disputeToSend, setDisputeToSend] = React.useState<Dispute | null>(null);
   const [quickEscalatingId, setQuickEscalatingId] = React.useState<string | null>(null);
 
@@ -137,15 +138,31 @@ export default function DisputesPage() {
 
   React.useEffect(() => { fetchDisputes(); }, [fetchDisputes]);
 
+  // A followed link opens its dispute once, read by id when the current filters hide it.
+  const openedLink = React.useRef<string | null>(null);
   React.useEffect(() => {
-    const requestedDispute = findDisputeFromQuery(disputes, disputeIdFromUrl);
-    if (!requestedDispute) return;
-
-    setSelectedDispute(requestedDispute);
-    setShowResponseModal(true);
-  }, [disputes, disputeIdFromUrl]);
+    if (loading || !disputeIdFromUrl || openedLink.current === disputeIdFromUrl) return;
+    openedLink.current = disputeIdFromUrl;
+    const open = (dispute: Dispute) => {
+      setSelectedDispute(dispute);
+      setPanelView('details');
+      setShowResponseModal(true);
+    };
+    const listed = findDisputeFromQuery(disputes, disputeIdFromUrl);
+    if (listed) return open(listed);
+    void (async () => {
+      try {
+        const response = await fetch(`/api/workspace/disputes/${encodeURIComponent(disputeIdFromUrl)}`);
+        if (!response.ok) throw new Error('not found');
+        open(((await response.json()) as { dispute: Dispute }).dispute);
+      } catch {
+        toast.error('Could not open that dispute.');
+      }
+    })();
+  }, [loading, disputes, disputeIdFromUrl]);
 
   const handleLogResponse = (dispute: Dispute) => {
+    setPanelView('response');
     setSelectedDispute(dispute);
     setShowResponseModal(true);
   };
@@ -321,7 +338,7 @@ export default function DisputesPage() {
       </div>
 
       <MarkAsSentDialog dispute={disputeToSend} open={disputeToSend !== null} onClose={() => setDisputeToSend(null)} onSent={() => { setDisputeToSend(null); fetchDisputes(); }} />
-      <DisputeDetailPanel open={showResponseModal} dispute={selectedDispute} onClose={() => { setShowResponseModal(false); setSelectedDispute(null); }} onResponseLogged={fetchDisputes} />
+      <DisputeDetailPanel open={showResponseModal} view={panelView} dispute={selectedDispute} onClose={() => { setShowResponseModal(false); setSelectedDispute(null); }} onResponseLogged={fetchDisputes} />
     </div>
   );
 }
