@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildLetterLintContextForDispute } from '@/lib/letter-lint-context';
+import { DECRYPTION_FAILED } from '@/lib/db-encryption';
 import { lintGeneratedLetter } from '@/lib/letter-lint';
 
 describe('buildLetterLintContextForDispute', () => {
@@ -91,5 +92,25 @@ describe('a stored creditor name that cannot be read', () => {
   it('changes nothing for a dispute that never had a creditor name, and reads a legacy plaintext one', () => {
     expect(lint({ storedCreditorName: null }).findings).toEqual([]);
     expect(lint({ storedCreditorName: 'Acme Bank' }).findings.map((finding) => finding.code)).toEqual(['unknown_creditor']);
+  });
+
+  it('falls back to the readable stored name when the snapshot has no readable creditor', () => {
+    const context = buildLetterLintContextForDispute({
+      reasonCodes: ['not_mine'],
+      storedCreditorName: 'Acme Bank',
+      letterContextSnapshot: JSON.stringify({ reasonCodes: ['not_mine'], items: [{ creditorName: DECRYPTION_FAILED, bureau: 'experian' }] }),
+    });
+    expect(context.items.map((item) => item.creditorName)).toEqual(['Acme Bank']);
+    expect(context.creditorUnverifiable).toBeFalsy();
+  });
+
+  it('keeps the readable creditor of a combined letter and drops the unreadable one', () => {
+    const context = buildLetterLintContextForDispute({
+      reasonCodes: ['not_mine'],
+      storedCreditorName: 'Other Stored Name',
+      letterContextSnapshot: JSON.stringify({ reasonCodes: ['not_mine'], items: [{ creditorName: DECRYPTION_FAILED }, { creditorName: 'Midland Funding' }] }),
+    });
+    expect(context.items.map((item) => item.creditorName)).toEqual([undefined, 'Midland Funding']);
+    expect(context.creditorUnverifiable).toBeFalsy();
   });
 });

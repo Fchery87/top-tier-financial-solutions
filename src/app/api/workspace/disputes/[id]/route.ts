@@ -292,6 +292,11 @@ export async function PUT(
       ? (sentAt instanceof Date || typeof sentAt === 'string' ? sentAt : submissionDate)
       : sentAt;
 
+    // Every deadline of a sent dispute counts from its send date, so the date can be corrected but never removed.
+    if (currentDispute.sentAt && sentAt !== undefined && !sentAt) {
+      return NextResponse.json({ error: 'The send date of a sent dispute cannot be cleared' }, { status: 409 });
+    }
+
     const hasSubmissionTracking = Boolean(submissionMethod && submissionRecipient && (submissionDate || sentAt));
     if (isMarkingSubmitted && !hasSubmissionTracking) {
       return NextResponse.json({ error: 'Submission tracking is required before marking a dispute submitted' }, { status: 400 });
@@ -542,6 +547,8 @@ export async function PUT(
     // A send dates the dispute inside its transaction, from the report flag read under a lock.
     const setSendDeadlines = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
       if (!effectiveSentAt) return;
+      // An edit that repeats the send date keeps the dates already set (a 45-day extension among them).
+      if (!sendingNow && currentDispute.sentAt && new Date(effectiveSentAt).getTime() === currentDispute.sentAt.getTime()) return;
       const { responseDeadline, escalationReadyAt } = calculateDisputeDeadlines(
         new Date(effectiveSentAt),
         currentDispute.escalationPath,

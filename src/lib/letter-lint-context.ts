@@ -67,7 +67,13 @@ export function buildLetterLintContextForDispute(input: {
   };
 
   const snapshot = parseSnapshot(input.letterContextSnapshot);
-  if (snapshot) return checked(snapshot);
+  if (snapshot) {
+    // A snapshot with no readable creditor takes the stored name, when that one can be read.
+    const named = snapshot.items.some((item) => readableDecryptedValue(item.creditorName) || readableDecryptedValue(item.originalCreditor));
+    if (named || !storedName) return checked(snapshot);
+    const [first, ...rest] = snapshot.items;
+    return checked({ ...snapshot, items: [{ ...first, creditorName: storedName }, ...rest] });
+  }
 
   return checked({
     reasonCodes: input.reasonCodes,

@@ -20,6 +20,9 @@ export function useBulkDisputeSubmission({
   const [markingAsSent, setMarkingAsSent] = React.useState(false);
   const [bulkSentSuccess, setBulkSentSuccess] = React.useState(false);
 
+  // Letters this wizard already marked sent: a retry after a partial failure leaves them alone.
+  const sentLetterIds = React.useRef(new Set<string>());
+
   const handleBulkMarkAsSent = React.useCallback(async () => {
     const selectedClient = getSelectedClient();
     const generatedLetters = getGeneratedLetters();
@@ -37,6 +40,7 @@ export function useBulkDisputeSubmission({
       responseDeadline.setDate(responseDeadline.getDate() + 30);
 
       for (const letter of generatedLetters) {
+        if (sentLetterIds.current.has(letter.id)) continue;
         const targetRecipient = getTargetRecipient();
         const submissionRecipient = defaultSubmissionRecipient({
           targetRecipient,
@@ -62,6 +66,7 @@ export function useBulkDisputeSubmission({
           toast.error(blockers.length > 0 ? `${message}: ${blockers.join(', ')}` : message);
           return;
         }
+        sentLetterIds.current.add(letter.id);
       }
       setBulkSentSuccess(true);
     } catch (error) {

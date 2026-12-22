@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
-import { disputes, serviceEngagements } from '@/db/schema';
+import { disputes, negativeItems, serviceEngagements, tasks } from '@/db/schema';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn(), transaction: vi.fn() }));
 const persist = vi.hoisted(() => vi.fn());
@@ -9,7 +9,8 @@ const generate = vi.hoisted(() => vi.fn());
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/settings-service', () => ({ setSetting: vi.fn() }));
-vi.mock('@/lib/server-logger', () => ({ logServerEvent: vi.fn() }));
+const log = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/server-logger', () => ({ logServerEvent: log }));
 vi.mock('@/lib/ai-letter-generator', () => ({ generateUniqueDisputeLetter: generate }));
 vi.mock('@/lib/letter-generation-library', () => ({ selectLibraryForGeneration: async () => null }));
 vi.mock('@/lib/disputes/bureau-letter-reasons', () => ({ bureauLetterReasons: async () => ({ reasonCodes: ['verification_required'] }) }));
@@ -38,6 +39,8 @@ let locked: unknown[];
 let child: unknown[];
 let lockedWhere: string;
 let written: Record<string, unknown>[];
+let disposition: string;
+let tasksWritten: Record<string, unknown>[];
 
 const tx = {
   select: () => ({
@@ -48,9 +51,11 @@ const tx = {
           if (table === disputes && !lockedWhere) lockedWhere = new PgDialect().sqlToQuery(condition as never).sql;
           return node;
         },
+        innerJoin: () => node,
         limit: () => node,
         for(value: string) { strength = value; return node; },
         then(resolve: (rows: unknown[]) => unknown) {
+          if (table === negativeItems) { steps.push(`item:${strength}`); return Promise.resolve([{ disposition }]).then(resolve); }
           if (table === serviceEngagements) { steps.push(`engagement:${strength}`); return Promise.resolve([{ status: 'active', clientId: 'client-1', serviceType: 'credit_restoration' }]).then(resolve); }
           steps.push(strength ? `dispute:${strength}` : 'child');
           return Promise.resolve(strength ? locked : child).then(resolve);
@@ -59,6 +64,7 @@ const tx = {
       return node;
     },
   }),
+  insert: (table: unknown) => ({ values: async (values: Record<string, unknown>) => { expect(table).toBe(tasks); steps.push('task'); tasksWritten.push(values); } }),
   update: () => ({ set: (values: Record<string, unknown>) => ({ where: async () => { steps.push('update'); written.push(values); } }) }),
 };
 
@@ -66,6 +72,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   steps = [];
   written = [];
+  tasksWritten = [];
+  disposition = 'disputable';
   locked = [candidate];
   child = [];
   lockedWhere = '';
@@ -85,7 +93,8 @@ describe('escalating a dispute that may change while its letter is generated', (
 
     await expect(run()).resolves.toMatchObject({ escalated: 1, skipped: 0 });
 
-    expect(steps).toEqual(['generate', 'engagement:share', 'dispute:update', 'child', 'draft', 'update']);
+    expect(steps).toEqual(['generate', 'item:update', 'engagement:share', 'dispute:update', 'child', 'draft', 'update', 'task']);
+    expect(dbMock.insert).not.toHaveBeenCalled();
     expect(persist).toHaveBeenCalledWith(expect.objectContaining({ priorDisputeId: 'dispute-1' }), tx);
     expect(written[0]).toMatchObject({ status: 'escalated', outcome: 'verified' });
     for (const clause of ['"disputes"."status" in', '"disputes"."response_received_at" is null', '"disputes"."escalation_ready_at" <=', '"clients"."archived_at" is null']) {
@@ -104,5 +113,38 @@ describe('escalating a dispute that may change while its letter is generated', (
     expect(persist).not.toHaveBeenCalled();
     expect(written).toEqual([]);
     expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('writes nothing when the item was marked not disputing while the letter was generated', async () => {
+    disposition = 'not_disputing';
+
+    await expect(run()).resolves.toMatchObject({ success: true, escalated: 0, skipped: 1, skip_reasons: [{ dispute_id: 'dispute-1', reason: 'not_disputing' }] });
+
+    expect(persist).not.toHaveBeenCalled();
+    expect(written).toEqual([]);
+    expect(tasksWritten).toEqual([]);
+  });
+
+  it('gives each escalated dispute of one client its own review task', async () => {
+    dbMock.select.mockReset();
+    dbMock.select.mockReturnValueOnce(queryChain([candidate, { ...candidate, id: 'dispute-2' }])).mockReturnValue(queryChain([]));
+
+    await expect(run()).resolves.toMatchObject({ escalated: 2 });
+
+    expect(tasksWritten.map(task => String(task.description).split(' ')[0])).toEqual(['[AUTO_ESCALATION:dispute-1]', '[AUTO_ESCALATION:dispute-2]']);
+  });
+
+  it('counts a dispute that fails, logs it without its data, goes on, and does not report success', async () => {
+    dbMock.select.mockReset();
+    dbMock.select.mockReturnValueOnce(queryChain([candidate, { ...candidate, id: 'dispute-2' }])).mockReturnValue(queryChain([]));
+    persist.mockRejectedValueOnce(Object.assign(new Error('insert failed, params: Example Bank'), { code: '23505' }));
+
+    await expect(run()).resolves.toMatchObject({ success: false, errored: 1, escalated: 1, skipped: 1, skip_reasons: [{ dispute_id: 'dispute-1', reason: 'error' }] });
+
+    expect(tasksWritten).toHaveLength(1);
+    expect(log).toHaveBeenCalledWith({ level: 'error', event: 'server.lib.dispute.escalation.dispute_failed', resourceType: 'dispute', resourceId: 'dispute-1', metadata: { code: '23505' } });
+    expect(JSON.stringify(log.mock.calls)).not.toContain('Example Bank');
+    const { setSetting } = await import('@/lib/settings-service');
+    expect(vi.mocked(setSetting).mock.calls[0][1]).toMatchObject({ success: false, errored: 1 });
   });
 });

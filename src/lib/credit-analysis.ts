@@ -45,6 +45,7 @@ import { loadComparableTradelines } from './cross-bureau-loader';
 import { normalizeCreditReport } from './credit-report-normalization/normalize-report';
 import { requiresNormalizationReview } from './credit-report-normalization/review-gate';
 import { logServerEvent } from '@/lib/server-logger';
+import { recordAdminActivity } from '@/lib/admin-activity';
 import { extendDisputesForAnnualReport } from '@/lib/disputes/annual-disclosure';
 import { toNegativeItemType } from '@/lib/enum-precheck';
 import { onCreditReportImported } from '@/lib/client-requests/hooks';
@@ -328,7 +329,16 @@ async function persistParsedReport(
       // Disputes already sent on this report get the 45-day dates in the transaction that sets the flag.
       if (reportFacts.isAnnualDisclosure) {
         const extendedDisputes = await extendDisputesForAnnualReport(db, report.clientId, reportId);
-        logServerEvent({ level: 'info', event: 'server.lib.credit.analysis.annual.disclosure.extended', resourceType: 'credit_report', resourceId: reportId, metadata: { extendedDisputes } });
+        // Audited with the writes it describes: a log line here would survive a rollback.
+        if (extendedDisputes > 0) {
+          await recordAdminActivity(db, {
+            actorUserId: null,
+            action: 'credit_report.annual_disclosure_detected',
+            subjectType: 'credit_report',
+            subjectId: reportId,
+            metadata: { clientId: report.clientId, extendedDisputes },
+          });
+        }
       }
       Object.assign(report, reportFacts);
     }

@@ -2,6 +2,7 @@ import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import type { db } from '@/db/client';
 import { creditAccounts, negativeItems, disputes, disputeCycles, deletionCharges, findingReviews, itemCorrections, fcraComplianceItems, serviceEngagements, personalInfoDisputes, inquiryDisputes } from '@/db/schema';
 import { decryptCreditAccountData, decryptNegativeItemData, encryptCreditAccountData, encryptNegativeItemData } from '@/lib/db-encryption';
+import { snapshotItemIds } from '@/lib/disputes/dunning-notice';
 import { parseSelection } from '@/lib/next-round';
 import { canonicalBureau, normalizeCreditor } from '@/lib/tradeline-matching';
 
@@ -122,6 +123,9 @@ export async function beginReparse(tx: Tx, reportId: string, clientId: string) {
           const refs = await tx.select({ id: table.id }).from(table).where(inArray(table.negativeItemId, itemIds)).limit(1);
           if (refs.length) throw new ReparseConflict();
         }
+        // A combined letter can name an item only in its snapshot, not in any column.
+        const letters = await tx.select({ snapshot: disputes.letterContextSnapshot }).from(disputes).where(eq(disputes.clientId, clientId));
+        if (letters.some(letter => snapshotItemIds(letter.snapshot).some(id => itemIds.includes(id)))) throw new ReparseConflict();
         await tx.delete(fcraComplianceItems).where(inArray(fcraComplianceItems.negativeItemId, itemIds));
         await tx.delete(negativeItems).where(and(itemScope, inArray(negativeItems.id, itemIds)));
       }

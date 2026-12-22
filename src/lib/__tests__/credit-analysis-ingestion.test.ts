@@ -55,6 +55,7 @@ vi.mock('@/lib/parsers/pdf-parser', async (importOriginal) => ({
   parsePdfCreditReport: vi.fn(async () => { throw pdfReader.error ?? new Error('no stubbed PDF result'); }),
 }));
 
+import { adminActivityLog } from '@/db/schema';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { creditAccounts, creditAnalyses, creditReports, creditScoreHistory, inquiryDisputes, negativeItems, personalInfoDisputes, publicRecords } from '@/db/schema';
 import { analyzeCreditReport } from '@/lib/credit-analysis';
@@ -184,7 +185,10 @@ describe('analyzeCreditReport: ticket 12 provider routing', () => {
     const [executor, clientId, reportId] = annualMock.extendDisputesForAnnualReport.mock.calls[0] as unknown[];
     expect([clientId, reportId]).toEqual(['c-1', 'rep-1']);
     expect(executor).not.toBe(dbMock);
-    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'server.lib.credit.analysis.annual.disclosure.extended', metadata: { extendedDisputes: 2 } }));
+    // The audit row is written by the executor that moved the dates, so both commit or neither does.
+    const audit = calls.log.find((call) => call.kind === 'insert' && call.table === adminActivityLog);
+    expect(audit?.values).toMatchObject({ action: 'credit_report.annual_disclosure_detected', subjectType: 'credit_report', subjectId: 'rep-1', actorUserId: null });
+    expect(JSON.parse(String((audit?.values as { metadata: string }).metadata))).toEqual({ clientId: 'c-1', extendedDisputes: 2 });
   });
 
   it.each([

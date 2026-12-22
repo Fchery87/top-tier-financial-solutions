@@ -99,6 +99,10 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       bureau: dispute.bureau,
       letterContextSnapshot: dispute.letterContextSnapshot,
     });
+    // The rewrite could not be saved (the lint has no creditor to check it against), so no AI call is made.
+    if (lintContext.creditorUnverifiable) {
+      return NextResponse.json({ error: 'The creditor on this letter cannot be read, so a rewrite cannot be checked. Correct the creditor name first.' }, { status: 422 });
+    }
     let selectedStart: number | undefined = selectionStart;
     let selectedEnd: number | undefined = selectionEnd;
     if ((selectedStart === undefined) !== (selectedEnd === undefined)) {

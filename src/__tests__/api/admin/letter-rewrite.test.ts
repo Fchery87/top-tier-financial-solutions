@@ -181,4 +181,15 @@ describe('POST /api/workspace/disputes/[id]/letter/rewrite', () => {
     expect(dbMock.update).not.toHaveBeenCalled();
     expect(dbMock.insert).not.toHaveBeenCalled();
   });
+
+  it('returns before any AI call when the creditor cannot be verified', async () => {
+    dbMock.select.mockReturnValue(queryChain([{ ...dispute, negativeItemId: null, creditorName: '[decryption-failed]' }]));
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
+    const response = await POST(
+      new NextRequest('http://localhost/api/workspace/disputes/dispute-1/letter/rewrite', { method: 'POST', body: JSON.stringify({ mode: 'rewrite' }) }),
+      { params: Promise.resolve({ id: 'dispute-1' }) },
+    );
+    expect(response.status).toBe(422);
+    expect(rewriteLetterMock).not.toHaveBeenCalled();
+  });
 });
