@@ -1,3 +1,5 @@
+import { companyStrategyRefusal } from '@/lib/disputes/strategy-recipient';
+import { lintRefusalBody } from '@/lib/letter-rendering/lint-refusal';
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -30,8 +32,8 @@ import { buildCfpbPacket } from '@/lib/cfpb-packets/store';
 import { cfpbRefusalResponse } from '@/lib/cfpb-packets/refusal';
 import { decryptDisputeData, decryptPersonalInfoDisputeData, readableDecryptedValue } from '@/lib/db-encryption';
 import { PERSONAL_INFO_UNREADABLE_BODY } from '@/lib/disputes/personal-info-refusal';
-import { BUREAU_STRATEGY_ERROR, isBureauAddressedCompanyStrategy, isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
-import { RECIPIENT_ADDRESS_REQUIRED_BODY, RECIPIENT_NAME_MISMATCH_BODY, recipientNameMismatch, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
+import { isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
+import { RECIPIENT_NAME_MISMATCH_BODY, recipientNameMismatch, recipientAddressRequired, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
 import { normalizeCreditorName } from '@/lib/creditor-address-store';
 
 import { normalizeDisputeItemKind, type DisputeItemKind } from '@/lib/high-risk-claim-registry';
@@ -245,7 +247,7 @@ async function resolveLetterRecipient(input: {
     entityType: input.recipient === 'collector' ? 'collector' : 'furnisher',
     inline: input.inline,
   });
-  if (!address) return { ok: false, response: NextResponse.json(RECIPIENT_ADDRESS_REQUIRED_BODY, { status: 400 }) };
+  if (!address) return { ok: false, response: NextResponse.json(recipientAddressRequired(creditor), { status: 400 }) };
   return { ok: true, address };
 }
 
@@ -308,8 +310,9 @@ async function postHandler(request: NextRequest) {
       return NextResponse.json({ error: 'perItemInstructions must be text of up to 2000 characters per item' }, { status: 400 });
     }
 
-    if (isBureauAddressedCompanyStrategy({ methodology, disputeType }, targetRecipient)) {
-      return NextResponse.json({ error: BUREAU_STRATEGY_ERROR }, { status: 400 });
+    const strategyRefusal = companyStrategyRefusal({ methodology, disputeType, targetRecipient });
+    if (strategyRefusal) {
+      return NextResponse.json({ error: strategyRefusal }, { status: 400 });
     }
     if (isInvalidDunningNoticeDate(dunningNoticeDate)) {
       return NextResponse.json({ error: 'dunningNoticeDate must be a past or present date as YYYY-MM-DD' }, { status: 400 });
@@ -815,7 +818,7 @@ async function postHandler(request: NextRequest) {
     });
   } catch (error) {
     if (isLetterLintBlockedError(error)) {
-      return NextResponse.json({ error: 'LETTER_LINT_BLOCKED' }, { status: 422 });
+      return NextResponse.json(lintRefusalBody(error), { status: 422 });
     }
     const refusal = disputeRefusalResponse(error);
     if (refusal) return refusal;

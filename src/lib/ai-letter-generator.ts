@@ -235,7 +235,7 @@ function buildNeutralFallbackLetter(params: GenerateLetterParams): string {
       methodology: nonBureauMethodology,
       clientName: params.clientData.fullName,
       items: [params.itemData],
-      reasonDescription: getNonBureauReasonDescriptions(params.reasonCodes),
+      reasonDescription: getNonBureauReasonDescriptions(params.reasonCodes, nonBureauMethodology),
       customReason: params.customReason,
       enclosures: buildEnclosuresSection(params.enclosures),
     });
@@ -322,6 +322,7 @@ function buildLetterLintContext(params: GenerateLetterParams) {
     }],
     identityTheftFlag: params.reasonCodes.includes('identity_theft'),
     nonBureau: isNonBureauRecipient(params.targetRecipient),
+    debtValidation: isDebtValidation(params),
   };
 }
 
@@ -333,8 +334,11 @@ function isNonBureauRecipient(targetRecipient: string): boolean {
  * Checks what staff typed on its own, before any template or provider sees it, so nothing else the letter says can
  * excuse it.
  */
-function assertStaffText(targetRecipient: string, texts: Array<string | undefined>): void {
-  const findings = lintLetterText(texts.filter(Boolean).join('\n'), { nonBureau: isNonBureauRecipient(targetRecipient) });
+const isDebtValidation = (params: { targetRecipient: string; methodology?: string }) =>
+  nonBureauMethodologyFor(params.targetRecipient, params.methodology) === 'debt_validation';
+
+function assertStaffText(params: { targetRecipient: string; methodology?: string }, texts: Array<string | undefined>): void {
+  const findings = lintLetterText(texts.filter(Boolean).join('\n'), { nonBureau: isNonBureauRecipient(params.targetRecipient), debtValidation: isDebtValidation(params) });
   if (findings.length === 0) return;
   const codes = findings.map(finding => finding.code);
   throw new LetterLintBlockedError(`Letter lint failed: ${codes.join(', ')}`, codes);
@@ -352,6 +356,7 @@ function buildMultiItemLetterLintContext(params: GenerateMultiItemLetterParams) 
     })),
     identityTheftFlag: params.reasonCodes.includes('identity_theft'),
     nonBureau: isNonBureauRecipient(params.targetRecipient),
+    debtValidation: isDebtValidation(params),
   };
 }
 
@@ -408,7 +413,7 @@ function withoutNotesForProvider<T extends { customReason?: string }>(params: T,
 
 export async function generateUniqueDisputeLetter(input: GenerateLetterParams): Promise<LetterGenerationResult> {
   const params = { ...input, customReason: typedStaffText(input.customReason) };
-  assertStaffText(params.targetRecipient, [params.customReason]);
+  assertStaffText(params, [params.customReason]);
   if (params.templateOnly) {
     return renderTemplate(
       () => renderSingleItemLetter(buildNeutralFallbackLetter(params), params),
@@ -454,7 +459,7 @@ export async function generateMultiItemDisputeLetter(input: GenerateMultiItemLet
     customReason: typedStaffText(input.customReason),
     items: input.items.map(item => ({ ...item, instruction: typedStaffText(item.instruction) })),
   };
-  assertStaffText(params.targetRecipient, [params.customReason, ...params.items.map(item => item.instruction)]);
+  assertStaffText(params, [params.customReason, ...params.items.map(item => item.instruction)]);
   if (params.templateOnly) {
     return renderTemplate(
       () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params),
@@ -496,7 +501,7 @@ function generateMultiItemFallbackLetter(params: GenerateMultiItemLetterParams):
       methodology: nonBureauMethodology,
       clientName: params.clientData.fullName,
       items: params.items,
-      reasonDescription: getNonBureauReasonDescriptions(params.reasonCodes),
+      reasonDescription: getNonBureauReasonDescriptions(params.reasonCodes, nonBureauMethodology),
       customReason: [params.customReason, ...params.items.map(item => item.instruction)].filter(Boolean).join('\n'),
       enclosures: buildEnclosuresSection(params.enclosures),
     });

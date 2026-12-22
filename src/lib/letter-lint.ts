@@ -16,6 +16,8 @@ export interface LetterLintContext {
   creditorUnverifiable?: boolean;
   /** The letter is addressed to a furnisher or collector, so it carries no bureau demand (ADR 0004). */
   nonBureau?: boolean;
+  /** A debt-validation request, which may not say where the 30-day validation window stands. */
+  debtValidation?: boolean;
 }
 
 export type LintSeverity = 'block' | 'warn';
@@ -55,18 +57,25 @@ const BUREAU_DEMAND_PATTERNS = [
 ];
 
 /**
- * Claims about the FDCPA validation window: whether it is open depends on when the client received the notice, which no
- * letter may assert (the elapsed warning is for staff only). Asking for a reply within 30 days is not one of these.
+ * Claims about the FDCPA validation window in a debt-validation letter: whether it is open depends on when the client
+ * received the notice, which no letter may assert (the elapsed warning is for staff only). Judged per sentence, so
+ * "never more than 30 days past due" and "please reply within 30 days of receiving this notice" stay allowed.
  */
 const VALIDATION_WINDOW_PATTERNS = [
-  /\b(?:30|thirty)[\s-]*day\s+(?:\w+\s+){0,2}?(?:period|window)\b/i,
-  /\bmore\s+than\s+(?:30|thirty)\s+days\b/i,
-  /\bwithin\s+(?:the\s+)?(?:30|thirty)[\s-]*days?\s+(?:of|after|from)\b[^.\n]{0,40}\bnotice\b/i,
+  /\b(?:validation|dispute)\s+(?:period|window)\b/i,
+  /\b(?:30|thirty)[\s-]*day\s+(?:period|window)\b/i,
+  /\breceived\s+(?:your|the)\s+(?:\w+\s+){0,2}?(?:notice|letter)\s+(?:on|dated)\b/i,
   /\b(?:(?:request|dispute)\s+is\s+timely|timely\s+(?:request|dispute))\b/i,
 ];
+const COLLECTION_NOTICE_PATTERN = /\b(?:your|the|collection)\s+(?:\w+\s+){0,2}?notice\b/i;
+const DAY_COUNT_PATTERN = /\b(?:within|more than|less than|fewer than|over|after)\s+(?:the\s+)?(?:\d+|thirty)[\s-]*days?\b/i;
+
+const claimsValidationWindow = (text: string) => text.split(/(?<=[.!?])\s+|\n+/).some(sentence =>
+  VALIDATION_WINDOW_PATTERNS.some(pattern => pattern.test(sentence))
+  || (COLLECTION_NOTICE_PATTERN.test(sentence) && DAY_COUNT_PATTERN.test(sentence)));
 
 /** The block findings that apply to any text going into a letter, whether a whole letter or a note staff typed. */
-export function lintLetterText(text: string, options: { nonBureau?: boolean }): LetterLintFinding[] {
+export function lintLetterText(text: string, options: { nonBureau?: boolean; debtValidation?: boolean }): LetterLintFinding[] {
   const findings: LetterLintFinding[] = [];
   if (STAFF_WARNING_PATTERN.test(text)) {
     findings.push({ code: 'staff_warning', severity: 'block', message: 'Text carries a warning meant for staff. Remove it before it goes into a letter.' });
@@ -78,7 +87,7 @@ export function lintLetterText(text: string, options: { nonBureau?: boolean }): 
       message: 'A furnisher or collector letter may not carry bureau demands or FCRA 611/623 claims.',
     });
   }
-  if (options.nonBureau && VALIDATION_WINDOW_PATTERNS.some(pattern => pattern.test(text))) {
+  if (options.debtValidation && claimsValidationWindow(text)) {
     findings.push({
       code: 'validation_window_claim',
       severity: 'block',
@@ -204,7 +213,7 @@ export function lintGeneratedLetter(letter: string, context: LetterLintContext):
   }
 
   // Enclosure names are file names, not claims the letter makes.
-  findings.push(...lintLetterText(letter.split(/^Enclosures:\s*$/m)[0], { nonBureau: context.nonBureau }));
+  findings.push(...lintLetterText(letter.split(/^Enclosures:\s*$/m)[0], { nonBureau: context.nonBureau, debtValidation: context.debtValidation }));
 
   if (context.creditorUnverifiable) {
     findings.push({

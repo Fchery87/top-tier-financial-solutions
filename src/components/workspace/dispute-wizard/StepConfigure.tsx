@@ -11,7 +11,7 @@ import { EvidenceDocumentPicker } from './EvidenceDocumentPicker';
 import { HighRiskConfirmationPanel } from './HighRiskConfirmationPanel';
 import { businessDate } from '@/lib/letter-rendering/letter-dates';
 import { dunningWindowNotice } from '@/lib/non-bureau-dispute';
-import { isCompanyRecipient, strategyFits } from './services/strategyFit';
+import { companyRecipientForItem, isCompanyRecipient, selectedForStrategy, strategyFits, unsuitedItems } from './services/strategyFit';
 import { BUREAUS, SECONDARY_BUREAUS, type RecipientAddress } from './types';
 
 interface CfpbEligibilityPreview {
@@ -45,7 +45,8 @@ export function StepConfigure() {
     selectedBureaus, disputeRound, setDisputeRound, targetRecipient, setTargetRecipient, priorDisputeId, setPriorDisputeId,
     dunningNoticeDate, setDunningNoticeDate,
     selectedMethodology, setSelectedMethodology, recommendedMethodology,
-    methodologies, loadingMethodologies,
+    methodologies, loadingMethodologies, methodologiesFailed, fetchMethodologies,
+    negativeItems, personalInfoItems, inquiryItems,
     generationMethod, setGenerationMethod, combineItemsPerBureau, setCombineItemsPerBureau,
     requestManualReview, setRequestManualReview,
     handleToggleBureau,
@@ -88,12 +89,27 @@ export function StepConfigure() {
   const advisoryKey = Object.hasOwn(COMPANY_ADVISORIES, selectedMethodology) ? selectedMethodology : 'direct_dispute';
   const recipientEntityType = targetRecipient === 'collector' ? 'collector' : 'furnisher';
 
+  const strategy = isCompanyRecipient(targetRecipient) ? methodologies.find(entry => entry.code === selectedMethodology) : undefined;
+  const selected = selectedForStrategy({ negativeItems, selectedItems, personalInfoItems, selectedPersonalItems, inquiryItems, selectedInquiryItems });
+  const unsuited = unsuitedItems(strategy, selected);
+  // Each creditor's letter is addressed by its own entry, so its address is saved as that creditor's kind of company.
+  const addressees = selected.flatMap(item => {
+    const recipient = strategy && companyRecipientForItem(strategy, item.kind, item.itemType);
+    return recipient ? [{ name: item.name.trim().toLowerCase(), entityType: recipient === 'collector' ? 'collector' as const : 'furnisher' as const }] : [];
+  });
+  const listedEntityTypes: string[] = addressees.length > 0 ? addressees.map(entry => entry.entityType) : [recipientEntityType];
+  const listedAddresses = recipientAddresses.filter(address => listedEntityTypes.includes(address.entityType));
+
   async function createInlineRecipient(event: React.FormEvent) {
     event.preventDefault();
-    const response = await fetch('/api/workspace/creditor-addresses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...newRecipient, entityType: recipientEntityType }) });
-    if (!response.ok) { toast.error('Enter a complete, valid recipient address'); return; }
-    const data = await response.json();
-    setRecipientAddresses(current => [...current, data.address]);
+    const matching = addressees.filter(entry => entry.name === newRecipient.normalizedName.trim().toLowerCase()).map(entry => entry.entityType);
+    const saved: RecipientAddress[] = [];
+    for (const entityType of new Set(matching.length > 0 ? matching : [recipientEntityType])) {
+      const response = await fetch('/api/workspace/creditor-addresses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...newRecipient, entityType }) });
+      if (!response.ok) { toast.error('Enter a complete, valid recipient address'); return; }
+      saved.push((await response.json()).address);
+    }
+    setRecipientAddresses(current => [...current, ...saved]);
     setShowNewRecipient(false);
     setNewRecipient({ normalizedName: '', entityType: 'furnisher', street: '', city: '', state: '', zip: '' });
     toast.success('Address saved');
@@ -242,9 +258,9 @@ export function StepConfigure() {
             )}
             <div className="mt-4 space-y-2">
               <p className="block text-sm font-medium">Recipient addresses on file</p>
-              {recipientAddresses.filter(address => address.entityType === recipientEntityType).length > 0 && (
+              {listedAddresses.length > 0 && (
                 <ul className="space-y-1 text-xs text-muted-foreground">
-                  {recipientAddresses.filter(address => address.entityType === recipientEntityType).map(address => <li key={`${address.normalizedName}-${address.street}`}>{address.normalizedName} — {address.city}, {address.state}</li>)}
+                  {listedAddresses.map(address => <li key={`${address.normalizedName}-${address.street}`}>{address.normalizedName} — {address.city}, {address.state}</li>)}
                 </ul>
               )}
               <p className="text-xs text-muted-foreground">Each letter is sent to the address saved for its own creditor. A creditor with no saved address is refused until you add one here.</p>
@@ -291,6 +307,18 @@ export function StepConfigure() {
               </button>
             )}
           </div>
+          {unsuited.notices.length > 0 && (
+            <div data-testid="unsuited-items" role="status" className="rounded-md bg-warning/10 p-3 text-sm text-warning">
+              {unsuited.notices.map((notice, index) => <p key={index}>{notice}</p>)}
+              {unsuited.noneSuit && <p className="mt-1 font-medium">No letter can be generated. Choose another strategy or other items.</p>}
+            </div>
+          )}
+          {methodologiesFailed && (
+            <div role="alert" className="flex items-center justify-between gap-3 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+              <span>The dispute strategies could not be loaded.</span>
+              <Button variant="outline" size="sm" onClick={() => void fetchMethodologies()}>Retry</Button>
+            </div>
+          )}
           {loadingMethodologies ? (
             <div className="flex items-center justify-center py-4"><Loader2 className="w-5 h-5 animate-spin text-secondary" /></div>
           ) : (

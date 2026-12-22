@@ -1,3 +1,5 @@
+import { companyStrategyRefusal } from '@/lib/disputes/strategy-recipient';
+import { lintRefusalBody } from '@/lib/letter-rendering/lint-refusal';
 import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
@@ -24,9 +26,9 @@ import { logServerEvent } from '@/lib/server-logger';
 import { loadClientNegativeItems, NEGATIVE_ITEM_NOT_FOUND_BODY, NOT_DISPUTABLE_BODY, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity, type LetterConsumerIdentity } from '@/lib/letter-consumer-identity';
 import { isKnownBureauId, isSecondaryBureauId, typedDisputeItemSchema } from '@/lib/typed-dispute-items';
-import { BUREAU_STRATEGY_ERROR, isBureauAddressedCompanyStrategy, isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
+import { isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
-import { RECIPIENT_ADDRESS_REQUIRED_BODY, RECIPIENT_NAME_MISMATCH_BODY, recipientNameMismatch, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
+import { RECIPIENT_NAME_MISMATCH_BODY, recipientNameMismatch, recipientAddressRequired, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
 
 async function validateAdmin(capability: Capability) {
   return requireCapability(capability);
@@ -96,8 +98,9 @@ async function postHandler(request: NextRequest) {
         { status: 400 }
       );
     }
-    if (isBureauAddressedCompanyStrategy({ methodology, disputeType }, targetRecipient, escalationPath)) {
-      return NextResponse.json({ error: BUREAU_STRATEGY_ERROR }, { status: 400 });
+    const strategyRefusal = companyStrategyRefusal({ methodology, disputeType, targetRecipient, escalationPath });
+    if (strategyRefusal) {
+      return NextResponse.json({ error: strategyRefusal }, { status: 400 });
     }
     if (isInvalidDunningNoticeDate(dunningNoticeDate)) {
       return NextResponse.json({ error: 'dunningNoticeDate must be a past or present date as YYYY-MM-DD' }, { status: 400 });
@@ -314,7 +317,7 @@ async function postHandler(request: NextRequest) {
         entityType: resolvedRecipient === 'collector' ? 'collector' : 'furnisher',
         inline: inlineRecipientAddress,
       });
-      if (!resolved) return NextResponse.json(RECIPIENT_ADDRESS_REQUIRED_BODY, { status: 400 });
+      if (!resolved) return NextResponse.json(recipientAddressRequired(itemCreditor), { status: 400 });
       recipientAddress = resolved;
     }
 
@@ -455,7 +458,7 @@ async function postHandler(request: NextRequest) {
     }, { status: 201 });
   } catch (error) {
     if (isLetterLintBlockedError(error)) {
-      return NextResponse.json({ error: 'LETTER_LINT_BLOCKED' }, { status: 422 });
+      return NextResponse.json(lintRefusalBody(error), { status: 422 });
     }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.error', error: error });
     return NextResponse.json(

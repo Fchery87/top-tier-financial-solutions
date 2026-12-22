@@ -1,3 +1,4 @@
+import { buildLetterLintContextForDispute } from '../letter-lint-context';
 import { lintLetterText } from '@/lib/letter-lint';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -148,18 +149,39 @@ describe('non-bureau letters', () => {
     }
   });
 
+  const debtLetter = { nonBureau: true, debtValidation: true };
+
   it.each([
     'I am sending this request within the 30-day validation period.',
     'I dispute this debt within thirty days of receiving your notice.',
     'More than 30 days have passed since the recorded collection notice date.',
     'This request is timely under 15 U.S.C. § 1692g.',
-  ])('blocks a company letter that claims where the validation window stands: %s', (sentence) => {
-    expect(lintLetterText(sentence, { nonBureau: true }).map(finding => finding.code)).toEqual(['validation_window_claim']);
+    'The validation period has not expired.',
+    'The dispute period remains open.',
+    'I received your notice on March 3, 2026.',
+    'I received your collection letter on 3/3/2026.',
+  ])('blocks a debt validation letter that says where the window stands: %s', (sentence) => {
+    expect(lintLetterText(sentence, debtLetter).map(finding => finding.code)).toEqual(['validation_window_claim']);
+    expect(lintLetterText(sentence, { nonBureau: true })).toEqual([]);
     expect(lintLetterText(sentence, {})).toEqual([]);
   });
 
-  it('lets a company letter ask for an answer within 30 days', () => {
-    expect(lintLetterText('Please reply in writing within 30 days.', { nonBureau: true })).toEqual([]);
+  it.each([
+    'I was never more than 30 days past due on this account.',
+    'Please reply within 30 days of receiving this notice.',
+    'Please reply in writing within 30 days.',
+    'The account was 30 days late once, in March.',
+  ])('lets a debt validation letter say: %s', (sentence) => {
+    expect(lintLetterText(sentence, debtLetter)).toEqual([]);
+  });
+
+  it('keeps the reason code out of a goodwill letter, which claims no inaccuracy', async () => {
+    const params = { ...single('goodwill'), reasonCodes: ['never_late'] };
+    const prompt = buildDisputeLetterPrompt({ ...params, clientData: { name: 'Jane Sample' } });
+    const { letter } = await generateUniqueDisputeLetter(params);
+
+    expect(letter).not.toMatch(/inaccurate|Reason for this request/i);
+    expect(prompt).not.toMatch(/why it is inaccurate|factual credit dispute|Reason Description/i);
   });
 
   it('keeps bureau letters on the bureau strategy', () => {
@@ -327,7 +349,7 @@ describe('recipient-safe reasons on non-bureau letters', () => {
   it('states a factual reason from the reason code in the multi-item fallback', async () => {
     const result = await generateMultiItemDisputeLetter({
       disputeType: 'standard', round: 1, targetRecipient: 'collector', clientData: CLIENT, items: [ITEM], bureau: 'experian',
-      reasonCodes: ['wrong_balance'], methodology: 'goodwill', recipientAddress: ADDRESS,
+      reasonCodes: ['wrong_balance'], methodology: 'direct_dispute', recipientAddress: ADDRESS,
     });
     expect(result.letter).toContain('The reported balance and/or payment amounts are incorrect');
     for (const pattern of FORBIDDEN_TERMS) expect(result.letter).not.toMatch(pattern);
@@ -553,5 +575,16 @@ describe('reason code descriptions in templates', () => {
 
   it('has a description for every code staff can choose', () => {
     for (const { code } of DISPUTE_REASON_CODES) expect(getReasonDescriptions([code]), code).not.toBe('');
+  });
+});
+
+describe('a saved letter is judged by its own strategy', () => {
+  it.each([
+    [{ methodology: 'debt_validation' }, true],
+    [{ disputeType: 'debt_validation' }, true],
+    [{ methodology: 'goodwill' }, false],
+  ])('%o', (strategy, blocked) => {
+    const context = buildLetterLintContextForDispute({ reasonCodes: [], escalationPath: 'collector', ...strategy });
+    expect(lintGeneratedLetter('The validation period has not expired.', context).blocked).toBe(blocked);
   });
 });

@@ -1,3 +1,4 @@
+import { lintRefusalBody } from '@/lib/letter-rendering/lint-refusal';
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { loadTypedSubject, type TypedSubject } from '@/lib/disputes/typed-subject';
@@ -292,7 +293,7 @@ export async function POST(
     });
   } catch (error) {
     if (isLetterLintBlockedError(error)) {
-      return NextResponse.json({ error: 'LETTER_LINT_BLOCKED' }, { status: 422 });
+      return NextResponse.json(lintRefusalBody(error), { status: 422 });
     }
     const refusal = disputeRefusalResponse(error);
     if (refusal) return refusal;

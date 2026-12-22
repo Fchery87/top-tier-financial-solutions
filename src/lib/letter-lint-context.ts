@@ -51,9 +51,13 @@ export function buildLetterLintContextForDispute(input: {
   letterContextSnapshot?: string | null;
   /** `disputes.escalation_path`: who the letter was drafted to. */
   escalationPath?: string | null;
+  /** `disputes.methodology` and `disputes.dispute_type`: which strategy the letter follows. */
+  methodology?: string | null;
+  disputeType?: string | null;
 }): LetterLintContext {
   const storedName = readableCreditorName(input.storedCreditorName);
-  const recipientRules = ['creditor', 'collector', 'furnisher'].includes(input.escalationPath ?? '') ? { nonBureau: true } : {};
+  const recipientRules = ['creditor', 'collector', 'furnisher'].includes(input.escalationPath ?? '') ? { nonBureau: true, ...([input.methodology, input.disputeType].includes('debt_validation') ? { debtValidation: true } : {}) }
+    : {};
   // Fails closed: with an unreadable creditor and no other one, the lint's allowlist would be empty and check nothing.
   // The decryption placeholder in a snapshot or item name is such an unreadable creditor, never a creditor to match.
   const checked = (context: LetterLintContext): LetterLintContext => {

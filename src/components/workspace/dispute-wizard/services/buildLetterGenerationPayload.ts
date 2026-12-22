@@ -1,5 +1,5 @@
 import { isHighRiskClaimType } from '@/lib/high-risk-claim-registry';
-import { recommendationFits } from './strategyFit';
+import { companyRecipientForItem, isCompanyRecipient, methodologyUsed } from './strategyFit';
 import type { AIAnalysisSummary, DisputeItemKind, DisputeItemPayload, InquiryItem, NegativeItem, PersonalInfoItem } from '../types';
 import type {
   LetterGenerationBuilderInput,
@@ -155,10 +155,14 @@ function dunningField(input: LetterGenerationBuilderInput, entries: SelectedDisp
 }
 
 function methodology(input: LetterGenerationBuilderInput, summary: AIAnalysisSummary | null): string {
-  const recommended = input.generationMethod === 'ai' ? summary?.recommendedMethodology : undefined;
-  return recommended && recommendationFits(recommended, input.targetRecipient, input.disputeRound, input.strategies)
-    ? recommended
-    : input.selectedMethodology;
+  return methodologyUsed({
+    generationMethod: input.generationMethod,
+    recommended: summary?.recommendedMethodology,
+    selected: input.selectedMethodology,
+    recipient: input.targetRecipient,
+    round: input.disputeRound,
+    strategies: input.strategies,
+  });
 }
 
 interface RequestContext {
@@ -218,7 +222,17 @@ function singleRequests(
     return context.bureausToUse.filter(bureau => itemAppliesToBureau(input, entry, bureau)).map(bureau => ({ entry, bureau }));
   });
 
-  return itemBureauPairs.map(({ entry, bureau }) => {
+  // A creditor or collector letter has its own recipient per item; an item the strategy does not suit gets none.
+  const strategy = isCompanyRecipient(input.targetRecipient)
+    ? input.strategies?.find(candidate => candidate.code === context.methodologyToUse)
+    : undefined;
+  const addressed = itemBureauPairs.flatMap(pair => {
+    if (!strategy) return [{ ...pair, recipient: input.targetRecipient }];
+    const recipient = companyRecipientForItem(strategy, pair.entry.kind, pair.entry.payload.itemType);
+    return recipient ? [{ ...pair, recipient }] : [];
+  });
+
+  return addressed.map(({ entry, bureau, recipient }) => {
     const itemInstruction = input.generationMethod === 'template' && entry.kind === 'tradeline'
       ? input.getInstructionText(entry.payload.id)
       : input.customReason || undefined;
@@ -236,7 +250,7 @@ function singleRequests(
         bureau: input.targetRecipient === 'bureau' ? bureau : entry.payload.bureau || 'transunion',
         disputeType: input.selectedDisputeType,
         round: input.disputeRound,
-        targetRecipient: input.targetRecipient,
+        targetRecipient: recipient,
         priorDisputeId: input.priorDisputeId || undefined,
         reasonCodes: entryReasonCodes(input, entry),
         customReason: itemInstruction || undefined,

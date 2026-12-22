@@ -87,7 +87,7 @@ describe('POST /api/workspace/disputes/generate-letter when linting blocks the l
     const response = await POST(request());
 
     expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toMatchObject({ error: 'LETTER_LINT_BLOCKED' });
+    await expect(response.json()).resolves.toMatchObject({ code: 'LETTER_LINT_BLOCKED', error: expect.stringContaining('denies owning') });
     expect(generateLetterDraftMock).toHaveBeenCalledTimes(2);
     expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
     expect(dbMock.insert).not.toHaveBeenCalled();

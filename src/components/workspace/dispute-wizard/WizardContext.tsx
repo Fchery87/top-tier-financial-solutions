@@ -20,6 +20,7 @@ import { useWizardDraftRecovery } from './hooks/useWizardDraftRecovery';
 import { useWizardOperationError } from './hooks/useWizardOperationError';
 import { PREFILL_CLIENT_UNAVAILABLE, PREFILL_UNAVAILABLE, useWizardInitialLoad, type PrefillCycle, type PrefillCycleClient, type WizardPrefill } from './hooks/useWizardInitialLoad';
 import { planCyclePrefill } from './services/cyclePrefill';
+import { companyLetterBlocker, selectedForStrategy } from './services/strategyFit';
 import { useSelectedClientDataLoad } from './hooks/useSelectedClientDataLoad';
 import { useGenerateDisputeLetters, type GenerateLettersAnalysis, type GenerateLettersOptions } from './hooks/useGenerateDisputeLetters';
 import { useWizardKeyboardNavigation } from './hooks/useWizardKeyboardNavigation';
@@ -105,6 +106,7 @@ interface WizardContextValue {
   selectedMethodology: string;
   setSelectedMethodology: React.Dispatch<React.SetStateAction<string>>;
   recommendedMethodology: string | null;
+  methodologiesFailed: boolean;
   setRecommendedMethodology: React.Dispatch<React.SetStateAction<string | null>>;
   loadingMethodologies: boolean;
   setLoadingMethodologies: React.Dispatch<React.SetStateAction<boolean>>;
@@ -374,6 +376,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     reasonCodes,
     fetchReasonCodes,
     fetchMethodologies,
+    methodologiesFailed,
   } = useDisputeMethodologies({ selectedItems, negativeItems, disputeRound, historicalRecommendations, targetRecipient, setTargetRecipient });
 
   const {
@@ -585,6 +588,10 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     discrepancySummary,
     generatedLetters,
     requirePriorSteps: disputeCycleId !== null,
+    recipientBlocker: companyLetterBlocker({
+      targetRecipient, methodologies, selectedMethodology,
+      selected: selectedForStrategy({ negativeItems, selectedItems, personalInfoItems, selectedPersonalItems, inquiryItems, selectedInquiryItems }),
+    }),
   });
 
   const clearCycle = React.useCallback(() => {
@@ -693,7 +700,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     activeTab, setActiveTab, loadingItems, setLoadingItems, creditReports, setCreditReports, selectedReportId, setSelectedReportId, itemDisputeInstructions, setItemDisputeInstructions,
     disputeRound, setDisputeRound, targetRecipient, setTargetRecipient, priorDisputeId, setPriorDisputeId, selectedBureaus, setSelectedBureaus,
     generationMethod, setGenerationMethod, combineItemsPerBureau, setCombineItemsPerBureau, requestManualReview, setRequestManualReview,
-    methodologies, setMethodologies, selectedMethodology, setSelectedMethodology, recommendedMethodology, setRecommendedMethodology, loadingMethodologies, setLoadingMethodologies,
+    methodologies, setMethodologies, selectedMethodology, setSelectedMethodology, recommendedMethodology, setRecommendedMethodology, loadingMethodologies, setLoadingMethodologies, methodologiesFailed,
     aiAnalysisResults, setAiAnalysisResults, aiAnalysisSummary, setAiAnalysisSummary, analyzingItems, setAnalyzingItems,
     analysisProgress, setAnalysisProgress, analysisTotalItems, setAnalysisTotalItems, estimatedTimeRemaining, setEstimatedTimeRemaining,
     autoSelecting, setAutoSelecting, autoSelectSummary, setAutoSelectSummary,

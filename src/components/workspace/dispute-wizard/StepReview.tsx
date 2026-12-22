@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { useWizardContext } from './WizardContext';
+import { methodologyUsed } from './services/strategyFit';
 import { calculateLetterStrength } from '@/lib/letter-strength-calculator';
 import { type DisputeItemPayload, formatPersonalInfoType } from './types';
 import { formatCurrency, formatItemType } from '@/lib/format';
@@ -44,6 +45,11 @@ export function StepReview() {
     handleRemoveEvidence, copyToClipboard, downloadLetter,
     renderValidationMessages,
   } = ctx;
+  // What the letters were written with, which is not always what the analysis recommended.
+  const usedMethodology = methodologyUsed({
+    generationMethod, recommended: aiAnalysisSummary?.recommendedMethodology, selected: ctx.selectedMethodology,
+    recipient: ctx.targetRecipient, round: ctx.disputeRound, strategies: ctx.methodologies,
+  });
 
   const sentCount = generatedLetters.filter((letter) => sentLetterIds?.has(letter.id)).length;
   const unsentCount = generatedLetters.length - sentCount;
@@ -79,7 +85,7 @@ export function StepReview() {
           <CardContent className="space-y-3">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
               <div className="p-2 rounded bg-muted/50"><p className="text-muted-foreground">Items Analyzed</p><p className="font-semibold">{aiAnalysisSummary.itemCount}</p></div>
-              <div className="p-2 rounded bg-muted/50"><p className="text-muted-foreground">Methodology</p><p className="font-semibold capitalize">{aiAnalysisSummary.recommendedMethodology.replace(/_/g, ' ')}</p></div>
+              <div className="p-2 rounded bg-muted/50"><p className="text-muted-foreground">Methodology</p><p className="font-semibold capitalize">{usedMethodology.replace(/_/g, ' ')}</p></div>
               <div className="p-2 rounded bg-muted/50"><p className="text-muted-foreground">Reason Codes</p><p className="font-semibold">{aiAnalysisSummary.allReasonCodes.length}</p></div>
               <div className="p-2 rounded bg-muted/50"><p className="text-muted-foreground">Violations Found</p><p className="font-semibold">{aiAnalysisSummary.allMetro2Violations.length}</p></div>
             </div>
@@ -125,7 +131,7 @@ export function StepReview() {
 
       {/* Letter Strength Score */}
       {generationMethod === 'ai' && aiAnalysisResults.length > 0 && (() => {
-        const strength = calculateLetterStrength(aiAnalysisResults, selectedEvidenceIds.length > 0, selectedEvidenceIds.length, ctx.disputeRound, aiAnalysisSummary?.recommendedMethodology || 'factual');
+        const strength = calculateLetterStrength(aiAnalysisResults, selectedEvidenceIds.length > 0, selectedEvidenceIds.length, ctx.disputeRound, usedMethodology);
         return strength && <LetterStrengthCard strength={strength} />;
       })()}
 

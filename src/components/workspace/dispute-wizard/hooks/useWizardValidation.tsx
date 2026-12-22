@@ -41,6 +41,8 @@ interface UseWizardValidationOptions {
    * Client and Items checks, so jumping ahead never skips their validation.
    */
   requirePriorSteps?: boolean;
+  /** Why a creditor or collector letter cannot be generated from this selection and strategy. */
+  recipientBlocker?: string | null;
 }
 
 export function useWizardValidation({
@@ -58,6 +60,7 @@ export function useWizardValidation({
   discrepancySummary,
   generatedLetters,
   requirePriorSteps = false,
+  recipientBlocker = null,
 }: UseWizardValidationOptions) {
   const [validationErrors, setValidationErrors] = React.useState<Record<number, string[]>>({});
   const [validationWarnings, setValidationWarnings] = React.useState<Record<number, string[]>>({});
@@ -104,6 +107,7 @@ export function useWizardValidation({
           errors.push(...validateStep1(selectedClient?.id ?? null).errors, ...itemStepErrors().errors);
         }
         validationResult = validateStep3(selectedBureaus, disputeRound);
+        if (recipientBlocker) errors.push(recipientBlocker);
         if (discrepancySummary?.highSeverity && discrepancySummary.highSeverity > 0) errors.push('Unable to proceed with high-severity discrepancies detected');
         if (targetRecipient === 'cfpb') {
           const totalSelected = selectedItems.length + selectedPersonalItems.length + selectedInquiryItems.length;
@@ -123,6 +127,7 @@ export function useWizardValidation({
     generationMethod,
     itemDisputeInstructions,
     priorDisputeId,
+    recipientBlocker,
     requirePriorSteps,
     selectedBureaus,
     selectedClient,

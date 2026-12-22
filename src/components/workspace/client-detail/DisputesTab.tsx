@@ -42,14 +42,28 @@ export function DisputesTab({
   const [creatingDispute, setCreatingDispute] = React.useState(false);
   const [disputeBureau, setDisputeBureau] = React.useState('transunion');
   const [disputeReason, setDisputeReason] = React.useState('');
+  // Text staff typed is never replaced when the type changes.
+  const [reasonTyped, setReasonTyped] = React.useState(false);
   const [disputeType, setDisputeType] = React.useState('standard');
   const [targetRecipient, setTargetRecipient] = React.useState<CreateDisputeRecipient>('bureau');
   const [disputeReasonCode, setDisputeReasonCode] = React.useState('');
 
+  /** A goodwill letter claims no inaccuracy, so its box starts empty. */
+  const defaultReason = (item: NegativeItem, type: string) => type === 'goodwill'
+    ? ''
+    : item.dispute_reason || `This ${formatItemType(item.item_type).toLowerCase()} is inaccurate and should be removed.`;
+
+  const handleTypeChange = (type: string) => {
+    setDisputeType(type);
+    setTargetRecipient(recipientsForDisputeType(type)[0]);
+    if (!reasonTyped && selectedNegativeItem) setDisputeReason(defaultReason(selectedNegativeItem, type));
+  };
+
   const handleCreateDispute = (item: NegativeItem) => {
     setSelectedNegativeItem(item);
     setDisputeBureau(item.bureau || 'transunion');
-    setDisputeReason(item.dispute_reason || `This ${formatItemType(item.item_type).toLowerCase()} is inaccurate and should be removed.`);
+    setDisputeReason(defaultReason(item, 'standard'));
+    setReasonTyped(false);
     setDisputeType('standard');
     setTargetRecipient('bureau');
     setDisputeReasonCode('');
@@ -194,7 +208,7 @@ export function DisputesTab({
                 </div>
                 <div>
                   <label htmlFor="dispute-type" className="text-sm font-medium">Dispute Type</label>
-                  <select id="dispute-type" value={disputeType} onChange={(e) => { setDisputeType(e.target.value); setTargetRecipient(recipientsForDisputeType(e.target.value)[0]); }} className="w-full h-10 px-3 rounded-md border border-input bg-background text-sm">
+                  <select id="dispute-type" value={disputeType} onChange={(e) => handleTypeChange(e.target.value)} className="w-full h-10 px-3 rounded-md border border-input bg-background text-sm">
                     {CREATE_DISPUTE_TYPE_OPTIONS.map(option => (
                       <option key={option.value} value={option.value}>{option.label}</option>
                     ))}
@@ -219,7 +233,7 @@ export function DisputesTab({
                 </div>
                 <div>
                   <label htmlFor="dispute-reason" className="text-sm font-medium">Dispute Reason</label>
-                  <textarea id="dispute-reason" value={disputeReason} onChange={(e) => setDisputeReason(e.target.value)} placeholder="Reason for dispute..." className="w-full min-h-[100px] px-3 py-2 text-sm rounded-md border border-input bg-background" />
+                  <textarea id="dispute-reason" value={disputeReason} onChange={(e) => { setDisputeReason(e.target.value); setReasonTyped(e.target.value !== ''); }} placeholder={disputeType === 'goodwill' ? "What happened, in the client's words, and the courtesy adjustment requested..." : 'Reason for dispute...'} className="w-full min-h-[100px] px-3 py-2 text-sm rounded-md border border-input bg-background" />
                 </div>
                 <div className="flex gap-2 pt-4">
                   <Button variant="outline" className="flex-1" onClick={() => { setShowDisputeModal(false); setSelectedNegativeItem(null); }}>Cancel</Button>

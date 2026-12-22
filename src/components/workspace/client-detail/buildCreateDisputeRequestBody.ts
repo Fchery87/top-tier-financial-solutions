@@ -10,17 +10,17 @@ export type CreateDisputeRecipient = (typeof CREATE_DISPUTE_RECIPIENT_OPTIONS)[n
 
 /**
  * What the quick form can create. The type decides who the letter may go to: a goodwill letter or a courtesy request
- * addressed to a bureau would come out as an ordinary bureau dispute.
+ * addressed to a bureau would come out as an ordinary bureau dispute. Method of Verification is not offered: it needs
+ * the prior bureau dispute, which re-dispute and the wizard have.
  */
 export const CREATE_DISPUTE_TYPE_OPTIONS: readonly {
   value: string;
   label: string;
   recipients: readonly [CreateDisputeRecipient, ...CreateDisputeRecipient[]];
-  /** Sent only for a creditor or collector letter; the server chooses for a bureau. */
+  /** Sent only for a creditor or collector letter. A bureau letter from this form is an ordinary dispute. */
   methodology?: string;
 }[] = [
   { value: 'standard', label: 'Standard Dispute', recipients: ['bureau'] },
-  { value: 'method_of_verification', label: 'Method of Verification', recipients: ['bureau'] },
   { value: 'direct_creditor', label: 'Direct to Creditor (courtesy)', recipients: ['furnisher', 'collector'], methodology: 'direct_dispute' },
   { value: 'goodwill', label: 'Goodwill Letter', recipients: ['furnisher'], methodology: 'goodwill' },
 ];

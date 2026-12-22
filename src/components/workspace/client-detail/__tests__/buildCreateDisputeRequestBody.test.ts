@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCreateDisputeRequestBody } from '../buildCreateDisputeRequestBody';
+import { buildCreateDisputeRequestBody, CREATE_DISPUTE_TYPE_OPTIONS } from '../buildCreateDisputeRequestBody';
 
 const form = {
   clientId: 'client-1',
@@ -25,6 +25,10 @@ describe('buildCreateDisputeRequestBody', () => {
       expect(buildCreateDisputeRequestBody({ ...form, disputeType: 'goodwill', targetRecipient }))
         .toMatchObject({ targetRecipient: 'furnisher', methodology: 'goodwill' });
     }
+  });
+
+  it('does not offer Method of Verification, which needs the prior dispute', () => {
+    expect(CREATE_DISPUTE_TYPE_OPTIONS.map(option => option.value)).toEqual(['standard', 'direct_creditor', 'goodwill']);
   });
 
   it.each(['standard', 'method_of_verification'])('keeps a %s dispute with the bureau and sends no strategy', (disputeType) => {

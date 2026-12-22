@@ -31,6 +31,8 @@ export interface DisputeWorkflowRow {
   identityTheftFlag: boolean;
   letterContextSnapshot: string | null;
   escalationPath?: string | null;
+  methodology?: string | null;
+  disputeType?: string | null;
 }
 
 export interface DisputeWorkflowRevisionInput {
@@ -116,6 +118,8 @@ function parseLockedDispute(value: unknown): DisputeWorkflowRow | null {
     identityTheftFlag: value.identity_theft_flag === true,
     letterContextSnapshot: getString(value.letter_context_snapshot),
     escalationPath: getString(value.escalation_path),
+    methodology: getString(value.methodology),
+    disputeType: getString(value.dispute_type),
   };
 }
 
@@ -135,7 +139,9 @@ export function createDatabaseLetterTransaction(tx: Parameters<Parameters<typeof
             disputes.bureau,
             false AS identity_theft_flag,
             disputes.letter_context_snapshot,
-            disputes.escalation_path
+            disputes.escalation_path,
+            disputes.methodology,
+            disputes.dispute_type
           FROM disputes
           LEFT JOIN negative_items ON negative_items.id = disputes.negative_item_id
           WHERE disputes.id = ${disputeId}
@@ -211,6 +217,8 @@ export async function saveDisputeLetterInTransaction(
         identityTheftFlag: dispute.identityTheftFlag,
         letterContextSnapshot: dispute.letterContextSnapshot,
         escalationPath: dispute.escalationPath,
+        methodology: dispute.methodology,
+        disputeType: dispute.disputeType,
       }));
       if (lint.blocked) return { kind: 'blocked', findings: lint.findings };
 

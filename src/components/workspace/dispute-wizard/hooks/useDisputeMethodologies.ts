@@ -23,6 +23,7 @@ export function useDisputeMethodologies({
   const [selectedMethodology, setSelectedMethodology] = React.useState<string>('factual');
   const [recommendedMethodology, setRecommendedMethodology] = React.useState<string | null>(null);
   const [loadingMethodologies, setLoadingMethodologies] = React.useState(false);
+  const [methodologiesFailed, setMethodologiesFailed] = React.useState(false);
   const [reasonCodes, setReasonCodes] = React.useState<ReasonCode[]>([]);
   const [_disputeTypes, setDisputeTypes] = React.useState<DisputeType[]>([]);
 
@@ -42,8 +43,10 @@ export function useDisputeMethodologies({
 
   const fetchMethodologies = React.useCallback(async () => {
     setLoadingMethodologies(true);
+    setMethodologiesFailed(false);
     try {
       const response = await fetch('/api/workspace/disputes/methodologies');
+      setMethodologiesFailed(!response.ok);
       if (response.ok) {
         const data = await response.json();
         setMethodologies(data.methodologies || []);
@@ -51,6 +54,7 @@ export function useDisputeMethodologies({
       }
     } catch (error) {
       console.error('Error fetching methodologies:', error);
+      setMethodologiesFailed(true);
     } finally {
       setLoadingMethodologies(false);
     }
@@ -66,16 +70,18 @@ export function useDisputeMethodologies({
   const getRecommendedMethodologyForItems = React.useCallback(() => {
     if (selectedItems.length === 0) return null;
 
+    const selectedNegativeItems = negativeItems.filter(item => selectedItems.includes(item.id));
+    const allCollections = selectedNegativeItems.length > 0 && selectedNegativeItems.every(item => item.item_type === 'collection');
+
     const recommendedFromHistory = selectedItems
       .map(itemId => historicalRecommendations[itemId])
       .find(Boolean);
-    if (recommendedFromHistory && disputeRound === 1 && fits(recommendedFromHistory)) {
+    const historyApplies = !(isCompanyRecipient(targetRecipient) && recommendedFromHistory === 'debt_validation' && !allCollections);
+    if (recommendedFromHistory && disputeRound === 1 && historyApplies && fits(recommendedFromHistory)) {
       return recommendedFromHistory;
     }
 
-    const selectedNegativeItems = negativeItems.filter(item => selectedItems.includes(item.id));
-    const hasCollection = selectedNegativeItems.some(item => item.item_type === 'collection');
-    if (isCompanyRecipient(targetRecipient)) return hasCollection ? 'debt_validation' : 'direct_dispute';
+    if (isCompanyRecipient(targetRecipient)) return allCollections ? 'debt_validation' : 'direct_dispute';
 
     const hasMedical = selectedNegativeItems.some(item => {
       const type = `${item.item_type || ''} ${item.account_type || ''}`.toLowerCase();
@@ -129,6 +135,7 @@ export function useDisputeMethodologies({
     applyRecommendedMethodology,
     loadingMethodologies,
     setLoadingMethodologies,
+    methodologiesFailed,
     reasonCodes,
     setReasonCodes,
     fetchReasonCodes,

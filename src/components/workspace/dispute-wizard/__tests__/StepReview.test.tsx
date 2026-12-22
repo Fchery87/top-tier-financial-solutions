@@ -150,3 +150,18 @@ describe('StepReview sent letters', () => {
     expect(screen.getByRole('button', { name: /all disputes marked as sent/i })).toBeDisabled();
   });
 });
+
+describe('StepReview analysis summary', () => {
+  it('shows the strategy the letters were written with, not a recommendation that was not used', () => {
+    useWizardContextMock.mockReturnValue({
+      ...buildContext(),
+      aiAnalysisSummary: { itemCount: 1, averageConfidence: 0.9, recommendedMethodology: 'metro2_compliance', allReasonCodes: [], allMetro2Violations: [] },
+      selectedMethodology: 'goodwill', targetRecipient: 'creditor', disputeRound: 1, methodologies: [],
+    });
+
+    render(<StepReview />);
+
+    expect(screen.getByText('goodwill')).toBeInTheDocument();
+    expect(screen.queryByText('metro2 compliance')).toBeNull();
+  });
+});

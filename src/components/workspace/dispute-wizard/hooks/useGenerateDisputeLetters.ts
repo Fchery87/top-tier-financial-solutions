@@ -230,7 +230,9 @@ export function useGenerateDisputeLetters({
           return;
         }
         console.error(request.combined ? 'Error generating combined letter:' : 'Error generating letter:', error);
-        const message = `Could not generate the ${request.bureau} letter: ${error instanceof Error ? error.message : 'Unknown error'}`;
+        // A creditor or collector letter has no bureau, so it is named by its creditor.
+        const company = request.body.targetRecipient === 'creditor' || request.body.targetRecipient === 'collector';
+        const message = `Could not generate the ${(company && request.items[0]?.creditorName) || request.bureau} letter: ${error instanceof Error ? error.message : 'Unknown error'}`;
         toast.error(message);
         firstFailure ??= message;
       },

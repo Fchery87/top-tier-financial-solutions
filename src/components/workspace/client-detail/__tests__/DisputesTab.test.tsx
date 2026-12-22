@@ -25,6 +25,7 @@ describe('DisputesTab quick form', () => {
 
     const reason = screen.getByLabelText('Reason Code') as HTMLSelectElement;
     fireEvent.change(reason, { target: { value: reason.options[1].value } });
+    fireEvent.change(screen.getByLabelText('Dispute Reason'), { target: { value: 'A courtesy, please.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create Dispute' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];

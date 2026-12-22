@@ -1,10 +1,10 @@
 import { findCreditorAddress, normalizeCreditorName } from '@/lib/creditor-address-store';
 import { isCompleteRecipientAddress, type RecipientAddress } from '@/lib/non-bureau-dispute';
 
-export const RECIPIENT_ADDRESS_REQUIRED_BODY = {
-  error: 'A complete recipient street, city, state, and ZIP is required',
+export const recipientAddressRequired = (creditorName: string) => ({
+  error: `No complete mailing address is saved for ${creditorName || 'this creditor'}. Add it in Settings > Creditor Addresses.`,
   code: 'RECIPIENT_ADDRESS_REQUIRED',
-} as const;
+});
 
 /**
  * The mailing address for one recipient. A request-supplied (inline) address is used only when it is for this
