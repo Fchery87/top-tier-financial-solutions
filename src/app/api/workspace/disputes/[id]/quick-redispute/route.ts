@@ -15,6 +15,7 @@ import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/creat
 import { loadEffectiveAccountNumber } from '@/lib/disputes/effective-account-number';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { DOCUMENT_TYPE_LABELS } from '@/lib/dispute-evidence';
+import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { decideHighRiskClaims, highRiskConfirmationRequiredBody } from '@/lib/high-risk-claim-gate';
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
@@ -45,6 +46,13 @@ export async function POST(
 
     const archived = await clientArchivedResponse(currentDispute.clientId);
     if (archived) return archived;
+
+    if (isCompanyDispute(currentDispute)) {
+      return NextResponse.json({
+        error: 'This letter went to a creditor or collector, so it cannot be escalated to a credit bureau. Follow up with the company, or start a new bureau dispute for the item.',
+        code: 'COMPANY_LETTER',
+      }, { status: 409 });
+    }
 
     if (currentDispute.outcome !== 'verified' && currentDispute.outcome !== 'no_response') {
       return NextResponse.json({ error: 'A verified or no-response review is required before creating a next-cycle draft' }, { status: 400 });

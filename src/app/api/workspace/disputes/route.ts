@@ -1,3 +1,4 @@
+import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
@@ -657,6 +658,7 @@ async function getHandler(request: NextRequest) {
           bureau: d.bureau,
           // Who the letter is addressed to, so Mark as Sent records the actual recipient.
           target_recipient: d.escalationPath ?? null,
+          company_letter: isCompanyDispute(d),
           dispute_reason: d.disputeReason,
           dispute_type: d.disputeType,
           status: d.status,

@@ -1,3 +1,4 @@
+import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 export type EscalationTrigger = 'verified' | 'no_response';
 
 /**
@@ -36,7 +37,7 @@ export function calculateDisputeDeadlines(sentAt: Date, escalationPath?: string 
   const responseDeadline = new Date(sentAt);
   responseDeadline.setDate(responseDeadline.getDate() + (isAnnualDisclosure ? 45 : 30));
 
-  const escalationDays = isAnnualDisclosure ? 50 : escalationPath === 'creditor' || escalationPath === 'collector' ? 45 : 35;
+  const escalationDays = isAnnualDisclosure ? 50 : isCompanyDispute({ escalationPath }) ? 45 : 35;
   const escalationReadyAt = new Date(sentAt);
   escalationReadyAt.setDate(escalationReadyAt.getDate() + escalationDays);
 

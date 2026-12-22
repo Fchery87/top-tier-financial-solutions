@@ -30,7 +30,16 @@ export function getResponseReviewRecommendation(input: {
   bureau: string;
   /** New Facts for the item; only a verified outcome uses them. */
   newFacts: string[];
+  /** The letter went to a creditor or collector (`isCompanyDispute`), so no bureau draft follows from it. */
+  companyLetter?: boolean;
 }): ResponseReviewRecommendation {
+  if (input.companyLetter && (input.outcome === 'verified' || input.outcome === 'no_response')) {
+    return {
+      kind: 'no_further_action',
+      title: 'Follow up with the company',
+      detail: 'This letter went to a creditor or collector, so no bureau draft follows from it. Follow up with the company, or start a new bureau dispute for the item.',
+    };
+  }
   switch (input.outcome) {
     case 'deleted':
       return {

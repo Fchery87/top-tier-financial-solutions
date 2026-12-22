@@ -1,3 +1,4 @@
+import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { NextRequest, NextResponse } from 'next/server';
 import { assertSubmissionAllowed, disputeRefusalResponse, submitDispute, type SubmissionPreflight } from '@/lib/disputes/create-and-submit';
 import { requireCapability } from '@/lib/admin-session';
@@ -702,6 +703,7 @@ export async function PUT(
           outcome,
           currentRound: currentDispute.round || 1,
           bureau: currentDispute.bureau,
+          companyLetter: isCompanyDispute(currentDispute),
           newFacts: outcome === 'verified' && currentDispute.negativeItemId
             ? (await loadNewFacts({
               clientId: currentDispute.clientId,

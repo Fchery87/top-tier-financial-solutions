@@ -34,6 +34,7 @@ interface Dispute {
   analysis_confidence?: number | null; auto_selected?: boolean;
   creditor_name: string | null; account_number: string | null; created_at: string;
   target_recipient?: string | null;
+  company_letter?: boolean;
 }
 
 const STATUS_OPTIONS = [
@@ -321,7 +322,7 @@ export default function DisputesPage() {
                           <StatusBadge status={dispute.status} variant={getStatusVariant(dispute.status)} />
                           {['draft', 'ready'].includes(dispute.status) && <Button size="sm" onClick={(e) => { e.stopPropagation(); setDisputeToSend(dispute); }}>Mark as Sent</Button>}
                           {dispute.status === 'sent' && !dispute.outcome && <Button size="sm" onClick={(e) => { e.stopPropagation(); handleLogResponse(dispute); }}>Log Response</Button>}
-                          {(dispute.outcome === 'verified' || dispute.outcome === 'no_response') && (
+                          {!dispute.company_letter && (dispute.outcome === 'verified' || dispute.outcome === 'no_response') && (
                             <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); handleQuickRedispute(dispute); }} disabled={quickEscalatingId === dispute.id}>
                               {quickEscalatingId === dispute.id ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <RotateCcw className="w-4 h-4 mr-2" />}Create recommended draft
                             </Button>

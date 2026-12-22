@@ -209,7 +209,14 @@ export async function addToNextRound(input: {
       }
 
       const openDisputes = await tx
-        .select({ negativeItemId: disputes.negativeItemId, bureau: disputes.bureau, status: disputes.status })
+        .select({
+          negativeItemId: disputes.negativeItemId,
+          bureau: disputes.bureau,
+          status: disputes.status,
+          escalationPath: disputes.escalationPath,
+          disputeType: disputes.disputeType,
+          methodology: disputes.methodology,
+        })
         .from(disputes)
         .where(and(eq(disputes.clientId, input.clientId), eq(disputes.negativeItemId, input.negativeItemId)));
       // Effective bureau flags, so a staff correction of on_experian counts. Disposition comes from the locked row.

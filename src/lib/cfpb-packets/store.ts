@@ -1,3 +1,4 @@
+import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import 'server-only';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from '@/db/client';
@@ -43,7 +44,9 @@ async function loadDisputes(current: typeof disputes.$inferSelect) {
   const conditions = current.negativeItemId
     ? and(eq(disputes.clientId, current.clientId), eq(disputes.negativeItemId, current.negativeItemId))
     : and(eq(disputes.clientId, current.clientId), eq(disputes.id, current.id));
-  return db.select().from(disputes).where(conditions).orderBy(asc(disputes.sentAt), asc(disputes.createdAt), asc(disputes.id));
+  const rows = await db.select().from(disputes).where(conditions).orderBy(asc(disputes.sentAt), asc(disputes.createdAt), asc(disputes.id));
+  // A complaint is about the bureau: a letter to a creditor or collector is not part of its bureau history.
+  return rows.filter(row => row.id === current.id || !isCompanyDispute(row));
 }
 
 function refusalMessage(reason: string): string {

@@ -89,6 +89,19 @@ export function deriveTargetRecipient(hints: DisputeRecipientHints = {}): Target
   return 'bureau';
 }
 
+/**
+ * True when a stored dispute's letter went to a creditor, furnisher or collector. Such a letter never escalates to a
+ * bureau and never counts as a bureau dispute: that bureau was never contacted (its `bureau` column is a placeholder).
+ */
+export function isCompanyDispute(stored: {
+  escalationPath?: string | null;
+  disputeType?: string | null;
+  methodology?: string | null;
+}): boolean {
+  const recipient = deriveTargetRecipient(stored);
+  return recipient !== 'bureau' && recipient !== 'cfpb';
+}
+
 export interface DisputePolicyRequest {
   /** Who the letter is for; omitted means a bureau. */
   recipient?: DisputeRecipientHints;
