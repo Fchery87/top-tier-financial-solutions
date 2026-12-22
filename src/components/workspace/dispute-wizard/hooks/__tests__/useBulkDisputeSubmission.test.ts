@@ -36,8 +36,8 @@ describe('useBulkDisputeSubmission', () => {
     await act(() => result.current.handleBulkMarkAsSent());
 
     expect(bodies()).toEqual([
-      expect.objectContaining({ url: '/api/workspace/disputes/d-tu', submissionMethod: 'certified_mail', trackingNumber: 'TU-111', submissionRecipient: 'transunion', sentAt: '2026-10-05T00:00:00.000Z' }),
-      expect.objectContaining({ url: '/api/workspace/disputes/d-ex', submissionMethod: 'email', trackingNumber: 'EX-222', submissionRecipient: 'experian', sentAt: '2026-10-05T00:00:00.000Z' }),
+      expect.objectContaining({ url: '/api/workspace/disputes/d-tu', submissionMethod: 'certified_mail', trackingNumber: 'TU-111', submissionRecipient: 'transunion', sentAt: '2026-10-05T12:00:00.000Z' }),
+      expect.objectContaining({ url: '/api/workspace/disputes/d-ex', submissionMethod: 'email', trackingNumber: 'EX-222', submissionRecipient: 'experian', sentAt: '2026-10-05T12:00:00.000Z' }),
     ]);
   });
 

@@ -81,6 +81,16 @@ describe('StepReview Letter Studio integration', () => {
     expect(screen.getByRole('button', { name: /mark all 2 disputes as sent/i })).toBeDisabled();
   });
 
+  it('locks every send field while saving', () => {
+    useWizardContextMock.mockReturnValue({ ...twoLetters(), markingAsSent: true });
+    render(<StepReview />);
+    expect(screen.getByLabelText('Send Date')).toBeDisabled();
+    for (const creditor of ['Acme Collections', 'Beta Recovery']) {
+      expect(screen.getByLabelText(`${creditor} submission method`)).toBeDisabled();
+      expect(screen.getByLabelText(`${creditor} tracking number`)).toBeDisabled();
+    }
+  });
+
   it('labels CFPB letters "CFPB", the recipient they are recorded as sent to', () => {
     useWizardContextMock.mockReturnValue({ ...twoLetters(), targetRecipient: 'cfpb' });
     render(<StepReview />);

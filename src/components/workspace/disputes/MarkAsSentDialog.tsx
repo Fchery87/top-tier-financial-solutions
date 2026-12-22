@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { Input } from '@/components/ui/Input';
+import { localToday, sentAtFor } from '@/lib/disputes/sent-date';
 import { defaultSubmissionRecipient, readSubmissionRefusal, SUBMISSION_METHODS } from '@/lib/disputes/submission-form';
 
 export interface MarkAsSentDispute {
@@ -28,11 +29,6 @@ export function MarkAsSentDialog({ dispute, open, onClose, onSent }: Props) {
   return <MarkAsSentForm key={dispute.id} dispute={dispute} onClose={onClose} onSent={onSent} />;
 }
 
-const localToday = () => {
-  const now = new Date();
-  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
-};
-
 function MarkAsSentForm({ dispute, onClose, onSent }: { dispute: MarkAsSentDispute; onClose: () => void; onSent: () => void }) {
   const [method, setMethod] = React.useState('');
   const [recipient, setRecipient] = React.useState(() => defaultSubmissionRecipient({
@@ -49,8 +45,7 @@ function MarkAsSentForm({ dispute, onClose, onSent }: { dispute: MarkAsSentDispu
     setSaving(true);
     setRefusal(null);
     try {
-      // Today is sent "now"; an earlier day is stored at noon UTC so it reads as that day in every US time zone.
-      const sentAt = sentOn && sentOn !== localToday() ? `${sentOn}T12:00:00.000Z` : new Date().toISOString();
+      const sentAt = sentAtFor(sentOn);
       const response = await fetch(`/api/workspace/disputes/${dispute.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },

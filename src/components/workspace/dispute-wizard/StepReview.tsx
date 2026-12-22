@@ -138,7 +138,7 @@ export function StepReview() {
         <CardContent className="space-y-4">
           <div>
             <label htmlFor="bulk-send-date" className="text-sm font-medium mb-1 block">Send Date</label>
-            <Input id="bulk-send-date" type="date" value={bulkSendDate} disabled={allSent} onChange={(e) => setBulkSendDate(e.target.value)} />
+            <Input id="bulk-send-date" type="date" value={bulkSendDate} disabled={allSent || markingAsSent} onChange={(e) => setBulkSendDate(e.target.value)} />
             <p className="text-xs text-muted-foreground mt-1">
               {sentCount > 0 ? 'Applies only to letters not yet marked sent' : 'Defaults to today if not set'}
             </p>
@@ -154,11 +154,11 @@ export function StepReview() {
                   <span className="text-sm truncate block">{label}</span>
                   {sent && <span id={sentNoteId} className="text-xs text-success flex items-center gap-1"><CheckCircle className="w-3 h-3" aria-hidden="true" />Sent. These details can no longer be changed here.</span>}
                 </div>
-                <select aria-label={`${label} submission method`} aria-describedby={sentNoteId} disabled={sent} value={submissionMethodsByLetter?.[id] ?? ''} onChange={(event) => setSubmissionMethodsByLetter?.({ ...(submissionMethodsByLetter ?? {}), [id]: event.target.value })} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50">
+                <select aria-label={`${label} submission method`} aria-describedby={sentNoteId} disabled={sent || markingAsSent} value={submissionMethodsByLetter?.[id] ?? ''} onChange={(event) => setSubmissionMethodsByLetter?.({ ...(submissionMethodsByLetter ?? {}), [id]: event.target.value })} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50">
                   <option value="" disabled>Choose a method</option>
                   {SUBMISSION_METHODS.map((method) => <option key={method.value} value={method.value}>{method.label}</option>)}
                 </select>
-                <Input aria-label={`${label} tracking number`} aria-describedby={sentNoteId} readOnly={sent} placeholder="Tracking number (optional)" value={trackingNumbersByLetter?.[id] ?? ''} onChange={(event) => setTrackingNumbersByLetter?.({ ...(trackingNumbersByLetter ?? {}), [id]: event.target.value })} />
+                <Input aria-label={`${label} tracking number`} aria-describedby={sentNoteId} readOnly={sent} disabled={markingAsSent} placeholder="Tracking number (optional)" value={trackingNumbersByLetter?.[id] ?? ''} onChange={(event) => setTrackingNumbersByLetter?.({ ...(trackingNumbersByLetter ?? {}), [id]: event.target.value })} />
               </div>
               );
             })}

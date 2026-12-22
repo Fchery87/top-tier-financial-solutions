@@ -407,6 +407,39 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
       expect(triggerAutomation).not.toHaveBeenCalled();
     }, 30000);
 
+    const stored = { sentAt: new Date('2026-12-14T12:00:00.000Z'), submissionMethod: 'certified_mail', trackingNumber: 'T-1' };
+    const sentBefore = () => {
+      lockedRow.current = { ...lockedRow.current, ...stored };
+      dbMock.select.mockReturnValueOnce(limitRows([dispute])).mockReturnValueOnce(limitRows([active])).mockReturnValue(limitRows([{ ...dispute, ...stored, status: 'sent' }]));
+      dbMock.update.mockReturnValue({ set: vi.fn(() => ({ where: vi.fn().mockResolvedValue(undefined) })) });
+      dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ onConflictDoNothing: vi.fn().mockResolvedValue(undefined), onConflictDoUpdate: vi.fn().mockResolvedValue(undefined) }) });
+    };
+    const resend = async (changes: Record<string, unknown>) => {
+      const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+      return PUT(new NextRequest('http://localhost/api/workspace/disputes/dispute-1', {
+        method: 'PUT',
+        body: JSON.stringify({ status: 'sent', sentAt: '2026-12-14T12:00:00.000Z', submissionMethod: 'certified_mail', submissionRecipient: 'Experian', trackingNumber: 'T-1', ...changes }),
+      }), { params: Promise.resolve({ id: 'dispute-1' }) });
+    };
+
+    it.each([
+      ['send day', { sentAt: '2026-12-13T12:00:00.000Z' }],
+      ['method', { submissionMethod: 'online' }],
+      ['tracking number', { trackingNumber: 'T-2' }],
+      ['cleared tracking number', { trackingNumber: null }],
+    ])('refuses a stale send with a different %s, and writes nothing', async (_name, changes) => {
+      sentBefore();
+      const response = await resend(changes);
+      expect(response.status).toBe(409);
+      expect((await response.json()).code).toBe('DISPUTE_CHANGED');
+      expect(dbMock.update).not.toHaveBeenCalled();
+    }, 30000);
+
+    it('accepts an identical repeat, the same day at another time of day', async () => {
+      sentBefore();
+      expect((await resend({ sentAt: '2026-12-14T18:30:00.000Z' })).status).toBe(200);
+    }, 30000);
+
     it('reads the report flag under a shared lock, before the engagement lock, and dates the dispute from it', async () => {
       const order: string[] = [];
       const updateValues: Record<string, unknown>[] = [];

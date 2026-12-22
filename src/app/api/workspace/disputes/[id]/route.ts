@@ -500,6 +500,8 @@ export async function PUT(
           responseDocumentUrl: disputes.responseDocumentUrl,
           scoreImpact: disputes.scoreImpact,
           reasonCodes: disputes.reasonCodes,
+          submissionMethod: disputes.submissionMethod,
+          trackingNumber: disputes.trackingNumber,
         })
         .from(disputes)
         .where(eq(disputes.id, id))
@@ -510,6 +512,15 @@ export async function PUT(
       // dates the dispute consistently below.
       const writesAsUnsent = reasonCodes !== undefined || (sentAt !== undefined && !sentAt) || status === 'draft' || status === 'ready';
       if (writesAsUnsent && !currentDispute.sentAt && locked?.sentAt) throw new DisputeChangedError();
+      // A send that arrives after another one must repeat what was stored; it never silently replaces the day, the
+      // method or the tracking number.
+      if ((status === 'sent' || status === 'submitted') && locked?.sentAt) {
+        const day = sentAt ?? submissionDate;
+        const differs = (day && formatLetterDate(new Date(day)) !== formatLetterDate(locked.sentAt))
+          || (locked.submissionMethod && submissionMethod !== undefined && submissionMethod !== locked.submissionMethod)
+          || (locked.trackingNumber !== undefined && trackingNumber !== undefined && (trackingNumber || null) !== (locked.trackingNumber || null));
+        if (differs) throw new DisputeChangedError();
+      }
       const latest = { ...currentDispute, ...locked };
       // The same checks as above, on the locked row: a response may have been recorded, or the deadline extended,
       // since. An annual-disclosure date computed above still counts when it is the later one.
