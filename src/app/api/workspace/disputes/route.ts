@@ -95,7 +95,7 @@ async function postHandler(request: NextRequest) {
         { status: 400 }
       );
     }
-    if (isBureauAddressedCompanyStrategy(methodology, targetRecipient, escalationPath)) {
+    if (isBureauAddressedCompanyStrategy({ methodology, disputeType }, targetRecipient, escalationPath)) {
       return NextResponse.json({ error: BUREAU_STRATEGY_ERROR }, { status: 400 });
     }
     if (isInvalidDunningNoticeDate(dunningNoticeDate)) {

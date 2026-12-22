@@ -308,7 +308,7 @@ async function postHandler(request: NextRequest) {
       return NextResponse.json({ error: 'perItemInstructions must be text of up to 2000 characters per item' }, { status: 400 });
     }
 
-    if (isBureauAddressedCompanyStrategy(methodology, targetRecipient)) {
+    if (isBureauAddressedCompanyStrategy({ methodology, disputeType }, targetRecipient)) {
       return NextResponse.json({ error: BUREAU_STRATEGY_ERROR }, { status: 400 });
     }
     if (isInvalidDunningNoticeDate(dunningNoticeDate)) {

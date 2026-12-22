@@ -15,7 +15,21 @@ describe('buildCreateDisputeRequestBody', () => {
     expect(buildCreateDisputeRequestBody(form).targetRecipient).toBe('bureau');
   });
 
-  it.each(['furnisher', 'collector'] as const)('sends the chosen %s recipient so the server derives the policy from it', (targetRecipient) => {
-    expect(buildCreateDisputeRequestBody({ ...form, targetRecipient })).toMatchObject({ targetRecipient, reasonCodes: ['verification_required'] });
+  it.each(['furnisher', 'collector'] as const)('sends a courtesy request to the chosen %s with its strategy', (targetRecipient) => {
+    expect(buildCreateDisputeRequestBody({ ...form, disputeType: 'direct_creditor', targetRecipient }))
+      .toMatchObject({ targetRecipient, methodology: 'direct_dispute', reasonCodes: ['verification_required'] });
+  });
+
+  it('never addresses a goodwill letter to a bureau or a collector', () => {
+    for (const targetRecipient of [undefined, 'bureau', 'collector', 'furnisher'] as const) {
+      expect(buildCreateDisputeRequestBody({ ...form, disputeType: 'goodwill', targetRecipient }))
+        .toMatchObject({ targetRecipient: 'furnisher', methodology: 'goodwill' });
+    }
+  });
+
+  it.each(['standard', 'method_of_verification'])('keeps a %s dispute with the bureau and sends no strategy', (disputeType) => {
+    const body = buildCreateDisputeRequestBody({ ...form, disputeType, targetRecipient: 'furnisher' });
+    expect(body.targetRecipient).toBe('bureau');
+    expect(body).not.toHaveProperty('methodology');
   });
 });

@@ -65,11 +65,14 @@ const EXPLICIT_RECIPIENTS: Record<string, TargetRecipient> = {
 };
 
 // Dispute types and strategy methodologies whose configured audience is a single non-bureau recipient
-// (config/dispute-strategies.yaml: debt_validation -> collector, goodwill -> creditor).
+// (config/dispute-strategies.yaml). A courtesy direct dispute may go to either, so it falls back to the furnisher.
 const STRATEGY_RECIPIENTS: Record<string, TargetRecipient> = {
   direct_creditor: 'furnisher',
   goodwill: 'furnisher',
+  direct_dispute: 'furnisher',
   debt_validation: 'collector',
+  pay_for_delete: 'collector',
+  cease_desist: 'collector',
 };
 
 /**
