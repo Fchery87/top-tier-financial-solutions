@@ -30,7 +30,7 @@ describe('non-bureau dispute policy', () => {
   it.each(['debt_validation', 'goodwill', 'pay_for_delete', 'cease_desist', 'direct_dispute'])(
     'has a distinct strategy for %s',
     methodology => {
-      const strategy = nonBureauStrategy(methodology, '2026-01-01')!;
+      const strategy = nonBureauStrategy(methodology)!;
       expect(strategy.length).toBeGreaterThan(40);
       expect(strategy).not.toContain('reinvestigation');
       expect(strategy).not.toContain('method of verification');

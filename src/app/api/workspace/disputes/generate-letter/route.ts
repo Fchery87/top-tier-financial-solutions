@@ -423,14 +423,15 @@ async function postHandler(request: NextRequest) {
     }
     const { policyDecision, evidencePacketIds } = claimDecision;
     const resolvedRecipient = policyDecision.targetRecipient;
-    // A request that leaves the dunning notice date out reuses the one recorded for the same recipient (a regeneration).
-    // A recorded date is carried forward only where a date sent with this request would be accepted.
+    // The collection notice date is recorded on the dispute only: no letter or prompt carries it. A request that leaves
+    // it out keeps the one recorded for the same recipient (a regeneration), where a date sent now would be accepted.
     const noticeDateApplies = methodology === 'debt_validation' && debtCount <= 1;
-    const dunningFor = async (creditorName: string | null | undefined) => !noticeDateApplies && dunningNoticeDate !== null
-      ? { letter: null, record: undefined }
-      : recipientNeedsAddress(resolvedRecipient)
-      ? resolveDunningNoticeDate({ requested: dunningNoticeDate, clientId, itemIds: letterItemRefs(body).map(ref => ref.id), creditorName })
-      : { letter: typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null, record: parseDunningNoticeDate(dunningNoticeDate) };
+    const dunningFor = async (creditorName: string | null | undefined) => {
+      if (!noticeDateApplies && dunningNoticeDate !== null) return undefined;
+      return recipientNeedsAddress(resolvedRecipient)
+        ? resolveDunningNoticeDate({ requested: dunningNoticeDate, clientId, itemIds: letterItemRefs(body).map(ref => ref.id), creditorName })
+        : parseDunningNoticeDate(dunningNoticeDate);
+    };
 
     if (resolvedRecipient === 'cfpb') {
       // The packet carries the client's records: reading it needs clients:read as well, like the mail packet routes.
@@ -607,7 +608,7 @@ async function postHandler(request: NextRequest) {
       });
       if (!combinedRecipient.ok) return combinedRecipient.response;
       const recipientAddress = combinedRecipient.address;
-      const dunning = await dunningFor(validItems[0] ? mapPayloadToItemData(validItems[0]).creditorName : null);
+      const dunningRecord = await dunningFor(validItems[0] ? mapPayloadToItemData(validItems[0]).creditorName : null);
 
       // Generate combined letter. A template uses no library entry, so none is chosen or credited for it.
       const combinedSelection = templateOnly ? undefined : await selectLibraryForGeneration({
@@ -634,7 +635,6 @@ async function postHandler(request: NextRequest) {
         customReason: customReason,
          methodology: methodology,
          recipientAddress,
-         dunningNoticeDate: dunning.letter,
         metro2Violations: metro2Violations,
         enclosures: enclosures,
         librarySelection: combinedSelection,
@@ -666,7 +666,7 @@ async function postHandler(request: NextRequest) {
         actorUserId: adminUser.id,
          evidencePacketIds,
          enclosureIds,
-         dunningNoticeDate: dunning.record,
+         dunningNoticeDate: dunningRecord,
         disputeCycleId: disputeCycle?.id,
       });
       await markRoundLettersGenerated(disputeCycle, adminUser.id);
@@ -721,7 +721,7 @@ async function postHandler(request: NextRequest) {
     });
     if (!singleRecipient.ok) return singleRecipient.response;
     const recipientAddress = singleRecipient.address;
-    const dunning = await dunningFor(payloadData.creditorName);
+    const dunningRecord = await dunningFor(payloadData.creditorName);
     const selection = templateOnly ? undefined : await selectLibraryForGeneration({
       round: typeof round === 'number' ? round : 1,
       targetRecipient: resolvedRecipient,
@@ -754,7 +754,6 @@ async function postHandler(request: NextRequest) {
       reasonCodes: reasonCodes,
        customReason: customReason,
        recipientAddress,
-       dunningNoticeDate: dunning.letter,
        librarySelection: selection,
        templateOnly,
     });
@@ -795,7 +794,7 @@ async function postHandler(request: NextRequest) {
       actorUserId: adminUser.id,
        evidencePacketIds,
        enclosureIds,
-       dunningNoticeDate: dunning.record,
+       dunningNoticeDate: dunningRecord,
       disputeCycleId: disputeCycle?.id,
     });
     await markRoundLettersGenerated(disputeCycle, adminUser.id);

@@ -27,7 +27,6 @@ export interface DisputeLetterPromptInput {
   demandDeletion?: boolean;
   methodology?: string;
   recipientAddress?: RecipientAddress;
-  dunningNoticeDate?: string | Date | null;
 }
 
 function formatCurrency(cents: number): string {
@@ -80,7 +79,7 @@ export function buildDisputeLetterPrompt(params: DisputeLetterPromptInput): stri
     ? params.itemData.bureau.toUpperCase()
     : params.itemData.creditorName;
   const deterministicStrategy = nonBureauMethodology
-    ? nonBureauStrategy(nonBureauMethodology, params.dunningNoticeDate)
+    ? nonBureauStrategy(nonBureauMethodology)
     : null;
   const defaultStrategy = deterministicStrategy ?? (params.demandDeletion
     ? 'No timely response was received. Request deletion of information that was not investigated and cannot be verified; do not request a method of verification.'

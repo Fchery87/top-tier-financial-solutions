@@ -1,3 +1,4 @@
+import { lintLetterText } from '@/lib/letter-lint';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const getLLMConfigMock = vi.hoisted(() => vi.fn());
@@ -133,18 +134,32 @@ describe('non-bureau letters', () => {
     for (const prompt of prompts) expect(prompt).not.toContain('Request the method of verification from the bureau');
   });
 
-  it('cites FDCPA 1692g and the elapsed 30-day window in the debt validation letter', async () => {
-    const old = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
-    const prompt = buildDisputeLetterPrompt({ ...single('debt_validation', { dunningNoticeDate: old }), clientData: { name: 'Jane Sample' } });
-    expect(prompt).toContain('1692g');
-    expect(prompt).toContain('More than 30 days have passed since the recorded collection notice date');
+  it('keeps the notice date and the 30-day warning out of the debt validation prompt and letter', async () => {
+    const old = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    // The generator takes no notice date; one handed to it anyway must reach neither the provider nor the letter.
+    const params = { ...single('debt_validation'), dunningNoticeDate: old };
+    const prompt = buildDisputeLetterPrompt({ ...params, clientData: { name: 'Jane Sample' } });
+    const { letter } = await generateUniqueDisputeLetter(params);
 
-    const result = await generateUniqueDisputeLetter(single('debt_validation', { dunningNoticeDate: old }));
-    expect(result.letter).toContain('1692g');
-    expect(result.letter).toContain('More than 30 days have passed since the recorded collection notice date');
+    for (const text of [prompt, letter]) {
+      expect(text).toContain('1692g');
+      expect(text).not.toContain(old);
+      expect(text).not.toMatch(/(?:30|thirty)[\s-]*days? (?:have|has) passed|within (?:the )?(?:30|thirty)[\s-]*day|INFORMATIONAL NOTICE/i);
+    }
+  });
 
-    const recent = await generateUniqueDisputeLetter(single('debt_validation', { dunningNoticeDate: new Date().toISOString() }));
-    expect(recent.letter).not.toContain('has elapsed');
+  it.each([
+    'I am sending this request within the 30-day validation period.',
+    'I dispute this debt within thirty days of receiving your notice.',
+    'More than 30 days have passed since the recorded collection notice date.',
+    'This request is timely under 15 U.S.C. § 1692g.',
+  ])('blocks a company letter that claims where the validation window stands: %s', (sentence) => {
+    expect(lintLetterText(sentence, { nonBureau: true }).map(finding => finding.code)).toEqual(['validation_window_claim']);
+    expect(lintLetterText(sentence, {})).toEqual([]);
+  });
+
+  it('lets a company letter ask for an answer within 30 days', () => {
+    expect(lintLetterText('Please reply in writing within 30 days.', { nonBureau: true })).toEqual([]);
   });
 
   it('keeps bureau letters on the bureau strategy', () => {

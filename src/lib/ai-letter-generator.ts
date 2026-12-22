@@ -79,7 +79,6 @@ async function renderWithFallback(options: {
   lint: (letter: string) => void;
   librarySelection?: Selection;
   recipientAddress?: RecipientAddress;
-  dunningNoticeDate?: string | Date | null;
 }): Promise<LetterGenerationResult> {
   const fallbackResult = (failureReason: LetterFallbackReason, error?: unknown): LetterGenerationResult => {
     logServerEvent({ level: failureReason === 'missing_api_key' ? 'warn' : 'error', event: 'server.lib.ai.letter.generator.template_fallback', error: error ?? failureReason });
@@ -179,7 +178,6 @@ interface GenerateLetterParams {
   enclosures?: EvidenceEnclosure[];
   librarySelection?: Selection;
   recipientAddress?: RecipientAddress;
-  dunningNoticeDate?: string | Date | null;
   /** The staff member chose the template: no provider is called. */
   templateOnly?: boolean;
 }
@@ -239,7 +237,6 @@ function buildNeutralFallbackLetter(params: GenerateLetterParams): string {
       items: [params.itemData],
       reasonDescription: getNonBureauReasonDescriptions(params.reasonCodes),
       customReason: params.customReason,
-      dunningNoticeDate: params.dunningNoticeDate,
       enclosures: buildEnclosuresSection(params.enclosures),
     });
   }
@@ -448,7 +445,6 @@ interface GenerateMultiItemLetterParams {
   enclosures?: EvidenceEnclosure[];
   librarySelection?: Selection;
   recipientAddress?: RecipientAddress;
-  dunningNoticeDate?: string | Date | null;
   templateOnly?: boolean;
 }
 
@@ -502,7 +498,6 @@ function generateMultiItemFallbackLetter(params: GenerateMultiItemLetterParams):
       items: params.items,
       reasonDescription: getNonBureauReasonDescriptions(params.reasonCodes),
       customReason: [params.customReason, ...params.items.map(item => item.instruction)].filter(Boolean).join('\n'),
-      dunningNoticeDate: params.dunningNoticeDate,
       enclosures: buildEnclosuresSection(params.enclosures),
     });
   }

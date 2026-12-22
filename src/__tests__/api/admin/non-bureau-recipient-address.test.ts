@@ -296,10 +296,10 @@ describe('dunning notice date on generate-letter', () => {
     expect(stored()).toBeNull();
   });
 
-  it('states the window from the date recorded for the same recipient, and records that date on the dispute', async () => {
+  it('records the date already on file for the same recipient, and gives the letter none', async () => {
     rowsByTable.set(disputes, [{ creditorName: 'ALPHA COLLECTIONS', dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
     await generate({});
-    expect(generateUniqueDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toEqual(new Date('2026-10-01T00:00:00.000Z'));
+    expect(generateUniqueDisputeLetterMock.mock.calls[0][0]).not.toHaveProperty('dunningNoticeDate');
     expect(stored()).toEqual(new Date('2026-10-01T00:00:00.000Z'));
   });
 
@@ -310,7 +310,7 @@ describe('dunning notice date on generate-letter', () => {
     });
     rowsByTable.set(disputes, [{ creditorName: 'enc:alpha', dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
     await generate({});
-    expect(generateUniqueDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toEqual(new Date('2026-10-01T00:00:00.000Z'));
+    expect(generateUniqueDisputeLetterMock.mock.calls[0][0]).not.toHaveProperty('dunningNoticeDate');
     decryptDisputeMock.mockImplementation((data: unknown) => data);
   });
 
@@ -320,7 +320,7 @@ describe('dunning notice date on generate-letter', () => {
     const several = { ...BASE, combineItems: true, disputeItems: [entry('i-1', 'Alpha Collections'), entry('i-2', 'alpha collections')] };
 
     expect((await POST(post(url, several))).status).toBe(200);
-    expect(generateMultiItemDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toBeNull();
+    expect(generateMultiItemDisputeLetterMock.mock.calls[0][0]).not.toHaveProperty('dunningNoticeDate');
     expect(persistMock.mock.calls[0][0]).toMatchObject({ creditorName: 'Alpha Collections', dunningNoticeDate: undefined });
     expect(persistMock.mock.calls[0][0].items.map((item: { id: string }) => item.id)).toEqual(['i-1', 'i-2']);
 
@@ -337,20 +337,20 @@ describe('dunning notice date on generate-letter', () => {
   it('never reuses a date recorded for a different creditor', async () => {
     rowsByTable.set(disputes, [{ creditorName: 'Beta Recovery', dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
     await generate({});
-    expect(generateUniqueDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toBeNull();
+    expect(generateUniqueDisputeLetterMock.mock.calls[0][0]).not.toHaveProperty('dunningNoticeDate');
     expect(stored()).toBeUndefined();
   });
 
   it('prefers the date in the request, and an explicit null skips the recorded date', async () => {
     rowsByTable.set(disputes, [{ creditorName: 'Alpha Collections', dunningNoticeDate: new Date('2026-10-01T00:00:00.000Z') }]);
     await generate({ dunningNoticeDate: '2026-11-01' });
-    expect(generateUniqueDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toBe('2026-11-01');
+    expect(generateUniqueDisputeLetterMock.mock.calls[0][0]).not.toHaveProperty('dunningNoticeDate');
     expect(stored()).toEqual(new Date('2026-11-01T00:00:00.000Z'));
 
     generateUniqueDisputeLetterMock.mockClear();
     persistMock.mockClear();
     await generate({ dunningNoticeDate: null });
-    expect(generateUniqueDisputeLetterMock.mock.calls[0][0].dunningNoticeDate).toBeNull();
+    expect(generateUniqueDisputeLetterMock.mock.calls[0][0]).not.toHaveProperty('dunningNoticeDate');
     expect(stored()).toBeNull();
   });
 

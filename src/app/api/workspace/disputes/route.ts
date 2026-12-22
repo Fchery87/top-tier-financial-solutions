@@ -341,7 +341,6 @@ async function postHandler(request: NextRequest) {
       librarySelection: generationSelection,
       methodology: methodology || undefined,
       recipientAddress,
-      dunningNoticeDate: typeof dunningNoticeDate === 'string' ? dunningNoticeDate : null,
     });
     const generatedLetterContent = manualLetterContent ?? generation?.letter ?? '';
 

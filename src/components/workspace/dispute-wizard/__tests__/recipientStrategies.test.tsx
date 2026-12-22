@@ -286,7 +286,8 @@ describe('the letter made from the wizard payload', () => {
     expect(letter).toContain('Re: Request for Debt Validation - FDCPA 15 U.S.C. § 1692g');
     expect(letter).not.toContain('P.O. Box 2000');
     expect(letter).not.toMatch(/FCRA\s+(Section\s+)?6(11|23)/i);
-    expect(letter).toContain('More than 30 days have passed');
+    expect(letter).not.toMatch(/30[\s-]*day|2026-09-01|September 1/i);
+    expect(persistMock.mock.calls[0][0].dunningNoticeDate).toEqual(new Date('2026-09-01T00:00:00.000Z'));
     if (process.env.PRINT_LETTER) process.stdout.write(`\n${letter}\n`);
   });
 

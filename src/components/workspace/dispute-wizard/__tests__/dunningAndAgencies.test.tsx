@@ -72,7 +72,7 @@ describe('one collection notice date for one debt', () => {
   it('says what the date does, and how the window is measured', () => {
     useWizardContextMock.mockReturnValue(context({ dunningNoticeDate: '2026-01-01' }));
     render(<StepConfigure />);
-    expect(screen.getByLabelText('Collection notice date (optional)')).toHaveAccessibleDescription(/If more than 30 days have passed since this date, the letter says so/);
+    expect(screen.getByLabelText('Collection notice date (optional)')).toHaveAccessibleDescription(/you see a warning here\. It is for staff and is not printed in the letter/);
     expect(screen.getByRole('status')).toHaveTextContent('runs from the day the client received the notice');
   });
 });

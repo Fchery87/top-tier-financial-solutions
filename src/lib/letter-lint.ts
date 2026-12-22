@@ -54,6 +54,17 @@ const BUREAU_DEMAND_PATTERNS = [
   /\b(?:must|shall|required to|obligated to|demand(?:s|ing)?(?: that)?(?: you)?)\s+(?:\w+\s+){0,2}(?:investigate|verify|delete|remove)\b/i,
 ];
 
+/**
+ * Claims about the FDCPA validation window: whether it is open depends on when the client received the notice, which no
+ * letter may assert (the elapsed warning is for staff only). Asking for a reply within 30 days is not one of these.
+ */
+const VALIDATION_WINDOW_PATTERNS = [
+  /\b(?:30|thirty)[\s-]*day\s+(?:\w+\s+){0,2}?(?:period|window)\b/i,
+  /\bmore\s+than\s+(?:30|thirty)\s+days\b/i,
+  /\bwithin\s+(?:the\s+)?(?:30|thirty)[\s-]*days?\s+(?:of|after|from)\b[^.\n]{0,40}\bnotice\b/i,
+  /\b(?:(?:request|dispute)\s+is\s+timely|timely\s+(?:request|dispute))\b/i,
+];
+
 /** The block findings that apply to any text going into a letter, whether a whole letter or a note staff typed. */
 export function lintLetterText(text: string, options: { nonBureau?: boolean }): LetterLintFinding[] {
   const findings: LetterLintFinding[] = [];
@@ -65,6 +76,13 @@ export function lintLetterText(text: string, options: { nonBureau?: boolean }): 
       code: 'bureau_demand_to_non_bureau',
       severity: 'block',
       message: 'A furnisher or collector letter may not carry bureau demands or FCRA 611/623 claims.',
+    });
+  }
+  if (options.nonBureau && VALIDATION_WINDOW_PATTERNS.some(pattern => pattern.test(text))) {
+    findings.push({
+      code: 'validation_window_claim',
+      severity: 'block',
+      message: 'A letter may not say or suggest whether the 30-day validation window is open or has passed.',
     });
   }
   return findings;

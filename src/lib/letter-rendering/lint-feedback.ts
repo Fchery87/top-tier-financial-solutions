@@ -12,6 +12,7 @@ const FINDING_FEEDBACK: Record<string, string> = {
   threat_language: 'Remove threats and damages language.',
   statute_not_allowlisted: 'Cite only the statutes named in the instructions.',
   unknown_account_number: 'Mention only the account number shown in the account details, masked as given.',
+  validation_window_claim: 'Remove any statement about when a notice arrived or whether the request is inside or outside a 30-day period.',
   unknown_creditor: 'Name only the creditor and original creditor given in the account details, exactly as given.',
 };
 

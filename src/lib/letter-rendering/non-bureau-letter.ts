@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
 import {
-  dunningWindowNotice,
   formatRecipientAddress,
   isNonBureauMethodology,
   type NonBureauMethodology,
@@ -118,22 +117,16 @@ const SUBJECTS: Record<NonBureauMethodology, string> = {
   direct_dispute: 'Re: Courtesy Request to Review Account Reporting',
 };
 
-function methodologyParagraphs(
-  methodology: NonBureauMethodology,
-  dunningNoticeDate?: string | Date | null,
-): string[] {
+function methodologyParagraphs(methodology: NonBureauMethodology): string[] {
   switch (methodology) {
-    case 'debt_validation': {
-      const elapsed = dunningWindowNotice(dunningNoticeDate);
+    case 'debt_validation':
       return [
         'I am writing about the account below. Under the Fair Debt Collection Practices Act, 15 U.S.C. § 1692g, I request validation of this debt.',
-        ...(elapsed ? [`Note: ${elapsed}`] : []),
         'Please provide:',
         '1. The amount of the debt and how it was calculated',
         '2. The name of the current creditor to whom the debt is owed',
         '3. Documentation showing your authority to collect this debt',
       ];
-    }
     case 'goodwill':
       return [
         'I am writing to ask for a goodwill adjustment on the account below. This is a voluntary request, and I appreciate your consideration of my circumstances and account history.',
@@ -165,7 +158,6 @@ export function buildNonBureauFallbackBody(input: {
   /** The recipient-safe statement of the reason codes; see `getNonBureauReasonDescriptions`. */
   reasonDescription?: string;
   customReason?: string;
-  dunningNoticeDate?: string | Date | null;
   enclosures: string;
 }): string {
   const blocks = input.items.map((item, index) => [
@@ -176,7 +168,7 @@ export function buildNonBureauFallbackBody(input: {
     SUBJECTS[input.methodology],
     `Account: ${[...new Set(input.items.map(item => item.creditorName))].join(', ')}`,
     'To Whom It May Concern:',
-    ...methodologyParagraphs(input.methodology, input.dunningNoticeDate),
+    ...methodologyParagraphs(input.methodology),
     blocks.join('\n\n'),
   ];
   if (input.reasonDescription) sections.push(`Reason for this request: ${input.reasonDescription}`);

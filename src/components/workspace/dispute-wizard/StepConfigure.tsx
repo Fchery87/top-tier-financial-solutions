@@ -332,7 +332,7 @@ export function StepConfigure() {
               aria-describedby="dunningNoticeDate-help"
               onChange={event => setDunningNoticeDate(event.target.value)}
             />
-            <p id="dunningNoticeDate-help" className="text-xs text-muted-foreground">The date on the collector&apos;s first notice to the client. If more than 30 days have passed since this date, the letter says so.</p>
+            <p id="dunningNoticeDate-help" className="text-xs text-muted-foreground">The date on the collector&apos;s first notice to the client. It is recorded on the dispute. If more than 30 days have passed since this date, you see a warning here. It is for staff and is not printed in the letter.</p>
             {futureNotice && <p role="alert" className="text-sm text-destructive">The collection notice date cannot be in the future.</p>}
             {windowNotice && <p role="status" className="rounded-md bg-warning/10 p-3 text-sm text-warning">{windowNotice} The 30-day validation window runs from the day the client received the notice, so confirm when that was.</p>}
           </div>

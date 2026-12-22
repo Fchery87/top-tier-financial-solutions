@@ -65,16 +65,11 @@ export function isNonBureauMethodology(value: unknown): value is NonBureauMethod
   return typeof value === 'string' && (NON_BUREAU_METHODOLOGIES as readonly string[]).includes(value);
 }
 
-export function nonBureauStrategy(
-  methodology: string | undefined,
-  dunningNoticeDate?: string | Date | null,
-): string | null {
+export function nonBureauStrategy(methodology: string | undefined): string | null {
   if (!isNonBureauMethodology(methodology)) return null;
   switch (methodology) {
-    case 'debt_validation': {
-      const elapsed = dunningWindowNotice(dunningNoticeDate);
-      return `This is a debt-validation request under FDCPA 15 U.S.C. § 1692g. Request validation of the debt, the amount claimed, the name of the current creditor, and the authority to collect. Keep this request focused on collection validation.${elapsed ? ` INFORMATIONAL NOTICE: ${elapsed}` : ''}`;
-    }
+    case 'debt_validation':
+      return 'This is a debt-validation request under FDCPA 15 U.S.C. § 1692g. Request validation of the debt, the amount claimed, the name of the current creditor, and the authority to collect. Keep this request focused on collection validation. Do not say or suggest when a collection notice was sent or received, or that this request is inside or outside any time period.';
     case 'goodwill':
       return 'This is a goodwill request based on the account history and the consumer’s circumstances. Ask the creditor to consider a voluntary courtesy adjustment and keep the request focused on a voluntary accommodation.';
     case 'pay_for_delete':

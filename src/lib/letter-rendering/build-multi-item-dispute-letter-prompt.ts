@@ -26,7 +26,6 @@ export interface MultiItemDisputeLetterPromptInput {
   librarySelection?: Selection;
   methodology?: string;
   recipientAddress?: RecipientAddress;
-  dunningNoticeDate?: string | Date | null;
 }
 
 function formatCurrency(cents: number): string {
@@ -73,7 +72,7 @@ export function buildMultiItemDisputeLetterPrompt(params: MultiItemDisputeLetter
     return `Account ${index + 1}:\n- Creditor: ${item.creditorName}\n${item.originalCreditor ? `- Original Creditor: ${item.originalCreditor}\n` : ''}${maskedAccountNumber ? `- Account Number: ${maskedAccountNumber}\n` : ''}${item.disputedValue ? `- Reported information: ${reportedInfoToken(index)}\n` : ''}- Type: ${formatItemType(item.itemType)}\n${item.amount ? `- Amount: ${formatCurrency(item.amount)}\n` : ''}${item.dateReported ? `- Date Reported: ${formatCalendarDate(item.dateReported)}` : ''}`.trim();
   }).join('\n\n');
   const deterministicStrategy = nonBureauMethodology
-    ? nonBureauStrategy(nonBureauMethodology, params.dunningNoticeDate)
+    ? nonBureauStrategy(nonBureauMethodology)
     : null;
   const defaultStrategy = deterministicStrategy ?? (params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
     ? 'This is a courtesy request sent directly to the furnisher. Ask it to review and correct its reporting. Do not claim the furnisher is legally required to investigate.'
