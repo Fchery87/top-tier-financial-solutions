@@ -143,6 +143,13 @@ function evidenceDocumentIds(input: LetterGenerationBuilderInput): string[] | un
   return input.selectedEvidenceIds.length > 0 ? input.selectedEvidenceIds : undefined;
 }
 
+/** Date-only, exactly as typed, so no time zone moves it. */
+function dunningField(input: LetterGenerationBuilderInput, methodologyToUse: string): { dunningNoticeDate?: string } {
+  return methodologyToUse === 'debt_validation' && input.dunningNoticeDate
+    ? { dunningNoticeDate: input.dunningNoticeDate }
+    : {};
+}
+
 function methodology(input: LetterGenerationBuilderInput, summary: AIAnalysisSummary | null): string {
   return input.generationMethod === 'ai' ? (summary?.recommendedMethodology || input.selectedMethodology) : input.selectedMethodology;
 }
@@ -187,6 +194,7 @@ function combinedRequests(
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
         ...cycleField(input, entriesForThisBureau),
+        ...dunningField(input, context.methodologyToUse),
       },
     };
   });
@@ -236,6 +244,7 @@ function singleRequests(
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
         ...cycleField(input, [entry]),
+        ...dunningField(input, context.methodologyToUse),
       },
     };
   });

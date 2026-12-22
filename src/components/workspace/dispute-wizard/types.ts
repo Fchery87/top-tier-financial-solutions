@@ -1,4 +1,4 @@
-import { isSecondaryBureauId } from '@/lib/typed-dispute-items';
+import { isSecondaryBureauId, SECONDARY_BUREAU_IDS, SECONDARY_BUREAU_LABELS } from '@/lib/typed-dispute-items';
 import { Users, FileText, Target, CheckCircle } from 'lucide-react';
 import { WIZARD_REASON_PRESETS } from '@/lib/dispute-reason-codes';
 import type { HighRiskClaimType, ItemClaimConfirmation } from '@/lib/high-risk-claim-registry';
@@ -212,12 +212,7 @@ export const BUREAUS = [
 
 // Secondary consumer reporting agencies. Items are not tracked per secondary CRA,
 // so disputes sent to them cover every selected item.
-export const SECONDARY_BUREAUS = [
-  { code: 'lexisnexis', label: 'LexisNexis' },
-  { code: 'innovis', label: 'Innovis' },
-  { code: 'chexsystems', label: 'ChexSystems' },
-  { code: 'ews', label: 'Early Warning Services' },
-];
+export const SECONDARY_BUREAUS = SECONDARY_BUREAU_IDS.map((code) => ({ code, label: SECONDARY_BUREAU_LABELS[code] }));
 
 export function isSecondaryBureau(bureau: string): boolean {
   return isSecondaryBureauId(bureau.toLowerCase());

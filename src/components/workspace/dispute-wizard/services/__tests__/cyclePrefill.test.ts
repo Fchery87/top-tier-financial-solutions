@@ -22,6 +22,8 @@ describe('planCyclePrefill', () => {
     );
     expect(plan).toEqual({
       selectedItems: ['n-1', 'n-2'],
+      selectedPersonalItems: [],
+      selectedInquiryItems: [],
       itemBureaus: { 'n-1': ['experian'], 'n-2': ['transunion', 'experian'] },
       selectedBureaus: ['transunion', 'experian'],
       selectedEvidenceIds: ['doc-1', 'doc-2'],

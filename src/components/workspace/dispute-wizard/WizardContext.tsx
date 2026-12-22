@@ -175,6 +175,8 @@ interface WizardContextValue {
   setSelectedReasonCodes: React.Dispatch<React.SetStateAction<string[]>>;
   selectedDisputeType: string;
   recipientAddress: RecipientAddress | null;
+  dunningNoticeDate: string;
+  setDunningNoticeDate: React.Dispatch<React.SetStateAction<string>>;
   setRecipientAddress: React.Dispatch<React.SetStateAction<RecipientAddress | null>>;
 
   generatedLetters: GeneratedLetter[];
@@ -298,9 +300,13 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     selectedDisputeType,
     customReason,
     recipientAddress,
+    dunningNoticeDate,
+    setDunningNoticeDate,
     setRecipientAddress,
     handleToggleBureau,
   } = useDisputeWizardOptions();
+  // A collection notice date belongs to one client's debt; it never carries over to another client.
+  React.useEffect(() => { setDunningNoticeDate(''); }, [selectedClient?.id, setDunningNoticeDate]);
 
 
   // Round list prefill (`?client=&cycle=`): only preselection; every step check and server gate still runs.
@@ -544,6 +550,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     itemBureaus,
     disputeCycleId,
     recipientAddress,
+    dunningNoticeDate,
     generateLettersFromPlan,
     setCurrentStep,
     reviewStepId,
@@ -610,11 +617,13 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
   React.useEffect(() => {
     if (!pendingCycle) return;
     setPendingCycle(null);
-    const plan = planCyclePrefill(pendingCycle, negativeItems, itemAppearsOnBureau);
+    const plan = planCyclePrefill(pendingCycle, negativeItems, itemAppearsOnBureau, personalInfoItems, inquiryItems);
     setShowDraftRecovery(false);
     setPrefillNotices(plan.notices);
-    if (plan.selectedItems.length === 0) {
-      setPrefillNotices([...plan.notices, 'Nothing in this round list can be sent now. Choose items to dispute.']);
+    if (plan.selectedItems.length + plan.selectedPersonalItems.length + plan.selectedInquiryItems.length === 0) {
+      // An agency entry has no items of its own: keep the agency and let staff choose what it covers.
+      if (plan.selectedBureaus.length > 0) setSelectedBureaus(plan.selectedBureaus);
+      else setPrefillNotices([...plan.notices, 'Nothing in this round list can be sent now. Choose items to dispute.']);
       setCurrentStep(2);
       return;
     }
@@ -626,6 +635,8 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
       updateItemCustomReasonCode(reason.itemId, reason.reasonCode);
     }
     setSelectedItems(plan.selectedItems);
+    setSelectedPersonalItems(plan.selectedPersonalItems);
+    setSelectedInquiryItems(plan.selectedInquiryItems);
     setSelectedBureaus(plan.selectedBureaus);
     setSelectedEvidenceIds(plan.selectedEvidenceIds);
     // Letters go out as round 1-3; a later round list number is left for staff to map (owner's call).
@@ -638,7 +649,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     setDisputeCycleId(pendingCycle.id);
     setCurrentStep(3);
   }, [
-    pendingCycle, negativeItems, setShowDraftRecovery, setCurrentStep, setGenerationMethod, setItemDisputeInstructions,
+    pendingCycle, negativeItems, personalInfoItems, inquiryItems, setSelectedPersonalItems, setSelectedInquiryItems, setShowDraftRecovery, setCurrentStep, setGenerationMethod, setItemDisputeInstructions,
     updateItemInstruction, updateItemCustomReasonCode, setSelectedItems, setSelectedBureaus, setSelectedEvidenceIds, setDisputeRound,
   ]);
 
@@ -693,7 +704,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     operationError, setOperationError, showErrorModal, setShowErrorModal,
     showDraftRecovery, setShowDraftRecovery, draftMetadata, setDraftMetadata,
      selectedReasonCodes, setSelectedReasonCodes, selectedDisputeType,
-     recipientAddress, setRecipientAddress,
+     recipientAddress, setRecipientAddress, dunningNoticeDate, setDunningNoticeDate,
     generatedLetters, setGeneratedLetters, generating, setGenerating, generationProgress, setGenerationProgress,
     trackingNumbersByLetter, setTrackingNumbersByLetter, submissionMethodsByLetter, setSubmissionMethodsByLetter, bulkSendDate, setBulkSendDate, markingAsSent, setMarkingAsSent, bulkSentSuccess, setBulkSentSuccess, sentLetterIds,
     fetchClients, fetchNegativeItems, fetchDiscrepancies, fetchTriage, fetchEvidence, fetchMethodologies, fetchReasonCodes,

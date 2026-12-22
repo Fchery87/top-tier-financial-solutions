@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { businessDate } from '@/lib/letter-rendering/letter-dates';
 
 export const NON_BUREAU_METHODOLOGIES = [
   'debt_validation',
@@ -85,10 +86,11 @@ export function nonBureauStrategy(
   }
 }
 
-/** True when the request sent a dunning notice date that is not a valid date (the route answers 400). */
+/** True when the request sent a dunning notice date that is not a valid date, or is in the future (the route answers 400). */
 export function isInvalidDunningNoticeDate(value: unknown): boolean {
   if (value === undefined || value === null) return false;
-  return typeof value !== 'string' || !value.trim() || Number.isNaN(new Date(value).valueOf());
+  if (typeof value !== 'string' || !value.trim() || Number.isNaN(new Date(value).valueOf())) return true;
+  return value.trim().slice(0, 10) > businessDate();
 }
 
 /**

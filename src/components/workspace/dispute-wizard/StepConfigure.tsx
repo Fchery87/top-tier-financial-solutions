@@ -9,6 +9,8 @@ import { toast } from 'sonner';
 import { useWizardContext } from './WizardContext';
 import { EvidenceDocumentPicker } from './EvidenceDocumentPicker';
 import { HighRiskConfirmationPanel } from './HighRiskConfirmationPanel';
+import { businessDate } from '@/lib/letter-rendering/letter-dates';
+import { dunningWindowNotice } from '@/lib/non-bureau-dispute';
 import { BUREAUS, SECONDARY_BUREAUS, type RecipientAddress } from './types';
 
 interface CfpbEligibilityPreview {
@@ -31,6 +33,7 @@ export function StepConfigure() {
   const {
     selectedClient,
     selectedBureaus, disputeRound, setDisputeRound, targetRecipient, setTargetRecipient, priorDisputeId, setPriorDisputeId,
+    dunningNoticeDate, setDunningNoticeDate,
     selectedMethodology, setSelectedMethodology, recommendedMethodology,
     methodologies, loadingMethodologies,
     generationMethod, setGenerationMethod, combineItemsPerBureau, setCombineItemsPerBureau,
@@ -46,6 +49,9 @@ export function StepConfigure() {
     renderValidationMessages,
   } = ctx;
 
+  const today = businessDate();
+  const futureNotice = Boolean(dunningNoticeDate) && dunningNoticeDate > today;
+  const windowNotice = dunningWindowNotice(dunningNoticeDate);
   const totalSelected = selectedItems.length + selectedPersonalItems.length + selectedInquiryItems.length;
   const selectedCfpbItemIds = React.useMemo(
     () => [...selectedItems, ...selectedPersonalItems, ...selectedInquiryItems],
@@ -293,6 +299,25 @@ export function StepConfigure() {
             </div>
           )}
         </div>
+
+        {selectedMethodology === 'debt_validation' && targetRecipient !== 'cfpb' && (
+          <div className="space-y-2">
+            <label htmlFor="dunningNoticeDate" className="block text-sm font-medium">Collection notice date (optional)</label>
+            <Input
+              id="dunningNoticeDate"
+              type="date"
+              className="max-w-xs"
+              max={today}
+              value={dunningNoticeDate}
+              aria-invalid={futureNotice}
+              aria-describedby="dunningNoticeDate-help"
+              onChange={event => setDunningNoticeDate(event.target.value)}
+            />
+            <p id="dunningNoticeDate-help" className="text-xs text-muted-foreground">The date on the collector&apos;s first notice to the client. The letter states its 30-day window from it.</p>
+            {futureNotice && <p role="alert" className="text-sm text-destructive">The collection notice date cannot be in the future.</p>}
+            {windowNotice && <p role="status" className="rounded-md bg-warning/10 p-3 text-sm text-warning">{windowNotice}</p>}
+          </div>
+        )}
 
         {/* Manual review preference */}
         <div className="space-y-3 p-4 rounded-lg bg-secondary/10 border border-secondary/20">

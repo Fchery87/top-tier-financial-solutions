@@ -1,8 +1,12 @@
 import * as React from 'react';
+import type { DisputeItemKind } from '@/lib/typed-dispute-items';
 
 /** One next-round entry, as `GET /api/workspace/dispute-cycles/[id]` returns it. */
 export interface PrefillCycleItem {
   negativeItemId: string;
+  /** Absent on a tradeline entry saved before typed items. */
+  itemKind?: DisputeItemKind;
+  itemId?: string;
   bureaus: string[];
   reasonCode: string;
   reasonText: string;

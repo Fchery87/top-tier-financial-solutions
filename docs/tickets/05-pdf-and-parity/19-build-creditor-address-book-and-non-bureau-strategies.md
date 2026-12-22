@@ -20,3 +20,4 @@ Give staff a real Creditor/Collector Address Book (eliminating blank non-bureau 
 ## Notes
 
 - Verify `generateMultiItemFallbackLetter` also respects `targetRecipient` and `methodology` instead of unconditionally emitting FCRA reinvestigation/MOV language.
+- Collection notice date field in the wizard (audit batch D2): design mode INHERIT. Source: the labelled fields and inline status text of `StepConfigure.tsx` under `docs/DESIGN-SYSTEM.md`. Shown for the debt_validation strategy only, sent date-only as `dunningNoticeDate`, never a future date.

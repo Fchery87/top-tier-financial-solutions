@@ -54,6 +54,8 @@ export interface LetterGenerationBuilderInput {
   /** Round list prefill: the dispute cycle the letters are generated from. */
   disputeCycleId?: string | null;
   recipientAddress?: RecipientAddress | null;
+  /** The collection notice date as typed (YYYY-MM-DD), for debt-validation letters only. */
+  dunningNoticeDate?: string;
 }
 
 export interface LetterGenerationRequestBody {
@@ -79,6 +81,7 @@ export interface LetterGenerationRequestBody {
   /** The round list (dispute cycle) the letter comes from; the server re-checks it. */
   disputeCycleId?: string;
   recipientAddress?: RecipientAddress;
+  dunningNoticeDate?: string;
 }
 
 export interface LetterGenerationRequestPlan {

@@ -13,6 +13,7 @@ export function useDisputeWizardOptions() {
   const [selectedDisputeType, _setSelectedDisputeType] = React.useState('standard');
   const [customReason, _setCustomReason] = React.useState('');
   const [recipientAddress, setRecipientAddress] = React.useState<RecipientAddress | null>(null);
+  const [dunningNoticeDate, setDunningNoticeDate] = React.useState('');
 
   const handleToggleBureau = React.useCallback((bureau: string) => {
     setSelectedBureaus(prev => prev.includes(bureau) ? prev.filter(b => b !== bureau) : [...prev, bureau]);
@@ -38,6 +39,8 @@ export function useDisputeWizardOptions() {
     selectedDisputeType,
     customReason,
     recipientAddress,
+    dunningNoticeDate,
+    setDunningNoticeDate,
     setRecipientAddress,
     handleToggleBureau,
   };

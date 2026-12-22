@@ -21,6 +21,7 @@ import { ResponseReviewQueue } from '@/components/workspace/disputes/ResponseRev
 import { findDisputeFromQuery } from '@/lib/workspace-dispute-navigation';
 import { toast } from 'sonner';
 import { letterGenerationNotice } from '@/lib/letter-generation-notice';
+import { SECONDARY_BUREAU_IDS, SECONDARY_BUREAU_LABELS } from '@/lib/typed-dispute-items';
 
 interface Dispute {
   id: string; client_id: string; client_name: string; negative_item_id: string | null;
@@ -44,10 +45,7 @@ const STATUS_OPTIONS = [
 const BUREAU_OPTIONS = [
   { value: 'all', label: 'All Bureaus' }, { value: 'transunion', label: 'TransUnion' },
   { value: 'experian', label: 'Experian' }, { value: 'equifax', label: 'Equifax' },
-  { value: 'lexisnexis', label: 'LexisNexis' }, { value: 'innovis', label: 'Innovis' },
-  { value: 'sagestream', label: 'SageStream' }, { value: 'ars', label: 'ARS' },
-  { value: 'corelogic', label: 'CoreLogic' }, { value: 'chexsystems', label: 'ChexSystems' },
-  { value: 'ews', label: 'Early Warning Services' },
+  ...SECONDARY_BUREAU_IDS.map((value) => ({ value, label: SECONDARY_BUREAU_LABELS[value] })),
 ];
 
 function readPref<T>(key: string, prefKey: string, field: string, fallback: T): T {

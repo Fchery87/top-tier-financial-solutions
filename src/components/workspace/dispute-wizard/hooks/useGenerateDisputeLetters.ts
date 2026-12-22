@@ -53,6 +53,7 @@ interface UseGenerateDisputeLettersOptions {
   /** Round list prefill: the dispute cycle sent with each letter request. */
   disputeCycleId?: string | null;
   recipientAddress?: RecipientAddress | null;
+  dunningNoticeDate?: string;
   generateLettersFromPlan: (
     requests: LetterGenerationRequestPlan[],
     options?: { onError?: (error: unknown, request: LetterGenerationRequestPlan) => void },
@@ -97,6 +98,7 @@ export function useGenerateDisputeLetters({
   itemBureaus,
   disputeCycleId,
   recipientAddress,
+  dunningNoticeDate,
   generateLettersFromPlan,
   setCurrentStep,
   reviewStepId,
@@ -134,6 +136,7 @@ export function useGenerateDisputeLetters({
       itemBureaus,
       disputeCycleId,
       recipientAddress,
+      dunningNoticeDate,
     };
   }, [
     selectedClient,
@@ -164,6 +167,7 @@ export function useGenerateDisputeLetters({
     itemBureaus,
     disputeCycleId,
     recipientAddress,
+    dunningNoticeDate,
   ]);
 
   const highRiskTargets = React.useMemo(() => (builderInput ? highRiskClaimTargets(builderInput) : []), [builderInput]);

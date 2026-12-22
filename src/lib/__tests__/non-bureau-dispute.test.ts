@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { isInvalidDunningNoticeDate } from '@/lib/non-bureau-dispute';
+import { describe, expect, it, vi } from 'vitest';
 import {
   creditorAddressSchema,
   dunningWindowNotice,
@@ -40,5 +41,15 @@ describe('non-bureau dispute policy', () => {
   it('surfaces an elapsed dunning window notice', () => {
     expect(dunningWindowNotice('2026-01-01', new Date('2026-02-15'))).toContain('30-day FDCPA validation window has elapsed');
     expect(dunningWindowNotice('2026-02-01', new Date('2026-02-15'))).toBeNull();
+  });
+});
+
+describe('dunning notice date in the future', () => {
+  it('is invalid after the New York business date, and today is allowed', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-22T04:00:00.000Z'));
+    expect(isInvalidDunningNoticeDate('2026-12-22')).toBe(true);
+    expect(isInvalidDunningNoticeDate('2026-12-21')).toBe(false);
+    vi.useRealTimers();
   });
 });

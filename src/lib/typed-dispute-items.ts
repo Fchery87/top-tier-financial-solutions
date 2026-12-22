@@ -7,6 +7,11 @@ export const SECONDARY_BUREAU_IDS = [
   'lexisnexis', 'innovis', 'sagestream', 'ars', 'corelogic', 'chexsystems', 'ews',
 ] as const;
 export type SecondaryBureauId = (typeof SECONDARY_BUREAU_IDS)[number];
+/** Short names for pickers and filters, client-safe; letter names and addresses come from the dispute config. */
+export const SECONDARY_BUREAU_LABELS: Record<SecondaryBureauId, string> = {
+  lexisnexis: 'LexisNexis', innovis: 'Innovis', sagestream: 'SageStream', ars: 'ARS',
+  corelogic: 'CoreLogic', chexsystems: 'ChexSystems', ews: 'Early Warning Services',
+};
 
 export const BIG_THREE_BUREAU_IDS = ['transunion', 'experian', 'equifax'] as const;
 export const ALL_BUREAU_IDS = [...BIG_THREE_BUREAU_IDS, ...SECONDARY_BUREAU_IDS] as const;
