@@ -1,4 +1,5 @@
 import type { LetterLintContext } from '@/lib/letter-lint';
+import { DECRYPTION_FAILED, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -39,6 +40,9 @@ function parseSnapshot(value: string | null | undefined): LetterLintContext | nu
 
 export function buildLetterLintContextForDispute(input: {
   reasonCodes: string[];
+  /** `disputes.creditor_name` exactly as stored (encrypted, or legacy plaintext). */
+  storedCreditorName?: string | null;
+  /** A creditor name from the dispute's item, used when the stored one is absent or unreadable. */
   creditorName?: string | null;
   originalCreditor?: string | null;
   accountNumber?: string | null;
@@ -46,17 +50,33 @@ export function buildLetterLintContextForDispute(input: {
   identityTheftFlag?: boolean;
   letterContextSnapshot?: string | null;
 }): LetterLintContext {
-  const snapshot = parseSnapshot(input.letterContextSnapshot);
-  if (snapshot) return snapshot;
+  const storedName = readableCreditorName(input.storedCreditorName);
+  // Fails closed: with an unreadable creditor and no other one, the lint's allowlist would be empty and check nothing.
+  // The decryption placeholder in a snapshot or item name is such an unreadable creditor, never a creditor to match.
+  const checked = (context: LetterLintContext): LetterLintContext => {
+    let placeholder = false;
+    const readable = (value: string | undefined) => {
+      if (value?.trim() === DECRYPTION_FAILED) placeholder = true;
+      return readableDecryptedValue(value) ?? undefined;
+    };
+    const items = context.items.map((item) => ({ ...item, creditorName: readable(item.creditorName), originalCreditor: readable(item.originalCreditor) }));
+    const unreadable = placeholder || Boolean(input.storedCreditorName && !storedName);
+    return unreadable && !items.some((item) => item.creditorName || item.originalCreditor)
+      ? { ...context, items, creditorUnverifiable: true }
+      : { ...context, items };
+  };
 
-  return {
+  const snapshot = parseSnapshot(input.letterContextSnapshot);
+  if (snapshot) return checked(snapshot);
+
+  return checked({
     reasonCodes: input.reasonCodes,
     items: [{
-      creditorName: input.creditorName || undefined,
+      creditorName: storedName || input.creditorName || undefined,
       originalCreditor: input.originalCreditor || undefined,
       accountNumber: input.accountNumber || undefined,
       bureau: input.bureau || undefined,
     }],
     identityTheftFlag: input.identityTheftFlag ?? input.reasonCodes.includes('identity_theft'),
-  };
+  });
 }

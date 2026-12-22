@@ -14,6 +14,7 @@ vi.mock('@/lib/rate-limit', () => ({ sensitiveLimiter: {} }));
 vi.mock('@/lib/db-encryption', () => ({
   decryptClientData: vi.fn((data) => data),
   decryptDisputeData: vi.fn((data) => data),
+  readableCreditorName: (value: string | null) => value,
 }));
 
 function selectBuilder(result: unknown[]) {

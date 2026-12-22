@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const txMock = vi.hoisted(() => ({
   insert: vi.fn(() => ({ values: vi.fn().mockResolvedValue(undefined) })),
@@ -319,5 +319,33 @@ describe('persistGeneratedDisputeDraft', () => {
       await persistGeneratedDisputeDraft({ ...baseSent, status: 'draft' });
       expect(txMock.select).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('disputes.creditor_name at rest', () => {
+  const previousKey = process.env.ENCRYPTION_KEY;
+  beforeAll(() => { process.env.ENCRYPTION_KEY = 'ab'.repeat(32); });
+  afterAll(() => {
+    if (previousKey === undefined) delete process.env.ENCRYPTION_KEY;
+    else process.env.ENCRYPTION_KEY = previousKey;
+  });
+  beforeEach(() => {
+    vi.resetAllMocks();
+    dbMock.transaction.mockImplementation(async (callback: (tx: typeof txMock) => Promise<unknown>) => callback(txMock));
+    txMock.insert.mockImplementation(() => ({ values: vi.fn().mockResolvedValue(undefined) }));
+  });
+
+  it.each(['plaintext', 'already encrypted'])('is written encrypted once when the input is %s', async (shape) => {
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    const { encrypt, decrypt } = await import('@/lib/encryption');
+    await persistGeneratedDisputeDraft({
+      clientId: 'client-1', bureau: 'experian', disputeReason: 'verification_required', disputeType: 'standard',
+      round: 1, reasonCodes: ['verification_required'], policyDecision: APPROVED_DECISION, generatedByAi: false,
+      letterContent: 'Please investigate', items: [{ kind: 'tradeline' }],
+      creditorName: shape === 'plaintext' ? 'Acme Bank' : encrypt('Acme Bank'),
+    });
+    const stored = txMock.insert.mock.results[0].value.values.mock.calls[0][0].creditorName;
+    expect(stored).not.toContain('Acme');
+    expect(decrypt(stored)).toBe('Acme Bank');
   });
 });

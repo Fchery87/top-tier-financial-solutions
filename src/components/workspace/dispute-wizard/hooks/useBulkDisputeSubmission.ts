@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { toast } from 'sonner';
+import { defaultSubmissionRecipient, readSubmissionRefusal } from '@/lib/disputes/submission-form';
 import type { Client, GeneratedLetter, TargetRecipient } from '../types';
 
 interface UseBulkDisputeSubmissionOptions {
@@ -13,9 +14,8 @@ export function useBulkDisputeSubmission({
   getGeneratedLetters,
   getTargetRecipient,
 }: UseBulkDisputeSubmissionOptions) {
-  const [bulkTrackingNumber, setBulkTrackingNumber] = React.useState('');
-  const [trackingNumbersByBureau, setTrackingNumbersByBureau] = React.useState<Record<string, string>>({});
-  const [bulkSubmissionMethod, setBulkSubmissionMethod] = React.useState('online');
+  const [trackingNumbersByLetter, setTrackingNumbersByLetter] = React.useState<Record<string, string>>({});
+  const [submissionMethodsByLetter, setSubmissionMethodsByLetter] = React.useState<Record<string, string>>({});
   const [bulkSendDate, setBulkSendDate] = React.useState('');
   const [markingAsSent, setMarkingAsSent] = React.useState(false);
   const [bulkSentSuccess, setBulkSentSuccess] = React.useState(false);
@@ -24,6 +24,10 @@ export function useBulkDisputeSubmission({
     const selectedClient = getSelectedClient();
     const generatedLetters = getGeneratedLetters();
     if (!selectedClient || generatedLetters.length === 0) return;
+    if (generatedLetters.some((letter) => !submissionMethodsByLetter[letter.id])) {
+      toast.error('Choose a submission method for every letter.');
+      return;
+    }
 
     setMarkingAsSent(true);
     setBulkSentSuccess(false);
@@ -33,26 +37,30 @@ export function useBulkDisputeSubmission({
       responseDeadline.setDate(responseDeadline.getDate() + 30);
 
       for (const letter of generatedLetters) {
-        const bureau = letter.bureau.trim().toLowerCase();
         const targetRecipient = getTargetRecipient();
-        const submissionRecipient = targetRecipient === 'bureau' ? letter.bureau : targetRecipient;
+        const submissionRecipient = defaultSubmissionRecipient({
+          targetRecipient,
+          bureau: letter.bureau,
+          creditorName: letter.items?.[0]?.creditorName,
+        });
         const response = await fetch(`/api/workspace/disputes/${letter.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             status: 'sent',
-            trackingNumber: (trackingNumbersByBureau[bureau] ?? bulkTrackingNumber) || null,
+            trackingNumber: trackingNumbersByLetter[letter.id] || null,
             sentAt: sendDate.toISOString(),
             responseDeadline: responseDeadline.toISOString(),
-            submissionMethod: bulkSubmissionMethod,
+            submissionMethod: submissionMethodsByLetter[letter.id],
             submissionRecipient,
             submissionDate: sendDate.toISOString(),
           }),
         });
 
         if (!response.ok) {
-          const body = await response.json().catch(() => ({}));
-          throw new Error(typeof body.error === 'string' ? body.error : `Failed to mark ${letter.id} as sent`);
+          const { message, blockers } = readSubmissionRefusal(await response.json().catch(() => null), 'Failed to save some disputes. Please try again.');
+          toast.error(blockers.length > 0 ? `${message}: ${blockers.join(', ')}` : message);
+          return;
         }
       }
       setBulkSentSuccess(true);
@@ -64,21 +72,18 @@ export function useBulkDisputeSubmission({
     }
   }, [
     bulkSendDate,
-    bulkTrackingNumber,
-    bulkSubmissionMethod,
+    submissionMethodsByLetter,
     getGeneratedLetters,
     getSelectedClient,
     getTargetRecipient,
-    trackingNumbersByBureau,
+    trackingNumbersByLetter,
   ]);
 
   return {
-    bulkTrackingNumber,
-    setBulkTrackingNumber,
-    trackingNumbersByBureau,
-    setTrackingNumbersByBureau,
-    bulkSubmissionMethod,
-    setBulkSubmissionMethod,
+    trackingNumbersByLetter,
+    setTrackingNumbersByLetter,
+    submissionMethodsByLetter,
+    setSubmissionMethodsByLetter,
     bulkSendDate,
     setBulkSendDate,
     markingAsSent,

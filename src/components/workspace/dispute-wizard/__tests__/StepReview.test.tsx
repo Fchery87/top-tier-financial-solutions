@@ -25,8 +25,6 @@ function buildContext() {
       combined: false,
     }],
     setGeneratedLetters: vi.fn(),
-    bulkTrackingNumber: '',
-    setBulkTrackingNumber: vi.fn(),
     bulkSendDate: '',
     setBulkSendDate: vi.fn(),
     markingAsSent: false,
@@ -55,6 +53,45 @@ describe('StepReview Letter Studio integration', () => {
       disputeId: 'draft-1',
       initialLetter: 'Generated draft',
     });
+  });
+
+  const twoLetters = () => {
+    const context = buildContext();
+    const creditorLetter = (id: string, creditorName: string) => ({ ...context.generatedLetters[0], id, bureau: 'direct', items: [{ id, kind: 'tradeline', creditorName }] });
+    return {
+      ...context,
+      targetRecipient: 'collector',
+      generatedLetters: [creditorLetter('draft-a', 'Acme Collections'), creditorLetter('draft-b', 'Beta Recovery')],
+    };
+  };
+
+  it('labels each creditor letter by creditor, with its own method and tracking number', () => {
+    const setSubmissionMethodsByLetter = vi.fn();
+    const setTrackingNumbersByLetter = vi.fn();
+    useWizardContextMock.mockReturnValue({ ...twoLetters(), submissionMethodsByLetter: { 'draft-a': 'email' }, setSubmissionMethodsByLetter, setTrackingNumbersByLetter });
+
+    render(<StepReview />);
+    expect(screen.getByLabelText('Acme Collections submission method')).toHaveValue('email');
+    expect(screen.getByLabelText('Beta Recovery submission method')).toHaveValue('');
+    fireEvent.change(screen.getByLabelText('Beta Recovery submission method'), { target: { value: 'certified_mail' } });
+    fireEvent.change(screen.getByLabelText('Beta Recovery tracking number'), { target: { value: 'B-1' } });
+
+    expect(setSubmissionMethodsByLetter).toHaveBeenCalledWith({ 'draft-a': 'email', 'draft-b': 'certified_mail' });
+    expect(setTrackingNumbersByLetter).toHaveBeenCalledWith({ 'draft-b': 'B-1' });
+    expect(screen.getByRole('button', { name: /mark all 2 disputes as sent/i })).toBeDisabled();
+  });
+
+  it('labels CFPB letters "CFPB", the recipient they are recorded as sent to', () => {
+    useWizardContextMock.mockReturnValue({ ...twoLetters(), targetRecipient: 'cfpb' });
+    render(<StepReview />);
+    expect(screen.getByLabelText('CFPB 1 (Acme Collections) submission method')).toBeInTheDocument();
+    expect(screen.getByLabelText('CFPB 2 (Beta Recovery) submission method')).toBeInTheDocument();
+  });
+
+  it('enables Mark All once every letter has a method', () => {
+    useWizardContextMock.mockReturnValue({ ...twoLetters(), submissionMethodsByLetter: { 'draft-a': 'email', 'draft-b': 'email' } });
+    render(<StepReview />);
+    expect(screen.getByRole('button', { name: /mark all 2 disputes as sent/i })).toBeEnabled();
   });
 
   it('goes back to the configuration step from the AI analysis summary', () => {

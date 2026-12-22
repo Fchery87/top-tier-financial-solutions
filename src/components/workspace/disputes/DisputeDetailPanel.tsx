@@ -11,6 +11,7 @@ import { LetterStudio } from '@/components/workspace/disputes/LetterStudio';
 import { EvidencePacketPanel } from '@/components/workspace/disputes/EvidencePacketPanel';
 import { letterGenerationNotice } from '@/lib/letter-generation-notice';
 import { CfpbComplaintPacket } from '@/components/workspace/disputes/CfpbComplaintPacket';
+import { MarkAsSentDialog } from '@/components/workspace/disputes/MarkAsSentDialog';
 
 interface Dispute {
   id: string;
@@ -168,9 +169,7 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged }:
   const [submitting, setSubmitting] = React.useState(false);
   const [creatingDraft, setCreatingDraft] = React.useState(false);
   const [showEvidencePacket, setShowEvidencePacket] = React.useState(false);
-  const [sendMethod, setSendMethod] = React.useState('online');
-  const [sendTracking, setSendTracking] = React.useState('');
-  const [markingSent, setMarkingSent] = React.useState(false);
+  const [showMarkAsSent, setShowMarkAsSent] = React.useState(false);
 
   React.useEffect(() => {
     if (dispute) {
@@ -282,38 +281,6 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged }:
     }
   };
 
-  const handleMarkAsSent = async () => {
-    if (!dispute || !['draft', 'ready'].includes(dispute.status)) return;
-    setMarkingSent(true);
-    try {
-      const sentAt = new Date().toISOString();
-      const response = await fetch(`/api/workspace/disputes/${dispute.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          status: 'sent',
-          sentAt,
-          submissionDate: sentAt,
-          submissionMethod: sendMethod,
-          submissionRecipient: dispute.bureau,
-          trackingNumber: sendTracking || null,
-        }),
-      });
-      const payload: unknown = await response.json().catch(() => null);
-      if (!response.ok) {
-        toast.error(getErrorMessage(payload, 'Failed to mark dispute as sent'));
-        return;
-      }
-      toast.success('Dispute marked as sent.');
-      onResponseLogged();
-      onClose();
-    } catch {
-      toast.error('Failed to mark dispute as sent');
-    } finally {
-      setMarkingSent(false);
-    }
-  };
-
   const handleEvidenceUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const [file] = Array.from(event.target.files || []);
     if (!dispute || !file) return;
@@ -403,21 +370,17 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged }:
 
                 {['draft', 'ready'].includes(dispute.status) && (
                   <div className="rounded-lg border border-secondary/30 bg-secondary/5 p-3">
-                    <p className="text-sm font-medium">Mark as Sent</p>
-                    <p className="mt-1 text-xs text-muted-foreground">Record the bureau submission and start the response clock.</p>
-                    <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-                      <select aria-label="Submission method" value={sendMethod} onChange={(event) => setSendMethod(event.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm">
-                        <option value="online">Online portal</option>
-                        <option value="certified_mail">Certified mail</option>
-                        <option value="regular_mail">Regular mail</option>
-                        <option value="email">Email</option>
-                      </select>
-                      <Input aria-label="Tracking number" placeholder="Tracking number (optional)" value={sendTracking} onChange={(event) => setSendTracking(event.target.value)} />
-                    </div>
-                    <Button className="mt-3 w-full" onClick={handleMarkAsSent} disabled={markingSent}>
-                      {markingSent ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                    <p className="text-sm font-medium">Submission</p>
+                    <p className="mt-1 text-xs text-muted-foreground">Record the submission and start the response clock.</p>
+                    <Button className="mt-3 w-full" onClick={() => setShowMarkAsSent(true)}>
                       Mark as Sent
                     </Button>
+                    <MarkAsSentDialog
+                      dispute={dispute}
+                      open={showMarkAsSent}
+                      onClose={() => setShowMarkAsSent(false)}
+                      onSent={() => { setShowMarkAsSent(false); onResponseLogged(); onClose(); }}
+                    />
                   </div>
                 )}
 

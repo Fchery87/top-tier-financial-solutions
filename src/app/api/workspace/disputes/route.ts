@@ -8,7 +8,7 @@ import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { sensitiveLimiter } from '@/lib/rate-limit';
-import { decryptDisputeData, decryptClientData, decryptPersonalInfoDisputeData, readableDecryptedValue } from '@/lib/db-encryption';
+import { readableCreditorName, decryptDisputeData, decryptClientData, decryptPersonalInfoDisputeData, readableDecryptedValue } from '@/lib/db-encryption';
 import { PERSONAL_INFO_UNREADABLE_BODY } from '@/lib/disputes/personal-info-refusal';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
@@ -45,18 +45,6 @@ function safeDecryptClientName(client: { firstName: string; lastName: string } |
     // Keep endpoint functional when ENCRYPTION_KEY is not configured in local/dev.
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.error', error: error });
     return 'Unknown';
-  }
-}
-
-function safeDecryptCreditorName(creditorName: string | null): string | null {
-  try {
-    const decryptedDispute = decryptDisputeData({ creditorName });
-    return typeof decryptedDispute.creditorName === 'string'
-      ? decryptedDispute.creditorName
-      : null;
-  } catch (error) {
-    logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.error', error: error });
-    return null;
   }
 }
 
@@ -584,6 +572,7 @@ async function getHandler(request: NextRequest) {
             disputeType: disputes.disputeType,
             status: disputes.status,
             round: disputes.round,
+            escalationPath: disputes.escalationPath,
             letterContent: disputes.letterContent,
             trackingNumber: disputes.trackingNumber,
             sentAt: disputes.sentAt,
@@ -655,6 +644,8 @@ async function getHandler(request: NextRequest) {
           item_kind: d.itemKind,
           item_id: d.itemId,
           bureau: d.bureau,
+          // Who the letter is addressed to, so Mark as Sent records the actual recipient.
+          target_recipient: d.escalationPath ?? null,
           dispute_reason: d.disputeReason,
           dispute_type: d.disputeType,
           status: d.status,
@@ -672,7 +663,7 @@ async function getHandler(request: NextRequest) {
           reason_codes: d.reasonCodes || null,
           analysis_confidence: d.analysisConfidence ?? null,
           auto_selected: d.autoSelected ?? null,
-          creditor_name: safeDecryptCreditorName(d.creditorName),
+          creditor_name: readableCreditorName(d.creditorName),
           account_number: d.accountNumber,
           created_at: d.createdAt?.toISOString(),
           updated_at: d.updatedAt?.toISOString(),

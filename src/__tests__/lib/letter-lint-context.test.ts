@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildLetterLintContextForDispute } from '@/lib/letter-lint-context';
+import { lintGeneratedLetter } from '@/lib/letter-lint';
 
 describe('buildLetterLintContextForDispute', () => {
   it('uses a valid persisted snapshot before legacy dispute fields', () => {
@@ -48,5 +49,47 @@ describe('buildLetterLintContextForDispute', () => {
 
     expect(context.reasonCodes).toEqual(['fallback']);
     expect(context.items[0]?.creditorName).toBe('Fallback Creditor');
+  });
+});
+
+describe('a stored creditor name that cannot be read', () => {
+  // Ciphertext shape that no key here decrypts.
+  const UNREADABLE = `v3:gone-key:${'a'.repeat(24)}:${'b'.repeat(32)}:${'c'.repeat(16)}`;
+  const LETTER = 'Creditor Name: Unrelated Bank\nPlease investigate.';
+  const lint = (input: Partial<Parameters<typeof buildLetterLintContextForDispute>[0]>) =>
+    lintGeneratedLetter(LETTER, buildLetterLintContextForDispute({ reasonCodes: ['verification_required'], ...input }));
+  const snapshot = (item: Record<string, unknown>) => JSON.stringify({ reasonCodes: ['verification_required'], items: [item] });
+
+  it.each([
+    ['with no snapshot', {}],
+    ['with a snapshot that names no creditor', { letterContextSnapshot: snapshot({ accountNumber: '****1111' }) }],
+  ])('blocks the letter with fixed text and no ciphertext, %s', (_label, extra) => {
+    const result = lint({ storedCreditorName: UNREADABLE, ...extra });
+    expect(result.blocked).toBe(true);
+    expect(result.findings).toContainEqual(expect.objectContaining({ code: 'creditor_unverifiable', severity: 'block' }));
+    expect(JSON.stringify(result)).not.toContain('gone-key');
+  });
+
+  it('still checks against a valid snapshot or another trusted creditor', () => {
+    for (const extra of [{ letterContextSnapshot: snapshot({ creditorName: 'Unrelated Bank' }) }, { originalCreditor: 'Unrelated Bank' }, { creditorName: 'Unrelated Bank' }]) {
+      expect(lint({ storedCreditorName: UNREADABLE, ...extra }).findings.map((finding) => finding.code)).toEqual([]);
+    }
+  });
+
+  it('does not count the unreadable placeholder in a snapshot or item name as a creditor', () => {
+    const PLACEHOLDER = '[decryption-failed]';
+    for (const input of [
+      { storedCreditorName: UNREADABLE, letterContextSnapshot: snapshot({ creditorName: PLACEHOLDER }) },
+      { storedCreditorName: UNREADABLE, creditorName: PLACEHOLDER, originalCreditor: PLACEHOLDER },
+      // Never widens the check either: with nothing stored, a placeholder still means the creditor is unknown.
+      { storedCreditorName: null, letterContextSnapshot: snapshot({ creditorName: PLACEHOLDER }) },
+    ]) {
+      expect(lint(input).findings.map((finding) => finding.code)).toEqual(['creditor_unverifiable']);
+    }
+  });
+
+  it('changes nothing for a dispute that never had a creditor name, and reads a legacy plaintext one', () => {
+    expect(lint({ storedCreditorName: null }).findings).toEqual([]);
+    expect(lint({ storedCreditorName: 'Acme Bank' }).findings.map((finding) => finding.code)).toEqual(['unknown_creditor']);
   });
 });

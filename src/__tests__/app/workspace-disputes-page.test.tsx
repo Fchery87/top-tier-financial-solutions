@@ -34,6 +34,11 @@ vi.mock('@/components/workspace/disputes/DisputeDetailPanel', () => ({
     open ? <div data-testid="dispute-detail-panel">{dispute?.id}</div> : null
   ),
 }));
+vi.mock('@/components/workspace/disputes/MarkAsSentDialog', () => ({
+  MarkAsSentDialog: ({ open, dispute }: { open: boolean; dispute: { id: string } | null }) => (
+    open ? <div data-testid="mark-as-sent-dialog">{dispute?.id}</div> : null
+  ),
+}));
 vi.mock('@/components/workspace/disputes/ResponseReviewQueue', () => ({
   ResponseReviewQueue: ({
     disputes,
@@ -55,7 +60,7 @@ vi.mock('@/components/ui/Card', () => ({
   CardContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
 vi.mock('@/components/ui/Button', () => ({
-  Button: ({ children }: { children: React.ReactNode }) => <button type="button">{children}</button>,
+  Button: ({ children, onClick }: { children: React.ReactNode; onClick?: React.MouseEventHandler }) => <button type="button" onClick={onClick}>{children}</button>,
 }));
 vi.mock('@/components/workspace/StatusBadge', () => ({
   StatusBadge: ({ status }: { status: string }) => <span>{status}</span>,
@@ -104,6 +109,22 @@ describe('Workspace disputes deep links', () => {
     await waitFor(() => {
       expect(screen.getByTestId('dispute-detail-panel')).toHaveTextContent('dispute-deep-link');
     });
+  });
+
+  it.each(['draft', 'ready'])('opens the Mark as Sent dialog from a %s row without opening the detail panel', async (status) => {
+    searchParams.delete('dispute');
+    searchParams.set('status', 'all');
+    vi.mocked(global.fetch).mockImplementation(() => Promise.resolve(new Response(
+      JSON.stringify({ disputes: [{ ...dispute, id: 'unsent', status }] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )));
+
+    render(<DisputesPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark as Sent' }));
+
+    expect(screen.getByTestId('mark-as-sent-dialog')).toHaveTextContent('unsent');
+    expect(screen.queryByTestId('dispute-detail-panel')).not.toBeInTheDocument();
+    searchParams.delete('status');
   });
 
   it('loads the response-review queue and opens its selected dispute', async () => {

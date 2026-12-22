@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { desc, eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
+import { readableCreditorName } from '@/lib/db-encryption';
 import { disputes, disputeLetterRevisions } from '@/db/schema';
 import { buildLetterLintContextForDispute } from '@/lib/letter-lint-context';
 import { lintGeneratedLetter, type LetterLintFinding } from '@/lib/letter-lint';
@@ -16,6 +17,8 @@ export interface GenerationMetadata {
 }
 
 export interface DisputeWorkflowRow {
+  /** `disputes.creditor_name` as stored, so the lint can tell an unreadable name from no name. */
+  storedCreditorName?: string | null;
   id: string;
   status: string | null;
   sentAt: Date | null;
@@ -104,7 +107,8 @@ function parseLockedDispute(value: unknown): DisputeWorkflowRow | null {
     sentAt: getDate(value.sent_at),
     letterContent: getString(value.letter_content),
     reasonCodes: getReasonCodes(value.reason_codes),
-    creditorName: getString(value.creditor_name),
+    creditorName: readableCreditorName(getString(value.creditor_name)),
+    storedCreditorName: getString(value.creditor_name),
     originalCreditor: getString(value.original_creditor),
     accountNumber: getString(value.account_number),
     bureau: getString(value.bureau),
@@ -196,6 +200,7 @@ export async function saveDisputeLetterInTransaction(
 
       const lint = lintGeneratedLetter(input.content, buildLetterLintContextForDispute({
         reasonCodes: dispute.reasonCodes,
+        storedCreditorName: dispute.storedCreditorName,
         creditorName: dispute.creditorName,
         originalCreditor: dispute.originalCreditor,
         accountNumber: dispute.accountNumber,

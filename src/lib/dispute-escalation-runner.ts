@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { and, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { clients, disputes, negativeItems, creditAccounts, tasks } from '@/db/schema';
+import { lockRestorationEngagementShared, soleActiveRestorationEngagementId } from '@/lib/engagement-active';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { setSetting } from '@/lib/settings-service';
@@ -25,6 +26,8 @@ export type EscalationSkipReason =
   | { dispute_id: string; reason: 'letter_identity_incomplete'; missing: LetterIdentityField[] }
   | { dispute_id: string; reason: 'engagement_refused' }
   | { dispute_id: string; reason: 'letter_generation_refused' }
+  /** The dispute changed (deadline, response, status, archive, or another run) while its letter was generated. */
+  | { dispute_id: string; reason: 'no_longer_eligible' }
   /** Staff marked the item not disputing, so no next-round draft is made for it. */
   | { dispute_id: string; reason: 'not_disputing' };
 
@@ -76,23 +79,23 @@ function getTaskMarker(disputeId: string): string {
   return `[AUTO_ESCALATION:${disputeId}]`;
 }
 
+/** What makes a dispute due for automatic escalation: selects the candidates, and re-checks one once it is locked. */
+function dueForEscalation(now: Date) {
+  return and(
+    inArray(disputes.status, ['sent', 'in_progress', 'responded']),
+    isNull(disputes.responseReceivedAt),
+    lte(disputes.escalationReadyAt, now),
+    // Archived clients get no automatic escalation (archived-client policy, ticket 07).
+    sql`exists (select 1 from ${clients} where ${clients.id} = ${disputes.clientId} and ${clients.archivedAt} is null)`,
+  );
+}
+
 export async function runDisputeEscalationAutomation(
   options: RunDisputeEscalationOptions
 ): Promise<RunDisputeEscalationResult> {
   const now = new Date();
 
-  const candidates = await db
-    .select()
-    .from(disputes)
-    .where(
-      and(
-        inArray(disputes.status, ['sent', 'in_progress', 'responded']),
-        isNull(disputes.responseReceivedAt),
-        lte(disputes.escalationReadyAt, now),
-        // Archived clients get no automatic escalation (archived-client policy, ticket 07).
-        sql`exists (select 1 from ${clients} where ${clients.id} = ${disputes.clientId} and ${clients.archivedAt} is null)`,
-      )
-    );
+  const candidates = await db.select().from(disputes).where(dueForEscalation(now));
 
   let escalatedCount = 0;
   let wouldEscalateCount = 0;
@@ -221,61 +224,77 @@ export async function runDisputeEscalationAutomation(
     }
 
     const createdAt = new Date();
-    const drafted = await createDisputeDraft({
-      // The escalation stays on the engagement the escalated dispute was written under.
-      serviceEngagementId: dispute.serviceEngagementId,
-      citedFindings: letterReasons.metro2Violations,
-      clientId: dispute.clientId,
-      negativeItemId: dispute.negativeItemId,
-      bureau: dispute.bureau,
-      disputeReason: `Auto escalation: ${plan.customReason}`,
-      disputeType: plan.disputeType,
-      round: plan.nextRound,
-      escalationPath: plan.targetRecipient,
-      letterContent: generation.letter,
-      creditorName: negativeItem.creditorName,
-      accountNumber: creditAccount?.accountNumber || null,
-      generatedByAi: generation.source === 'ai',
-      methodology: plan.methodology,
-      priorDisputeId: dispute.id,
-      reasonCodes: letterReasons.reasonCodes,
-      policyDecision,
-      evidencePacketIds,
-      items: [{
-        kind: 'tradeline',
+    const engagementId = dispute.serviceEngagementId
+      ?? await soleActiveRestorationEngagementId(db, dispute.clientId).catch(() => null);
+    // Generating the letter took time, so the dispute is locked and checked again, and the child and the parent are
+    // written together. Lock order: engagement, then dispute (no report is read here, so none is locked).
+    const persist = db.transaction(async (tx) => {
+      // Only the lock is wanted: a draft may belong to an engagement that is no longer active.
+      if (engagementId) await lockRestorationEngagementShared(tx, engagementId, dispute.clientId);
+      const [locked] = await tx
+        .select()
+        .from(disputes)
+        .where(and(eq(disputes.id, dispute.id), dueForEscalation(now)))
+        .for('update');
+      if (!locked) return null;
+      const [child] = await tx.select({ id: disputes.id }).from(disputes).where(eq(disputes.priorDisputeId, dispute.id)).limit(1);
+      if (child) return null;
+
+      const draft = await createDisputeDraft({
+        // The escalation stays on the engagement the escalated dispute was written under.
+        serviceEngagementId: engagementId,
+        citedFindings: letterReasons.metro2Violations,
+        clientId: dispute.clientId,
+        negativeItemId: dispute.negativeItemId,
         bureau: dispute.bureau,
+        disputeReason: `Auto escalation: ${plan.customReason}`,
+        disputeType: plan.disputeType,
+        round: plan.nextRound,
+        escalationPath: plan.targetRecipient,
+        letterContent: generation.letter,
         creditorName: negativeItem.creditorName,
-        originalCreditor: negativeItem.originalCreditor,
         accountNumber: creditAccount?.accountNumber || null,
-        itemType: negativeItem.itemType,
-        amount: negativeItem.amount,
-        dateReported: negativeItem.dateReported?.toISOString(),
-      }],
-      selection: librarySelection,
-    }).then(
-      (draft) => ({ draft }),
-      (error: unknown) => {
-        // A typed refusal (engagement gone or not restoration) skips this dispute; anything else is a real failure.
-        if (disputeRefusalResponse(error)) return { draft: null };
-        throw error;
-      },
-    );
-    if (!drafted.draft) {
+        generatedByAi: generation.source === 'ai',
+        methodology: plan.methodology,
+        priorDisputeId: dispute.id,
+        reasonCodes: letterReasons.reasonCodes,
+        policyDecision,
+        evidencePacketIds,
+        items: [{
+          kind: 'tradeline',
+          bureau: dispute.bureau,
+          creditorName: negativeItem.creditorName,
+          originalCreditor: negativeItem.originalCreditor,
+          accountNumber: creditAccount?.accountNumber || null,
+          itemType: negativeItem.itemType,
+          amount: negativeItem.amount,
+          dateReported: negativeItem.dateReported?.toISOString(),
+        }],
+        selection: librarySelection,
+      }, tx);
+
+      await tx
+        .update(disputes)
+        .set({
+          status: 'escalated',
+          outcome: locked.outcome || 'no_response',
+          escalationReason: 'Automatically escalated due to no response within SLA window.',
+          updatedAt: createdAt,
+        })
+        .where(eq(disputes.id, dispute.id));
+      return { draft };
+    });
+    const written = await persist.catch((error: unknown) => {
+      // A typed refusal (engagement gone or not restoration) skips this dispute; anything else is a real failure.
+      if (disputeRefusalResponse(error)) return 'refused' as const;
+      throw error;
+    });
+    if (written === 'refused' || !written) {
       skippedCount += 1;
-      skipReasons.push({ dispute_id: dispute.id, reason: 'engagement_refused' });
+      skipReasons.push({ dispute_id: dispute.id, reason: written ? 'engagement_refused' : 'no_longer_eligible' });
       continue;
     }
-    const persistedDraft = drafted.draft;
-
-    await db
-      .update(disputes)
-      .set({
-        status: 'escalated',
-        outcome: dispute.outcome || 'no_response',
-        escalationReason: 'Automatically escalated due to no response within SLA window.',
-        updatedAt: createdAt,
-      })
-      .where(eq(disputes.id, dispute.id));
+    const persistedDraft = written.draft;
 
     const [openTask] = await db
       .select({ id: tasks.id })

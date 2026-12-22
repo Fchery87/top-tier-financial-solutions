@@ -4,6 +4,7 @@ import { readJsonBody } from '@/lib/request-validation';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
+import { loadDisputeOriginalCreditor } from '@/lib/disputes/original-creditor';
 import { disputeLetterLibrary, disputeLetterRevisions, disputes } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
@@ -105,7 +106,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
       : null;
     const lint = lintGeneratedLetter(dispute.letterContent || '', buildLetterLintContextForDispute({
       reasonCodes: parseReasonCodes(dispute.reasonCodes),
-      creditorName: dispute.creditorName,
+      storedCreditorName: dispute.creditorName,
+      originalCreditor: await loadDisputeOriginalCreditor(dispute),
       accountNumber: dispute.accountNumber,
       bureau: dispute.bureau,
       letterContextSnapshot: dispute.letterContextSnapshot,

@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { db } from '@/db/client';
+import { encryptCreditorName } from '@/lib/db-encryption';
 import { disputeLetterRevisions, disputes, evidencePackets } from '@/db/schema';
 import type { NextResponse } from 'next/server';
 import { lockRestorationEngagementShared, soleActiveRestorationEngagementId } from '@/lib/engagement-active';
@@ -153,7 +154,7 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
     priorDisputeId: input.priorDisputeId || null,
     analysisConfidence: input.analysisConfidence ?? null,
     autoSelected: input.autoSelected ?? false,
-    creditorName: input.creditorName || null,
+    creditorName: encryptCreditorName(input.creditorName),
     accountNumber: maskAccountNumber(input.accountNumber) || null,
     // Only when given: undefined keeps the recorded date (a regeneration), and only an explicit null clears it.
     ...(input.dunningNoticeDate !== undefined ? { dunningNoticeDate: input.dunningNoticeDate } : {}),
@@ -164,10 +165,12 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
 
 /**
  * Drafts created without an engagement are bound to the client's sole active credit restoration engagement so that
- * marking them sent later passes the engagement gate. Runs before the write transaction (a failed statement inside it
- * would abort the transaction), and never fails creation: any lookup problem leaves the dispute unbound.
+ * marking them sent later passes the engagement gate. On its own connection it runs before the write transaction and
+ * never fails creation: a lookup problem leaves the dispute unbound. In a caller's transaction it uses that connection,
+ * and a failure propagates, because the failed statement has already aborted the transaction.
  */
-async function defaultEngagementId(clientId: string): Promise<string | null> {
+async function defaultEngagementId(clientId: string, transaction?: Parameters<Parameters<typeof db.transaction>[0]>[0]): Promise<string | null> {
+  if (transaction) return soleActiveRestorationEngagementId(transaction, clientId);
   try {
     return await soleActiveRestorationEngagementId(db, clientId);
   } catch {
@@ -177,6 +180,8 @@ async function defaultEngagementId(clientId: string): Promise<string | null> {
 
 export async function persistGeneratedDisputeDraft(
   input: PersistGeneratedDisputeDraftInput,
+  /** Set to write inside a transaction the caller already holds (the escalation runner). */
+  transaction?: Parameters<Parameters<typeof db.transaction>[0]>[0],
 ): Promise<PersistedDisputeDraft> {
   if (!input.letterContent.trim()) throw new Error('Generated letter content is required');
   if (input.items.length === 0) throw new Error('At least one dispute item is required');
@@ -187,9 +192,9 @@ export async function persistGeneratedDisputeDraft(
   const lintFindings = input.lintFindings ? JSON.stringify(input.lintFindings) : null;
 
   // N5: resolved before the transaction. N3: a regeneration keeps the stored engagement when the input omits one.
-  const defaultEngagement = input.serviceEngagementId ? null : await defaultEngagementId(input.clientId);
+  const defaultEngagement = input.serviceEngagementId ? null : await defaultEngagementId(input.clientId, transaction);
 
-  return db.transaction(async (tx) => {
+  const write = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]): Promise<PersistedDisputeDraft> => {
     if (input.lockEngagement) {
       const refusal = await lockRestorationEngagementShared(tx, input.lockEngagement.engagementId, input.lockEngagement.clientId);
       if (refusal) throw new DisputeEngagementRefusedError(refusal);
@@ -265,5 +270,6 @@ export async function persistGeneratedDisputeDraft(
     }
 
     return { disputeId, revision, serviceEngagementId: boundEngagementId };
-  });
+  };
+  return transaction ? write(transaction) : db.transaction(write);
 }

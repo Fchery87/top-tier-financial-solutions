@@ -12,7 +12,7 @@ import {
 import { requireCapability } from '@/lib/admin-session';
 import type { Capability } from '@/lib/capabilities';
 import { decryptClientName } from '@/lib/client-display-identity';
-import { decryptClientData, decryptCreditAccountData, decryptDisputeData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
+import { decryptClientData, decryptCreditAccountData, decryptPersonalInfoDisputeData, readableCreditorName } from '@/lib/db-encryption';
 import { loadEffectiveNegativeItems, withLiveCorrections } from '@/lib/report-view/effective-items';
 import { wasMfaEnrollmentDenied } from '@/lib/capability-denial';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
@@ -258,6 +258,7 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
       parse_status: r.parseStatus,
       parser_review_status: r.parserReviewStatus,
       retry_work: retryWork(r, new Date()),
+      is_annual_disclosure: r.isAnnualDisclosure,
       uploaded_at: toISOStringSafe(r.uploadedAt),
     })),
     latest_analysis: latestAnalysis ? {
@@ -441,11 +442,6 @@ export async function loadClientCreditDataFor(clientId: string) {
       created_at: toISOStringSafe(i.createdAt),
     })),
     disputes: disputesResult.map(d => {
-      // Decrypt dispute data
-      const decrypted = decryptDisputeData({
-        creditorName: d.creditorName,
-      });
-
       return {
         id: d.id,
         item_kind: d.itemKind,
@@ -464,7 +460,7 @@ export async function loadClientCreditDataFor(clientId: string) {
         response_document_url: d.responseDocumentUrl,
         verification_method: d.verificationMethod,
         escalation_reason: d.escalationReason,
-        creditor_name: decrypted.creditorName,
+        creditor_name: readableCreditorName(d.creditorName),
         account_number: d.accountNumber,
         created_at: toISOStringSafe(d.createdAt),
       };
@@ -963,7 +959,7 @@ export const loadClientScoreMarkers = cache(async (clientId: string): Promise<Sc
   return scoreMarkers(
     [...firstSent.entries()].map(([round, sentAt]) => ({ round, sentAt })),
     outcomes.flatMap((o) => (o.responseDate
-      ? [{ responseDate: o.responseDate, creditorName: o.creditorName ? String(decryptDisputeData({ creditorName: o.creditorName }).creditorName ?? '') || null : null }]
+      ? [{ responseDate: o.responseDate, creditorName: readableCreditorName(o.creditorName) }]
       : [])),
   );
 });

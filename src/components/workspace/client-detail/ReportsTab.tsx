@@ -103,6 +103,28 @@ export function ReportsTab({
   const [deleting, setDeleting] = React.useState<string | null>(null);
   const [pendingDeleteReportId, setPendingDeleteReportId] = React.useState<string | null>(null);
 
+  const [savingAnnual, setSavingAnnual] = React.useState<string | null>(null);
+  const handleAnnualDisclosure = async (reportId: string, isAnnualDisclosure: boolean) => {
+    setSavingAnnual(reportId);
+    try {
+      const response = await fetch(`/api/workspace/credit-reports/${reportId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ client_id: clientId, is_annual_disclosure: isAnnualDisclosure }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { error?: string } | null;
+        toast.error(body?.error || 'Failed to update the report');
+        return;
+      }
+      router.refresh();
+    } catch {
+      toast.error('Failed to update the report');
+    } finally {
+      setSavingAnnual(null);
+    }
+  };
+
   const handleAnalyzeReport = async (reportId: string) => {
     setAnalyzing(reportId);
     try {
@@ -155,6 +177,12 @@ export function ReportsTab({
               </div>
             ) : (
               <div className="space-y-3">
+                <p className="text-xs text-muted-foreground">
+                  Turning &ldquo;Free annual disclosure&rdquo; on moves sent, unanswered disputes with an item on the report to
+                  the 45-day deadline (day 50 before automatic escalation). Turning it off changes no dispute dates. Older
+                  combined letters that did not record their items keep 30 days. Re-analyzing an AnnualCreditReport.com file
+                  turns it back on and moves those deadlines again.
+                </p>
                 {creditReports.map((report) => (
                   <div key={report.id} className="p-4 rounded-lg bg-muted/50 space-y-2">
                     <div className="flex items-start justify-between gap-2">
@@ -177,6 +205,17 @@ export function ReportsTab({
                         )}
                       </div>
                     </div>
+                    <label className="flex items-center gap-2 pl-8 text-xs">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 accent-secondary"
+                        aria-label={`Free annual disclosure (${report.file_name})`}
+                        checked={report.is_annual_disclosure ?? false}
+                        disabled={savingAnnual === report.id}
+                        onChange={(event) => void handleAnnualDisclosure(report.id, event.target.checked)}
+                      />
+                      Free annual disclosure (45-day clock)
+                    </label>
                     <div className="flex flex-wrap items-center gap-2 pl-8">
                       {report.retry_work && (
                         <Button size="sm" onClick={() => void handleReview(report.id, 'approve')} disabled={reviewing === report.id || analyzing === report.id}>

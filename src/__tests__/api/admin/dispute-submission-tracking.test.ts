@@ -20,6 +20,8 @@ const getUserRoleMock = vi.hoisted(() => vi.fn());
 const findAwaitingClientConfirmationMock = vi.hoisted(() => vi.fn());
 const recordFirstMock = vi.hoisted(() => vi.fn());
 const gateMock = vi.hoisted(() => vi.fn());
+const annualRows = vi.hoisted(() => ({ current: [] as unknown[], order: [] as string[] }));
+const lockedRow = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 
 vi.mock('@/db/client', () => ({
   db: dbMock,
@@ -51,10 +53,32 @@ vi.mock('@/lib/dispute-evidence', async (importOriginal) => ({
   findAwaitingClientConfirmation: findAwaitingClientConfirmationMock,
 }));
 
+/** The report lookup and the report lock made inside the send transaction. */
+function annualChain() {
+  const chain = {
+    from: () => chain,
+    innerJoin: () => chain,
+    where: () => chain,
+    orderBy: () => chain,
+    for: (strength: string) => { annualRows.order.push(`report:${strength}`); return chain; },
+    then: (resolve: (rows: unknown[]) => unknown) => Promise.resolve(annualRows.current).then(resolve),
+  };
+  return chain;
+}
+
 describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
+    // The locked re-read inside the write transaction is answered from `lockedRow`, so each test's read sequence is unchanged.
+    lockedRow.current = { outcome: null, responseReceivedAt: null, sentAt: null, escalationHistory: null };
+    dbMock.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => callback({
+      ...dbMock,
+      select: (fields?: Record<string, unknown>) => (fields && 'escalationHistory' in fields
+        ? { from: () => ({ where: () => ({ limit: () => ({ for: async () => [lockedRow.current] }) }) }) }
+        : fields && 'isAnnualDisclosure' in fields
+          ? annualChain()
+          : dbMock.select(fields)),
+    }));
     authMock.api.getSession.mockResolvedValue({ user: { id: 'admin-1', email: 'admin@example.com' } });
     getUserRoleMock.mockResolvedValue('super_admin');
     findAwaitingClientConfirmationMock.mockResolvedValue(false);
@@ -322,7 +346,7 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
       const response = await call();
       expect(response.status).toBe(200);
       expect(updateValues[0]).toMatchObject({ status: 'sent', serviceEngagementId: 'eng-r' });
-      expect(recordFirstMock).toHaveBeenCalledWith(dbMock, expect.objectContaining({ engagementId: 'eng-r', clientId: 'client-1', disputeId: 'dispute-1', requireRestoration: true }));
+      expect(recordFirstMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ engagementId: 'eng-r', clientId: 'client-1', disputeId: 'dispute-1', requireRestoration: true }));
       expect(order.slice(0, 2)).toEqual(['lock', 'update']);
       expect(dbMock.transaction).toHaveBeenCalledTimes(1);
     }, 30000);
@@ -372,6 +396,37 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
       expect(recordFirstMock).not.toHaveBeenCalled();
     }, 30000);
 
+    it('sends no dispute_sent email when another request sent it before the lock', async () => {
+      const { triggerAutomation } = await import('@/lib/email-service');
+      lockedRow.current = { ...lockedRow.current, sentAt: new Date('2026-12-14T00:00:00.000Z') };
+      dbMock.select.mockReturnValueOnce(limitRows([dispute])).mockReturnValueOnce(limitRows([active])).mockReturnValueOnce(limitRows([{ ...dispute, status: 'sent' }]));
+      dbMock.update.mockReturnValue({ set: vi.fn(() => ({ where: vi.fn().mockResolvedValue(undefined) })) });
+      dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ onConflictDoNothing: vi.fn().mockResolvedValue(undefined), onConflictDoUpdate: vi.fn().mockResolvedValue(undefined) }) });
+
+      expect((await call()).status).toBe(200);
+      expect(triggerAutomation).not.toHaveBeenCalled();
+    }, 30000);
+
+    it('reads the report flag under a shared lock, before the engagement lock, and dates the dispute from it', async () => {
+      const order: string[] = [];
+      const updateValues: Record<string, unknown>[] = [];
+      recordFirstMock.mockImplementation(async () => { order.push('engagement'); return { kind: 'created', event: { id: 'event-1' } }; });
+      annualRows.current = [{ id: 'report-1', itemId: 'item-1', reportId: 'report-1', isAnnualDisclosure: true }];
+      annualRows.order = order;
+      dbMock.select
+        .mockReturnValueOnce(limitRows([{ ...dispute, negativeItemId: 'item-1' }]))
+        .mockReturnValueOnce(limitRows([{ id: 'item-1' }]))
+        .mockReturnValueOnce(limitRows([active]))
+        .mockReturnValueOnce(limitRows([{ ...dispute, status: 'sent' }]));
+      dbMock.update.mockReturnValue({ set: vi.fn((values) => { order.push('update'); updateValues.push(values); return { where: vi.fn().mockResolvedValue(undefined) }; }) });
+      dbMock.insert.mockReturnValue({ values: vi.fn().mockReturnValue({ onConflictDoNothing: vi.fn().mockResolvedValue(undefined), onConflictDoUpdate: vi.fn().mockResolvedValue(undefined) }) });
+
+      expect((await call()).status).toBe(200);
+
+      expect(order).toEqual(['report:share', 'engagement', 'update']);
+      expect(updateValues[0].escalationReadyAt).toEqual(new Date('2027-02-02T00:00:00.000Z'));
+    }, 30000);
+
     it('records the first package at the dispute sentAt when it is sent, and a second send creates no second event', async () => {
       const updated = { ...dispute, status: 'sent' };
       const run = async (kind: 'created' | 'existing') => {
@@ -383,7 +438,7 @@ describe('PUT /api/workspace/disputes/[id] submission tracking', () => {
       };
       expect((await run('created')).status).toBe(200);
       expect((await run('existing')).status).toBe(200);
-      expect(recordFirstMock).toHaveBeenNthCalledWith(1, dbMock, expect.objectContaining({ occurredAt: new Date('2026-12-14T00:00:00.000Z'), engagementId: 'eng-1' }));
+      expect(recordFirstMock).toHaveBeenNthCalledWith(1, expect.anything(), expect.objectContaining({ occurredAt: new Date('2026-12-14T00:00:00.000Z'), engagementId: 'eng-1' }));
       expect(recordFirstMock).toHaveBeenCalledTimes(2);
     }, 30000);
   });

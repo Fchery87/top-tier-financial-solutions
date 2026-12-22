@@ -5,7 +5,7 @@ import { clients, disputes } from '@/db/schema';
 import { db } from '@/db/client';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
-import { decryptClientData, decryptDisputeData } from '@/lib/db-encryption';
+import { decryptClientData, readableCreditorName } from '@/lib/db-encryption';
 import {
   normalizeWorkspaceSearchQuery,
   searchWorkspaceRecords,
@@ -84,13 +84,12 @@ async function getHandler(request: NextRequest) {
     });
 
     const searchableDisputes = disputeRows.map((row) => {
-      const decrypted = decryptDisputeData({ creditorName: row.creditorName });
       const clientName = decryptClientName(row.clientFirstName, row.clientLastName).fullName;
 
       return {
         id: row.id,
         clientName: clientName || 'Unknown client',
-        creditorName: decrypted.creditorName ? String(decrypted.creditorName) : null,
+        creditorName: readableCreditorName(row.creditorName),
         disputeReason: row.disputeReason,
         bureau: row.bureau,
         status: row.status,

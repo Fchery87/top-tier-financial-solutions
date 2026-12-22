@@ -242,6 +242,17 @@ export function encryptDisputeData(data: Record<string, unknown>) {
   return encrypted;
 }
 
+/** disputes.creditor_name for a write: encrypted once (a value that is already ciphertext is kept). */
+export function encryptCreditorName(value: string | null | undefined): string | null {
+  if (!value) return null;
+  return isCiphertextValue(value) ? value : encrypt(value);
+}
+
+/** disputes.creditor_name as read: decrypted (legacy plaintext passes through), null when it cannot be read. */
+export function readableCreditorName(value: string | null | undefined): string | null {
+  return readableDecryptedValue(safeDecryptValue(value) as string | null | undefined);
+}
+
 /**
  * Decrypt dispute data
  */

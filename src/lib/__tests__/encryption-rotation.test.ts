@@ -1,5 +1,6 @@
 // @vitest-environment node
 
+import { readFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
 import {
   ENCRYPTION_ROTATION_TABLES,
@@ -29,6 +30,18 @@ describe('encryption rotation', () => {
     await runEncryptionRotation({ repository, cryptography: testCryptography, execute: true, runId: 'run-plain' });
 
     expect(repository.rows[0].values.value).toBe('v3:active-key:Jane Doe');
+  });
+
+  // disputes.creditor_name was written in plaintext before issue #86; rotation is what encrypts those rows.
+  it('covers existing plaintext disputes.creditor_name rows', async () => {
+    expect(ENCRYPTION_ROTATION_TABLES).toContain('disputes');
+    const script = readFileSync('scripts/rotate-encryption-keys.ts', 'utf8');
+    expect(script).toMatch(/case 'disputes': \{[\s\S]{0,120}creditorName: disputes\.creditorName/);
+    const repository = createRepository([{ id: 'd-1', values: { creditorName: 'Acme Bank' } }], 'disputes');
+
+    await runEncryptionRotation({ repository, cryptography: testCryptography, execute: true, runId: 'run-disputes' });
+
+    expect(repository.rows[0].values.creditorName).toBe('v3:active-key:Acme Bank');
   });
 
   it('does not write a run, row, or checkpoint during a dry run', async () => {
@@ -187,8 +200,8 @@ const testCryptography = {
 
 type TestRow = { id: string; values: Record<string, string | null> };
 
-function createRepository(rows: TestRow[]): TestRepository {
-  return new TestRepository(rows);
+function createRepository(rows: TestRow[], table: EncryptionRotationTable = TABLE): TestRepository {
+  return new TestRepository(rows, table);
 }
 
 class TestRepository implements EncryptionRotationRepository {
@@ -198,7 +211,7 @@ class TestRepository implements EncryptionRotationRepository {
   readonly tableAdvances: Array<EncryptionRotationTable | null> = [];
   writeCount = 0;
 
-  constructor(rows: TestRow[]) {
+  constructor(rows: TestRow[], private readonly table: EncryptionRotationTable) {
     this.rows = rows;
   }
 
@@ -217,7 +230,7 @@ class TestRepository implements EncryptionRotationRepository {
     limit: number;
   }): Promise<TestRow[]> {
     this.fetches.push({ table: input.table, afterId: input.afterId });
-    if (input.table !== TABLE) return [];
+    if (input.table !== this.table) return [];
 
     return this.rows
       .filter((row) => input.afterId === null || row.id > input.afterId)

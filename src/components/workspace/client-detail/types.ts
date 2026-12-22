@@ -32,6 +32,7 @@ export interface CreditReport {
   parse_status: string;
   parser_review_status?: string | null;
   retry_work?: 'approval' | 'billing' | null;
+  is_annual_disclosure?: boolean;
   uploaded_at: string | null;
 }
 

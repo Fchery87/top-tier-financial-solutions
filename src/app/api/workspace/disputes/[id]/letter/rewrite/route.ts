@@ -92,7 +92,8 @@ async function postHandler(request: NextRequest, context: RouteContext) {
 
     const lintContext = buildLetterLintContextForDispute({
       reasonCodes: parseReasonCodes(dispute.reasonCodes),
-      creditorName: dispute.creditorName || negativeItem?.creditorName,
+      storedCreditorName: dispute.creditorName,
+      creditorName: negativeItem?.creditorName,
       originalCreditor: negativeItem?.originalCreditor,
       accountNumber: dispute.accountNumber || await loadEffectiveAccountNumber(dispute.negativeItemId),
       bureau: dispute.bureau,

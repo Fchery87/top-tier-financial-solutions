@@ -189,3 +189,19 @@ describe('DisputeDetailPanel response review', () => {
     });
   });
 });
+
+describe('DisputeDetailPanel Mark as Sent', () => {
+  it('opens the Mark as Sent dialog for a draft and sends the creditor as a collector recipient', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ documents: [], packets: [] }), { status: 200 })));
+    const onClose = vi.fn();
+    render(<DisputeDetailPanel open dispute={{ ...dispute, status: 'draft', target_recipient: 'collector' }} onClose={onClose} onResponseLogged={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mark as Sent' }));
+    fireEvent.change(screen.getByLabelText('Submission method'), { target: { value: 'certified_mail' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm sent' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const put = vi.mocked(global.fetch).mock.calls.find(([, init]) => init?.method === 'PUT')!;
+    expect(JSON.parse(String(put[1]?.body))).toMatchObject({ status: 'sent', submissionRecipient: 'Fixture Bank' });
+  });
+});
