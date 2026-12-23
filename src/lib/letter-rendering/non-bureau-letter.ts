@@ -123,8 +123,8 @@ function methodologyParagraphs(methodology: NonBureauMethodology): string[] {
       return [
         'I am writing about the account below. Under the Fair Debt Collection Practices Act, 15 U.S.C. § 1692g, I request validation of this debt.',
         'Please provide:',
-        '1. The amount of the debt and how it was calculated',
-        '2. The name of the current creditor to whom the debt is owed',
+        '1. An itemized statement of the amount of the debt, showing the principal, interest, fees, payments and credits',
+        '2. The name and address of the original creditor, and of the creditor the debt is owed to now',
         '3. Documentation showing your authority to collect this debt',
       ];
     case 'goodwill':

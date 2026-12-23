@@ -23,13 +23,11 @@ describe('DisputesTab quick form', () => {
     const sendTo = screen.getByLabelText('Send To') as HTMLSelectElement;
     expect([...sendTo.options].map(option => option.value)).toEqual(['furnisher']);
 
-    const reason = screen.getByLabelText('Reason Code') as HTMLSelectElement;
-    fireEvent.change(reason, { target: { value: reason.options[1].value } });
     fireEvent.change(screen.getByLabelText('Dispute Reason'), { target: { value: 'A courtesy, please.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create Dispute' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(JSON.parse(String(init.body))).toMatchObject({ disputeType: 'goodwill', targetRecipient: 'furnisher', methodology: 'goodwill' });
+    expect(JSON.parse(String(init.body))).toMatchObject({ disputeType: 'goodwill', targetRecipient: 'furnisher', methodology: 'goodwill', reasonCodes: [] });
   });
 
   it('returns to the bureau when the type goes back to a standard dispute', () => {

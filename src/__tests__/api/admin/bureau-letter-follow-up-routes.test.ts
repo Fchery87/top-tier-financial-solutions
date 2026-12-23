@@ -111,12 +111,45 @@ describe('the quick form with new evidence', () => {
     expect(saved.letterContent).toMatch(/Enclosures:[\s\S]*Bank Statement/i);
     expect(saved).toMatchObject({ enclosureIds: ['doc-1'], evidencePacketIds: ['p1'], citedFindings: ['The balance differs between bureaus.'], generatedByAi: false });
     expect(json.generation_source).toBe('template');
-    expect(json.warnings.join(' ')).toMatch(/template wrote it instead of AI/);
+    expect(json.warnings.join(' ')).not.toMatch(/instead of AI/);
+    expect(draftMock).not.toHaveBeenCalled();
+  });
+
+  it('says the template wrote a follow-up only when AI was asked for', async () => {
+    state.rows.set(disputes, [past({ outcome: 'verified', responseReceivedAt: new Date('2026-02-01') })]);
+    state.rows.set(evidencePackets, [{ id: 'p1', claimType: 'payment_record', documentIds: JSON.stringify(['doc-1']), disputeId: null }]);
+
+    const { POST } = await import('@/app/api/workspace/disputes/route');
+    const response = await POST(new NextRequest('http://localhost/api/workspace/disputes', {
+      method: 'POST',
+      body: JSON.stringify({ clientId: 'client-1', negativeItemId: 'item-1', bureau: 'experian', disputeReason: 'Please look again.', reasonCodes: ['verification_required'], round: 2, generationMethod: 'ai' }),
+    }));
+
+    expect((await response.json()).warnings.join(' ')).toMatch(/template wrote it instead of AI/);
     expect(draftMock).not.toHaveBeenCalled();
   });
 });
 
-describe('the escalation runner in AI mode', () => {
+describe('the one-click re-dispute', () => {
+  it('writes its draft from the template, with no AI provider and no AI notice', async () => {
+    state.rows.set(disputes, [past({ outcome: 'no_response' })]);
+    // The dispute itself, then no existing child, then its history.
+    const due = past({ outcome: 'no_response' });
+    state.disputeAnswers = [[due], [], [due]];
+
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/quick-redispute/route');
+    const response = await POST(new NextRequest('http://localhost/api/workspace/disputes/d1/quick-redispute', { method: 'POST' }), { params: Promise.resolve({ id: 'd1' }) });
+    const json = await response.json();
+
+    expect(json).toMatchObject({ generation_source: 'template' });
+    expect(createDraftMock.mock.calls[0][0]).toMatchObject({ generatedByAi: false });
+    expect(createDraftMock.mock.calls[0][0].letterContent).toContain('On 1/5/2026, I sent you a written dispute');
+    expect(json.warnings?.join(' ') ?? '').not.toMatch(/instead of AI/);
+    expect(draftMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('the escalation runner', () => {
   const run = async () => (await import('@/lib/dispute-escalation-runner')).runDisputeEscalationAutomation({ dryRun: false });
 
   it('writes round 2 after no answer from the template, with the recorded dates', async () => {
@@ -132,7 +165,7 @@ describe('the escalation runner in AI mode', () => {
     expect(saved.letterContent).toContain('On 1/5/2026, I sent you a written dispute');
     expect(saved.letterContent).toContain('The response deadline was 2/4/2026');
     expect(draftMock).not.toHaveBeenCalled();
-    expect(insertMock.mock.calls[0][0].description).toMatch(/template wrote it instead of AI/);
+    expect(insertMock.mock.calls[0][0].description).not.toMatch(/instead of AI/);
   });
 
   it('drafts nothing when a newer dispute of the item was verified', async () => {

@@ -126,6 +126,11 @@ export interface DisputePolicyRequest {
   hasClientFactualConfirmation: boolean;
 }
 
+/** A goodwill letter to the creditor claims no inaccuracy, so it has no dispute reason to decide on. */
+export function isGoodwillRequest(recipient: DisputeRecipientHints = {}): boolean {
+  return recipient.methodology === 'goodwill' && deriveTargetRecipient(recipient) === 'furnisher';
+}
+
 export const MISSING_REASON_CODE_VIOLATION = 'At least one dispute reason code is required.';
 
 /**
@@ -140,7 +145,7 @@ export function decideDisputePolicy(request: DisputePolicyRequest): DisputePolic
     hasClientFactualConfirmation: request.hasClientFactualConfirmation,
   }));
   const violations = decisions.flatMap((decision) => decision.violations);
-  if (reasonCodes.length === 0) violations.push(MISSING_REASON_CODE_VIOLATION);
+  if (reasonCodes.length === 0 && !isGoodwillRequest(request.recipient)) violations.push(MISSING_REASON_CODE_VIOLATION);
 
   return {
     approved: violations.length === 0,

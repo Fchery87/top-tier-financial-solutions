@@ -34,6 +34,7 @@ import type { NextRoundSummary } from '@/lib/next-round';
 import { loadCommunicationsFeed } from '@/lib/communications-feed-loader';
 import { FEED_DEFAULT_LIMIT, FEED_MAX_LIMIT, type FeedPage } from '@/lib/communications-feed';
 import type { EngagementLifecycleStage } from '@/lib/client-workspace/stages';
+import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 
 export class WorkspaceAccessError extends Error {
   /** True when access was refused because the team member has not enrolled in MFA. */
@@ -462,6 +463,8 @@ export async function loadClientCreditDataFor(clientId: string) {
         escalation_reason: d.escalationReason,
         creditor_name: readableCreditorName(d.creditorName),
         account_number: d.accountNumber,
+        target_recipient: d.escalationPath ?? null,
+        company_letter: isCompanyDispute(d),
         created_at: toISOStringSafe(d.createdAt),
       };
     }),

@@ -100,6 +100,7 @@ const SINGLE_ITEM_BODY = {
   clientId: 'client-1',
   bureau: 'experian',
   reasonCodes: ['verification_required'],
+  generationMethod: 'ai',
   disputeItems: [{ id: 'neg-1', kind: 'tradeline', creditorName: 'Example Bank', accountNumber: '99887766', itemType: 'collection', dateReported: '2026-05-01' }],
 };
 

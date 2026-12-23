@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { toast } from 'sonner';
-import { buildLetterGenerationPayload, buildSelectedDisputeItems, disputeItemKey, isPartialWrongField, staffFactTargets } from '../services/buildLetterGenerationPayload';
+import { buildLetterGenerationPayload, buildSelectedDisputeItems, disputeItemKey, isPartialWrongField, itemGetsLetter, staffFactTargets } from '../services/buildLetterGenerationPayload';
 import {
   claimBlockerText,
   HighRiskConfirmationRequiredError,
@@ -193,7 +193,7 @@ export function useGenerateDisputeLetters({
     if (!builderInput) return 0;
     const blocked = new Set(highRiskClaims.filter(isClaimBlocked).map(itemKeyOfClaim));
     return buildSelectedDisputeItems(builderInput)
-      .filter(entry => !blocked.has(disputeItemKey(entry.kind, entry.payload.id)))
+      .filter(entry => itemGetsLetter(builderInput, entry) && !blocked.has(disputeItemKey(entry.kind, entry.payload.id)))
       .length;
   }, [builderInput, highRiskClaims]);
 

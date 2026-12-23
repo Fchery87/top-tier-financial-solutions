@@ -117,6 +117,7 @@ function context(overrides: Record<string, unknown> = {}) {
     methodologies: [], loadingMethodologies: false, generationMethod: 'template', setGenerationMethod: vi.fn(),
     combineItemsPerBureau: false, setCombineItemsPerBureau: vi.fn(), requestManualReview: false,
     setRequestManualReview: vi.fn(), handleToggleBureau: vi.fn(), selectedItems: ['n-1'], selectedPersonalItems: [],
+    negativeItems: [], itemDisputeInstructions: new Map(), updateItemInstruction: vi.fn(), updateItemCustomReasonCode: vi.fn(),
     selectedInquiryItems: [], evidenceDocuments: [], selectedEvidenceIds: [], setSelectedEvidenceIds: vi.fn(),
     loadingEvidence: false, setShowEvidenceUploadModal: vi.fn(), highRiskClaims: [], requestingConfirmationKey: null,
     requestClientConfirmation: vi.fn(), refreshClientConfirmation: vi.fn(), creditReports: [], selectedReportId: null,

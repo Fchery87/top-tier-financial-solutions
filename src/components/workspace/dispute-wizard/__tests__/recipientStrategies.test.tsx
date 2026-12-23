@@ -101,7 +101,8 @@ function Harness({ items, selectedItems }: { items: NegativeItem[]; selectedItem
     loadingEvidence: false, setShowEvidenceUploadModal: vi.fn(), highRiskClaims: [], requestingConfirmationKey: null,
     requestClientConfirmation: vi.fn(), refreshClientConfirmation: vi.fn(), creditReports: [], selectedReportId: null,
     setSelectedReportId: vi.fn(), discrepancySummary: null, loadingDiscrepancies: false,
-    renderValidationMessages: () => null, getInstructionText: () => '',
+    renderValidationMessages: () => null, getInstructionText: () => '', itemDisputeInstructions: new Map(),
+    updateItemInstruction: vi.fn(), updateItemCustomReasonCode: vi.fn(),
   });
   return <StepConfigure />;
 }

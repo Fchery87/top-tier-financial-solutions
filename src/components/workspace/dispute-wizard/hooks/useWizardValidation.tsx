@@ -102,7 +102,6 @@ export function useWizardValidation({
       }
 
       if (generationMethod === 'template' && selectedItems.length > 0) {
-        stepErrors.push(...templateReasonErrors());
         const chosen = Object.fromEntries(selectedItems.map(itemId => {
           const reasonCode = getInstructionReasonCode(itemDisputeInstructions.get(itemId));
           return [itemId, reasonCode ? [reasonCode] : []];
@@ -123,9 +122,8 @@ export function useWizardValidation({
       case 3:
         if (requirePriorSteps) {
           errors.push(...validateStep1(selectedClient?.id ?? null).errors, ...itemStepErrors().errors);
-        } else {
-          errors.push(...templateReasonErrors());
         }
+        errors.push(...templateReasonErrors());
         validationResult = validateStep3(selectedBureaus, disputeRound);
         if (recipientBlocker) errors.push(recipientBlocker);
         if (discrepancySummary?.highSeverity && discrepancySummary.highSeverity > 0) errors.push('Unable to proceed with high-severity discrepancies detected');
@@ -190,7 +188,7 @@ export function useWizardValidation({
           <div className="bg-warning/10 border border-warning/25 rounded-lg p-4 mb-4">
             <div className="flex gap-3">
               <AlertTriangle className="w-5 h-5 text-warning flex-shrink-0 mt-0.5" />
-              <div className="flex-1"><h3 className="font-semibold text-warning mb-2">Warnings</h3><ul className="space-y-1">{warnings.map((warning, idx) => <li key={idx} className="text-warning text-sm">• {warning}</li>)}</ul></div>
+              <div className="flex-1"><h3 className="font-semibold text-foreground mb-2">Warnings</h3><ul className="space-y-1">{warnings.map((warning, idx) => <li key={idx} className="text-foreground text-sm">• {warning}</li>)}</ul></div>
             </div>
           </div>
         )}

@@ -37,7 +37,7 @@ export default async function ClientLayout({
           scores={{ transunion: summary.scores.transunion, experian: summary.scores.experian, equifax: summary.scores.equifax }}
         />
         {summary.archivedAt && (
-          <p role="status" className="rounded-md border border-warning/30 bg-warning/10 px-4 py-2 text-sm text-warning">
+          <p role="status" className="rounded-md border border-warning/30 bg-warning/10 px-4 py-2 text-sm text-foreground">
             This client is archived. Its records are kept; restore it from the Clients list to work on it again.
           </p>
         )}

@@ -10,7 +10,6 @@ import { db } from '@/db/client';
 import { disputes, clients } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
-import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
 import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
 import { loadEffectiveAccountNumber } from '@/lib/disputes/effective-account-number';
@@ -26,7 +25,6 @@ import { bureauMailingAddress } from '@/lib/bureau-address';
 import { bureauLetterReasons } from '@/lib/disputes/bureau-letter-reasons';
 import { BureauTemplateRefusedError, bureauItemLabel } from '@/lib/bureau-letter-templates';
 import { loadBureauLetterFacts, prepareBureauLetter } from '@/lib/disputes/bureau-letter-facts';
-import { TEMPLATE_USED_NOTICE } from '@/lib/letter-generation-notice';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadEffectiveNegativeItems, NOT_DISPUTABLE_BODY } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
@@ -222,16 +220,6 @@ export async function POST(
       })).facts[itemId]
       : undefined;
 
-    // The template writes a follow-up and a complaint, so no library letter is credited.
-    const librarySelection = prepared?.followUp || cfpbFacts ? undefined : await selectLibraryForGeneration({
-      round: escalationPlan.nextRound,
-      targetRecipient: escalationPlan.targetRecipient,
-      bureau: currentDispute.bureau,
-      itemType: negativeItem?.itemType ?? typed!.itemType,
-      reasonCodes: letterReasons.reasonCodes,
-      methodology: escalationPlan.methodology,
-    });
-
     // A new-evidence letter encloses the client's evidence documents that make it a new fact.
     const enclosureIds = escalationPlan.disputeType === 'new_evidence'
       ? [...new Set([...newFacts.flatMap(fact => fact.documentIds ?? []), ...(prepared?.documentIds ?? [])])]
@@ -267,7 +255,8 @@ export async function POST(
       demandDeletion: escalationPlan.disputeType === 'demand_deletion',
       metro2Violations: letterReasons.metro2Violations,
       enclosures,
-      librarySelection,
+      // Automatic and one-click drafts are written from the template; no AI provider is called.
+      templateOnly: true,
     });
 
     const persistedDraft = await createDisputeDraft({
@@ -306,15 +295,13 @@ export async function POST(
         amount: negativeItem?.amount ?? null,
         dateReported,
       }],
-      selection: librarySelection,
       actorUserId: adminUser.id,
       evidencePacketIds: escalationPlan.disputeType === 'new_evidence'
         ? [...new Set([...evidencePacketIds, ...newFacts.flatMap(fact => fact.evidencePacketId ? [fact.evidencePacketId] : []), ...(prepared?.evidencePacketIds ?? [])])]
         : [...new Set([...evidencePacketIds, ...(prepared?.evidencePacketIds ?? [])])],
     });
 
-    // This path asks for AI; say when the template wrote the letter instead.
-    const warnings = [...(prepared?.warnings ?? []), ...(prepared?.followUp || cfpbFacts ? [TEMPLATE_USED_NOTICE] : [])];
+    const warnings = prepared?.warnings ?? [];
 
     const [created] = await db.select().from(disputes).where(eq(disputes.id, persistedDraft.disputeId)).limit(1);
 

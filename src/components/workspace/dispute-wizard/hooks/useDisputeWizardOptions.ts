@@ -7,7 +7,7 @@ export function useDisputeWizardOptions() {
   const [targetRecipient, setTargetRecipient] = React.useState<TargetRecipient>('bureau');
   const [priorDisputeId, setPriorDisputeId] = React.useState('');
   const [selectedBureaus, setSelectedBureaus] = React.useState<string[]>(['transunion', 'experian', 'equifax']);
-  const [generationMethod, setGenerationMethod] = React.useState<GenerationMethod>('ai');
+  const [generationMethod, setGenerationMethod] = React.useState<GenerationMethod>('template');
   const [combineItemsPerBureau, setCombineItemsPerBureau] = React.useState(true);
   const [requestManualReview, setRequestManualReview] = React.useState(false);
   const [selectedReasonCodes, setSelectedReasonCodes] = React.useState<string[]>([]);

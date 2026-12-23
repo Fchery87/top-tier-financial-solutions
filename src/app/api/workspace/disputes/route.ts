@@ -1,6 +1,6 @@
 import { companyStrategyRefusal } from '@/lib/disputes/strategy-recipient';
 import { lintRefusalBody } from '@/lib/letter-rendering/lint-refusal';
-import { isCompanyDispute } from '@/lib/dispute-policy-decision';
+import { isCompanyDispute, isGoodwillRequest } from '@/lib/dispute-policy-decision';
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
@@ -94,6 +94,7 @@ async function postHandler(request: NextRequest) {
       priorDisputeId,
       recipientAddress: inlineRecipientAddress,
       dunningNoticeDate,
+      generationMethod,
     } = body;
 
     const canonicalItemKind = itemKind || 'tradeline';
@@ -104,6 +105,10 @@ async function postHandler(request: NextRequest) {
         { status: 400 }
       );
     }
+    if (generationMethod !== undefined && generationMethod !== 'ai' && generationMethod !== 'template') {
+      return NextResponse.json({ error: 'generationMethod must be ai or template' }, { status: 400 });
+    }
+    const templateOnly = generationMethod !== 'ai';
     const strategyRefusal = companyStrategyRefusal({ methodology, disputeType, targetRecipient, escalationPath });
     if (strategyRefusal) {
       return NextResponse.json({ error: strategyRefusal }, { status: 400 });
@@ -148,7 +153,8 @@ async function postHandler(request: NextRequest) {
     const normalizedReasonCodes: string[] = Array.isArray(reasonCodes)
       ? reasonCodes.filter((code: unknown): code is string => typeof code === 'string' && code.length > 0)
       : [];
-    if (normalizedReasonCodes.length === 0) {
+    // A goodwill letter asks a creditor for a courtesy and states no reason.
+    if (normalizedReasonCodes.length === 0 && !isGoodwillRequest({ targetRecipient, escalationPath, disputeType, methodology })) {
       return NextResponse.json(
         { error: 'At least one reason code is required' },
         { status: 400 }
@@ -306,7 +312,8 @@ async function postHandler(request: NextRequest) {
     }
 
     // Generate dispute letter using AI generator with FCRA/CRSA/Metro2 compliance (unless caller provided content)
-    const generationSelection = letterContent
+    // The library only steers an AI prompt, so a template letter records none.
+    const generationSelection = letterContent || templateOnly
       ? { chosen: null, score: 0, rationale: [], runnersUp: [] }
       : await selectLibraryForGeneration({
         round: round ?? 1,
@@ -400,6 +407,7 @@ async function postHandler(request: NextRequest) {
       metro2Violations: findings?.metro2Violations,
       enclosures,
       librarySelection: generationSelection,
+      templateOnly,
       methodology: methodology || undefined,
       recipientAddress,
     });
@@ -514,7 +522,7 @@ async function postHandler(request: NextRequest) {
       generation_source: generation ? generation.source : 'manual',
       generation_failure_reason: generation?.failureReason ?? null,
       // This form asks for AI; say when the template wrote the letter instead.
-      warnings: [...(prepared?.warnings ?? []), ...((prepared?.followUp || cfpbFacts) && !manualLetterContent ? [TEMPLATE_USED_NOTICE] : [])],
+      warnings: [...(prepared?.warnings ?? []), ...((prepared?.followUp || cfpbFacts) && !templateOnly && !manualLetterContent ? [TEMPLATE_USED_NOTICE] : [])],
       analysis_confidence: createdDispute.analysisConfidence,
       auto_selected: createdDispute.autoSelected,
       created_at: createdDispute.createdAt?.toISOString(),

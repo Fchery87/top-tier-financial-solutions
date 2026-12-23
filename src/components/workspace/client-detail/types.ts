@@ -67,6 +67,10 @@ export interface Dispute {
   sent_at: string | null;
   outcome: string | null;
   created_at: string | null;
+  /** Who the letter is addressed to; a company letter's `bureau` was never contacted. */
+  target_recipient?: string | null;
+  company_letter?: boolean;
+  creditor_name?: string | null;
 }
 
 export interface CreditAccount {

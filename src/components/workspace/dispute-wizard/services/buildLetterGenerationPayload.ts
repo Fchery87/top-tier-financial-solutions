@@ -66,6 +66,14 @@ export function buildSelectedDisputeItems(input: LetterGenerationBuilderInput): 
   ];
 }
 
+/** False for an item the chosen creditor or collector strategy does not suit: no letter is made for it. */
+export function itemGetsLetter(input: LetterGenerationBuilderInput, entry: SelectedDisputeItemEntry): boolean {
+  if (!isCompanyRecipient(input.targetRecipient)) return true;
+  const code = methodology(input, input.effectiveSummary);
+  const strategy = input.strategies?.find(candidate => candidate.code === code);
+  return !strategy || companyRecipientForItem(strategy, entry.kind, entry.payload.itemType) !== null;
+}
+
 const PERSONAL_INFO_REASON_CODES = ['verification_required', 'inaccurate_reporting'];
 
 function inquiryReasonCodes(item: InquiryItem): string[] {

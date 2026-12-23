@@ -57,7 +57,7 @@ const row = (creditorName: string) => ({
 });
 const request = () => new NextRequest(url, {
   method: 'POST',
-  body: JSON.stringify({ clientId: 'client-1', bureau: 'experian', negativeItemId: 'item-1', reasonCodes: ['verification_required'] }),
+  body: JSON.stringify({ clientId: 'client-1', bureau: 'experian', negativeItemId: 'item-1', reasonCodes: ['verification_required'], generationMethod: 'ai' }),
 });
 
 beforeEach(() => {

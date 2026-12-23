@@ -11,9 +11,11 @@ import { EvidenceDocumentPicker } from './EvidenceDocumentPicker';
 import { HighRiskConfirmationPanel } from './HighRiskConfirmationPanel';
 import { StaffFactsFields } from './StaffFactsFields';
 import { businessDate } from '@/lib/letter-rendering/letter-dates';
-import { dunningWindowNotice } from '@/lib/non-bureau-dispute';
+import { dunningWindowNotice, isCompleteRecipientAddress } from '@/lib/non-bureau-dispute';
+import { normalizeCreditorName } from '@/lib/creditor-name';
 import { companyRecipientForItem, isCompanyRecipient, selectedForStrategy, strategyFits, unsuitedItems } from './services/strategyFit';
-import { BUREAUS, SECONDARY_BUREAUS, type RecipientAddress } from './types';
+import { BUREAUS, PRESET_DISPUTE_INSTRUCTIONS, SECONDARY_BUREAUS, type RecipientAddress } from './types';
+import { getInstructionReasonCode } from './hooks/useItemDisputeInstructions';
 
 interface CfpbEligibilityPreview {
   eligible: boolean;
@@ -61,6 +63,7 @@ export function StepConfigure() {
     discrepancySummary, loadingDiscrepancies,
     renderValidationMessages,
     getInstructionText,
+    itemDisputeInstructions, updateItemInstruction, updateItemCustomReasonCode,
   } = ctx;
 
   const today = businessDate();
@@ -68,6 +71,19 @@ export function StepConfigure() {
   const windowNotice = dunningWindowNotice(dunningNoticeDate);
   // Only template letters carry what staff typed for an item.
   const unusedInstructions = generationMethod === 'ai' && selectedItems.some(id => getInstructionText(id));
+  // A template prints the reason staff chose, so an account without one is asked for here.
+  const missingReasons = generationMethod === 'template' ? negativeItems.filter(item => {
+    if (!selectedItems.includes(item.id)) return false;
+    const instruction = itemDisputeInstructions.get(item.id);
+    const blank = instruction?.instructionType === 'custom' && !instruction.customText?.trim();
+    return blank || !getInstructionReasonCode(instruction);
+  }) : [];
+  // A typed instruction is kept: only its reason code is missing.
+  const chooseReason = (itemId: string, code: string) => {
+    const instruction = itemDisputeInstructions.get(itemId);
+    if (instruction?.instructionType === 'custom' && instruction.customText?.trim()) updateItemCustomReasonCode(itemId, code);
+    else updateItemInstruction(itemId, 'preset', code);
+  };
   const totalSelected = selectedItems.length + selectedPersonalItems.length + selectedInquiryItems.length;
   const selectedCfpbItemIds = React.useMemo(
     () => [...selectedItems, ...selectedPersonalItems, ...selectedInquiryItems],
@@ -97,24 +113,45 @@ export function StepConfigure() {
   // Each creditor's letter is addressed by its own entry, so its address is saved as that creditor's kind of company.
   const addressees = selected.flatMap(item => {
     const recipient = strategy && companyRecipientForItem(strategy, item.kind, item.itemType);
-    return recipient ? [{ name: item.name.trim().toLowerCase(), entityType: recipient === 'collector' ? 'collector' as const : 'furnisher' as const }] : [];
+    return recipient ? [{ name: normalizeCreditorName(item.name), entityType: recipient === 'collector' ? 'collector' as const : 'furnisher' as const }] : [];
   });
   const listedEntityTypes: string[] = addressees.length > 0 ? addressees.map(entry => entry.entityType) : [recipientEntityType];
   const listedAddresses = recipientAddresses.filter(address => listedEntityTypes.includes(address.entityType));
 
   async function createInlineRecipient(event: React.FormEvent) {
     event.preventDefault();
-    const matching = addressees.filter(entry => entry.name === newRecipient.normalizedName.trim().toLowerCase()).map(entry => entry.entityType);
-    const saved: RecipientAddress[] = [];
+    const name = normalizeCreditorName(newRecipient.normalizedName);
+    const matching = addressees.filter(entry => entry.name === name).map(entry => entry.entityType);
+    const findSaved = (list: RecipientAddress[], entityType: string) =>
+      list.find(address => address.entityType === entityType && normalizeCreditorName(address.normalizedName) === name);
+    let known = recipientAddresses;
+    const added: RecipientAddress[] = [];
+    let existed = false;
     for (const entityType of new Set(matching.length > 0 ? matching : [recipientEntityType])) {
-      const response = await fetch('/api/workspace/creditor-addresses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...newRecipient, entityType }) });
-      if (!response.ok) { toast.error('Enter a complete, valid recipient address'); return; }
-      saved.push((await response.json()).address);
+      let existing = findSaved(known, entityType);
+      if (!existing) {
+        const response = await fetch('/api/workspace/creditor-addresses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...newRecipient, entityType }) });
+        if (response.ok) { added.push((await response.json()).address); continue; }
+        if (response.status !== 409) { toast.error('Enter a complete, valid recipient address'); return; }
+        // Saved since the list was read, so the list is read again.
+        const list = await fetch('/api/workspace/creditor-addresses');
+        if (list.ok) {
+          const data = await list.json();
+          if (Array.isArray(data.addresses)) known = data.addresses;
+          existing = findSaved(known, entityType);
+        }
+      }
+      // A stored street that cannot be read leaves the address unusable until it is entered again.
+      if (existing && !isCompleteRecipientAddress(existing)) {
+        toast.error(`The saved address for ${name} is incomplete. Correct it in Settings > Creditor Addresses.`);
+        return;
+      }
+      existed = true;
     }
-    setRecipientAddresses(current => [...current, ...saved]);
+    setRecipientAddresses([...known, ...added]);
     setShowNewRecipient(false);
     setNewRecipient({ normalizedName: '', entityType: 'furnisher', street: '', city: '', state: '', zip: '' });
-    toast.success('Address saved');
+    toast.success(existed ? `An address for ${name} is already saved. It will be used.` : 'Address saved');
   }
 
   React.useEffect(() => {
@@ -244,7 +281,7 @@ export function StepConfigure() {
             <Input aria-label="Prior CRA dispute ID" placeholder="Prior CRA dispute ID" value={priorDisputeId} onChange={event => setPriorDisputeId(event.target.value)} />
             {loadingCfpbEligibility && <p className="text-xs text-muted-foreground" aria-live="polite">Checking the prior CRA dispute eligibility…</p>}
             {!loadingCfpbEligibility && cfpbEligibility && (
-              <div data-testid="cfpb-eligibility-preview" data-selected-item-count={selectedCfpbItemIds.length} data-selected-client-id={selectedClient?.id ?? ''} className={cfpbEligibility.eligible ? 'rounded-md bg-success/10 p-3 text-success' : 'rounded-md bg-warning/10 p-3 text-warning'}>
+              <div data-testid="cfpb-eligibility-preview" data-selected-item-count={selectedCfpbItemIds.length} data-selected-client-id={selectedClient?.id ?? ''} className={cfpbEligibility.eligible ? 'rounded-md bg-success/10 p-3 text-success' : 'rounded-md bg-warning/10 p-3 text-foreground'}>
                 <p className="font-medium">{cfpbEligibility.eligible ? 'Eligible for CFPB escalation' : `Not eligible yet: ${formatCfpbReason(cfpbEligibility.reason)}`}</p>
                 <p className="mt-1 text-xs">{cfpbEligibility.message}</p>
                 {cfpbEligibility.eligibleAt && <p className="mt-1 text-xs">Eligible after {formatEligibilityDate(cfpbEligibility.eligibleAt)}.</p>}
@@ -310,7 +347,7 @@ export function StepConfigure() {
             )}
           </div>
           {unsuited.notices.length > 0 && (
-            <div data-testid="unsuited-items" role="status" className="rounded-md bg-warning/10 p-3 text-sm text-warning">
+            <div data-testid="unsuited-items" role="status" className="rounded-md bg-warning/10 p-3 text-sm text-foreground">
               {unsuited.notices.map((notice, index) => <p key={index}>{notice}</p>)}
               {unsuited.noneSuit && <p className="mt-1 font-medium">No letter can be generated. Choose another strategy or other items.</p>}
             </div>
@@ -364,7 +401,7 @@ export function StepConfigure() {
             />
             <p id="dunningNoticeDate-help" className="text-xs text-muted-foreground">The date on the collector&apos;s first notice to the client. It is recorded on the dispute. If more than 30 days have passed since this date, you see a warning here. It is for staff and is not printed in the letter.</p>
             {futureNotice && <p role="alert" className="text-sm text-destructive">The collection notice date cannot be in the future.</p>}
-            {windowNotice && <p role="status" className="rounded-md bg-warning/10 p-3 text-sm text-warning">{windowNotice} The 30-day validation window runs from the day the client received the notice, so confirm when that was.</p>}
+            {windowNotice && <p role="status" className="rounded-md bg-warning/10 p-3 text-sm text-foreground">{windowNotice} The 30-day validation window runs from the day the client received the notice, so confirm when that was.</p>}
           </div>
         )}
 
@@ -437,8 +474,24 @@ export function StepConfigure() {
               </div>
             </div>
           )}
+          {generationMethod === 'template' && (targetRecipient === 'bureau' || targetRecipient === 'cfpb') && (
+            <p className="text-sm text-muted-foreground">The dispute strategy does not change a template {targetRecipient === 'cfpb' ? 'complaint' : 'bureau letter'}.</p>
+          )}
+          {missingReasons.length > 0 && (
+            <div className="space-y-3 rounded-lg border border-border p-3">
+              {missingReasons.map(item => (
+                <div key={item.id} className="space-y-1">
+                  <label htmlFor={`configure-reason-${item.id}`} className="block text-sm font-medium">Dispute reason for {item.creditor_name}</label>
+                  <select id={`configure-reason-${item.id}`} className="w-full p-2 rounded-md border border-border bg-background text-sm" value="" onChange={event => chooseReason(item.id, event.target.value)}>
+                    <option value="">Select dispute reason...</option>
+                    {PRESET_DISPUTE_INSTRUCTIONS.filter(preset => preset.code !== 'custom').map(preset => <option key={preset.code} value={preset.code}>{preset.label}</option>)}
+                  </select>
+                </div>
+              ))}
+            </div>
+          )}
           {unusedInstructions && (
-            <p role="status" className="rounded-md bg-warning/10 p-3 text-sm text-warning">AI letters will not use the instructions typed for individual items. Choose Template-Based to include them.</p>
+            <p role="status" className="rounded-md bg-warning/10 p-3 text-sm text-foreground">AI letters will not use the instructions typed for individual items. Choose Template-Based to include them.</p>
           )}
         </div>
 

@@ -328,7 +328,8 @@ async function postHandler(request: NextRequest) {
     if (generationMethod !== undefined && generationMethod !== 'ai' && generationMethod !== 'template') {
       return NextResponse.json({ error: 'generationMethod must be ai or template' }, { status: 400 });
     }
-    const templateOnly = generationMethod === 'template';
+    // With no choice made the template writes the letter and no AI provider is called.
+    const templateOnly = generationMethod !== 'ai';
     const instructions = itemInstructionsSchema.safeParse(perItemInstructions ?? {});
     if (!instructions.success) {
       return NextResponse.json({ error: 'perItemInstructions must be text of up to 2000 characters per item' }, { status: 400 });
