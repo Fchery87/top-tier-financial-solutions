@@ -344,9 +344,9 @@ describe('candidate loader', () => {
   it('joins a dispute only to a negative item of the same client', async () => {
     const chain = queryChain([]);
     dbMock.select.mockReturnValueOnce(chain);
-    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
+    const { loadDisputeCandidates } = await import('@/lib/deletion-detection');
     // A dispute naming another client's item finds no joined row, so it never becomes a candidate.
-    await expect(loadDetectionCandidate('d-1', 'e-1')).resolves.toBeNull();
+    await expect(loadDisputeCandidates('d-1', 'e-1')).resolves.toEqual([]);
     const dialect = new PgDialect();
     const conditions = [...chain.innerJoin.mock.calls.map((call) => call[1]), ...chain.where.mock.calls.map((call) => call[0])]
       .map((condition) => dialect.sqlToQuery(condition as SQL).sql)
@@ -358,11 +358,83 @@ describe('candidate loader', () => {
   it('requires a sent-looking status, and a recorded send date checked on the loaded row', async () => {
     const chain = queryChain([]);
     dbMock.select.mockReturnValueOnce(chain);
-    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
-    await loadDetectionCandidate('d-1', 'e-1');
+    const { loadDisputeCandidates } = await import('@/lib/deletion-detection');
+    await loadDisputeCandidates('d-1', 'e-1');
     const dialect = new PgDialect();
     const where = chain.where.mock.calls.map((call) => dialect.sqlToQuery(call[0] as SQL).sql).join(' and ');
     expect(where).toContain('"disputes"."status" in');
+  });
+});
+
+describe('every account and bureau a sent letter covers', () => {
+  const row = (o: object = {}) => ({
+    disputeId: 'd-1', negativeItemId: 'n-1', bureau: 'direct', escalationPath: 'collector', disputeType: 'debt_validation', methodology: 'debt_validation', round: 1,
+    itemType: 'collection', creditAccountId: 'a-ex', sentAt: new Date('2024-01-15'), baselineReportId: 'r-1', baselineVersion: '1',
+    baselineReportDate: new Date('2024-01-01'), baselineReviewStatus: 'approved', baselineRawData: '{}', source: 'parsed', creditorName: 'MIDLAND', originalCreditor: null, amount: 1, ...o,
+  });
+  const reported = (id: string, bureau: string, tradelineKey = 'k1') => ({ id, bureau, creditorName: 'MIDLAND', originalCreditor: null, accountNumber: '****1234',
+    accountType: 'collection', accountStatus: 'collection', paymentStatus: null, dateOpened: new Date('2022-01-01'), balance: 1, tradelineKey });
+  const load = async (rows: object[], accounts: object[]) => {
+    dbMock.select.mockReset();
+    dbMock.select.mockReturnValueOnce(queryChain(rows)).mockReturnValueOnce(queryChain(accounts));
+    const { loadEngagementCandidates } = await import('@/lib/deletion-detection');
+    const { candidates, skipped } = await loadEngagementCandidates('e-1');
+    return { pairs: candidates.map((entry) => [entry.disputeId, entry.negativeItemId, entry.bureau]), candidates, skipped };
+  };
+
+  it('checks a letter to a company against each bureau that reported the account, and no other', async () => {
+    const { pairs, skipped } = await load([row()], [reported('a-ex', 'experian'), reported('a-tu', 'transunion'), reported('b-eq', 'equifax', 'other')]);
+    expect(pairs).toEqual([['d-1', 'n-1', 'transunion'], ['d-1', 'n-1', 'experian']]);
+    expect(skipped).toEqual([]);
+  });
+
+  it('plans one charge for each bureau a company letter cleared, and none where the account is still reported', async () => {
+    const { candidates } = await load([row()], [reported('a-ex', 'experian'), reported('a-tu', 'transunion'), reported('a-eq', 'equifax')]);
+    const other = (bureau: string) => ({ id: `o-${bureau}`, bureau, creditorName: 'LVNV', originalCreditor: null, accountNumber: '****9999', accountType: 'collection', accountStatus: 'collection', dateOpened: new Date('2020-01-01'), balance: 9, isNegative: true });
+    const still = { ...candidates.find((entry) => entry.bureau === 'equifax')!.baseline, id: 'p-eq' };
+    const input = facts({
+      proofReport: { id: 'r-2', bureau: 'combined', parseStatus: 'completed', parserReviewStatus: 'approved', reportDate: new Date('2024-03-01') },
+      proofRows: [other('transunion'), other('experian'), other('equifax'), still], candidates,
+    });
+    const plan = planDetection(input);
+    expect(plan.charges.map((charge) => charge.bureau)).toEqual(['transunion', 'experian']);
+    expect(plan.skipped).toMatchObject([{ bureau: 'equifax', reason: 'still_present' }]);
+    const again = planDetection({ ...input, existingIdentities: new Set(plan.charges.map((charge) => charge.tradelineIdentity)) });
+    expect(again.charges).toEqual([]);
+  });
+
+  it('counts an account and bureau once when a bureau dispute and a company letter both cover it', async () => {
+    const bureauDispute = row({ disputeId: 'd-0', bureau: 'experian', escalationPath: 'bureau', disputeType: 'standard', methodology: 'factual', sentAt: new Date('2024-01-10') });
+    const { pairs } = await load([bureauDispute, row()], [reported('a-ex', 'experian'), reported('a-tu', 'transunion')]);
+    expect(pairs).toEqual([['d-0', 'n-1', 'experian'], ['d-1', 'n-1', 'transunion']]);
+  });
+
+  it('checks a combined letter for every account it lists', async () => {
+    const combined = { disputeId: 'd-2', bureau: 'experian', escalationPath: 'bureau', disputeType: 'standard', methodology: 'factual' };
+    const { pairs } = await load([row(combined), row({ ...combined, negativeItemId: 'n-2', creditAccountId: 'b-ex' })], [reported('a-ex', 'experian'), reported('b-ex', 'experian', 'k2')]);
+    expect(pairs).toEqual([['d-2', 'n-1', 'experian'], ['d-2', 'n-2', 'experian']]);
+  });
+
+  it('ignores a secondary agency, and reports a company letter whose account no bureau reported', async () => {
+    expect(await load([row({ bureau: 'lexisnexis', escalationPath: 'bureau', disputeType: 'standard', methodology: 'factual' })], [])).toMatchObject({ pairs: [], skipped: [] });
+    expect((await load([row({ creditAccountId: null })], [reported('a-ex', 'experian')])).skipped).toEqual([{ negativeItemId: 'n-1', bureau: null, reason: 'baseline_row_not_found' }]);
+  });
+
+  it('checks a hand-entered account only at the bureaus staff recorded, always for review', async () => {
+    const { candidates } = await load([row({ source: 'manual', creditAccountId: null, onEquifax: true })], []);
+    expect(candidates).toMatchObject([{ bureau: 'equifax', manual: true }]);
+  });
+
+  it('never lets a combined letter cover an item it does not list, and claims the earliest letter sent', async () => {
+    const chain = queryChain([]);
+    dbMock.select.mockReset();
+    dbMock.select.mockReturnValueOnce(chain);
+    const { loadEngagementCandidates } = await import('@/lib/deletion-detection');
+    await loadEngagementCandidates('e-1');
+    const dialect = new PgDialect();
+    const join = dialect.sqlToQuery(chain.innerJoin.mock.calls[0][1] as SQL).sql;
+    expect(join).toContain('"disputes"."negative_item_id" is null and strpos("disputes"."letter_context_snapshot"');
+    expect(dialect.sqlToQuery(chain.orderBy.mock.calls[0][0] as SQL).sql).toContain('"sent_at"');
   });
 });
 
@@ -383,24 +455,24 @@ describe('unreadable billing evidence', () => {
   it('ignores an unreadable row the candidate does not use', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([disputeRow]))
       .mockReturnValueOnce(queryChain([account({}), account({ id: 'a-2', bureau: 'transunion', tradelineKey: 'k2', creditorName: corrupt })]));
-    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
-    await expect(loadDetectionCandidate('d-1', 'e-1')).resolves.toMatchObject({ baselineReportId: 'r-1', baseline: { id: 'a-1', creditorName: 'MIDLAND' } });
+    const { loadDisputeCandidates } = await import('@/lib/deletion-detection');
+    await expect(loadDisputeCandidates('d-1', 'e-1')).resolves.toMatchObject([{ baselineReportId: 'r-1', baseline: { id: 'a-1', creditorName: 'MIDLAND' } }]);
     expect(events.filter((event) => event.event === 'deletion_detection.billing_evidence_unreadable')).toEqual([]);
   });
 
   it('fails closed and names the report when the chosen baseline row is unreadable', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([disputeRow])).mockReturnValueOnce(queryChain([account({ creditorName: corrupt })]));
-    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
+    const { loadDisputeCandidates } = await import('@/lib/deletion-detection');
     const { BillingEvidenceError } = await import('@/lib/billing-evidence');
-    await expect(loadDetectionCandidate('d-1', 'e-1')).rejects.toBeInstanceOf(BillingEvidenceError);
+    await expect(loadDisputeCandidates('d-1', 'e-1')).rejects.toBeInstanceOf(BillingEvidenceError);
     expect(events).toContainEqual(expect.objectContaining({ level: 'warn', event: 'deletion_detection.billing_evidence_unreadable', resourceId: 'r-1' }));
     expect(JSON.stringify(events)).not.toContain(corrupt);
   });
 
   it('skips a baseline whose re-parse is held for review, so no charge can cite it', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([{ ...disputeRow, baselineReviewStatus: 'rejected', baselineRawData: '{"ingestionPending":true,"parserReviewReason":"x"}' }]));
-    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
-    await expect(loadDetectionCandidate('d-1', 'e-1')).resolves.toBeNull();
+    const { loadDisputeCandidates } = await import('@/lib/deletion-detection');
+    await expect(loadDisputeCandidates('d-1', 'e-1')).resolves.toEqual([]);
     // Only the dispute query ran: the held report's accounts were never read.
     expect(dbMock.select).toHaveBeenCalledTimes(1);
     expect(events).toContainEqual(expect.objectContaining({ level: 'warn', event: 'deletion_detection.baseline_report_under_review', resourceId: 'r-1' }));
@@ -409,16 +481,16 @@ describe('unreadable billing evidence', () => {
   it('does not skip a legacy needs_review baseline that carries no hold marker', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([{ ...disputeRow, baselineReviewStatus: 'needs_review', baselineRawData: '{"summary":{},"accountCount":3}' }]))
       .mockReturnValueOnce(queryChain([account({})]));
-    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
-    await expect(loadDetectionCandidate('d-1', 'e-1')).resolves.toMatchObject({ baselineReportId: 'r-1' });
+    const { loadDisputeCandidates } = await import('@/lib/deletion-detection');
+    await expect(loadDisputeCandidates('d-1', 'e-1')).resolves.toMatchObject([{ baselineReportId: 'r-1' }]);
     expect(events.filter((event) => event.event === 'deletion_detection.baseline_report_under_review')).toEqual([]);
   });
 
   it('does not skip an approved baseline even if the hold marker is still present', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([{ ...disputeRow, baselineReviewStatus: 'approved', baselineRawData: '{"ingestionPending":true}' }]))
       .mockReturnValueOnce(queryChain([account({})]));
-    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
-    await expect(loadDetectionCandidate('d-1', 'e-1')).resolves.toMatchObject({ baselineReportId: 'r-1' });
+    const { loadDisputeCandidates } = await import('@/lib/deletion-detection');
+    await expect(loadDisputeCandidates('d-1', 'e-1')).resolves.toMatchObject([{ baselineReportId: 'r-1' }]);
   });
 
   describe('a sent-status dispute with no recorded send date', () => {
@@ -428,8 +500,8 @@ describe('unreadable billing evidence', () => {
       dbMock.select.mockReturnValueOnce(queryChain([noSendDate]))
         .mockReturnValueOnce(queryChain([noSendDate]))
         .mockReturnValueOnce(queryChain([noSendDate]));
-      const { loadDetectionCandidate, disputeMissingSendDate, baselineUnderReview } = await import('@/lib/deletion-detection');
-      await expect(loadDetectionCandidate('d-1', 'e-1')).resolves.toBeNull();
+      const { loadDisputeCandidates, disputeMissingSendDate, baselineUnderReview } = await import('@/lib/deletion-detection');
+      await expect(loadDisputeCandidates('d-1', 'e-1')).resolves.toEqual([]);
       await expect(disputeMissingSendDate('d-1', 'e-1')).resolves.toBe(true);
       await expect(baselineUnderReview('d-1', 'e-1')).resolves.toBe(false);
       // No account rows were read for it: it is refused before any baseline is resolved.
@@ -445,8 +517,8 @@ describe('unreadable billing evidence', () => {
     it('keeps the held-baseline retry signal: a held baseline wins over the missing date', async () => {
       const held = { ...noSendDate, baselineReviewStatus: 'needs_review', baselineRawData: '{"ingestionPending":true}' };
       dbMock.select.mockReturnValueOnce(queryChain([held])).mockReturnValueOnce(queryChain([held]));
-      const { loadDetectionCandidate, baselineUnderReview } = await import('@/lib/deletion-detection');
-      await expect(loadDetectionCandidate('d-1', 'e-1')).resolves.toBeNull();
+      const { loadDisputeCandidates, baselineUnderReview } = await import('@/lib/deletion-detection');
+      await expect(loadDisputeCandidates('d-1', 'e-1')).resolves.toEqual([]);
       await expect(baselineUnderReview('d-1', 'e-1')).resolves.toBe(true);
     });
   });
@@ -462,9 +534,9 @@ describe('unreadable billing evidence', () => {
   it('logs and fails closed when a manual baseline is unreadable', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([{ ...disputeRow, source: 'manual', creditAccountId: null, creditorName: corrupt }]))
       .mockReturnValueOnce(queryChain([]));
-    const { loadDetectionCandidate } = await import('@/lib/deletion-detection');
+    const { loadDisputeCandidates } = await import('@/lib/deletion-detection');
     const { BillingEvidenceError } = await import('@/lib/billing-evidence');
-    await expect(loadDetectionCandidate('d-1', 'e-1')).rejects.toBeInstanceOf(BillingEvidenceError);
+    await expect(loadDisputeCandidates('d-1', 'e-1')).rejects.toBeInstanceOf(BillingEvidenceError);
     expect(events).toContainEqual(expect.objectContaining({ level: 'warn', event: 'deletion_detection.billing_evidence_unreadable', resourceType: 'negative_item', resourceId: 'n-1' }));
     expect(JSON.stringify(events)).not.toContain(corrupt);
   });

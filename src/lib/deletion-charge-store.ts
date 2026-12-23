@@ -13,7 +13,8 @@ import {
   assertProofReportApproved,
   baselineUnderReview,
   disputeMissingSendDate,
-  loadDetectionCandidate,
+  loadDisputeCandidates,
+  loadEngagementCandidates,
   loadNewestCoveringReport,
   type DetectionCandidate,
 } from '@/lib/deletion-detection';
@@ -304,6 +305,49 @@ type LetterPlan = {
   matchSignals: string;
 };
 
+/** One account at one bureau a results letter can prove was removed. */
+export type LetterItem = { disputeId: string; negativeItemId?: string; bureau?: SpecificBureau };
+
+export type LetterTarget = { disputeId: string; negativeItemId: string; bureau: SpecificBureau; round: number; creditorName: string; accountNumberMasked: string | null };
+export type ListLetterTargetsResult =
+  | { result: 'listed'; items: LetterTarget[]; missingSendDate: number; underReview: number }
+  | Refusal;
+
+/**
+ * What staff can pick when they upload a bureau's results letter: every disputed account at every bureau that has no
+ * live charge. A combined letter gives one entry for each account, a letter to a company one for each bureau.
+ */
+export async function listLetterTargets(input: { clientId: string; engagementId: string }): Promise<ListLetterTargetsResult> {
+  const eligible = await assertPayPerDeleteEngagement(input.engagementId, input.clientId);
+  if (!eligible.ok) {
+    return eligible.reason === 'engagement_not_found'
+      ? refuse(404, 'ENGAGEMENT_NOT_FOUND', 'Engagement not found for this client')
+      : refuse(409, 'NOT_PAY_PER_DELETE', 'This client is not billed per deletion, so bureau letter proof cannot create charges');
+  }
+  const { candidates, skipped } = await loadEngagementCandidates(input.engagementId);
+  const existing = await db
+    .select({ identity: deletionCharges.tradelineIdentity, status: deletionCharges.status })
+    .from(deletionCharges)
+    .where(eq(deletionCharges.serviceEngagementId, input.engagementId));
+  const taken = new Set(existing.filter((row) => row.status !== 'rejected').map((row) => row.identity));
+  const items: LetterTarget[] = [];
+  for (const candidate of candidates) {
+    const { identity } = tradelineIdentity({ bureau: candidate.bureau, row: candidate.baseline, negativeItemId: candidate.negativeItemId });
+    if (taken.has(identity)) continue;
+    taken.add(identity);
+    items.push({
+      disputeId: candidate.disputeId,
+      negativeItemId: candidate.negativeItemId,
+      bureau: candidate.bureau,
+      round: candidate.disputeRound,
+      creditorName: candidate.baseline.creditorName,
+      accountNumberMasked: maskAccountNumber(candidate.baseline.accountNumber),
+    });
+  }
+  const count = (reason: string) => new Set(skipped.filter((skip) => skip.reason === reason).map((skip) => skip.negativeItemId)).size;
+  return { result: 'listed', items, missingSendDate: count('missing_send_date'), underReview: count('baseline_report_under_review') };
+}
+
 export type LetterSkip = { disputeId: string; reason: 'duplicate_tradeline' | 'already_charged' };
 export type RecordLetterProofResult = { result: 'created'; created: number; needsReview: number; skipped: LetterSkip[] } | Refusal;
 
@@ -311,15 +355,15 @@ export async function recordLetterProof(input: {
   clientId: string;
   engagementId: string;
   file: { buffer: Buffer; name: string; type: string };
-  items: Array<{ disputeId: string }>;
+  items: LetterItem[];
   actorUserId: string;
   ipAddress: string | null;
   now: Date;
 }): Promise<RecordLetterProofResult> {
   const fileCheck = validateProofFile({ name: input.file.name, type: input.file.type, size: input.file.buffer.length });
   if (!fileCheck.ok) return refuse(400, 'INVALID_FILE', fileCheck.error);
-  const disputeIds = [...new Set(input.items.map((item) => item.disputeId))];
-  if (disputeIds.length === 0) return refuse(400, 'ITEMS_REQUIRED', 'Pick at least one item the letter covers');
+  const items = [...new Map(input.items.map((item) => [`${item.disputeId}|${item.negativeItemId ?? ''}|${item.bureau ?? ''}`, item])).values()];
+  if (items.length === 0) return refuse(400, 'ITEMS_REQUIRED', 'Pick at least one item the letter covers');
 
   const eligible = await assertPayPerDeleteEngagement(input.engagementId, input.clientId);
   if (!eligible.ok) {
@@ -333,8 +377,14 @@ export async function recordLetterProof(input: {
   const plans = new Map<string, LetterPlan>();
   const skipped: LetterSkip[] = [];
   const coverCache = new Map<SpecificBureau, Awaited<ReturnType<typeof loadNewestCoveringReport>>>();
-  for (const disputeId of disputeIds) {
-    const candidate = await loadDetectionCandidate(disputeId, input.engagementId);
+  const candidateCache = new Map<string, Awaited<ReturnType<typeof loadDisputeCandidates>>>();
+  for (const { disputeId, negativeItemId, bureau } of items) {
+    if (!candidateCache.has(disputeId)) candidateCache.set(disputeId, await loadDisputeCandidates(disputeId, input.engagementId));
+    const matching = (candidateCache.get(disputeId) ?? []).filter((entry) =>
+      (!negativeItemId || entry.negativeItemId === negativeItemId) && (!bureau || entry.bureau === bureau));
+    // One dispute can cover several accounts or bureaus; the letter must never bill one staff did not pick.
+    if (matching.length > 1) return refuse(400, 'ITEM_AMBIGUOUS', 'Pick which account and bureau the letter covers');
+    const candidate = matching[0];
     if (!candidate && await baselineUnderReview(disputeId, input.engagementId)) {
       return refuse(409, 'BASELINE_REPORT_UNDER_REVIEW', 'The original report for a selected item is awaiting review. Approve or reject it, then try again.');
     }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, asc, desc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { clientFeeTerms, creditAccounts, creditReports, deletionCharges, disputes, invoiceLineItems, invoices, negativeItems, paymentAuditLog, serviceEngagements } from '@/db/schema';
 import type { NegativeItemType } from '@/db/schema';
@@ -7,6 +7,7 @@ import { maskAccountNumber } from '@/lib/account-mask';
 import { CLIENT_CANCELLATION_CLOSURE_REASON } from '@/lib/billing-readiness';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
 import { encryptChargeCreditor } from '@/lib/db-encryption';
+import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { isHeldReparse } from '@/lib/report-hold';
 import { BillingEvidenceError, billingIdentity, lockBillingEvidence, reportVersion } from '@/lib/billing-evidence';
 import { classifyDeletion, tradelineIdentity, type MatchRow } from '@/lib/deletion-matching';
@@ -78,14 +79,15 @@ export type SkipReason =
   | 'covered_by_legacy_invoice' | 'before_terms_locked' | 'engagement_cancelled' | 'baseline_report_under_review'
   | 'missing_send_date';
 
-export type DetectionSkip = { negativeItemId: string; bureau: SpecificBureau; reason: SkipReason };
+/** `bureau` is null when a letter to a company was skipped before its bureaus were worked out. */
+export type DetectionSkip = { negativeItemId: string; bureau: SpecificBureau | null; reason: SkipReason };
 
 export interface DetectionPlan {
   charges: PlannedCharge[];
   skipped: DetectionSkip[];
 }
 
-const SPECIFIC: readonly string[] = ['transunion', 'experian', 'equifax'];
+const SPECIFIC: readonly SpecificBureau[] = ['transunion', 'experian', 'equifax'];
 
 export type CorrectionSignal = { field: string; original: string | null; corrected: string | null; reason: string; at: string };
 
@@ -238,6 +240,25 @@ const ACCOUNT_COLUMNS = {
   tradelineKey: creditAccounts.tradelineKey,
 };
 
+/**
+ * The stored items a dispute covers: the one it names, or, for a combined letter (which names none), every item of the
+ * same client listed in its snapshot. Item ids are UUIDs and the snapshot is JSON the server wrote, so the text match is
+ * exact, and unlike a JSON cast it cannot fail on an unreadable legacy snapshot.
+ */
+const coversItem = or(
+  eq(disputes.negativeItemId, negativeItems.id),
+  and(isNull(disputes.negativeItemId), sql`strpos(${disputes.letterContextSnapshot}, '"id":"' || ${negativeItems.id} || '"') > 0`),
+);
+
+/**
+ * The bureaus a dispute can have removed an account from. A bureau dispute reaches its own bureau. A letter to a
+ * creditor or collector stores no real bureau: the company can stop reporting to all of them, and the client is charged
+ * for a removal whatever letter caused it (ADR 0006), so every bureau that reported the account is checked.
+ */
+function bureausReached(row: { bureau: string; escalationPath: string | null; disputeType: string | null; methodology: string | null }): readonly SpecificBureau[] {
+  return isCompanyDispute(row) ? SPECIFIC : SPECIFIC.filter((bureau) => bureau === row.bureau);
+}
+
 const DISPUTE_STATUSES = ['sent', 'in_progress', 'responded', 'resolved', 'escalated'];
 
 type LoadedCandidate = DetectionCandidate & { baselineVersion: string };
@@ -248,6 +269,9 @@ async function loadCandidates(input: { engagementId: string; proofReportId?: str
       disputeId: disputes.id,
       round: disputes.round,
       bureau: disputes.bureau,
+      escalationPath: disputes.escalationPath,
+      disputeType: disputes.disputeType,
+      methodology: disputes.methodology,
       negativeItemId: negativeItems.id,
       itemType: negativeItems.itemType,
       creditAccountId: negativeItems.creditAccountId,
@@ -262,19 +286,22 @@ async function loadCandidates(input: { engagementId: string; proofReportId?: str
       creditorName: negativeItems.creditorName,
       originalCreditor: negativeItems.originalCreditor,
       amount: negativeItems.amount,
+      itemBureau: negativeItems.bureau,
+      onTransunion: negativeItems.onTransunion,
+      onExperian: negativeItems.onExperian,
+      onEquifax: negativeItems.onEquifax,
     })
     .from(disputes)
     // Same client only: a dispute can never match another client's negative item.
-    .innerJoin(negativeItems, and(eq(disputes.negativeItemId, negativeItems.id), eq(negativeItems.clientId, disputes.clientId)))
+    .innerJoin(negativeItems, and(coversItem, eq(negativeItems.clientId, disputes.clientId)))
     .innerJoin(creditReports, and(eq(creditReports.id, negativeItems.creditReportId), eq(creditReports.clientId, disputes.clientId)))
     .where(and(
       eq(disputes.serviceEngagementId, input.engagementId),
       ...(input.disputeId ? [eq(disputes.id, input.disputeId)] : []),
-      inArray(disputes.bureau, [...SPECIFIC]),
       inArray(disputes.status, DISPUTE_STATUSES),
-      isNotNull(disputes.negativeItemId),
     ))
-    .orderBy(asc(disputes.round), asc(disputes.createdAt));
+    // The earliest letter sent claims a tradeline, so a later letter to a company cannot hide an earlier bureau dispute.
+    .orderBy(asc(disputes.sentAt), asc(disputes.round), asc(disputes.createdAt));
 
   // Raw rows only: a creditor is decoded lazily for the one baseline row a candidate uses, so an unreadable
   // unrelated row cannot block the engagement. A chosen baseline that is unreadable still fails closed.
@@ -284,20 +311,23 @@ async function loadCandidates(input: { engagementId: string; proofReportId?: str
   const claimed = new Set<string>();
 
   for (const row of rows) {
-    const bureau = row.bureau as SpecificBureau;
+    const bureaus = bureausReached(row);
+    if (bureaus.length === 0) continue;
+    const toCompany = isCompanyDispute(row);
+    const skippedBureau = toCompany ? null : bureaus[0];
     if (input.proofReportId && row.baselineReportId === input.proofReportId) continue;
 
     // A re-parse held for review must not be cited as a baseline (see lockBillingEvidence); the next run after approval picks it up.
     if (isHeldReparse({ parserReviewStatus: row.baselineReviewStatus, rawData: row.baselineRawData })) {
       logServerEvent({ level: 'warn', event: 'deletion_detection.baseline_report_under_review', resourceType: 'credit_report', resourceId: row.baselineReportId });
-      skipped.push({ negativeItemId: row.negativeItemId, bureau, reason: 'baseline_report_under_review' });
+      skipped.push({ negativeItemId: row.negativeItemId, bureau: skippedBureau, reason: 'baseline_report_under_review' });
       continue;
     }
 
     // A status alone never proves a dispute was sent: it must have a recorded send date. Checked after the held-baseline
     // test so that retry signal is kept, and reported on its own so staff are told what is missing. Never a candidate.
     if (!row.sentAt) {
-      skipped.push({ negativeItemId: row.negativeItemId, bureau, reason: 'missing_send_date' });
+      skipped.push({ negativeItemId: row.negativeItemId, bureau: skippedBureau, reason: 'missing_send_date' });
       continue;
     }
 
@@ -308,60 +338,76 @@ async function loadCandidates(input: { engagementId: string; proofReportId?: str
 
     const accounts = accountsByReport.get(row.baselineReportId) ?? [];
     const linked = row.creditAccountId ? accounts.find((account) => account.id === row.creditAccountId) : undefined;
-    const parsedRaw = accounts.find((account) =>
-      canonicalBureau(account.bureau) === bureau
-      && (account.id === row.creditAccountId || (linked?.tradelineKey && account.tradelineKey === linked.tradelineKey)));
-    let parsedBaseline: (MatchRow & { tradelineKey: string | null }) | undefined;
-    try {
-      parsedBaseline = parsedRaw ? { ...toMatchRow(parsedRaw), tradelineKey: parsedRaw.tradelineKey } : undefined;
-    } catch (error) {
-      if (error instanceof BillingEvidenceError) {
-        logServerEvent({ level: 'warn', event: 'deletion_detection.billing_evidence_unreadable', resourceType: 'credit_report', resourceId: row.baselineReportId });
-      }
-      throw error;
-    }
-    // A manual item with no parsed row: its own values are the baseline (original values, never corrections).
-    const manual = !parsedBaseline && row.source === 'manual';
-    let baseline = parsedBaseline;
-    if (!baseline && manual) {
+    let reached = false;
+    for (const bureau of bureaus) {
+      const parsedRaw = accounts.find((account) =>
+        canonicalBureau(account.bureau) === bureau
+        && (account.id === row.creditAccountId || (linked?.tradelineKey && account.tradelineKey === linked.tradelineKey)));
+      let parsedBaseline: (MatchRow & { tradelineKey: string | null }) | undefined;
       try {
-        baseline = manualBaseline(row, bureau);
+        parsedBaseline = parsedRaw ? { ...toMatchRow(parsedRaw), tradelineKey: parsedRaw.tradelineKey } : undefined;
       } catch (error) {
         if (error instanceof BillingEvidenceError) {
-          logServerEvent({ level: 'warn', event: 'deletion_detection.billing_evidence_unreadable', resourceType: 'negative_item', resourceId: row.negativeItemId });
+          logServerEvent({ level: 'warn', event: 'deletion_detection.billing_evidence_unreadable', resourceType: 'credit_report', resourceId: row.baselineReportId });
         }
         throw error;
       }
+      // A manual item with no parsed row: its own values are the baseline (original values, never corrections).
+      const manual = !parsedBaseline && row.source === 'manual' && (!toCompany || manualItemReportedOn(row, bureau));
+      let baseline = parsedBaseline;
+      if (!baseline && manual) {
+        try {
+          baseline = manualBaseline(row, bureau);
+        } catch (error) {
+          if (error instanceof BillingEvidenceError) {
+            logServerEvent({ level: 'warn', event: 'deletion_detection.billing_evidence_unreadable', resourceType: 'negative_item', resourceId: row.negativeItemId });
+          }
+          throw error;
+        }
+      }
+      if (!baseline) {
+        // A bureau that never reported the account has nothing to remove: expected for a letter to a company.
+        if (toCompany) continue;
+        logServerEvent({ level: 'warn', event: 'deletion_detection.baseline_row_not_found', resourceType: 'dispute', resourceId: row.disputeId });
+        skipped.push({ negativeItemId: row.negativeItemId, bureau, reason: 'baseline_row_not_found' });
+        continue;
+      }
+
+      // The earliest letter sent wins when two disputes point at the same tradeline on the same bureau.
+      const claim = `${bureau}|${baseline.id}`;
+      if (claimed.has(claim)) continue;
+      claimed.add(claim);
+      reached = true;
+
+      const { tradelineKey: _tradelineKey, ...matchRow } = baseline;
+      void _tradelineKey;
+      candidates.push({
+        negativeItemId: row.negativeItemId,
+        disputeId: row.disputeId,
+        disputeRound: row.round ?? 1,
+        bureau,
+        itemType: row.itemType,
+        baselineReportId: row.baselineReportId,
+        baseline: matchRow,
+        baselineReportDate: row.baselineReportDate,
+        baselineVersion: row.baselineVersion,
+        disputeSentAt: row.sentAt ?? null,
+        disputeResponseReceivedAt: row.responseReceivedAt ?? null,
+        ...(manual ? { manual: true } : {}),
+      });
     }
-    if (!baseline) {
+    if (toCompany && !reached && !bureaus.some((bureau) => candidates.some((other) => other.negativeItemId === row.negativeItemId && other.bureau === bureau))) {
       logServerEvent({ level: 'warn', event: 'deletion_detection.baseline_row_not_found', resourceType: 'dispute', resourceId: row.disputeId });
-      skipped.push({ negativeItemId: row.negativeItemId, bureau, reason: 'baseline_row_not_found' });
-      continue;
+      skipped.push({ negativeItemId: row.negativeItemId, bureau: null, reason: 'baseline_row_not_found' });
     }
-
-    // Earliest round wins when two disputes point at the same tradeline on the same bureau.
-    const claim = `${bureau}|${baseline.id}`;
-    if (claimed.has(claim)) continue;
-    claimed.add(claim);
-
-    const { tradelineKey: _tradelineKey, ...matchRow } = baseline;
-    void _tradelineKey;
-    candidates.push({
-      negativeItemId: row.negativeItemId,
-      disputeId: row.disputeId,
-      disputeRound: row.round ?? 1,
-      bureau,
-      itemType: row.itemType,
-      baselineReportId: row.baselineReportId,
-      baseline: matchRow,
-      baselineReportDate: row.baselineReportDate,
-      baselineVersion: row.baselineVersion,
-      disputeSentAt: row.sentAt ?? null,
-      disputeResponseReceivedAt: row.responseReceivedAt ?? null,
-      ...(manual ? { manual: true } : {}),
-    });
   }
   return { candidates, skipped };
+}
+
+/** The bureaus staff recorded for an item they added by hand. */
+function manualItemReportedOn(item: { itemBureau: string | null; onTransunion: boolean | null; onExperian: boolean | null; onEquifax: boolean | null }, bureau: SpecificBureau): boolean {
+  return canonicalBureau(item.itemBureau) === bureau
+    || Boolean({ transunion: item.onTransunion, experian: item.onExperian, equifax: item.onEquifax }[bureau]);
 }
 
 function manualBaseline(
@@ -401,10 +447,17 @@ export async function loadBaselineCorrections(candidates: DetectionCandidate[]):
   return result;
 }
 
-/** The candidate for one dispute inside one engagement, or null when it is not a checkable disputed tradeline. */
-export async function loadDetectionCandidate(disputeId: string, engagementId: string): Promise<LoadedCandidate | null> {
-  const { candidates } = await loadCandidates({ engagementId, disputeId });
-  return candidates[0] ?? null;
+/**
+ * Every account and bureau one dispute covers inside one engagement; empty when it is not a checkable disputed
+ * tradeline. A combined letter covers several accounts and a letter to a company can cover several bureaus.
+ */
+export async function loadDisputeCandidates(disputeId: string, engagementId: string): Promise<LoadedCandidate[]> {
+  return (await loadCandidates({ engagementId, disputeId })).candidates;
+}
+
+/** Every disputed account and bureau in the engagement, each once, with what could not be checked and why. */
+export async function loadEngagementCandidates(engagementId: string): Promise<{ candidates: LoadedCandidate[]; skipped: DetectionSkip[] }> {
+  return loadCandidates({ engagementId });
 }
 
 /**
@@ -728,7 +781,7 @@ export async function runDeletionDetection(input: { engagementId: string; proofR
 }
 
 
-export type BackfillSkipReason = SkipReason | 'covered_by_legacy_invoice' | 'no_response_date' | 'not_a_checkable_item' | 'fee_terms_not_locked';
+export type BackfillSkipReason = SkipReason | 'covered_by_legacy_invoice' | 'no_response_date' | 'not_a_checkable_item' | 'fee_terms_not_locked' | 'several_items_without_report';
 export type BackfillSkip = { disputeId: string; reason: BackfillSkipReason };
 
 /** A charge created from a past deletion: always needs_review, with or without a proof report. */
@@ -952,39 +1005,42 @@ export async function runBackfillDetection(input: {
     if (!dispute.responseReceivedAt) { skip('no_response_date'); continue; }
     // Answered before the latest legacy invoice: already billed under the flat-fee model.
     if (legacy.cutoff && dispute.responseReceivedAt.getTime() <= legacy.cutoff.getTime()) { skip('covered_by_legacy_invoice'); continue; }
-    const candidate = await loadDetectionCandidate(dispute.id, input.engagementId);
-    if (!candidate) { skip(await baselineUnderReview(dispute.id, input.engagementId)
+    const candidates = await loadDisputeCandidates(dispute.id, input.engagementId);
+    if (candidates.length === 0) { skip(await baselineUnderReview(dispute.id, input.engagementId)
       ? 'baseline_report_under_review'
       : await disputeMissingSendDate(dispute.id, input.engagementId) ? 'missing_send_date' : 'not_a_checkable_item'); continue; }
-    const corrections = await loadBaselineCorrections([candidate]);
+    const corrections = await loadBaselineCorrections(candidates);
+    for (const candidate of candidates) {
+      if (!reports.has(candidate.bureau)) reports.set(candidate.bureau, await loadNewestCoveringReport(clientId, candidate.bureau));
+      const report = reports.get(candidate.bureau) ?? null;
 
-    if (!reports.has(candidate.bureau)) reports.set(candidate.bureau, await loadNewestCoveringReport(clientId, candidate.bureau));
-    const report = reports.get(candidate.bureau) ?? null;
+      // Only a report pulled after the bureau responded can confirm the deletion.
+      if (!report || report.reportDate.getTime() <= dispute.responseReceivedAt.getTime()) {
+        // One "deleted" answer on a letter covering several accounts or bureaus does not say which were removed.
+        if (candidates.length > 1) { skip('several_items_without_report'); continue; }
+        const planned = planBackfillWithoutReport({ candidate, prices, existingIdentities: seen, corrections: corrections[candidate.baseline.id] });
+        if ('skip' in planned) { skip(planned.skip); continue; }
+        charges.push(planned.charge);
+        seen.add(planned.charge.tradelineIdentity);
+        continue;
+      }
 
-    // Only a report pulled after the bureau responded can confirm the deletion.
-    if (!report || report.reportDate.getTime() <= dispute.responseReceivedAt.getTime()) {
-      const planned = planBackfillWithoutReport({ candidate, prices, existingIdentities: seen, corrections: corrections[candidate.baseline.id] });
-      if ('skip' in planned) { skip(planned.skip); continue; }
-      charges.push(planned.charge);
-      seen.add(planned.charge.tradelineIdentity);
-      continue;
-    }
-
-    if (!superseded.has(report.id)) superseded.set(report.id, await loadSupersededBureaus(clientId, { id: report.id, reportDate: report.reportDate }));
-    const plan = planBackfill({
-      proofReport: { id: report.id, bureau: report.bureau, parseStatus: 'completed', parserReviewStatus: 'approved', reportDate: report.reportDate },
-      proofRows: report.rows,
-      candidates: [candidate],
-      existingIdentities: seen,
-      prices,
-      supersededBureaus: superseded.get(report.id) ?? new Set(),
-      guards: null,
-      corrections,
-    });
-    for (const item of plan.skipped) skip(item.reason);
-    for (const charge of plan.charges) {
-      charges.push({ ...charge, proofReportId: report.id, proofVersion: report.version });
-      seen.add(charge.tradelineIdentity);
+      if (!superseded.has(report.id)) superseded.set(report.id, await loadSupersededBureaus(clientId, { id: report.id, reportDate: report.reportDate }));
+      const plan = planBackfill({
+        proofReport: { id: report.id, bureau: report.bureau, parseStatus: 'completed', parserReviewStatus: 'approved', reportDate: report.reportDate },
+        proofRows: report.rows,
+        candidates: [candidate],
+        existingIdentities: seen,
+        prices,
+        supersededBureaus: superseded.get(report.id) ?? new Set(),
+        guards: null,
+        corrections,
+      });
+      for (const item of plan.skipped) skip(item.reason);
+      for (const charge of plan.charges) {
+        charges.push({ ...charge, proofReportId: report.id, proofVersion: report.version });
+        seen.add(charge.tradelineIdentity);
+      }
     }
   }
 

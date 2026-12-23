@@ -26,6 +26,17 @@ A reinsertion on the same bureau within 6 calendar months of the invoice's issue
 
 The engagement-level Results-Verified Billing Lock still applies to invoices whose lines are all `legacy`, so existing invoices are not newly blocked.
 
+### Amendment (2026-12-23): any letter can earn a charge
+
+The owner's rule is that a client is charged when an account is removed from a credit report, whatever letter caused it.
+
+- A sent letter to a creditor, furnisher or collector is checked against every bureau that reported the account on the original report. Each bureau that removes it is one charge.
+- A combined letter is checked for every account it lists.
+- One account at one bureau is charged once, however many letters covered it. The earliest letter sent is recorded on the charge and sets its round.
+- When staff upload a bureau's results letter they pick the exact account and bureau. A past "deleted" answer on a letter covering several accounts or bureaus creates a charge only for those a newer report shows were removed.
+
+Proof, the recorded send date, locked fee terms and staff verification are unchanged.
+
 ## Consequences
 
 Every deletion claim is backed by stored evidence and a named staff verifier, and every status change is written to the payment audit log.

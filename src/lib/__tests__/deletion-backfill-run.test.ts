@@ -93,6 +93,15 @@ describe('runBackfillDetection', () => {
     expect(writes[1]).toMatchObject({ performedById: 'u1', ipAddress: '1.2.3.4' });
   });
 
+  it('does not guess which accounts a combined letter removed when no newer report shows it', async () => {
+    const second = { ...candidateRows[0], negativeItemId: 'n2', creditAccountId: 'a2' };
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [[candidateRows[0], second], [account, { ...account, id: 'a2', accountNumber: '****5678' }], [], []]);
+    const { runBackfillDetection } = await import('@/lib/deletion-detection');
+    const skip = { disputeId: 'd1', reason: 'several_items_without_report' };
+    await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 0, skipped: [skip, skip] });
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
   it('records a live staff correction to the baseline as evidence without matching on it', async () => {
     const correction = { id: 'k1', targetKind: 'credit_account', targetId: 'a1', field: 'account_number', originalValue: '****1234', correctedValue: '****9876', reason: 'Misread', createdById: 'u9', createdAt: new Date('2024-02-01T00:00:00Z'), supersededAt: null };
     arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [correction], []]);
