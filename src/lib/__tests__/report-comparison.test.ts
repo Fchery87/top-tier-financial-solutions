@@ -40,9 +40,11 @@ describe('compareReportData', () => {
     const cleared = single('new', [item('n1', 'Midland', { onTransunion: false, correctedFields: ['on_transunion'] })]);
     expect(compareReportData(before, cleared)).toMatchObject({ items_removed: [], coverage_unknown: ['transunion'] });
     expect(gridComparisonFor(before, cleared)).toMatchObject({ removedCount: 0, coverageUnknown: ['transunion'] });
-    // An empty parse is not a removal either, and a report for another bureau was never expected to show this one.
+    // An empty parse is not a removal either, and a report for another bureau is said to be left out.
     expect(compareReportData(before, single('empty', []))).toMatchObject({ items_removed: [], coverage_unknown: ['transunion'] });
-    expect(compareReportData(before, { ...cleared, report: { ...cleared.report, bureau: 'experian' } }).coverage_unknown).toEqual([]);
+    expect(compareReportData(before, { ...cleared, report: { ...cleared.report, bureau: 'experian' } }).coverage_unknown).toEqual(['transunion']);
+    // An item that names no bureau is counted, never dropped in silence.
+    expect(compareReportData(before, single('new', [item('n1', 'Midland', { onTransunion: true }), item('n2', 'LVNV', { bureau: null })])).unplaced_items).toBe(1);
   });
 
   const pull = (id: string, balance: number, experian: boolean): ReportData => ({
@@ -114,6 +116,7 @@ describe('gridComparisonFor', () => {
       changedItemIds: ['n2'],
       newAccountRowIds: ['na3'],
       coverageUnknown: [],
+      unplacedItems: 0,
     });
   });
 });

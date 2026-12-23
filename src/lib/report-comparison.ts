@@ -109,12 +109,17 @@ function covers(data: ReportData, bureau: SpecificBureau) {
 }
 
 /**
- * Bureaus both reports should cover but only one shows anything for. Rows missing at a bureau are either all removed or
- * never read (an empty or failed parse, or a cleared bureau flag), and nothing stored tells them apart, so neither is claimed.
+ * Bureaus only one of the two reports shows anything for. The rows missing from the other were all removed, never read
+ * (an empty or failed parse, a cleared bureau flag) or never part of that report, so no change is claimed there.
  */
 function unknownCoverage(older: ReportData, newer: ReportData): SpecificBureau[] {
-  const inScope = (data: ReportData, bureau: SpecificBureau) => ['combined', bureau].includes(canonicalBureau(data.report.bureau ?? 'combined') ?? '');
-  return SPECIFIC_BUREAUS.filter(bureau => inScope(older, bureau) && inScope(newer, bureau) && covers(older, bureau) !== covers(newer, bureau));
+  return SPECIFIC_BUREAUS.filter(bureau => covers(older, bureau) !== covers(newer, bureau));
+}
+
+/** Items that name no bureau at all. One whose flags staff cleared is not counted: they said where it is not. */
+function unplacedItems(...pulls: ReportData[]): number {
+  return pulls.flatMap(data => data.negativeItems).filter(item => !SPECIFIC_BUREAUS.some(bureau => present(item, bureau))
+    && !item.correctedFields?.some(field => field.startsWith('on_'))).length;
 }
 
 function facts(data: ReportData, other: ReportData) {
@@ -181,7 +186,7 @@ export function compareReportData(older: ReportData, newer: ReportData) {
   const balance = (data: ReportData, bureau: SpecificBureau) => data.accounts.reduce((sum, row) =>
     sum + (canonicalBureau(row.bureau) === bureau ? row.balance ?? 0 : 0), 0);
   return {
-    coverage_unknown: unknownCoverage(older, newer),
+    coverage_unknown: unknownCoverage(older, newer), unplaced_items: unplacedItems(older, newer),
     items_removed: removed, items_removed_count: removed.length,
     items_added: added, items_added_count: added.length,
     accounts_removed: diff.removedAccounts.map(label), accounts_added: diff.newAccounts.map(label),
@@ -196,7 +201,7 @@ export function compareReportData(older: ReportData, newer: ReportData) {
 
 export type GridComparison =
   | { status: 'compared'; previousReportId: string; newCount: number; removedCount: number; changedCount: number;
-      newItemIds: string[]; changedItemIds: string[]; newAccountRowIds: string[]; coverageUnknown: SpecificBureau[] }
+      newItemIds: string[]; changedItemIds: string[]; newAccountRowIds: string[]; coverageUnknown: SpecificBureau[]; unplacedItems: number }
   | { status: 'review_required'; previousReportId: string }
   | { status: 'no_previous' };
 
@@ -210,5 +215,6 @@ export function gridComparisonFor(older: ReportData, newer: ReportData): GridCom
     changedItemIds: [...new Set(diff.updated.map(row => row.newerId))],
     newAccountRowIds: diff.newAccounts.map(row => row.id),
     coverageUnknown: unknownCoverage(older, newer),
+    unplacedItems: unplacedItems(older, newer),
   };
 }

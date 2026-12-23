@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { heldReportsBefore, isHeldReparse, pendingIngestion } from '@/lib/report-hold';
+import { isHeldReparse, otherHeldReports, pendingIngestion } from '@/lib/report-hold';
 
 describe('pendingIngestion', () => {
   it.each([
@@ -23,10 +23,10 @@ describe('isHeldReparse', () => {
   ])('%s with %s -> %s', (parserReviewStatus, rawData, expected) => expect(isHeldReparse({ parserReviewStatus, rawData })).toBe(expected));
 });
 
-describe('heldReportsBefore', () => {
-  it('lists earlier held reports only', () => {
+describe('otherHeldReports', () => {
+  it('lists every other held report, whatever the upload order', () => {
     const row = (id: string, day: number, parserReviewStatus: string, rawData = '{"ingestionPending":true}') => ({ id, uploadedAt: new Date(2026, 0, day), parserReviewStatus, rawData });
     const rows = [row('rejected', 1, 'rejected'), row('waiting', 2, 'needs_review'), row('approved', 2, 'approved'), row('legacy', 2, 'needs_review', '{}'), row('proof', 3, 'approved'), row('later', 4, 'needs_review')];
-    expect(heldReportsBefore(rows[4], rows).map(entry => entry.id)).toEqual(['rejected', 'waiting']);
+    expect(otherHeldReports('proof', rows).map(entry => entry.id)).toEqual(['rejected', 'waiting', 'later']);
   });
 });

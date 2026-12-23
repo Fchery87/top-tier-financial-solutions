@@ -28,7 +28,7 @@ vi.mock('@/lib/credit-account-bureau-presence', () => ({ getAccountBureaus: vi.f
 vi.mock('@/lib/cross-bureau-loader', () => ({ loadComparableTradelines: vi.fn(async () => []) }));
 vi.mock('@/lib/item-timeline-loader', () => ({ loadTimelineFindings: vi.fn(async () => []) }));
 const retryMock = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/billing-retry', () => ({ retryBillingWaitingOn: retryMock }));
+vi.mock('@/lib/billing-retry', () => ({ retryBillingWaitingOn: retryMock, finishPendingBilling: vi.fn(async () => 'retry') }));
 vi.mock('@/lib/post-import-billing', () => ({ runPostImportBilling: vi.fn(async () => undefined) }));
 
 import { creditScoreHistory } from '@/db/schema';

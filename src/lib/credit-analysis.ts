@@ -39,7 +39,7 @@ import { loadTimelineFindings } from './item-timeline-loader';
 import { collectItemFindings } from './letter-findings';
 import { bureauName, type TimelineFinding } from './item-timeline';
 import { runPostImportBilling } from './post-import-billing';
-import { retryBillingWaitingOn } from './billing-retry';
+import { finishPendingBilling, retryBillingWaitingOn } from './billing-retry';
 import { loadComparableTradelines } from './cross-bureau-loader';
 import { normalizeCreditReport } from './credit-report-normalization/normalize-report';
 import { requiresNormalizationReview } from './credit-report-normalization/review-gate';
@@ -260,7 +260,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       await releaseReportClaim(reportId, claimedAt, pending);
       // Only a report parsed before can be the original report that newer billing checks were waiting on.
       if (report.parsedAt) await retryBillingWaitingOn(reportId);
-      return pending;
+      return pending && finishPendingBilling(reportId, report.clientId);
     }
   } catch (error) {
     if (error instanceof ReportBusyError) {

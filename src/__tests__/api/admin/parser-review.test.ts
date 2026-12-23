@@ -90,7 +90,7 @@ describe('parser review route', () => {
     expect(await response.json()).toMatchObject({ parser_review_status: 'approved', billing_pending: true });
     expect(analysisMock.analyzeCreditReport).not.toHaveBeenCalled();
     expect(releaseMock).toHaveBeenCalledWith('rep-1', expect.any(Date), 'retry');
-    expect(retryMock).not.toHaveBeenCalled();
+    expect(retryMock).toHaveBeenCalledExactlyOnceWith('rep-1');
   });
 
   it('approving a previously rejected report again re-runs billing only (its data is already ingested)', async () => {

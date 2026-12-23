@@ -55,8 +55,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
       try {
         pending = await runPostImportBilling({ reportId, now: new Date(), claimedAt: now });
         await releaseReportClaim(reportId, now, pending);
-        // Pressing "Retry billing checks" decides nothing about this report, so nothing was waiting on it.
-        if (outcome.changed) await retryBillingWaitingOn(reportId);
+        // Also on a resumed approval: the run that approved this report may have stopped before it got here.
+        await retryBillingWaitingOn(reportId);
       } catch (error) {
         if (error instanceof ReportBusyError) return NextResponse.json({ code: 'REPORT_PROCESSING', error: 'Another run took over this report.' }, { status: 409 });
         logServerEvent({ level: 'error', event: 'post_import_billing_failed', resourceId: reportId, error });

@@ -3,6 +3,7 @@ import { and, asc, eq, isNull, lt, ne, or } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditReports, paymentAuditLog } from '@/db/schema';
 import { BILLING_PENDING, PROCESSING_STALE_MS, releaseReportClaim } from '@/lib/credit-report-claim';
+import { otherHeldReports } from '@/lib/report-hold';
 import { runPostImportBilling } from '@/lib/post-import-billing';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -19,29 +20,45 @@ export async function retryBillingWaitingOn(approvedReportId: string): Promise<v
     const [approved] = await db.select({ clientId: creditReports.clientId }).from(creditReports)
       .where(eq(creditReports.id, approvedReportId)).limit(1);
     if (!approved) return;
-    const pending = and(
-      eq(creditReports.clientId, approved.clientId),
-      ne(creditReports.id, approvedReportId),
-      eq(creditReports.parseStatus, 'completed'),
-      eq(creditReports.parserReviewStatus, 'approved'),
-      eq(creditReports.parseError, BILLING_PENDING),
-    );
-    // Oldest first: a removal is proven by the first report that shows it.
-    const waiting = await db.select({ id: creditReports.id }).from(creditReports).where(pending)
+    const waiting = await db.select({ id: creditReports.id }).from(creditReports).where(and(isPending(approved.clientId), ne(creditReports.id, approvedReportId)))
       .orderBy(asc(creditReports.reportDate), asc(creditReports.uploadedAt));
-    for (const { id } of waiting) await retryOne(id, approved.clientId, approvedReportId, pending);
+    for (const { id } of waiting) await retryOne(id, approved.clientId, approvedReportId);
   } catch (error) {
     logServerEvent({ level: 'error', event: 'billing_retry_after_approval_failed', resourceType: 'credit_report', resourceId: approvedReportId, error });
   }
 }
 
-async function retryOne(reportId: string, clientId: string, approvedReportId: string, pending: ReturnType<typeof and>): Promise<void> {
+const isPending = (clientId: string) => and(
+  eq(creditReports.clientId, clientId),
+  eq(creditReports.parseStatus, 'completed'),
+  eq(creditReports.parserReviewStatus, 'approved'),
+  eq(creditReports.parseError, BILLING_PENDING),
+);
+
+/**
+ * For a report whose own checks just ended as pending. The report it waited on may have been approved while this one was
+ * still claimed, when the retry above had to pass it by, so with nothing held any more the checks run once again.
+ */
+export async function finishPendingBilling(reportId: string, clientId: string): Promise<'retry' | undefined> {
+  try {
+    const reports = await db.select({ id: creditReports.id, parserReviewStatus: creditReports.parserReviewStatus, rawData: creditReports.rawData })
+      .from(creditReports).where(eq(creditReports.clientId, clientId));
+    if (otherHeldReports(reportId, reports).length > 0) return 'retry';
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'billing_retry_after_approval_failed', resourceType: 'credit_report', resourceId: reportId, error });
+    return 'retry';
+  }
+  return retryOne(reportId, clientId, null);
+}
+
+/** Runs one report's pending checks. 'retry' unless they finished here. */
+async function retryOne(reportId: string, clientId: string, approvedReportId: string | null): Promise<'retry' | undefined> {
   try {
     const claimedAt = new Date();
     const claimed = await db.transaction(async (tx) => {
       const rows = await tx.update(creditReports).set({ parseStartedAt: claimedAt }).where(and(
         eq(creditReports.id, reportId),
-        pending,
+        isPending(clientId),
         or(isNull(creditReports.parseStartedAt), lt(creditReports.parseStartedAt, new Date(claimedAt.getTime() - PROCESSING_STALE_MS))),
       )).returning({ id: creditReports.id });
       if (rows.length === 0) return false;
@@ -52,10 +69,12 @@ async function retryOne(reportId: string, clientId: string, approvedReportId: st
       });
       return true;
     });
-    if (!claimed) return;
+    if (!claimed) return 'retry';
     const outcome = await runPostImportBilling({ reportId, now: new Date(), claimedAt });
     await releaseReportClaim(reportId, claimedAt, outcome);
+    return outcome;
   } catch (error) {
     logServerEvent({ level: 'error', event: 'billing_retry_after_approval_failed', resourceType: 'credit_report', resourceId: reportId, error });
+    return 'retry';
   }
 }

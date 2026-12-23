@@ -12,7 +12,7 @@ vi.mock('@/lib/post-import-billing', () => ({ runPostImportBilling: billing }));
 vi.mock('@/lib/credit-report-claim', async original => ({ ...await original<typeof import('@/lib/credit-report-claim')>(), releaseReportClaim: release }));
 vi.mock('@/lib/server-logger', () => ({ logServerEvent: log }));
 
-import { retryBillingWaitingOn } from '@/lib/billing-retry';
+import { finishPendingBilling, retryBillingWaitingOn } from '@/lib/billing-retry';
 
 const waiting = (...ids: string[]) => queryChain(ids.map((id) => ({ id })));
 
@@ -30,7 +30,7 @@ describe('retryBillingWaitingOn', () => {
     billing.mockResolvedValue(undefined);
     await retryBillingWaitingOn('b1');
     const where = new PgDialect().sqlToQuery(list.where.mock.calls[0][0] as SQL);
-    expect(where.params).toEqual(['c1', 'b1', 'completed', 'approved', 'Billing checks pending']);
+    expect(where.params).toEqual(['c1', 'completed', 'approved', 'Billing checks pending', 'b1']);
     expect(billing).toHaveBeenCalledExactlyOnceWith({ reportId: 'p1', now: expect.any(Date), claimedAt: expect.any(Date) });
     expect(release).toHaveBeenCalledWith('p1', billing.mock.calls[0][0].claimedAt, undefined);
   });
@@ -55,5 +55,28 @@ describe('retryBillingWaitingOn', () => {
   it('never throws when the database is unavailable', async () => {
     dbMock.select.mockReturnValue(queryChain(Promise.reject(new Error('down'))));
     await expect(retryBillingWaitingOn('b1')).resolves.toBeUndefined();
+  });
+});
+
+describe('finishPendingBilling', () => {
+  const report = (id: string, held: boolean) => ({ id, parserReviewStatus: held ? 'needs_review' : 'approved', rawData: held ? '{"ingestionPending":true}' : '{}' });
+
+  it('runs the checks once more when the report it waited on was approved meanwhile', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([report('p1', false), report('b1', false)]));
+    dbMock.update.mockReturnValue(queryChain([{ id: 'p1' }]));
+    billing.mockResolvedValue(undefined);
+    await expect(finishPendingBilling('p1', 'c1')).resolves.toBeUndefined();
+    expect(billing).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays pending while a report is still held, or when the checks fail again', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([report('p1', false), report('b1', true)]));
+    await expect(finishPendingBilling('p1', 'c1')).resolves.toBe('retry');
+    expect(billing).not.toHaveBeenCalled();
+    dbMock.select.mockReturnValueOnce(queryChain([report('p1', false)]));
+    dbMock.update.mockReturnValue(queryChain([{ id: 'p1' }]));
+    billing.mockRejectedValue(new Error('db'));
+    await expect(finishPendingBilling('p1', 'c1')).resolves.toBe('retry');
+    expect(billing).toHaveBeenCalledTimes(1);
   });
 });
