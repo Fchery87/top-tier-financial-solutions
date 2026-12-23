@@ -19,7 +19,7 @@ import { DataTable } from '@/components/workspace/DataTable';
 import { StatusBadge } from '@/components/workspace/StatusBadge';
 import { AdminPageHeader } from '@/components/workspace/AdminPageHeader';
 import { StatGrid } from '@/components/workspace/StatGrid';
-import { NY_SERVICE_AGREEMENT_TEMPLATE, REQUIRED_DISCLOSURES_NY, type DisclosureType } from '@/lib/service-agreement-template';
+import { DISCLOSURE_TEXTS, NY_SERVICE_AGREEMENT_TEMPLATE, REQUIRED_DISCLOSURES_NY, type DisclosureType } from '@/lib/service-agreement-template';
 import { sanitizeHtml } from '@/lib/safe-html';
 import { toast } from 'sonner';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -45,6 +45,21 @@ const DISCLOSURE_OPTIONS = [
   { value: 'ny_adverse_data', label: 'NY Time Limits on Adverse Data' },
   { value: 'information_statement', label: 'NY Information Statement (GBL 458-d)' },
 ] satisfies readonly { value: DisclosureType; label: string }[];
+
+const isDisclosureType = (value: unknown): value is DisclosureType =>
+  typeof value === 'string' && value in DISCLOSURE_TEXTS;
+
+const parseStoredDisclosures = (value: string | null): DisclosureType[] | null => {
+  if (!value) return [...REQUIRED_DISCLOSURES_NY];
+
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed) || !parsed.every(isDisclosureType)) return null;
+    return [...parsed];
+  } catch {
+    return null;
+  }
+};
 
 type AgreementFormData = {
   name: string;
@@ -110,14 +125,18 @@ export default function AgreementsPage() {
   };
 
   const openEditModal = (template: AgreementTemplate) => {
+    const requiredDisclosures = parseStoredDisclosures(template.requiredDisclosures);
+    if (!requiredDisclosures) {
+      toast.error('This template has invalid disclosure selections and cannot be opened.');
+      return;
+    }
+
     setEditingTemplate(template);
     setFormData({
       name: template.name || '',
       version: template.version || '1.0',
       content: template.content || '',
-      requiredDisclosures: template.requiredDisclosures 
-        ? JSON.parse(template.requiredDisclosures) 
-        : [...REQUIRED_DISCLOSURES_NY],
+      requiredDisclosures,
       cancellationPeriodDays: template.cancellationPeriodDays ?? 3,
       isActive: template.isActive ?? false,
     });
@@ -211,14 +230,18 @@ export default function AgreementsPage() {
   };
 
   const handleDuplicate = (template: AgreementTemplate) => {
+    const requiredDisclosures = parseStoredDisclosures(template.requiredDisclosures);
+    if (!requiredDisclosures) {
+      toast.error('This template has invalid disclosure selections and cannot be duplicated.');
+      return;
+    }
+
     setEditingTemplate(null);
     setFormData({
       name: `${template.name || ''} (Copy)`,
       version: '1.0',
       content: template.content || '',
-      requiredDisclosures: template.requiredDisclosures 
-        ? JSON.parse(template.requiredDisclosures) as DisclosureType[]
-        : [...REQUIRED_DISCLOSURES_NY],
+      requiredDisclosures,
       cancellationPeriodDays: template.cancellationPeriodDays ?? 3,
       isActive: true,
     });

@@ -12,7 +12,7 @@ describe('service agreement disclosures', () => {
 
   it('keeps the default disclosure list aligned with the database enum values', async () => {
     const { disclosureTypeEnum } = await import('@/db/schema');
-    expect(disclosureTypeEnum.enumValues).toEqual([
+    expect(REQUIRED_DISCLOSURES_NY).toEqual([
       'right_to_cancel',
       'no_guarantee',
       'credit_bureau_rights',
@@ -21,5 +21,7 @@ describe('service agreement disclosures', () => {
       'ny_adverse_data',
       'information_statement',
     ]);
+    expect(new Set(REQUIRED_DISCLOSURES_NY).size).toBe(REQUIRED_DISCLOSURES_NY.length);
+    expect(disclosureTypeEnum.enumValues).toEqual([...REQUIRED_DISCLOSURES_NY]);
   });
 });
