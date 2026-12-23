@@ -180,6 +180,10 @@ interface WizardContextValue {
   dunningNoticeDate: string;
   setDunningNoticeDate: React.Dispatch<React.SetStateAction<string>>;
   setRecipientAddress: React.Dispatch<React.SetStateAction<RecipientAddress | null>>;
+  wrongField: { field: string; reported: string; accurate: string };
+  setWrongField: React.Dispatch<React.SetStateAction<{ field: string; reported: string; accurate: string }>>;
+  frivolousReason: string;
+  setFrivolousReason: React.Dispatch<React.SetStateAction<string>>;
 
   generatedLetters: GeneratedLetter[];
   setGeneratedLetters: React.Dispatch<React.SetStateAction<GeneratedLetter[]>>;
@@ -306,6 +310,10 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     dunningNoticeDate,
     setDunningNoticeDate,
     setRecipientAddress,
+    wrongField,
+    setWrongField,
+    frivolousReason,
+    setFrivolousReason,
     handleToggleBureau,
   } = useDisputeWizardOptions();
 
@@ -548,6 +556,8 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     selectedDisputeType,
     disputeRound,
     customReason,
+    wrongField,
+    frivolousReason,
     combineItemsPerBureau,
     selectedEvidenceIds,
     requestManualReview,
@@ -718,7 +728,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     operationError, setOperationError, showErrorModal, setShowErrorModal,
     showDraftRecovery, setShowDraftRecovery, draftMetadata, setDraftMetadata,
      selectedReasonCodes, setSelectedReasonCodes, selectedDisputeType,
-     recipientAddress, setRecipientAddress, dunningNoticeDate, setDunningNoticeDate,
+     recipientAddress, setRecipientAddress, dunningNoticeDate, setDunningNoticeDate, wrongField, setWrongField, frivolousReason, setFrivolousReason,
     generatedLetters, setGeneratedLetters, generating, setGenerating, generationProgress, setGenerationProgress,
     trackingNumbersByLetter, setTrackingNumbersByLetter, submissionMethodsByLetter, setSubmissionMethodsByLetter, bulkSendDate, setBulkSendDate, markingAsSent, setMarkingAsSent, bulkSentSuccess, setBulkSentSuccess, sentLetterIds,
     fetchClients, fetchNegativeItems, keepLoadedItems, fetchDiscrepancies, fetchTriage, fetchEvidence, fetchMethodologies, fetchReasonCodes,

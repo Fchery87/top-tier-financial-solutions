@@ -207,6 +207,9 @@ function combinedRequests(
         requestManualReview: input.requestManualReview,
         ...cycleField(input, entriesForThisBureau),
         ...dunningField(input, entriesForThisBureau, context.methodologyToUse),
+        ...(input.wrongField?.field && input.wrongField.reported && input.wrongField.accurate || input.frivolousReason
+          ? { bureauTemplateFacts: { today: new Date().toISOString().slice(0, 10), itemLabel: 'Selected account', wrongField: input.wrongField?.field ? input.wrongField : undefined, frivolousReason: input.frivolousReason || undefined } }
+          : {}),
       },
     };
   });
@@ -268,6 +271,9 @@ function singleRequests(
         requestManualReview: input.requestManualReview,
         ...cycleField(input, [entry]),
         ...dunningField(input, [entry], context.methodologyToUse),
+        ...(input.wrongField?.field && input.wrongField.reported && input.wrongField.accurate || input.frivolousReason
+          ? { bureauTemplateFacts: { today: new Date().toISOString().slice(0, 10), itemLabel: entry.payload.creditorName || 'Selected account', wrongField: input.wrongField?.field ? input.wrongField : undefined, frivolousReason: input.frivolousReason || undefined } }
+          : {}),
       },
     };
   });

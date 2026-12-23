@@ -58,6 +58,8 @@ export interface LetterGenerationBuilderInput {
   recipientAddress?: RecipientAddress | null;
   /** The collection notice date as typed (YYYY-MM-DD), for debt-validation letters only. */
   dunningNoticeDate?: string;
+  wrongField?: { field: string; reported: string; accurate: string };
+  frivolousReason?: string;
 }
 
 export interface LetterGenerationRequestBody {
@@ -86,6 +88,8 @@ export interface LetterGenerationRequestBody {
   disputeCycleId?: string;
   recipientAddress?: RecipientAddress;
   dunningNoticeDate?: string;
+  wrongField?: { field: string; reported: string; accurate: string };
+  frivolousReason?: string;
 }
 
 export interface LetterGenerationRequestPlan {

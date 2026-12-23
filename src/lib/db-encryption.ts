@@ -38,6 +38,7 @@ export const ENCRYPTED_FIELDS = {
 
   disputes: [
     'creditorName',
+    'disputedFields',
   ] as const,
 
   consumerProfiles: [

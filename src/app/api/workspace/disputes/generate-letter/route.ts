@@ -8,7 +8,7 @@ import { db } from '@/db/client';
 import { clients, inquiryDisputes, personalInfoDisputes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { and, eq } from 'drizzle-orm';
-import { generateUniqueDisputeLetter, generateMultiItemDisputeLetter, DISPUTE_REASON_CODES } from '@/lib/ai-letter-generator';
+import { generateUniqueDisputeLetter, generateMultiItemDisputeLetter, DISPUTE_REASON_CODES, BureauTemplateRefusedError } from '@/lib/ai-letter-generator';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
 import { DOCUMENT_TYPE_LABELS } from '@/lib/dispute-evidence';
@@ -40,6 +40,7 @@ import { normalizeDisputeItemKind, type DisputeItemKind } from '@/lib/high-risk-
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { sensitiveLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
+import type { BureauLetterFacts } from '@/lib/bureau-letter-templates';
 
 interface DisputeItemPayload {
   id: string;
@@ -55,9 +56,23 @@ interface DisputeItemPayload {
   inquiryDate?: string | null;
   dateReported?: string | null;
   riskSeverity?: string | null;
+  bureauTemplateFacts?: BureauLetterFacts;
 }
 
 const itemInstructionsSchema = z.record(z.string(), z.string().max(2000));
+const bureauTemplateFactsSchema = z.object({
+  today: z.string().date().optional(),
+  itemLabel: z.string().min(1).max(300),
+  earlierDispute: z.object({ date: z.string().date(), result: z.enum(['verified', 'no_response', 'frivolous', 'updated', 'deleted']).optional(), trackingNumber: z.string().max(200).nullable().optional(), target: z.string().max(50).optional() }).optional(),
+  earlierDisputes: z.array(z.object({ date: z.string().date(), result: z.enum(['verified', 'no_response', 'frivolous', 'updated', 'deleted']).optional(), trackingNumber: z.string().max(200).nullable().optional(), target: z.string().max(50).optional() })).max(20).optional(),
+  deadline: z.string().date().optional(),
+  responseClockDays: z.union([z.literal(45), z.literal(50)]).optional(),
+  newFacts: z.array(z.string().trim().min(1).max(2000)).max(20).optional(),
+  frivolousReason: z.string().trim().min(1).max(2000).optional(),
+  reportingPeriodEnded: z.boolean().optional(),
+  reportDate: z.string().date().optional(),
+  wrongField: z.object({ field: z.string().trim().min(1).max(200), reported: z.string().trim().min(1).max(2000), accurate: z.string().trim().min(1).max(2000) }).optional(),
+}).strict();
 
 /** The canonical item kind (typed-dispute-items vocabulary) of a payload's `kind`. */
 function canonicalItemKind(kind: DisputeItemPayload['kind']): 'tradeline' | 'personal_info' | 'inquiry' | 'secondary_bureau' {
@@ -285,6 +300,7 @@ async function postHandler(request: NextRequest) {
       dunningNoticeDate,
       generationMethod,
       perItemInstructions,
+      bureauTemplateFacts: requestedBureauTemplateFacts,
     } = body;
     const engagementIdFromBody: string | null = typeof body.serviceEngagementId === 'string' && body.serviceEngagementId ? body.serviceEngagementId : null;
     const resolvedRequestedRecipient = deriveTargetRecipient({ targetRecipient, disputeType, methodology });
@@ -309,6 +325,15 @@ async function postHandler(request: NextRequest) {
     if (!instructions.success) {
       return NextResponse.json({ error: 'perItemInstructions must be text of up to 2000 characters per item' }, { status: 400 });
     }
+    const bureauTemplateFactsResult = requestedBureauTemplateFacts === undefined
+      ? { success: true as const, data: undefined }
+      : bureauTemplateFactsSchema.safeParse(requestedBureauTemplateFacts);
+    if (!bureauTemplateFactsResult.success) {
+      return NextResponse.json({ error: 'bureauTemplateFacts contains an invalid recorded fact' }, { status: 400 });
+    }
+    const bureauTemplateFacts: BureauLetterFacts | undefined = bureauTemplateFactsResult.data
+      ? { ...bureauTemplateFactsResult.data, today: new Date().toISOString().slice(0, 10) }
+      : undefined;
 
     const strategyRefusal = companyStrategyRefusal({ methodology, disputeType, targetRecipient });
     if (strategyRefusal) {
@@ -372,6 +397,13 @@ async function postHandler(request: NextRequest) {
         ...(effective ? { creditorName: effective.creditorName, originalCreditor: effective.originalCreditor } : {}),
         accountNumber: effectiveAccountNumbers.get(stored) ?? null,
       };
+    };
+
+    const withValidatedTemplateFacts = (payload: DisputeItemPayload): DisputeItemPayload => {
+      if (!payload.bureauTemplateFacts) return payload;
+      const parsed = bureauTemplateFactsSchema.safeParse(payload.bureauTemplateFacts);
+      if (!parsed.success) throw new Error('bureauTemplateFacts contains an invalid recorded fact');
+      return { ...payload, bureauTemplateFacts: { ...parsed.data, today: new Date().toISOString().slice(0, 10) } };
     };
 
     // A personal-information item is read from the client's own stored row, never from what the request carried:
@@ -570,6 +602,7 @@ async function postHandler(request: NextRequest) {
       amount: payload.amount,
       dateReported: payload.dateReported,
       inquiryDate: payload.inquiryDate,
+      bureauTemplateFacts: payload.bureauTemplateFacts,
     });
 
     // Handle multi-item combined letter
@@ -577,7 +610,7 @@ async function postHandler(request: NextRequest) {
       // Use provided dispute items if available, otherwise fetch legacy negative items
       let itemPayloads: DisputeItemPayload[];
       if (disputeItems && disputeItems.length > 0) {
-        itemPayloads = (disputeItems as DisputeItemPayload[]).filter(Boolean).map(withEffectiveAccountNumber);
+        itemPayloads = (disputeItems as DisputeItemPayload[]).filter(Boolean).map(withEffectiveAccountNumber).map(withValidatedTemplateFacts);
       } else {
         // Effective values: staff corrections apply. Not-disputing items were refused above.
         // Every id must be one of this client's items; an unknown or foreign id is refused, not dropped.
@@ -599,19 +632,23 @@ async function postHandler(request: NextRequest) {
       }
       const validItems = withStoredValues;
 
+      const itemsWithTemplateFacts = validItems.map(item => bureauTemplateFacts && !item.bureauTemplateFacts
+        ? { ...item, bureauTemplateFacts }
+        : item);
+
       if (validItems.length === 0) {
         return NextResponse.json({ error: 'No valid items found' }, { status: 400 });
       }
 
       const combinedRecipient = await resolveLetterRecipient({
         recipient: resolvedRecipient,
-        names: validItems.map(item => mapPayloadToItemData(item).creditorName),
+        names: itemsWithTemplateFacts.map(item => mapPayloadToItemData(item).creditorName),
         override: body.recipientName,
         inline: inlineRecipientAddress,
       });
       if (!combinedRecipient.ok) return combinedRecipient.response;
       const recipientAddress = combinedRecipient.address;
-      const dunningRecord = await dunningFor(validItems[0] ? mapPayloadToItemData(validItems[0]).creditorName : null);
+      const dunningRecord = await dunningFor(itemsWithTemplateFacts[0] ? mapPayloadToItemData(itemsWithTemplateFacts[0]).creditorName : null);
 
       // Generate combined letter. A template uses no library entry, so none is chosen or credited for it.
       const combinedSelection = templateOnly ? undefined : await selectLibraryForGeneration({
@@ -627,11 +664,15 @@ async function postHandler(request: NextRequest) {
         round: typeof round === 'number' ? round : 1,
         targetRecipient: resolvedRecipient,
         clientData: consumer,
-        items: validItems.map(item => ({
+        items: itemsWithTemplateFacts.map(item => ({
+          id: item.id,
           ...mapPayloadToItemData(item),
           // Only the deterministic template prints an item's instruction; a provider never receives it.
           instruction: templateOnly && Object.hasOwn(instructions.data, item.id) ? instructions.data[item.id].trim() || undefined : undefined,
         })),
+        bureauTemplateFactsByItem: Object.fromEntries(itemsWithTemplateFacts
+          .filter((item): item is DisputeItemPayload & { id: string; bureauTemplateFacts: BureauLetterFacts } => Boolean(item.id && item.bureauTemplateFacts))
+          .map(item => [item.id, item.bureauTemplateFacts] as const)),
         templateOnly,
         bureau: bureau,
         reasonCodes: reasonCodes,
@@ -664,13 +705,14 @@ async function postHandler(request: NextRequest) {
         // A combined non-bureau letter is single-creditor, so its creditor identifies the recipient for later reuse.
         creditorName: validItems.length === 1 || recipientNeedsAddress(resolvedRecipient) ? validItems[0]?.creditorName : null,
         accountNumber: validItems.length === 1 ? validItems[0]?.accountNumber : null,
-        items: validItems.map(mapPayloadToSnapshot),
+         items: itemsWithTemplateFacts.map(mapPayloadToSnapshot),
         selection: combinedSelection,
         actorUserId: adminUser.id,
          evidencePacketIds,
          enclosureIds,
          dunningNoticeDate: dunningRecord,
-        disputeCycleId: disputeCycle?.id,
+         disputeCycleId: disputeCycle?.id,
+         bureauTemplateFacts,
       });
       await markRoundLettersGenerated(disputeCycle, adminUser.id);
 
@@ -695,7 +737,7 @@ async function postHandler(request: NextRequest) {
     // Single item letter (original behavior)
     let itemPayload: DisputeItemPayload | null = null;
     if (disputeItems && disputeItems.length > 0) {
-      itemPayload = withEffectiveAccountNumber(disputeItems[0]);
+        itemPayload = withValidatedTemplateFacts(withEffectiveAccountNumber(disputeItems[0]));
       if (canonicalItemKind(itemPayload.kind) === 'personal_info') {
         const loaded = await withStoredPersonalInfo(itemPayload);
         if (loaded === 'unreadable') return NextResponse.json(PERSONAL_INFO_UNREADABLE_BODY, { status: 422 });
@@ -753,6 +795,7 @@ async function postHandler(request: NextRequest) {
         dateReported: payloadData.dateReported,
         disputedValue: payloadData.disputedValue,
         bureau: bureau,
+        bureauTemplateFacts: itemPayload?.bureauTemplateFacts ?? bureauTemplateFacts,
       },
       reasonCodes: reasonCodes,
        customReason: customReason,
@@ -799,6 +842,7 @@ async function postHandler(request: NextRequest) {
        enclosureIds,
        dunningNoticeDate: dunningRecord,
       disputeCycleId: disputeCycle?.id,
+      bureauTemplateFacts,
     });
     await markRoundLettersGenerated(disputeCycle, adminUser.id);
 
@@ -817,6 +861,9 @@ async function postHandler(request: NextRequest) {
       library_selection: selection,
     });
   } catch (error) {
+    if (error instanceof BureauTemplateRefusedError) {
+      return NextResponse.json({ error: error.message, code: error.code, missing_fact: error.missingFact }, { status: 422 });
+    }
     if (isLetterLintBlockedError(error)) {
       return NextResponse.json(lintRefusalBody(error), { status: 422 });
     }
