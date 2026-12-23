@@ -60,6 +60,8 @@ Owner-run order, each step against the target `DATABASE_URL`:
 3. `npm run db:align-fk-names` (dry run), review the plan, then `npm run db:align-fk-names -- --apply`. It matches constraints by table, columns and referenced table, refuses on anything missing or ambiguous, and is idempotent.
 4. `npm run db:migrate:verbose`. Expect "Migrations applied: 5".
 5. The rotation writes a row only while it still holds the values it read, and reads the row again when someone edited it in between, so no maintenance window is needed. If a row keeps changing the run stops with `failure=rotation_failed`; continue it with `--execute --resume <uuid>`. Run `npm run security:rotate-encryption` (dry run), then `npm run security:rotate-encryption -- --execute --run-id <uuid>`. This encrypts the `consumer_profiles` values that `0066` converted to text. A second dry run must report `rotated=0`.
+
+   Order matters for the columns added after the first run (`original_creditor`, `dispute_outcomes`, `audit_reports`): deploy the code that reads encrypted values first, then rotate, then run the second dry run. Do not roll the code back past that deploy once rows are encrypted: older code shows and prints the ciphertext. Fix forward, or restore the snapshot from step 1.
 6. Smoke-check the app: client list, a client's reports and the audit report.
 
 Rehearsed end to end on a production copy on 2026-12-19: 3 renames, 5 migrations, and the rotation rewrote 174 of the 178 values it scanned (the other 4 needed no change); every rerun was a no-op.

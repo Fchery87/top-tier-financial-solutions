@@ -3,7 +3,7 @@ import { and, asc, eq, isNull } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditAccounts, creditReports, itemCorrections, negativeItems, type ItemCorrection } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
-import { decryptCreditAccountData, decryptNegativeItemData, encryptNegativeItemData } from '@/lib/db-encryption';
+import { DECRYPTION_FAILED, decryptCreditAccountData, decryptNegativeItemData, encryptNegativeItemData } from '@/lib/db-encryption';
 import { isCorrectionField, readField } from '@/lib/report-view/correction-fields';
 import { decideCorrection, dispositionSchema, type ManualItemInput } from '@/lib/report-view/correction-rules';
 import { loadDraftCycle, lockRoundItem, roundEngagementFor } from '@/lib/next-round-store';
@@ -59,6 +59,11 @@ export async function saveCorrection(input: {
         ? decryptCreditAccountData(row as Record<string, unknown>)
         : decryptNegativeItemData(row as Record<string, unknown>));
       const parsedValue = isCorrectionField(input.field) ? readField(input.targetKind, parsed, input.field) : null;
+
+      // The original is the evidence a correction is measured against; never store the error marker as if the report said it.
+      if (!live && parsedValue === DECRYPTION_FAILED) {
+        return refuse(409, 'VALUE_UNREADABLE', 'The stored value cannot be read, so it cannot be corrected until the record is repaired');
+      }
 
       const decision = decideCorrection({
         kind: input.targetKind,

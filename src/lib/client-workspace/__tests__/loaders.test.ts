@@ -23,6 +23,7 @@ vi.mock('@/lib/db-encryption', () => ({
   decryptNegativeItemData: vi.fn(() => ({ creditorName: 'Creditor' })),
   decryptDisputeData: vi.fn(() => ({ creditorName: 'Creditor' })),
   readableCreditorName: vi.fn((value: string | null | undefined) => value ?? null),
+  readableDecryptedValue: (value: string | null | undefined) => (value === '[decryption-failed]' ? null : value ?? null),
 }));
 
 import { recordMfaEnrollmentDenial } from '@/lib/capability-denial';
@@ -123,7 +124,7 @@ describe('loadClientCreditDataFor', () => {
       [{ id: 'a1', creditorName: 'enc:MIDLND', accountNumber: '****1234', bureau: 'experian', balance: 1200, dateOpened: null, paymentHistoryGrid: null, accountType: 'collection' }],
       [live('credit_account', 'a1', 'account_number', '****1234', '****9876')],
       [
-        { id: 'n1', creditAccountId: 'a1', creditorName: 'enc:MIDLND', itemType: 'collection', amount: 1200, disposition: 'disputable', source: 'parsed', onExperian: true },
+        { id: 'n1', creditAccountId: 'a1', creditorName: 'enc:MIDLND', originalCreditor: '[decryption-failed]', itemType: 'collection', amount: 1200, disposition: 'disputable', source: 'parsed', onExperian: true },
         { id: 'n2', creditAccountId: null, creditorName: 'enc:CHASE', itemType: 'late_payment', amount: null, disposition: 'not_disputing', source: 'manual', onEquifax: true },
       ],
       [live('negative_item', 'n1', 'creditor_name', 'MIDLND', 'Midland Funding')],
@@ -131,7 +132,7 @@ describe('loadClientCreditDataFor', () => {
     const data = await loadClientCreditDataFor('client-1');
     expect(data.credit_accounts[0]).toMatchObject({ id: 'a1', creditor_name: 'MIDLND', account_number: '****9876', corrected_fields: ['account_number'] });
     expect(data.negative_items).toEqual([
-      expect.objectContaining({ id: 'n1', creditor_name: 'Midland Funding', disposition: 'disputable', source: 'parsed', corrected_fields: ['creditor_name'], account_type: 'collection' }),
+      expect.objectContaining({ id: 'n1', creditor_name: 'Midland Funding', original_creditor: null, disposition: 'disputable', source: 'parsed', corrected_fields: ['creditor_name'], account_type: 'collection' }),
       expect.objectContaining({ id: 'n2', creditor_name: 'CHASE', disposition: 'not_disputing', source: 'manual', corrected_fields: [] }),
     ]);
   });
