@@ -44,6 +44,41 @@ describe('encryption rotation', () => {
     expect(repository.rows[0].values.creditorName).toBe('v3:active-key:Acme Bank');
   });
 
+  it.each([
+    ['legacy plain JSON disputed fields', '{"balance":"500"}', 'v3:active-key:{"balance":"500"}'],
+    ['encrypted disputed fields under an old key', 'legacy:{"items":{}}', 'v3:active-key:{"items":{}}'],
+  ])('rotates %s', async (_name, stored, expected) => {
+    const repository = createRepository([{ id: 'd-1', values: { disputedFields: stored, letterContextSnapshot: null } }], 'disputes');
+
+    await runEncryptionRotation({ repository, cryptography: testCryptography, execute: true, runId: 'run-fields' });
+
+    expect(repository.rows[0].values).toEqual({ disputedFields: expected, letterContextSnapshot: null });
+  });
+
+  it('rotates only the encrypted facts inside a letter context snapshot', async () => {
+    const snapshot = JSON.stringify({ version: 1, items: [{ id: 'a', bureauTemplate: 'first_dispute', bureauTemplateFacts: 'legacy:facts' }, { id: 'b' }], bureauTemplateFacts: 'legacy:root' });
+    const repository = createRepository([{ id: 'd-1', values: { letterContextSnapshot: snapshot } }], 'disputes');
+
+    await runEncryptionRotation({ repository, cryptography: testCryptography, execute: true, runId: 'run-snapshot' });
+
+    expect(JSON.parse(repository.rows[0].values.letterContextSnapshot!)).toEqual({
+      version: 1,
+      items: [{ id: 'a', bureauTemplate: 'first_dispute', bureauTemplateFacts: 'v3:active-key:facts' }, { id: 'b' }],
+      bureauTemplateFacts: 'v3:active-key:root',
+    });
+  });
+
+  it.each([
+    ['a snapshot without facts', '{"version": 1,  "items": [{"id":"a"}]}'],
+    ['an unparseable snapshot', '{"version": 1, "items": [ legacy:'],
+  ])('leaves %s byte for byte alone', async (_name, snapshot) => {
+    const repository = createRepository([{ id: 'd-1', values: { letterContextSnapshot: snapshot } }], 'disputes');
+
+    await runEncryptionRotation({ repository, cryptography: testCryptography, execute: true, runId: 'run-untouched' });
+
+    expect(repository.rows[0].values.letterContextSnapshot).toBe(snapshot);
+  });
+
   it('does not write a run, row, or checkpoint during a dry run', async () => {
     const repository = createRepository([{ id: 'client-1', values: { firstName: 'legacy:Jordan' } }]);
 
