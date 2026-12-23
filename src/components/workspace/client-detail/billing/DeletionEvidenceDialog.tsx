@@ -23,7 +23,7 @@ const REVIEW_REASON_TEXT: Record<string, string> = {
   letter_contradicted_by_report: 'A newer report still shows this item.',
   proof_report_rejected: "The report this deletion was based on was rejected in parser review. Check the item against a current report before verifying.",
   not_negative_at_bureau: 'This bureau reported the account, but not as negative. Check that this removal should be charged.',
-  item_types_disagree: 'This account has items of different types at this bureau. Check the price before verifying.',
+  item_types_disagree: 'This account has items of different types at this bureau. Check the price before verifying: if it is wrong, reject this charge, because the price cannot be edited.',
   manual_item: 'Staff added this item by hand, so there is no parsed account to match. Check it against the report before verifying.',
 };
 
@@ -68,6 +68,12 @@ export function reviewReasonOf(charge: Charge): string | null {
   const signals = charge.matchSignals;
   const reason = signals?.reviewReason ?? signals?.reason;
   return typeof reason === 'string' ? reason : null;
+}
+
+/** A second question on a detected or letter charge. Backfilled charges show theirs through specificReasonOf. */
+export function secondReasonOf(charge: Charge): string | null {
+  const signals = charge.matchSignals;
+  return signals?.source !== 'backfill' && typeof signals?.priorReviewReason === 'string' ? signals.priorReviewReason : null;
 }
 
 /** Why a backfilled charge needs a closer look, beyond the fact that it is a past deletion. */
@@ -217,6 +223,9 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
       )}
       {charge.status === 'needs_review' && reasonKey && reasonKey !== 'proof_report_rejected' && REVIEW_REASON_TEXT[reasonKey] && (
         <Warning>{REVIEW_REASON_TEXT[reasonKey]}</Warning>
+      )}
+      {charge.status === 'needs_review' && secondReasonOf(charge) && REVIEW_REASON_TEXT[secondReasonOf(charge)!] && (
+        <Warning>{REVIEW_REASON_TEXT[secondReasonOf(charge)!]}</Warning>
       )}
       {charge.status === 'needs_review' && specificReasonOf(charge) && BACKFILL_SPECIFIC_TEXT[specificReasonOf(charge)!] && (
         <Warning>{BACKFILL_SPECIFIC_TEXT[specificReasonOf(charge)!]}</Warning>

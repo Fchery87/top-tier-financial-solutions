@@ -1106,7 +1106,9 @@ export async function runBackfillDetection(input: {
       if (!report || report.reportDate.getTime() <= dispute.responseReceivedAt.getTime()) {
         // One "deleted" answer on a letter covering several accounts or bureaus does not say which were removed.
         // Everything the letter listed counts, an inquiry or an account that could not be checked included: any may be what was removed.
-        if (candidates.length + unchecked.length > 1 || new Set(snapshotItemIds(dispute.letterContextSnapshot)).size > 1) { skip('several_items_without_report'); continue; }
+        // Items stored for the same account count once.
+        const sameAccount = new Set([candidate.negativeItemId, ...(candidate.siblingItemIds ?? [])]);
+        if (candidates.length + unchecked.length > 1 || new Set(snapshotItemIds(dispute.letterContextSnapshot).map((id) => (sameAccount.has(id) ? candidate.negativeItemId : id))).size > 1) { skip('several_items_without_report'); continue; }
         const planned = planBackfillWithoutReport({ candidate, prices, existingIdentities: seen, corrections: corrections[candidate.baseline.id] });
         if ('skip' in planned) { skip(planned.skip); continue; }
         charges.push(planned.charge);

@@ -407,35 +407,26 @@ export async function recordLetterProof(input: {
       && report.id !== candidate.baselineReportId
       && (baselineTime === undefined || Number.isNaN(baselineTime) || report.reportDate.getTime() > baselineTime);
 
-    let status: LetterPlan['status'] = 'detected';
+    const reviewReasons: string[] = [];
     const signals: Record<string, unknown> = { source: 'bureau_letter', accountNumberCompared: candidate.baseline.accountNumber };
     if (newer && report) {
       const result = classifyDeletion({ baseline: candidate.baseline, bureau: candidate.bureau, newRows: report.rows });
       if (result.kind === 'present') {
-        status = 'needs_review';
+        reviewReasons.push('letter_contradicted_by_report');
         signals.reason = 'letter_contradicted_by_report';
-        signals.reviewReason = 'letter_contradicted_by_report';
         signals.contradictingReportId = report.id;
         signals.classification = result;
       }
     }
-    if (candidate.manual && status === 'detected') {
-      // A manual item has no parsed baseline to compare; staff check it by hand.
-      status = 'needs_review';
-      signals.reviewReason = 'manual_item';
-    }
-    if (candidate.notNegativeAtBureau && status === 'detected') {
-      status = 'needs_review';
-      signals.reviewReason = 'not_negative_at_bureau';
-    }
-    if (candidate.itemTypesDisagree && status === 'detected') {
-      status = 'needs_review';
-      signals.reviewReason = 'item_types_disagree';
-    }
-    if (!computed && status === 'detected') {
-      status = 'needs_review';
-      signals.reviewReason = 'no_tradeline_identity';
-    }
+    // A manual item has no parsed baseline to compare; staff check it by hand.
+    if (candidate.manual) reviewReasons.push('manual_item');
+    if (candidate.notNegativeAtBureau) reviewReasons.push('not_negative_at_bureau');
+    if (candidate.itemTypesDisagree) reviewReasons.push('item_types_disagree');
+    if (!computed && !candidate.manual) reviewReasons.push('no_tradeline_identity');
+    // Settling the first question must not hide a second one, such as a doubtful price.
+    if (reviewReasons[0]) signals.reviewReason = reviewReasons[0];
+    if (reviewReasons[1]) signals.priorReviewReason = candidate.itemTypesDisagree && reviewReasons[0] !== 'item_types_disagree' ? 'item_types_disagree' : reviewReasons[1];
+    const status: LetterPlan['status'] = reviewReasons.length > 0 ? 'needs_review' : 'detected';
     const plan: LetterPlan = { candidate, identity, status, amountCents, matchSignals: JSON.stringify(signals) };
     // Two disputes on one tradeline are one charge; the earliest letter sent wins (then the earliest round).
     const existing = plans.get(identity);

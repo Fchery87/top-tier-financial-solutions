@@ -113,6 +113,14 @@ describe('runBackfillDetection', () => {
     expect(dbMock.insert).not.toHaveBeenCalled();
   });
 
+  it('counts two items stored for one account once', async () => {
+    const letterContextSnapshot = JSON.stringify({ items: [{ id: 'n1' }, { id: 'n1b' }] });
+    arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10'), letterContextSnapshot }], [candidateRows, [account], [item, { ...item, id: 'n1b' }], [], []]);
+    dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
+    const { runBackfillDetection } = await import('@/lib/deletion-detection');
+    await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 1, skipped: [] });
+  });
+
   it('does not guess when the letter also listed an inquiry', async () => {
     const letterContextSnapshot = JSON.stringify({ items: [{ id: 'n1' }, { id: 'inquiry-1' }] });
     arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10'), letterContextSnapshot }], [candidateRows, [account], [item], [], []]);

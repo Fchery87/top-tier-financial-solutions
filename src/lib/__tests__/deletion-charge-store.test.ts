@@ -351,6 +351,18 @@ describe('recordLetterProof', () => {
     expect(JSON.parse(values.matchSignals)).toMatchObject({ reason: 'letter_contradicted_by_report', reviewReason: 'letter_contradicted_by_report', contradictingReportId: 'r9' });
   });
 
+  it('keeps a doubtful price visible when the newer report also contradicts the letter', async () => {
+    const c = candidate({ itemTypesDisagree: true });
+    detectionMock.loadDisputeCandidates.mockResolvedValue([c]);
+    detectionMock.loadNewestCoveringReport.mockResolvedValue({ id: 'r9', version: '2', reportDate: new Date('2024-02-01'), rows: [{ ...c.baseline, id: 'z' }] });
+    const ins = queryChain([{ id: 'x' }]);
+    dbMock.insert.mockReturnValue(ins);
+    const { recordLetterProof } = await import('@/lib/deletion-charge-store');
+    await recordLetterProof(base());
+    const values = ins.values.mock.calls.map((call) => call[0]).find((v) => v.proofKind === 'bureau_letter');
+    expect(JSON.parse(values.matchSignals)).toMatchObject({ reviewReason: 'letter_contradicted_by_report', priorReviewReason: 'item_types_disagree' });
+  });
+
   it('ignores a covering report that is not newer than the baseline', async () => {
     const c = candidate();
     detectionMock.loadNewestCoveringReport.mockResolvedValue({ id: 'b1', version: '1', reportDate: new Date('2024-01-01'), rows: [c.baseline] });
