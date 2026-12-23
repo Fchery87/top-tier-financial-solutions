@@ -95,6 +95,13 @@ describe('chooseBureauLetterTemplate', () => {
       earlierDisputes: [{ date: '2026-10-01', target: 'cfpb', result: 'no_response' }],
     })).toMatchObject({ template: 'first_dispute' });
   });
+
+  it('does not count a singular CFPB complaint as a bureau dispute', () => {
+    expect(chooseBureauLetterTemplate({
+      ...baseFacts,
+      earlierDispute: { date: '2026-10-01', target: 'cfpb', result: 'no_response' },
+    })).toMatchObject({ template: 'first_dispute' });
+  });
 });
 
 describe('renderBureauTemplateFacts', () => {

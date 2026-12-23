@@ -43,7 +43,7 @@ function bureauDisputes(facts: BureauLetterFacts): EarlierBureauDispute[] {
 }
 
 function latestDispute(facts: BureauLetterFacts): EarlierBureauDispute | undefined {
-  return facts.earlierDispute ?? bureauDisputes(facts).at(-1);
+  return bureauDisputes(facts).at(-1);
 }
 
 function deadlineFor(facts: BureauLetterFacts, dispute: EarlierBureauDispute | undefined): string | undefined {
