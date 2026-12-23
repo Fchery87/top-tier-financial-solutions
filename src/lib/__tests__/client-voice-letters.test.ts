@@ -97,6 +97,36 @@ describe('the company voice lint', () => {
   });
 });
 
+describe('bureau template content', () => {
+  it('renders selected template content and preserves masked identifiers per account', async () => {
+    const result = await generateMultiItemDisputeLetter(multi('bureau', {
+      round: 1,
+      templateOnly: true,
+      items: [
+        { ...ITEM, id: 'a', creditorName: 'Alpha Lending', accountNumber: '12345678', bureauTemplateFacts: { today: '2026-12-23', itemLabel: 'Alpha Lending', reportingPeriodEnded: true } },
+        { ...ITEM, id: 'b', creditorName: 'Alpha Lending', accountNumber: '87654321', bureauTemplateFacts: { today: '2026-12-23', itemLabel: 'Alpha Lending', wrongField: { field: 'payment status', reported: 'Late', accurate: 'Paid' } } },
+      ],
+      bureauTemplateFactsByItem: {
+        a: { today: '2026-12-23', itemLabel: 'Alpha Lending', reportingPeriodEnded: true },
+        b: { today: '2026-12-23', itemLabel: 'Alpha Lending', wrongField: { field: 'payment status', reported: 'Late', accurate: 'Paid' } },
+      },
+    }));
+    expect(result.letter).toContain('Template: obsolete_item');
+    expect(result.letter).toContain('Template: first_dispute');
+    expect(result.letter).toContain('****5678');
+    expect(result.letter).toContain('****4321');
+    expect(result.letter).toContain('payment status is reported as Late');
+  });
+
+  it('refuses a round-two template when bureau history is not recorded', async () => {
+    await expect(generateUniqueDisputeLetter(single('bureau', {
+      templateOnly: true,
+      round: 2,
+      bureauTemplateFacts: { today: '2026-12-23', itemLabel: 'Alpha Lending' },
+    }))).rejects.toMatchObject({ code: 'BUREAU_TEMPLATE_REFUSED', missingFact: 'bureau dispute history' });
+  });
+});
+
 describe('one signature', () => {
   it.each([
     'Sincerely,\n\nJane Sample\nCredit Specialist\nTop Tier Financial Solutions',

@@ -74,6 +74,10 @@ const bureauTemplateFactsSchema = z.object({
   wrongField: z.object({ field: z.string().trim().min(1).max(200), reported: z.string().trim().min(1).max(2000), accurate: z.string().trim().min(1).max(2000) }).optional(),
 }).strict();
 
+class InvalidBureauTemplateFactsError extends Error {
+  readonly code = 'INVALID_BUREAU_TEMPLATE_FACTS';
+}
+
 /** The canonical item kind (typed-dispute-items vocabulary) of a payload's `kind`. */
 function canonicalItemKind(kind: DisputeItemPayload['kind']): 'tradeline' | 'personal_info' | 'inquiry' | 'secondary_bureau' {
   if (kind === 'secondary_bureau') return 'secondary_bureau';
@@ -301,6 +305,7 @@ async function postHandler(request: NextRequest) {
       generationMethod,
       perItemInstructions,
       bureauTemplateFacts: requestedBureauTemplateFacts,
+      bureauTemplateFactsByItem: requestedBureauTemplateFactsByItem,
     } = body;
     const engagementIdFromBody: string | null = typeof body.serviceEngagementId === 'string' && body.serviceEngagementId ? body.serviceEngagementId : null;
     const resolvedRequestedRecipient = deriveTargetRecipient({ targetRecipient, disputeType, methodology });
@@ -333,6 +338,15 @@ async function postHandler(request: NextRequest) {
     }
     const bureauTemplateFacts: BureauLetterFacts | undefined = bureauTemplateFactsResult.data
       ? { ...bureauTemplateFactsResult.data, today: new Date().toISOString().slice(0, 10) }
+      : undefined;
+    const bureauTemplateFactsByItemResult = requestedBureauTemplateFactsByItem === undefined
+      ? { success: true as const, data: undefined }
+      : z.record(z.string().min(1), bureauTemplateFactsSchema).safeParse(requestedBureauTemplateFactsByItem);
+    if (!bureauTemplateFactsByItemResult.success) {
+      return NextResponse.json({ error: 'bureauTemplateFactsByItem contains an invalid recorded fact' }, { status: 400 });
+    }
+    const bureauTemplateFactsByItem: Record<string, BureauLetterFacts> | undefined = bureauTemplateFactsByItemResult.data
+      ? Object.fromEntries(Object.entries(bureauTemplateFactsByItemResult.data).map(([id, facts]) => [id, { ...facts, today: new Date().toISOString().slice(0, 10) }]))
       : undefined;
 
     const strategyRefusal = companyStrategyRefusal({ methodology, disputeType, targetRecipient });
@@ -400,9 +414,10 @@ async function postHandler(request: NextRequest) {
     };
 
     const withValidatedTemplateFacts = (payload: DisputeItemPayload): DisputeItemPayload => {
-      if (!payload.bureauTemplateFacts) return payload;
-      const parsed = bureauTemplateFactsSchema.safeParse(payload.bureauTemplateFacts);
-      if (!parsed.success) throw new Error('bureauTemplateFacts contains an invalid recorded fact');
+      const requested = payload.bureauTemplateFacts ?? bureauTemplateFactsByItem?.[payload.id] ?? bureauTemplateFacts;
+      if (!requested) return payload;
+      const parsed = bureauTemplateFactsSchema.safeParse(requested);
+      if (!parsed.success) throw new InvalidBureauTemplateFactsError('bureauTemplateFacts contains an invalid recorded fact');
       return { ...payload, bureauTemplateFacts: { ...parsed.data, today: new Date().toISOString().slice(0, 10) } };
     };
 
@@ -632,9 +647,9 @@ async function postHandler(request: NextRequest) {
       }
       const validItems = withStoredValues;
 
-      const itemsWithTemplateFacts = validItems.map(item => bureauTemplateFacts && !item.bureauTemplateFacts
-        ? { ...item, bureauTemplateFacts }
-        : item);
+      const itemsWithTemplateFacts = validItems.map(item => item.bureauTemplateFacts ? item : bureauTemplateFactsByItem?.[item.id]
+        ? { ...item, bureauTemplateFacts: bureauTemplateFactsByItem[item.id] }
+        : validItems.length === 1 && bureauTemplateFacts ? { ...item, bureauTemplateFacts } : item);
 
       if (validItems.length === 0) {
         return NextResponse.json({ error: 'No valid items found' }, { status: 400 });
@@ -712,7 +727,7 @@ async function postHandler(request: NextRequest) {
          enclosureIds,
          dunningNoticeDate: dunningRecord,
          disputeCycleId: disputeCycle?.id,
-         bureauTemplateFacts,
+         bureauTemplateFacts: undefined,
       });
       await markRoundLettersGenerated(disputeCycle, adminUser.id);
 
@@ -795,7 +810,7 @@ async function postHandler(request: NextRequest) {
         dateReported: payloadData.dateReported,
         disputedValue: payloadData.disputedValue,
         bureau: bureau,
-        bureauTemplateFacts: itemPayload?.bureauTemplateFacts ?? bureauTemplateFacts,
+       bureauTemplateFacts: itemPayload?.bureauTemplateFacts ?? bureauTemplateFactsByItem?.[itemPayload?.id ?? ''] ?? bureauTemplateFacts,
       },
       reasonCodes: reasonCodes,
        customReason: customReason,
@@ -861,6 +876,9 @@ async function postHandler(request: NextRequest) {
       library_selection: selection,
     });
   } catch (error) {
+    if (error instanceof InvalidBureauTemplateFactsError) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: 400 });
+    }
     if (error instanceof BureauTemplateRefusedError) {
       return NextResponse.json({ error: error.message, code: error.code, missing_fact: error.missingFact }, { status: 422 });
     }

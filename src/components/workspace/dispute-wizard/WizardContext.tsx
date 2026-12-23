@@ -358,7 +358,13 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
   });
   // A collection notice date belongs to one debt; it never carries over to another client or selection.
   const selectionKey = selectedItems.join(',');
+  const personalSelectionKey = selectedPersonalItems.join(',');
+  const inquirySelectionKey = selectedInquiryItems.join(',');
   React.useEffect(() => { setDunningNoticeDate(''); }, [selectedClient?.id, selectionKey, setDunningNoticeDate]);
+  React.useEffect(() => {
+    setWrongField({ field: '', reported: '', accurate: '' });
+    setFrivolousReason('');
+  }, [selectedClient?.id, selectionKey, personalSelectionKey, inquirySelectionKey, setWrongField, setFrivolousReason]);
 
   const getDisputeRoundForIntelligence = React.useCallback(() => disputeRound, [disputeRound]);
   const {

@@ -7,6 +7,7 @@ import type {
   LetterGenerationRequestPlan,
   SelectedDisputeItemEntry,
 } from '../types/letter-generation';
+import type { BureauLetterFacts } from '@/lib/bureau-letter-templates';
 
 /** How the wizard names one selected item across tables: `tradeline:<id>`, `inquiry:<id>`, `personal:<id>`. */
 export function disputeItemKey(kind: DisputeItemKind, id: string): string {
@@ -118,6 +119,27 @@ function buildPerItemInstructions(input: LetterGenerationBuilderInput): Record<s
   return perItemInstructions;
 }
 
+function completeWrongField(wrongField: LetterGenerationBuilderInput['wrongField']): BureauLetterFacts['wrongField'] | undefined {
+  return wrongField?.field.trim() && wrongField.reported.trim() && wrongField.accurate.trim()
+    ? { field: wrongField.field.trim(), reported: wrongField.reported.trim(), accurate: wrongField.accurate.trim() }
+    : undefined;
+}
+
+function factsForItem(input: LetterGenerationBuilderInput, itemId: string, itemLabel: string, includeSharedFacts = true): BureauLetterFacts | undefined {
+  if (input.generationMethod !== 'template' || input.targetRecipient !== 'bureau') return undefined;
+  const scoped = input.bureauTemplateFactsByItem?.[itemId];
+  const wrongField = includeSharedFacts ? completeWrongField(input.wrongField) : undefined;
+  const frivolousReason = includeSharedFacts ? (input.frivolousReason?.trim() ?? '') : '';
+  if (!scoped && !wrongField && !frivolousReason) return undefined;
+  return {
+    ...(scoped ?? {}),
+    today: new Date().toISOString().slice(0, 10),
+    itemLabel: scoped?.itemLabel || itemLabel,
+    wrongField: scoped?.wrongField ?? wrongField,
+    frivolousReason: scoped?.frivolousReason || frivolousReason || undefined,
+  };
+}
+
 function itemAppliesToBureau(input: LetterGenerationBuilderInput, entry: SelectedDisputeItemEntry, bureau: string): boolean {
   if (entry.kind === 'tradeline') {
     if (!input.itemAppearsOnBureau(entry.raw as NegativeItem, bureau)) return false;
@@ -205,11 +227,11 @@ function combinedRequests(
         // No metro2Violations: a combined letter's findings are decided by the server for this bureau's items only.
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
+        bureauTemplateFactsByItem: Object.fromEntries(entriesForThisBureau
+          .map(entry => [entry.payload.id, factsForItem(input, entry.payload.id, entry.payload.creditorName || 'Selected account', entriesForThisBureau.length === 1)])
+          .filter((entry): entry is [string, BureauLetterFacts] => Boolean(entry[1]))),
         ...cycleField(input, entriesForThisBureau),
         ...dunningField(input, entriesForThisBureau, context.methodologyToUse),
-        ...(input.wrongField?.field && input.wrongField.reported && input.wrongField.accurate || input.frivolousReason
-          ? { bureauTemplateFacts: { today: new Date().toISOString().slice(0, 10), itemLabel: 'Selected account', wrongField: input.wrongField?.field ? input.wrongField : undefined, frivolousReason: input.frivolousReason || undefined } }
-          : {}),
       },
     };
   });
@@ -269,11 +291,9 @@ function singleRequests(
           : undefined,
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
+        bureauTemplateFacts: factsForItem(input, entry.payload.id, entry.payload.creditorName || 'Selected account'),
         ...cycleField(input, [entry]),
         ...dunningField(input, [entry], context.methodologyToUse),
-        ...(input.wrongField?.field && input.wrongField.reported && input.wrongField.accurate || input.frivolousReason
-          ? { bureauTemplateFacts: { today: new Date().toISOString().slice(0, 10), itemLabel: entry.payload.creditorName || 'Selected account', wrongField: input.wrongField?.field ? input.wrongField : undefined, frivolousReason: input.frivolousReason || undefined } }
-          : {}),
       },
     };
   });

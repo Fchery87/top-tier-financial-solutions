@@ -316,6 +316,9 @@ function bureauTemplateBody(params: GenerateLetterParams): string {
     itemLabel: `${params.itemData.creditorName} account`,
   };
   const choice = chooseBureauLetterTemplate(facts);
+  if (params.round > 1 && !facts.earlierDispute && !(facts.earlierDisputes ?? []).some(dispute => dispute.target !== 'cfpb')) {
+    throw new BureauTemplateRefusedError('bureau dispute history');
+  }
   if ('missingFact' in choice) throw new BureauTemplateRefusedError(choice.missingFact);
   const item = params.itemData;
   const account = item.accountNumber ? `****${item.accountNumber.slice(-4)}` : '';
@@ -327,7 +330,7 @@ function bureauTemplateBody(params: GenerateLetterParams): string {
     ? ` My earlier dispute was dated ${formatCalendarDate(facts.earlierDispute.date)}${facts.earlierDispute.trackingNumber ? ` and tracking number ${facts.earlierDispute.trackingNumber}.` : '.'}`
     : '';
   const paragraphs: Record<BureauLetterTemplate, string> = {
-    first_dispute: `I am writing to dispute the accuracy and completeness of the ${item.creditorName} account reported by ${item.bureau}. ${specific}${params.customReason ? ` ${params.customReason}` : ''} Please investigate this account and correct or remove any information that cannot be verified as accurate.${choice.warning ? ` ${choice.warning}` : ''}`,
+    first_dispute: `I am writing to dispute the accuracy and completeness of the ${item.creditorName} account reported by ${item.bureau}. ${specific}${params.customReason ? ` ${params.customReason}` : ''} Please investigate this account and correct or remove any information that cannot be verified as accurate.`,
     method_of_verification: `I am following up on my earlier dispute of the ${item.creditorName} account.${earlier} The account was reported as verified.${params.customReason ? ` ${params.customReason}` : ''} Please provide the description of the procedure used to verify the disputed information, including the furnisher's name, address, and telephone number, and correct or remove information that remains inaccurate.`,
     missed_deadline: `I am following up on my dispute of the ${item.creditorName} account.${earlier} The response deadline has passed without a response.${params.customReason ? ` ${params.customReason}` : ''} Please complete the required reinvestigation, correct or remove information that cannot be verified as accurate, and send me the results in writing.`,
     new_evidence: `I am submitting new information about the ${item.creditorName} account.${earlier} The earlier investigation did not consider the following new facts: ${(facts.newFacts ?? []).filter(Boolean).join('; ')}. Please conduct a new reinvestigation that considers these facts and correct or remove information that cannot be verified as accurate.`,
@@ -530,7 +533,11 @@ function generateMultiItemBureauTemplateLetter(params: GenerateMultiItemLetterPa
       itemLabel: `${item.creditorName} account`,
     };
     const choice = chooseBureauLetterTemplate(resolvedFacts);
+    if (params.round > 1 && !resolvedFacts.earlierDispute && !(resolvedFacts.earlierDisputes ?? []).some(dispute => dispute.target !== 'cfpb')) {
+      throw new BureauTemplateRefusedError(`bureau dispute history for ${item.creditorName}`);
+    }
     if ('missingFact' in choice) throw new BureauTemplateRefusedError(`${choice.missingFact} for ${item.creditorName}`);
+    const account = item.accountNumber ? ` (****${item.accountNumber.slice(-4)})` : '';
     const wrongField = resolvedFacts.wrongField;
     const detail = wrongField
       ? `${wrongField.field} is reported as ${wrongField.reported}. The accurate information is ${wrongField.accurate}.`
@@ -538,7 +545,15 @@ function generateMultiItemBureauTemplateLetter(params: GenerateMultiItemLetterPa
     const earlier = resolvedFacts.earlierDispute?.date
       ? ` Earlier dispute date: ${formatCalendarDate(resolvedFacts.earlierDispute.date)}${resolvedFacts.earlierDispute.trackingNumber ? `; tracking number: ${resolvedFacts.earlierDispute.trackingNumber}.` : '.'}`
       : '';
-    return `ACCOUNT: ${item.creditorName}\nTemplate: ${choice.template}\n${detail}${item.instruction ? `\n${item.instruction}` : ''}${earlier}`;
+    const content: Record<BureauLetterTemplate, string> = {
+      first_dispute: `I am disputing the accuracy and completeness of this account. ${detail} Please investigate and correct or remove anything that cannot be verified as accurate.`,
+      method_of_verification: `I am following up on my earlier dispute.${earlier} Please provide the procedure used to verify this information, including the furnisher's name, address, and telephone number, and correct any information that remains inaccurate.`,
+      missed_deadline: `The response deadline for my earlier dispute has passed${earlier}. Please complete the required reinvestigation, correct or remove information that cannot be verified, and send the results in writing.`,
+      new_evidence: `I am submitting new information about this account${earlier}. New facts: ${(resolvedFacts.newFacts ?? []).filter(Boolean).join('; ')}. Please conduct a new reinvestigation that considers these facts.`,
+      frivolous_reply: `I am responding to the frivolous-dispute notice${earlier}. The bureau's stated reason was: ${resolvedFacts.frivolousReason}. Please review the dispute on its facts and send the results in writing.`,
+      obsolete_item: 'The reporting period for this account has ended. Please remove this obsolete information and send written confirmation.',
+    };
+    return `ACCOUNT: ${item.creditorName}${account}\nTemplate: ${choice.template}\n${content[choice.template]}\n${detail}${item.instruction ? `\n${item.instruction}` : ''}`;
   }).join('\n\n');
   return `Re: FCRA Dispute - Multiple Accounts\n\nTo Whom It May Concern:\n\nI am writing to dispute the following account information. ${params.customReason ? `${params.customReason} ` : ''}Please investigate each account separately and correct or remove information that cannot be verified as accurate.\n\n${itemSections}\n\nPlease send me the results in writing.\n\nSincerely,\n\n${params.clientData.fullName}`;
 }
