@@ -22,6 +22,7 @@ vi.mock('@/lib/db-encryption', () => ({
   decryptCreditAccountData: vi.fn(() => ({ creditorName: 'Creditor' })),
   decryptNegativeItemData: vi.fn(() => ({ creditorName: 'Creditor' })),
   decryptDisputeData: vi.fn(() => ({ creditorName: 'Creditor' })),
+  readableCreditorName: vi.fn((value: string | null | undefined) => value ?? null),
 }));
 
 import { recordMfaEnrollmentDenial } from '@/lib/capability-denial';

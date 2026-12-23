@@ -17,7 +17,7 @@ import { and, eq, isNull, or } from 'drizzle-orm';
 import { db } from '../db/client';
 import { creditAccounts, creditReports, serviceEngagements } from '../db/schema';
 import { parseStoredCreditReport } from '../src/lib/credit-analysis';
-import { decryptCreditAccountData } from '../src/lib/db-encryption';
+import { decryptCreditAccountData, encryptCreditAccountData } from '../src/lib/db-encryption';
 import { planTradelineBackfill } from '../src/lib/tradeline-backfill';
 
 async function backfill(apply: boolean) {
@@ -48,7 +48,7 @@ async function backfill(apply: boolean) {
 
       if (apply) {
         for (const update of updates) {
-          await db.update(creditAccounts).set(update.set).where(eq(creditAccounts.id, update.id));
+          await db.update(creditAccounts).set(encryptCreditAccountData(update.set) as typeof update.set).where(eq(creditAccounts.id, update.id));
         }
       }
       rowsUpdated += updates.length;

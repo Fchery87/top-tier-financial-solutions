@@ -301,7 +301,7 @@ export async function loadClientCreditDataFor(clientId: string) {
     .from(creditAccounts)
     .where(eq(creditAccounts.clientId, id))
     .orderBy(desc(creditAccounts.createdAt)))
-    .map(account => ({ ...account, creditorName: String(decryptCreditAccountData({ creditorName: account.creditorName }).creditorName ?? '') })));
+    .map(account => ({ ...account, creditorName: String(decryptCreditAccountData({ creditorName: account.creditorName }).creditorName ?? ''), originalCreditor: readableCreditorName(account.originalCreditor) })));
 
   // Get negative items (full list, not-disputing included so the wizard can show them), effective values
   const negativeItemsResult = await loadEffectiveNegativeItems({ clientId: id }, { includeNotDisputing: true });

@@ -7,7 +7,8 @@ const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.
 vi.mock('@/db/client', () => ({ db: dbMock }));
 // Stand-in for the real helpers: a stored 'enc:' marker decrypts to plaintext.
 const unwrap = (data: Record<string, unknown>) => ({ ...data, creditorName: typeof data.creditorName === 'string' ? data.creditorName.replace(/^enc:/, '') : data.creditorName });
-vi.mock('@/lib/db-encryption', () => ({ decryptCreditAccountData: unwrap, decryptNegativeItemData: unwrap }));
+const wrap = (data: Record<string, unknown>) => ({ ...data, creditorName: `enc:${data.creditorName}` });
+vi.mock('@/lib/db-encryption', () => ({ decryptCreditAccountData: unwrap, decryptNegativeItemData: unwrap, encryptNegativeItemData: wrap }));
 
 const now = new Date('2026-12-05T00:00:00Z');
 const base = { clientId: 'c1', creditReportId: 'r1', targetKind: 'credit_account' as const, targetId: 'a1', field: 'creditor_name', value: 'Midland Funding', reason: 'Parser misread', actorUserId: 'u1', now };
@@ -138,7 +139,7 @@ describe('corrections store', () => {
       const { addManualItem } = await import('@/lib/report-view/corrections-store');
       const result = await addManualItem(manual);
       expect(result).toMatchObject({ result: 'created' });
-      expect(insert.values.mock.calls[0][0]).toMatchObject({ clientId: 'c1', creditReportId: 'r1', source: 'manual', createdById: 'u1', manualReason: 'Visible on page 7', riskSeverity: 'medium', creditorName: 'Portfolio Recovery', onExperian: true });
+      expect(insert.values.mock.calls[0][0]).toMatchObject({ clientId: 'c1', creditReportId: 'r1', source: 'manual', createdById: 'u1', manualReason: 'Visible on page 7', riskSeverity: 'medium', creditorName: 'enc:Portfolio Recovery', onExperian: true });
       expect(activityOf(insert)).toMatchObject({ action: 'negative_item.manual_added', subjectType: 'negative_item' });
     });
 

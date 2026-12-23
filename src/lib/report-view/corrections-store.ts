@@ -3,7 +3,7 @@ import { and, asc, eq, isNull } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditAccounts, creditReports, itemCorrections, negativeItems, type ItemCorrection } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
-import { decryptCreditAccountData, decryptNegativeItemData } from '@/lib/db-encryption';
+import { decryptCreditAccountData, decryptNegativeItemData, encryptNegativeItemData } from '@/lib/db-encryption';
 import { isCorrectionField, readField } from '@/lib/report-view/correction-fields';
 import { decideCorrection, dispositionSchema, type ManualItemInput } from '@/lib/report-view/correction-rules';
 import { loadDraftCycle, lockRoundItem, roundEngagementFor } from '@/lib/next-round-store';
@@ -128,8 +128,7 @@ export async function addManualItem(
     }
 
     const id = randomUUID();
-    // Same form the parser writes (plaintext); see credit-analysis.ts.
-    await tx.insert(negativeItems).values({
+    await tx.insert(negativeItems).values(encryptNegativeItemData({
       id,
       creditReportId: input.creditReportId,
       clientId: input.clientId,
@@ -148,7 +147,7 @@ export async function addManualItem(
       createdById: input.actorUserId,
       manualReason: input.reason,
       createdAt: input.now,
-    });
+    }) as typeof negativeItems.$inferInsert);
     await recordAdminActivity(tx, {
       actorUserId: input.actorUserId,
       action: 'negative_item.manual_added',
