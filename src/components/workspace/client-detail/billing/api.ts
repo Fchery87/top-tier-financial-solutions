@@ -102,7 +102,7 @@ export interface LetterTarget {
   accountNumberMasked: string | null;
 }
 export const loadLetterTargets = (clientId: string, engagementId: string) =>
-  call<{ items: LetterTarget[]; missingSendDate: number; underReview: number }>(
+  call<{ items: LetterTarget[]; missingSendDate: number; underReview: number; unreadable: number }>(
     `/api/workspace/clients/${clientId}/deletion-charges/letter?engagementId=${encodeURIComponent(engagementId)}`,
   );
 export const uploadLetter = (clientId: string, engagementId: string, file: File, items: LetterTarget[]) => {

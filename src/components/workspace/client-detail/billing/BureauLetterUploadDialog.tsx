@@ -10,7 +10,7 @@ import { describeError, loadLetterTargets, uploadLetter, type LetterTarget } fro
 
 const ACCEPT = 'application/pdf,image/png,image/jpeg';
 
-type Targets = { items: LetterTarget[]; missingSendDate: number; underReview: number };
+type Targets = { items: LetterTarget[]; missingSendDate: number; underReview: number; unreadable: number };
 
 const keyOf = (item: LetterTarget) => `${item.disputeId}|${item.negativeItemId}|${item.bureau}`;
 
@@ -94,6 +94,9 @@ export function BureauLetterUploadDialog({ clientId, engagementId, onClose, onCh
         )}
         {targets !== null && targets.underReview > 0 && (
           <p className="text-sm text-muted-foreground">{targets.underReview} {targets.underReview === 1 ? 'account is' : 'accounts are'} not listed because the original report is awaiting review.</p>
+        )}
+        {targets !== null && targets.unreadable > 0 && (
+          <p className="text-sm text-muted-foreground">{targets.unreadable} {targets.unreadable === 1 ? 'account is' : 'accounts are'} not listed because the saved account details could not be read.</p>
         )}
         {rounds.map((round) => (
           <div key={round} className="space-y-1">

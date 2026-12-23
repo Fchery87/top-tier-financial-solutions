@@ -374,13 +374,100 @@ describe('every account and bureau a sent letter covers', () => {
   });
   const reported = (id: string, bureau: string, tradelineKey = 'k1') => ({ id, bureau, creditorName: 'MIDLAND', originalCreditor: null, accountNumber: '****1234',
     accountType: 'collection', accountStatus: 'collection', paymentStatus: null, dateOpened: new Date('2022-01-01'), balance: 1, tradelineKey });
-  const load = async (rows: object[], accounts: object[]) => {
+  // Unless a test says otherwise the account has one stored item, negative at all three bureaus.
+  const item = (id: string, creditAccountId: string, at: string[] = ['onTransunion', 'onExperian', 'onEquifax'], o: object = {}) => ({ id, itemType: 'collection', creditAccountId, itemBureau: 'combined', source: 'parsed',
+    onTransunion: at.includes('onTransunion'), onExperian: at.includes('onExperian'), onEquifax: at.includes('onEquifax'), ...o });
+  const load = async (rows: object[], accounts: object[], items: object[] = [item('n-1', 'a-ex'), item('n-2', 'b-ex')]) => {
     dbMock.select.mockReset();
-    dbMock.select.mockReturnValueOnce(queryChain(rows)).mockReturnValueOnce(queryChain(accounts));
+    dbMock.select.mockReturnValueOnce(queryChain(rows)).mockReturnValueOnce(queryChain(accounts)).mockReturnValueOnce(queryChain(items));
     const { loadEngagementCandidates } = await import('@/lib/deletion-detection');
     const { candidates, skipped } = await loadEngagementCandidates('e-1');
     return { pairs: candidates.map((entry) => [entry.disputeId, entry.negativeItemId, entry.bureau]), candidates, skipped };
   };
+
+  const cleared = (bureau: string) => ({ id: `o-${bureau}`, bureau, creditorName: 'CHASE', originalCreditor: null, accountNumber: '****9999', accountType: 'credit_card', accountStatus: 'open', dateOpened: new Date('2015-01-01'), balance: 9, isNegative: false });
+  /** Plans against a newer report on which every bureau has dropped the account. */
+  const planCleared = (candidates: DetectionCandidate[], o: Partial<DetectionFacts> = {}) => planDetection(facts({
+    proofReport: { id: 'r-2', bureau: 'combined', parseStatus: 'completed', parserReviewStatus: 'approved', reportDate: new Date('2024-06-01') },
+    proofRows: [cleared('transunion'), cleared('experian'), cleared('equifax')], candidates, ...o,
+  }));
+  const charged = (candidates: DetectionCandidate[], o: Partial<DetectionFacts> = {}) =>
+    planCleared(candidates, o).charges.map((charge) => [charge.disputeId, charge.negativeItemId, charge.bureau, charge.status]);
+
+  describe('an account stored as two items because its bureaus disagree', () => {
+    const split = [item('x', 'a-ex', ['onExperian']), item('t', 'a-tu', ['onTransunion'], { itemType: 'charge_off' })];
+    const undated = [{ ...reported('a-ex', 'experian'), dateOpened: null }, { ...reported('a-tu', 'transunion'), dateOpened: null }];
+    const named = { t: row({ negativeItemId: 't', creditAccountId: 'a-tu', itemType: 'charge_off' }), x: row({ negativeItemId: 'x', creditAccountId: 'a-ex' }) };
+
+    it.each([['t first', [named.t, named.x]], ['x first', [named.x, named.t]]])('charges each bureau once, by its own item and price, with %s', async (_label, rows) => {
+      const { candidates } = await load(rows, [reported('a-ex', 'experian'), reported('a-tu', 'transunion')], split);
+      const plan = planCleared(candidates);
+      expect(plan.charges.map((charge) => [charge.bureau, charge.negativeItemId, charge.itemType, charge.amountCents]).sort()).toEqual([['experian', 'x', 'collection', 15000], ['transunion', 't', 'charge_off', 10000]]);
+    });
+
+    it('gives an account with no opened date one identity whichever item the letter names', async () => {
+      for (const rows of [[named.t], [named.x], [named.t, named.x]]) {
+        const plan = planCleared((await load(rows, undated, split)).candidates);
+        expect(plan.charges.map((charge) => charge.tradelineIdentity).sort()).toEqual(['experian|item:x', 'transunion|item:t']);
+        expect(plan.charges.every((charge) => charge.status === 'needs_review')).toBe(true);
+      }
+    });
+
+    it('sees a charge recorded earlier against the other item, a rejected one included', async () => {
+      const { candidates } = await load([named.x], undated, split);
+      expect(charged(candidates, { existingIdentities: new Set(['experian|item:t', 'transunion|item:x']) })).toEqual([]);
+    });
+  });
+
+  it('sends a bureau that reported the account but not as negative to review', async () => {
+    const { candidates } = await load([row()], [reported('a-ex', 'experian'), reported('a-tu', 'transunion')], [item('n-1', 'a-ex', ['onExperian'])]);
+    const plan = planCleared(candidates);
+    expect(plan.charges.map((charge) => [charge.bureau, charge.status, JSON.parse(charge.matchSignals).reviewReason])).toEqual([['transunion', 'needs_review', 'not_negative_at_bureau'], ['experian', 'detected', undefined]]);
+  });
+
+  describe('an earlier company letter that cannot be billed', () => {
+    const later = row({ disputeId: 'd-9', bureau: 'experian', escalationPath: 'bureau', disputeType: 'standard', methodology: 'factual', sentAt: new Date('2024-03-10') });
+    const guards = { legacyCutoff: null, termsLockedAt: new Date('2024-02-01') };
+
+    it('answered before the terms were locked does not hide a later dispute', async () => {
+      const { candidates } = await load([row({ responseReceivedAt: new Date('2024-01-20') }), later], [reported('a-ex', 'experian')]);
+      const plan = planCleared(candidates, { guards });
+      expect(plan.charges).toMatchObject([{ disputeId: 'd-9', status: 'detected' }]);
+      expect(plan.skipped).toEqual([]);
+    });
+
+    it('covered by a legacy invoice does not hide a later dispute', async () => {
+      const { candidates } = await load([row({ responseReceivedAt: new Date('2024-01-20') }), later], [reported('a-ex', 'experian')]);
+      expect(charged(candidates, { guards: { legacyCutoff: new Date('2024-01-31'), termsLockedAt: new Date('2024-01-01') } })).toEqual([['d-9', 'n-1', 'experian', 'detected']]);
+    });
+
+    it('sent before the terms and unanswered gives way to a later dispute that needs no review', async () => {
+      const { candidates } = await load([row(), later], [reported('a-ex', 'experian')]);
+      expect(charged(candidates, { guards })).toEqual([['d-9', 'n-1', 'experian', 'detected']]);
+      expect(charged(candidates.slice(0, 1), { guards })).toEqual([['d-1', 'n-1', 'experian', 'needs_review']]);
+    });
+  });
+
+  it('names a missing send date only for bureaus no dated letter covers', async () => {
+    const dated = row({ disputeId: 'd-0', bureau: 'experian', escalationPath: 'bureau', disputeType: 'standard', methodology: 'factual' });
+    const { skipped } = await load([dated, row({ sentAt: null })], [reported('a-ex', 'experian'), reported('a-tu', 'transunion')]);
+    expect(skipped).toEqual([{ negativeItemId: 'n-1', bureau: 'transunion', reason: 'missing_send_date' }]);
+  });
+
+  it('lists the readable accounts and counts the unreadable one, while a charge decision refuses', async () => {
+    const rows = [row(), row({ negativeItemId: 'n-2', creditAccountId: 'b-ex' })];
+    const accounts = [{ ...reported('a-ex', 'experian'), creditorName: 'v1:not-a-real-ciphertext' }, reported('b-ex', 'experian', 'k2')];
+    const { pairs, skipped } = await load(rows, accounts);
+    expect(pairs).toEqual([['d-1', 'n-2', 'experian']]);
+    expect(skipped).toEqual([{ negativeItemId: 'n-1', bureau: 'experian', reason: 'billing_evidence_unreadable' }]);
+
+    const { loadDisputeCandidates } = await import('@/lib/deletion-detection');
+    const again = () => dbMock.select.mockReset().mockReturnValueOnce(queryChain(rows)).mockReturnValueOnce(queryChain(accounts)).mockReturnValueOnce(queryChain([item('n-1', 'a-ex'), item('n-2', 'b-ex')]));
+    again();
+    await expect(loadDisputeCandidates('d-1', 'e-1')).rejects.toThrow(/billing identity/i);
+    again();
+    await expect(loadDisputeCandidates('d-1', 'e-1', { negativeItemId: 'n-2', bureau: 'experian' })).resolves.toMatchObject([{ negativeItemId: 'n-2' }]);
+  });
 
   it('checks a letter to a company against each bureau that reported the account, and no other', async () => {
     const { pairs, skipped } = await load([row()], [reported('a-ex', 'experian'), reported('a-tu', 'transunion'), reported('b-eq', 'equifax', 'other')]);
@@ -403,10 +490,10 @@ describe('every account and bureau a sent letter covers', () => {
     expect(again.charges).toEqual([]);
   });
 
-  it('counts an account and bureau once when a bureau dispute and a company letter both cover it', async () => {
+  it('charges an account and bureau once, for the earliest letter, when a bureau dispute and a company letter both cover it', async () => {
     const bureauDispute = row({ disputeId: 'd-0', bureau: 'experian', escalationPath: 'bureau', disputeType: 'standard', methodology: 'factual', sentAt: new Date('2024-01-10') });
-    const { pairs } = await load([bureauDispute, row()], [reported('a-ex', 'experian'), reported('a-tu', 'transunion')]);
-    expect(pairs).toEqual([['d-0', 'n-1', 'experian'], ['d-1', 'n-1', 'transunion']]);
+    const { candidates } = await load([bureauDispute, row()], [reported('a-ex', 'experian'), reported('a-tu', 'transunion')]);
+    expect(charged(candidates)).toEqual([['d-0', 'n-1', 'experian', 'detected'], ['d-1', 'n-1', 'transunion', 'detected']]);
   });
 
   it('checks a combined letter for every account it lists', async () => {
@@ -448,6 +535,8 @@ describe('unreadable billing evidence', () => {
   beforeEach(() => {
     events.length = 0;
     dbMock.select.mockReset();
+    // After the queries a test names: the baseline report's items.
+    dbMock.select.mockReturnValue(queryChain([]));
     setServerLogSinkForTests((event) => events.push(event as unknown as Record<string, unknown>));
   });
   afterEach(() => setServerLogSinkForTests(undefined));

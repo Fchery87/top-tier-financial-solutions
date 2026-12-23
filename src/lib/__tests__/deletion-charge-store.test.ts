@@ -252,6 +252,24 @@ describe('recordLetterProof', () => {
     expect(rows[0].creditorName).not.toBe('Midland');
   });
 
+  it('keeps the earliest letter sent, even when its round is later', async () => {
+    detectionMock.loadDisputeCandidates
+      .mockResolvedValueOnce([candidate({ disputeId: 'd1', disputeRound: 1, disputeSentAt: new Date('2024-02-20') })])
+      .mockResolvedValueOnce([candidate({ disputeId: 'd2', disputeRound: 2, disputeSentAt: new Date('2024-01-20') })]);
+    dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
+    const { recordLetterProof } = await import('@/lib/deletion-charge-store');
+    await expect(recordLetterProof(base({ items: [{ disputeId: 'd1' }, { disputeId: 'd2' }] }))).resolves.toMatchObject({ created: 1, skipped: [{ disputeId: 'd1', reason: 'duplicate_tradeline' }] });
+  });
+
+  it('does not charge an account already charged under another of its items', async () => {
+    const undated = { ...candidate().baseline, dateOpened: null };
+    detectionMock.loadDisputeCandidates.mockResolvedValue([candidate({ baseline: undated, siblingItemIds: ['n1', 'n9'] })]);
+    const { recordLetterProof } = await import('@/lib/deletion-charge-store');
+    dbMock.select.mockReturnValueOnce(queryChain([{ id: 'b1', version: '1' }])).mockReturnValueOnce(queryChain([{ identity: 'experian|item:n9', status: 'needs_review' }]));
+    await expect(recordLetterProof(base())).resolves.toMatchObject({ created: 0, skipped: [{ disputeId: 'd1', reason: 'already_charged' }] });
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
   it('reports an item skipped on conflict and deletes the upload when nothing was created', async () => {
     dbMock.insert.mockReturnValue(queryChain([]));
     const { recordLetterProof } = await import('@/lib/deletion-charge-store');
@@ -298,14 +316,14 @@ describe('recordLetterProof', () => {
   it('lists each unbilled account and bureau, and says how many were left out', async () => {
     detectionMock.loadEngagementCandidates.mockResolvedValue({
       candidates: [candidate(), candidate({ bureau: 'equifax' })],
-      skipped: [{ negativeItemId: 'n5', bureau: null, reason: 'missing_send_date' }],
+      skipped: [{ negativeItemId: 'n5', bureau: null, reason: 'missing_send_date' }, { negativeItemId: 'n6', bureau: 'experian', reason: 'billing_evidence_unreadable' }],
     });
     const { tradelineIdentity } = await import('@/lib/deletion-matching');
     const { identity } = tradelineIdentity({ bureau: 'experian', row: candidate().baseline as never, negativeItemId: 'n1' });
     dbMock.select.mockReturnValueOnce(queryChain([{ identity, status: 'detected' }]));
     const { listLetterTargets } = await import('@/lib/deletion-charge-store');
     const listed = await listLetterTargets({ clientId: 'c1', engagementId: 'e1' });
-    expect(listed).toMatchObject({ result: 'listed', items: [{ disputeId: 'd1', negativeItemId: 'n1', bureau: 'equifax', round: 1, creditorName: 'Midland' }], missingSendDate: 1, underReview: 0 });
+    expect(listed).toMatchObject({ result: 'listed', items: [{ disputeId: 'd1', negativeItemId: 'n1', bureau: 'equifax', round: 1, creditorName: 'Midland' }], missingSendDate: 1, underReview: 0, unreadable: 1 });
     detectionMock.assertPayPerDeleteEngagement.mockResolvedValue({ ok: false, reason: 'engagement_not_found' });
     await expect(listLetterTargets({ clientId: 'other', engagementId: 'e1' })).resolves.toMatchObject({ result: 'rejected', status: 404 });
   });

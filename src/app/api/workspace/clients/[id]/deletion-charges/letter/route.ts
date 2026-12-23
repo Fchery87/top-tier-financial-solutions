@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { db } from '@/db/client';
 import { requireCapability } from '@/lib/admin-session';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { listLetterTargets, recordLetterProof } from '@/lib/deletion-charge-store';
 import { refuseUnreliableEvidence } from '@/lib/billing-evidence';
@@ -29,7 +31,9 @@ export async function GET(request: NextRequest, context: RouteContext) {
   const { id: clientId } = await context.params;
   const outcome = await listLetterTargets({ clientId, engagementId }).catch(refuseUnreliableEvidence);
   if (outcome.result === 'rejected') return NextResponse.json({ code: outcome.code, error: outcome.error }, { status: outcome.status });
-  return NextResponse.json({ items: outcome.items, missingSendDate: outcome.missingSendDate, underReview: outcome.underReview });
+  // Decrypted creditor names and masked account numbers: audited like the client record they come from.
+  await recordSensitiveRead(db, { kind: 'client_record', actorUserId: user.id, clientId, requestId: request.headers.get('x-request-id') ?? 'unavailable', route: request.nextUrl.pathname });
+  return NextResponse.json({ items: outcome.items, missingSendDate: outcome.missingSendDate, underReview: outcome.underReview, unreadable: outcome.unreadable });
 }
 
 async function postHandler(request: NextRequest, context: RouteContext) {

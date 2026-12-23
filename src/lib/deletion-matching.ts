@@ -204,3 +204,13 @@ export function tradelineIdentity(input: { bureau: SpecificBureau; row: MatchRow
     ? { identity: `${input.bureau}|${key}`, computed: true }
     : { identity: `${input.bureau}|item:${input.negativeItemId}`, computed: false };
 }
+
+/**
+ * The identity a charge for this candidate is stored under, and whether these identities already hold one. Without a
+ * computed identity the item id stands in, and one account can have several items, so each of them is looked up.
+ */
+export function candidateIdentity(candidate: { bureau: SpecificBureau; baseline: MatchRow; negativeItemId: string; siblingItemIds?: string[] }): { identity: string; computed: boolean; isIn: (identities: ReadonlySet<string>) => boolean } {
+  const resolved = tradelineIdentity({ bureau: candidate.bureau, row: candidate.baseline, negativeItemId: candidate.negativeItemId });
+  const keys = [resolved.identity, ...(candidate.siblingItemIds ?? []).map((id) => `${candidate.bureau}|item:${id}`)];
+  return { ...resolved, isIn: (identities) => keys.some((key) => identities.has(key)) };
+}
