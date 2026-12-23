@@ -428,6 +428,10 @@ export async function recordLetterProof(input: {
       status = 'needs_review';
       signals.reviewReason = 'not_negative_at_bureau';
     }
+    if (candidate.itemTypesDisagree && status === 'detected') {
+      status = 'needs_review';
+      signals.reviewReason = 'item_types_disagree';
+    }
     if (!computed && status === 'detected') {
       status = 'needs_review';
       signals.reviewReason = 'no_tradeline_identity';

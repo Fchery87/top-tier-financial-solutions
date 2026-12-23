@@ -3,7 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import { setServerLogSinkForTests } from '@/lib/server-logger';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
-import { blockingIdentities, isNegativeAccountRow, planBackfill, planBackfillWithoutReport, planDetection, type DetectionCandidate, type DetectionFacts } from '@/lib/deletion-detection';
+import { blockingIdentities, isNegativeAccountRow, planBackfill, planBackfillWithoutReport, planDetection, withoutAnswered, type DetectionCandidate, type DetectionFacts } from '@/lib/deletion-detection';
 
 // Only the candidate-loader test below reads through the database; the planners are pure.
 const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
@@ -425,6 +425,12 @@ describe('every account and bureau a sent letter covers', () => {
     expect(plan.charges.map((charge) => [charge.bureau, charge.status, JSON.parse(charge.matchSignals).reviewReason])).toEqual([['transunion', 'needs_review', 'not_negative_at_bureau'], ['experian', 'detected', undefined]]);
   });
 
+  it('sends an account with two differently priced items at one bureau to review', async () => {
+    const { candidates } = await load([row()], [reported('a-ex', 'experian')], [item('n-1', 'a-ex'), item('n-3', 'a-ex', ['onExperian'], { itemType: 'late_payment', source: 'manual' })]);
+    const [charge] = planCleared(candidates).charges;
+    expect([charge.status, JSON.parse(charge.matchSignals).reviewReason]).toEqual(['needs_review', 'item_types_disagree']);
+  });
+
   describe('an earlier company letter that cannot be billed', () => {
     const later = row({ disputeId: 'd-9', bureau: 'experian', escalationPath: 'bureau', disputeType: 'standard', methodology: 'factual', sentAt: new Date('2024-03-10') });
     const guards = { legacyCutoff: null, termsLockedAt: new Date('2024-02-01') };
@@ -452,6 +458,13 @@ describe('every account and bureau a sent letter covers', () => {
     const dated = row({ disputeId: 'd-0', bureau: 'experian', escalationPath: 'bureau', disputeType: 'standard', methodology: 'factual' });
     const { skipped } = await load([dated, row({ sentAt: null })], [reported('a-ex', 'experian'), reported('a-tu', 'transunion')]);
     expect(skipped).toEqual([{ negativeItemId: 'n-1', bureau: 'transunion', reason: 'missing_send_date' }]);
+  });
+
+  it('keeps a missing send date until the account is charged, and always keeps a held baseline', async () => {
+    const skips = [{ negativeItemId: 'n-1', bureau: 'experian' as const, reason: 'missing_send_date' as const }, { negativeItemId: 'n-1', bureau: 'experian' as const, reason: 'baseline_report_under_review' as const }];
+    expect(withoutAnswered(skips, [])).toEqual(skips);
+    expect(withoutAnswered(skips, [candidate({ bureau: 'equifax' })])).toEqual(skips);
+    expect(withoutAnswered(skips, [candidate({ negativeItemId: 'n-7', siblingItemIds: ['n-1', 'n-7'] })])).toEqual([skips[1]]);
   });
 
   it('lists the readable accounts and counts the unreadable one, while a charge decision refuses', async () => {

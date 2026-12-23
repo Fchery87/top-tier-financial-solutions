@@ -22,6 +22,8 @@ const REVIEW_REASON_TEXT: Record<string, string> = {
   no_tradeline_identity: "This item has no date opened, so it can't be matched automatically.",
   letter_contradicted_by_report: 'A newer report still shows this item.',
   proof_report_rejected: "The report this deletion was based on was rejected in parser review. Check the item against a current report before verifying.",
+  not_negative_at_bureau: 'This bureau reported the account, but not as negative. Check that this removal should be charged.',
+  item_types_disagree: 'This account has items of different types at this bureau. Check the price before verifying.',
   manual_item: 'Staff added this item by hand, so there is no parsed account to match. Check it against the report before verifying.',
 };
 
@@ -92,6 +94,8 @@ export const BACKFILL_SPECIFIC_TEXT: Record<string, string> = {
   possible_transfer: 'Debt may have been transferred to another collector, not deleted',
   no_tradeline_identity: 'Could not identify this account',
   weak_candidate: 'Something similar is still on the report',
+  not_negative_at_bureau: 'Not negative at this bureau',
+  item_types_disagree: 'Items of different types, so the price needs checking',
   manual_item: 'Added by hand, with no parsed account to match',
 };
 

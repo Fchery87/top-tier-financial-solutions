@@ -28,6 +28,8 @@ const REVIEW_REASON_LABEL: Record<string, string> = {
   possible_transfer: 'May be sold or transferred',
   weak_candidate: 'Something similar is still on the report',
   no_tradeline_identity: 'No date opened',
+  not_negative_at_bureau: 'Not negative at this bureau',
+  item_types_disagree: 'Check the price',
   letter_contradicted_by_report: 'A newer report still shows it',
   backfill: 'Past deletion, check before billing',
   backfill_without_report: 'No report after the response; needs a bureau letter',
