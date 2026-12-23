@@ -71,6 +71,22 @@ it.each([true,false])('audits all protected reads and only records final packets
   if (draft) expect(mocks.write).not.toHaveBeenCalled();
   else expect(mocks.write).toHaveBeenCalledWith(expect.objectContaining({ mailConnectorId: 'manual_pdf', deliveryStatus: 'ready_to_mail' }));
 });
+it('leaves a company letter out of a round and says so', async () => {
+  rows([{ clientId: 'c', serviceEngagementId: 'eng' }], [dispute, { ...dispute, id: 'b', escalationPath: 'collector', disputeType: 'debt_validation' }]);
+  enclosures();
+  const response = await bundle(request(), ctx);
+  expect(response.status).toBe(200);
+  expect(response.headers.get('x-company-letters-left-out')).toBe('1');
+  expect(mocks.audit.mock.calls.filter(call => call[1].kind === 'dispute_letter').map(call => call[1].disputeId)).toEqual(['a']);
+  expect(mocks.write).toHaveBeenCalledTimes(1);
+});
+it('explains a round of company letters only', async () => {
+  rows([{ clientId: 'c', serviceEngagementId: 'eng' }], [{ ...dispute, escalationPath: 'creditor' }]);
+  const response = await bundle(request(), ctx);
+  expect(response.status).toBe(409);
+  expect((await response.json()).error).toMatch(/creditor or collector/);
+  expect(mocks.write).not.toHaveBeenCalled();
+});
 it('rejects a corrupt round atomically with all affected disputes', async () => {
   rows([{ clientId: 'c', serviceEngagementId: 'eng' }], [dispute, { ...dispute, id: 'b' }]);
   enclosures([{ ...docs[0], fileName: 'corrupt.pdf' },docs[1]]);

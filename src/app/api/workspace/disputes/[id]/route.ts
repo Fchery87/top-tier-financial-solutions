@@ -551,7 +551,8 @@ export async function PUT(
         id: randomUUID(),
         disputeId: currentDispute.id,
         clientId: currentDispute.clientId,
-        bureau: currentDispute.bureau,
+        // A company letter's bureau is a placeholder: its result says nothing about that bureau.
+        bureau: isCompanyDispute(currentDispute) ? null : currentDispute.bureau,
         round: currentDispute.round,
         outcome,
         responseType: responseType || status || currentDispute.status,

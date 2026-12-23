@@ -7,7 +7,7 @@ import { decryptClientData, decryptDisputeData, DECRYPTION_FAILED } from '@/lib/
 import { assertSubmissionAllowed, disputeRefusalResponse, refuseUnlessGateCleared } from '@/lib/disputes/create-and-submit';
 import { lockRestorationEngagementShared } from '@/lib/engagement-active';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
-import { deriveTargetRecipient } from '@/lib/dispute-policy-decision';
+import { deriveTargetRecipient, isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { isControlledEvidenceDocumentKey } from '@/lib/evidence-documents';
 import { bureauMailingAddress } from '@/lib/bureau-address';
 import { getFileFromR2 } from '@/lib/r2-storage';
@@ -113,8 +113,12 @@ async function recordReady(rows: Dispute[], engagementId: string, connectorId: s
 }
 
 export async function downloadPackets(selection: Selection, connector: MailDispatchConnector, draft: boolean, audit: Audit) {
-  const rows = await loadRound(selection);
-  if (!rows.length) return missing();
+  const round = await loadRound(selection);
+  if (!round.length) return missing();
+  // A packet is mailed to a bureau. A company letter in the round is left out and counted, so it cannot stop the rest.
+  const rows = round.filter(d => !isCompanyDispute(d));
+  const leftOut = round.length - rows.length;
+  if (!rows.length) return conflict('These letters go to a creditor or collector, not a bureau. Mail them from the dispute itself.');
   let engagementId: string | undefined;
   try { engagementId = (await assertSubmissionAllowed(rows[0])).engagementId; }
   catch (error) {
@@ -140,5 +144,6 @@ export async function downloadPackets(selection: Selection, connector: MailDispa
   return new Response(Uint8Array.from(result.bytes), { headers: {
     'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${draft ? 'draft-' : ''}dispute-packet.pdf"`,
     'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+    ...(leftOut > 0 ? { 'X-Company-Letters-Left-Out': String(leftOut) } : {}),
   } });
 }

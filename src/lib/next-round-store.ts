@@ -7,6 +7,7 @@ import { decryptClientName } from '@/lib/client-display-identity';
 import { selectPrimaryEngagement } from '@/lib/client-workspace/stage-steps';
 import { decideAddToRound, parseSelection, removeFromRound, trayCounts, type RoundRefusal, type SelectionEntry } from '@/lib/next-round';
 import { readableCreditorName } from '@/lib/db-encryption';
+import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { PERSONAL_INFORMATION_NAME } from '@/lib/disputes/typed-subject';
 import { getSecondaryBureau } from '@/lib/secondary-bureaus';
 import { loadEffectiveNegativeItems } from '@/lib/report-view/effective-items';
@@ -108,11 +109,15 @@ export async function roundEngagementFor(
   return resolveRoundEngagement(engagements, reportEngagementId);
 }
 
-/** Next round number: one past the highest dispute round or cycle number the engagement has used. */
+/** Next round number: one past the highest bureau round or cycle number used. A company letter is no bureau round. */
 async function nextCycleNumber(tx: Tx, engagementId: string): Promise<number> {
-  const [rounds] = await tx.select({ value: max(disputes.round) }).from(disputes).where(eq(disputes.serviceEngagementId, engagementId));
+  const rows = await tx
+    .select({ round: disputes.round, escalationPath: disputes.escalationPath, disputeType: disputes.disputeType, methodology: disputes.methodology })
+    .from(disputes)
+    .where(eq(disputes.serviceEngagementId, engagementId));
+  const highestRound = Math.max(0, ...rows.filter(row => !isCompanyDispute(row)).map(row => row.round ?? 0));
   const [cycles] = await tx.select({ value: max(disputeCycles.cycleNumber) }).from(disputeCycles).where(eq(disputeCycles.serviceEngagementId, engagementId));
-  return Math.max(rounds?.value ?? 0, cycles?.value ?? 0) + 1;
+  return Math.max(highestRound, cycles?.value ?? 0) + 1;
 }
 
 /**

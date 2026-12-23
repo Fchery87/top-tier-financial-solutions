@@ -10,6 +10,7 @@ type Target = { disputeId: string } | { cycleId: string | null; ids: string[] };
 export function PacketDownload({ target, disabled }: { target: Target; disabled?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [notice, setNotice] = useState('');
   const [preview, setPreview] = useState(false);
   const round = 'ids' in target;
   async function download(draft: boolean) {
@@ -19,6 +20,7 @@ export function PacketDownload({ target, disabled }: { target: Target; disabled?
     const path = round ? `dispute-cycles/${encodeURIComponent(target.cycleId || 'selection')}/packets` : `disputes/${encodeURIComponent(target.disputeId)}/packet`;
     setBusy(true);
     setMessage('');
+    setNotice('');
     try {
       const response = await fetch(`/api/workspace/${path}?${query}`, { cache: 'no-store' });
       if (!response.ok) {
@@ -39,6 +41,8 @@ export function PacketDownload({ target, disabled }: { target: Target; disabled?
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 30000);
       setPreview(false);
+      const leftOut = Number(response.headers.get('x-company-letters-left-out') ?? 0);
+      if (leftOut > 0) setNotice(`${leftOut} ${leftOut === 1 ? 'letter to a creditor or collector is' : 'letters to creditors or collectors are'} not in this PDF. Open each one and mail it separately.`);
     } catch {
       setMessage('PDF download failed. Try again.');
       toast.error('PDF download failed. Try again.');
@@ -53,6 +57,7 @@ export function PacketDownload({ target, disabled }: { target: Target; disabled?
         </Button>
         {preview && <Button type="button" variant="outline" disabled={disabled || busy} onClick={() => download(true)}>Download watermarked draft</Button>}
       </div>
+      {notice && <p role="status" className="text-sm text-muted-foreground">{notice}</p>}
       {message && <p role="alert" className="break-words text-sm text-destructive">{message}</p>}
     </div>
   );

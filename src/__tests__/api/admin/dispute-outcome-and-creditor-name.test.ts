@@ -72,6 +72,17 @@ describe('PUT /api/workspace/disputes/[id] outcomes', () => {
     expect(outcomeRows()[0].values.creditorName).toBe('Acme Bank');
   });
 
+  it.each([['bureau', 'experian'], ['collector', null]])('names a bureau only for a letter sent to one (%s)', async (escalationPath, bureau) => {
+    Object.assign(dispute, { escalationPath });
+    dbMock.select
+      .mockReturnValueOnce(chain([dispute]))
+      .mockReturnValueOnce(chain([{ outcome: null, responseDeadline: new Date('2026-10-01T00:00:00.000Z') }]))
+      .mockReturnValue(chain([{ ...dispute, outcome: 'no_response' }]));
+
+    expect((await put()).status).toBe(200);
+    expect(outcomeRows()[0].values.bureau).toBe(bureau);
+  });
+
   it('records nothing when a concurrent request saved the same outcome before the lock was taken', async () => {
     dbMock.select
       .mockReturnValueOnce(chain([dispute]))

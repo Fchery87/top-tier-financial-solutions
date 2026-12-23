@@ -74,14 +74,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (expected !== undefined && (existing?.updatedAt?.toISOString() ?? null) !== expected) return staleVersion();
     // An opt-out is not a freeze: it never changes the freeze status.
     const status = body.freeze_status ?? existing?.freezeStatus ?? 'not_requested';
-    // A freeze asked for again (after it was lifted, declined or never asked for) is a new request with a new date.
-    const requestedAgain = body.freeze_status === 'requested' && existing !== undefined && !['requested', 'active'].includes(existing.freezeStatus);
     const optOutRequested = body.opt_out_requested ?? existing?.optOutRequested ?? false;
-    const requestedAt = body.freeze_status !== undefined || body.opt_out_requested !== undefined
-      // A freeze that moves on to active or lifted keeps the date it was requested.
-      ? requestedAgain ? now : (status === 'requested' || optOutRequested ? existing?.requestedAt ?? now
-        : status === 'not_requested' ? null : existing?.requestedAt ?? null)
-      : existing?.requestedAt ?? null;
+    // One date is kept for both requests. It is the freeze's, or the opt-out's while no freeze was ever asked for; it is
+    // cleared rather than shown as the other one's.
+    const before = existing?.freezeStatus ?? 'not_requested';
+    const recorded = existing?.requestedAt ?? null;
+    const optOutDate = !optOutRequested ? null : existing?.optOutRequested ? (before === 'not_requested' ? recorded : null) : now;
+    const requestedAt = body.freeze_status === undefined && body.opt_out_requested === undefined ? recorded
+      : status === 'not_requested' ? optOutDate
+        // Asked for again after it was lifted, declined or never asked for: a new request with a new date.
+        : status === 'requested' ? (before === 'requested' || before === 'active' ? recorded ?? now : now)
+          // A freeze that moves on to active, lifted or declined keeps the date it was requested.
+          : before === 'not_requested' ? null : recorded;
     const confirmedAt = body.freeze_status !== undefined
       ? (status === 'active' ? existing?.confirmedAt ?? now : null)
       : existing?.confirmedAt ?? null;

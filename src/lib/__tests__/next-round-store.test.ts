@@ -91,7 +91,8 @@ describe('next-round store', () => {
         .mockReturnValueOnce(queryChain([lockedItem]))
         .mockReturnValueOnce(queryChain([restoration]))
         .mockReturnValueOnce(queryChain([]))
-        .mockReturnValueOnce(queryChain([{ value: 2 }]))
+        // Round 5 went to a collector: only bureau rounds count.
+        .mockReturnValueOnce(queryChain([{ round: 2, escalationPath: 'bureau' }, { round: 5, escalationPath: 'collector' }]))
         .mockReturnValueOnce(queryChain([{ value: 1 }]))
         .mockReturnValueOnce(queryChain([]));
       effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
@@ -110,7 +111,7 @@ describe('next-round store', () => {
         .mockReturnValueOnce(queryChain([lockedItem]))
         .mockReturnValueOnce(queryChain([restoration]))
         .mockReturnValueOnce(queryChain([]))
-        .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce(queryChain([{ value: null }]))
         .mockReturnValueOnce(queryChain([]));
       effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);

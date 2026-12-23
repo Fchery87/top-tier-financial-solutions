@@ -34,6 +34,13 @@ const emptyFreeze = (bureau: string): Freeze => ({
   bureau, freeze_status: 'not_requested', opt_out_requested: false, requested_at: null, confirmed_at: null, notes: null,
 });
 
+/** The one stored date is the freeze's once a freeze was asked for, else the opt-out's. */
+function requestedText({ freeze_status, opt_out_requested, requested_at }: Freeze): string {
+  if (freeze_status === 'not_requested' && !opt_out_requested) return 'Requested: Not yet';
+  const label = freeze_status === 'not_requested' ? 'Opt-out requested' : 'Freeze requested';
+  return `${label}: ${requested_at ? formatDate(requested_at) : 'Date not recorded'}`;
+}
+
 async function errorMessage(response: Response, fallback: string): Promise<string> {
   try {
     const body = (await response.json()) as { error?: unknown };
@@ -210,8 +217,8 @@ function BureauRow({ clientId, url, bureau, saved, canWrite, onSaved }: {
           <p className="whitespace-pre-line text-xs text-muted-foreground">{bureau.address.trim()}</p>
         </div>
         <div className="text-xs text-muted-foreground">
-          <p>Requested: {saved.requested_at ? formatDate(saved.requested_at) : 'Not yet'}</p>
-          <p>Confirmed: {saved.confirmed_at ? formatDate(saved.confirmed_at) : 'Not yet'}</p>
+          <p>{requestedText(saved)}</p>
+          <p>Freeze confirmed: {saved.confirmed_at ? formatDate(saved.confirmed_at) : 'Not yet'}</p>
         </div>
       </div>
 
