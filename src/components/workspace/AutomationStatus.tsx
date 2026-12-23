@@ -7,7 +7,7 @@ import { Zap, Loader2, Mail, Bell, CheckCircle2, Clock, AlertTriangle } from 'lu
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { formatTimeAgo } from '@/lib/format';
-import type { FollowUpItemKind, ManualFollowUpItem } from '@/lib/escalation-follow-up';
+import type { FollowUpItemKind, FollowUpMissingFact, ManualFollowUpItem } from '@/lib/escalation-follow-up';
 
 interface AutomationFailure {
   id: string;
@@ -47,11 +47,21 @@ const ITEM_KIND_WORDS: Record<FollowUpItemKind, string> = {
   combined: 'Combined letters',
 };
 
-function followUpReason({ reason, item_kind }: ManualFollowUpItem): string {
+const MISSING_FACT_WORDS: Record<FollowUpMissingFact, string> = {
+  'passed deadline': 'The bureau\u2019s response deadline has not passed yet.',
+  'response deadline': 'No response deadline is recorded. Record the bureau\u2019s response first.',
+  'response result': 'A response was received but its result is not recorded. Record the result first.',
+  'frivolous-notice reason': 'The bureau called the dispute frivolous. Enter the reason it gave in the dispute wizard.',
+  'new facts': 'It was already verified after a method-of-verification request and there are no new facts to send.',
+  'reporting-period end': 'The reporting period is not shown to have ended.',
+};
+
+function followUpReason({ reason, item_kind, missing }: ManualFollowUpItem): string {
   switch (reason) {
     case 'letter_identity_incomplete': return 'The client name or address is incomplete, so no letter was drafted.';
     case 'engagement_refused': return 'There is no active service engagement for this dispute.';
     case 'letter_generation_refused': return 'A letter could not be drafted under the dispute rules.';
+    case 'bureau_letter_refused': return `No letter was drafted. ${missing ? MISSING_FACT_WORDS[missing] : 'The recorded history does not allow one yet.'}`;
     case 'not_disputing': return 'The item is marked not disputing.';
     case 'manual_follow_up': return `${item_kind ? ITEM_KIND_WORDS[item_kind] : 'These disputes'} are not escalated automatically.`;
     case 'company_letter': return 'This letter went to a creditor or collector, so it is never escalated to a bureau. Follow up with the company by hand.';
@@ -103,7 +113,7 @@ export function AutomationStatus() {
       const modeLabel = dryRun ? 'Dry run' : 'Live run';
       const counts = `checked ${data.checked ?? 0}, escalated ${data.escalated ?? 0}, would escalate ${data.would_escalate ?? 0}`;
       const manual = Array.isArray(data.skip_reasons)
-        ? data.skip_reasons.filter((entry: { reason?: string }) => entry.reason === 'manual_follow_up' || entry.reason === 'company_letter').length
+        ? data.skip_reasons.filter((entry: { reason?: string }) => entry.reason === 'manual_follow_up' || entry.reason === 'company_letter' || entry.reason === 'bureau_letter_refused').length
         : 0;
       const followUp = manual > 0 ? ` ${manual} ${manual === 1 ? 'needs' : 'need'} manual follow-up.` : '';
       const errored = Number(data.errored ?? 0);

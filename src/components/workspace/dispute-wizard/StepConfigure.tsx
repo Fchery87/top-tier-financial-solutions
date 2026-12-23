@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { useWizardContext } from './WizardContext';
 import { EvidenceDocumentPicker } from './EvidenceDocumentPicker';
 import { HighRiskConfirmationPanel } from './HighRiskConfirmationPanel';
+import { StaffFactsFields } from './StaffFactsFields';
 import { businessDate } from '@/lib/letter-rendering/letter-dates';
 import { dunningWindowNotice } from '@/lib/non-bureau-dispute';
 import { companyRecipientForItem, isCompanyRecipient, selectedForStrategy, strategyFits, unsuitedItems } from './services/strategyFit';
@@ -44,7 +45,7 @@ export function StepConfigure() {
     selectedClient,
     selectedBureaus, disputeRound, setDisputeRound, targetRecipient, setTargetRecipient, priorDisputeId, setPriorDisputeId,
     dunningNoticeDate, setDunningNoticeDate,
-    wrongField, setWrongField, frivolousReason, setFrivolousReason,
+    staffFacts, setStaffFacts, staffFactTargets,
     selectedMethodology, setSelectedMethodology, recommendedMethodology,
     methodologies, loadingMethodologies, methodologiesFailed, fetchMethodologies,
     negativeItems, personalInfoItems, inquiryItems,
@@ -404,18 +405,12 @@ export function StepConfigure() {
           </div>
         )}
 
-        {targetRecipient === 'bureau' && generationMethod === 'template' && (
-          <div className="space-y-3 rounded-lg border border-border p-4" aria-label="Bureau template facts">
-            <p className="text-sm font-medium">Specific bureau facts (optional)</p>
-            <p className="text-xs text-muted-foreground">Enter the reported and accurate values when a specific field is wrong. These values are stored with the encrypted letter context.</p>
-            <div className="grid gap-2 md:grid-cols-3">
-              <Input aria-label="Wrong field" placeholder="Field, e.g. payment status" value={wrongField.field} onChange={event => setWrongField(current => ({ ...current, field: event.target.value }))} />
-              <Input aria-label="Reported value" placeholder="Reported value" value={wrongField.reported} onChange={event => setWrongField(current => ({ ...current, reported: event.target.value }))} />
-              <Input aria-label="Accurate value" placeholder="Accurate value" value={wrongField.accurate} onChange={event => setWrongField(current => ({ ...current, accurate: event.target.value }))} />
-            </div>
-            <Input aria-label="Frivolous notice reason" placeholder="Bureau's stated reason for calling the dispute frivolous" value={frivolousReason} onChange={event => setFrivolousReason(event.target.value)} />
-          </div>
-        )}
+        <StaffFactsFields
+          targets={staffFactTargets ?? []}
+          drafts={staffFacts ?? {}}
+          setDrafts={setStaffFacts}
+          withWrongField={generationMethod === 'template'}
+        />
 
         {/* Generation Method */}
         <div className="space-y-3">

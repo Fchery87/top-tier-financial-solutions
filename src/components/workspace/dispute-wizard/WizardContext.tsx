@@ -4,6 +4,8 @@ import * as React from 'react';
 import { useWizardDraft, type DraftMetadata } from '@/hooks/useWizardDraft';
 import { type StepStatus } from '@/components/workspace/DisputeWizardProgressBar';
 import { useLetterGeneration } from './hooks/useLetterGeneration';
+import type { StaffFactTarget } from './services/buildLetterGenerationPayload';
+import type { StaffFactDraft } from './types/letter-generation';
 import { useEvidenceSelection } from './hooks/useEvidenceSelection';
 import { useAIAnalysis } from './hooks/useAIAnalysis';
 import { useDisputeAutoSelection } from './hooks/useDisputeAutoSelection';
@@ -180,10 +182,9 @@ interface WizardContextValue {
   dunningNoticeDate: string;
   setDunningNoticeDate: React.Dispatch<React.SetStateAction<string>>;
   setRecipientAddress: React.Dispatch<React.SetStateAction<RecipientAddress | null>>;
-  wrongField: { field: string; reported: string; accurate: string };
-  setWrongField: React.Dispatch<React.SetStateAction<{ field: string; reported: string; accurate: string }>>;
-  frivolousReason: string;
-  setFrivolousReason: React.Dispatch<React.SetStateAction<string>>;
+  staffFacts: Record<string, StaffFactDraft>;
+  setStaffFacts: React.Dispatch<React.SetStateAction<Record<string, StaffFactDraft>>>;
+  staffFactTargets: StaffFactTarget[];
 
   generatedLetters: GeneratedLetter[];
   setGeneratedLetters: React.Dispatch<React.SetStateAction<GeneratedLetter[]>>;
@@ -310,10 +311,8 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     dunningNoticeDate,
     setDunningNoticeDate,
     setRecipientAddress,
-    wrongField,
-    setWrongField,
-    frivolousReason,
-    setFrivolousReason,
+    staffFacts,
+    setStaffFacts,
     handleToggleBureau,
   } = useDisputeWizardOptions();
 
@@ -362,9 +361,8 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
   const inquirySelectionKey = selectedInquiryItems.join(',');
   React.useEffect(() => { setDunningNoticeDate(''); }, [selectedClient?.id, selectionKey, setDunningNoticeDate]);
   React.useEffect(() => {
-    setWrongField({ field: '', reported: '', accurate: '' });
-    setFrivolousReason('');
-  }, [selectedClient?.id, selectionKey, personalSelectionKey, inquirySelectionKey, setWrongField, setFrivolousReason]);
+    setStaffFacts({});
+  }, [selectedClient?.id, selectionKey, personalSelectionKey, inquirySelectionKey, setStaffFacts]);
 
   const getDisputeRoundForIntelligence = React.useCallback(() => disputeRound, [disputeRound]);
   const {
@@ -537,6 +535,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
   const {
     generateLetters,
     generationFailure,
+    staffFactTargets,
     highRiskClaims,
     readyItemCount,
     requestingConfirmationKey,
@@ -562,8 +561,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     selectedDisputeType,
     disputeRound,
     customReason,
-    wrongField,
-    frivolousReason,
+    staffFacts,
     combineItemsPerBureau,
     selectedEvidenceIds,
     requestManualReview,
@@ -734,7 +732,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     operationError, setOperationError, showErrorModal, setShowErrorModal,
     showDraftRecovery, setShowDraftRecovery, draftMetadata, setDraftMetadata,
      selectedReasonCodes, setSelectedReasonCodes, selectedDisputeType,
-     recipientAddress, setRecipientAddress, dunningNoticeDate, setDunningNoticeDate, wrongField, setWrongField, frivolousReason, setFrivolousReason,
+     recipientAddress, setRecipientAddress, dunningNoticeDate, setDunningNoticeDate, staffFacts, setStaffFacts, staffFactTargets,
     generatedLetters, setGeneratedLetters, generating, setGenerating, generationProgress, setGenerationProgress,
     trackingNumbersByLetter, setTrackingNumbersByLetter, submissionMethodsByLetter, setSubmissionMethodsByLetter, bulkSendDate, setBulkSendDate, markingAsSent, setMarkingAsSent, bulkSentSuccess, setBulkSentSuccess, sentLetterIds,
     fetchClients, fetchNegativeItems, keepLoadedItems, fetchDiscrepancies, fetchTriage, fetchEvidence, fetchMethodologies, fetchReasonCodes,

@@ -98,32 +98,38 @@ describe('the company voice lint', () => {
 });
 
 describe('bureau template content', () => {
-  it('renders selected template content and preserves masked identifiers per account', async () => {
+  const facts = (extra: Record<string, unknown> = {}) => ({ today: '2026-12-23', earlier: [], newFacts: [], staff: {}, findings: [], ...extra });
+
+  it('prints each account with its own history, facts and masked number, and no internal label', async () => {
     const result = await generateMultiItemDisputeLetter(multi('bureau', {
       round: 1,
       templateOnly: true,
       items: [
-        { ...ITEM, id: 'a', creditorName: 'Alpha Lending', accountNumber: '12345678', bureauTemplateFacts: { today: '2026-12-23', itemLabel: 'Alpha Lending', reportingPeriodEnded: true } },
-        { ...ITEM, id: 'b', creditorName: 'Alpha Lending', accountNumber: '87654321', bureauTemplateFacts: { today: '2026-12-23', itemLabel: 'Alpha Lending', wrongField: { field: 'payment status', reported: 'Late', accurate: 'Paid' } } },
+        { ...ITEM, id: 'a', bureau: 'experian', accountNumber: '12345678', bureauFacts: facts({ reportingPeriod: { state: 'ended', endedOn: '2025-01-01' }, findings: ['First account finding.'] }) },
+        { ...ITEM, id: 'b', bureau: 'experian', creditorName: 'Beta Bank', accountNumber: '87654321', bureauFacts: facts({
+          earlier: [{ date: '2026-09-02', outcome: 'verified', deadline: '2026-10-02', trackingNumber: 'TRK-B', methodOfVerification: false }],
+          staff: { wrongField: { field: 'payment status', reported: 'Late', accurate: 'Paid' } },
+        }) },
       ],
-      bureauTemplateFactsByItem: {
-        a: { today: '2026-12-23', itemLabel: 'Alpha Lending', reportingPeriodEnded: true },
-        b: { today: '2026-12-23', itemLabel: 'Alpha Lending', wrongField: { field: 'payment status', reported: 'Late', accurate: 'Paid' } },
-      },
     }));
-    expect(result.letter).toContain('Template: obsolete_item');
-    expect(result.letter).toContain('Template: first_dispute');
-    expect(result.letter).toContain('****5678');
-    expect(result.letter).toContain('****4321');
-    expect(result.letter).toContain('payment status is reported as Late');
+    const [first, second] = result.letter.split('Account: ').slice(1);
+    expect(first).toContain('****5678');
+    expect(first).toContain('1/1/2025');
+    expect(first).toContain('First account finding.');
+    expect(first).not.toMatch(/TRK-B|Payment status/);
+    expect(second).toContain('****4321');
+    expect(second).toContain('On 9/2/2026, I sent you a written dispute');
+    expect(second).toContain('(tracking number TRK-B)');
+    expect(second).toContain('Payment status is reported as Late. The accurate information is Paid.');
+    expect(second).not.toContain('First account finding.');
+    expect(result.letter).not.toMatch(/Template:|_dispute|obsolete_item|method_of_verification/);
   });
 
-  it('refuses a round-two template when bureau history is not recorded', async () => {
-    await expect(generateUniqueDisputeLetter(single('bureau', {
-      templateOnly: true,
-      round: 2,
-      bureauTemplateFacts: { today: '2026-12-23', itemLabel: 'Alpha Lending' },
-    }))).rejects.toMatchObject({ code: 'BUREAU_TEMPLATE_REFUSED', missingFact: 'bureau dispute history' });
+  it('ignores the round number: an item with no recorded history gets a first dispute', async () => {
+    const { letter } = await generateUniqueDisputeLetter(single('bureau', { templateOnly: true, round: 3 }));
+    expect(letter).toContain('I dispute the accuracy and completeness of this account.');
+    expect(letter).toContain('my Experian credit report');
+    expect(letter).not.toMatch(/earlier|method of verification/i);
   });
 });
 
@@ -278,6 +284,7 @@ describe('the prompts', () => {
     ]) {
       expect(prompt).toMatch(VOICE);
       expect(prompt).toMatch(/company/i);
+      expect(prompt.match(/Do not write an Enclosures section/g)).toHaveLength(1);
     }
   });
 });
@@ -331,7 +338,7 @@ describe('staff text in a template is printed whole', () => {
     expect(letter).toContain(NOTE);
     expect(letter).toContain('Beta Bank');
     const squeeze = (text: string) => text.replace(/\n{2,}/g, '\n');
-    expect(squeeze(letter.replace(`Details: ${NOTE}`, ''))).toBe(squeeze(plain.letter));
+    expect(squeeze(letter.replace(`${NOTE}.`, ''))).toBe(squeeze(plain.letter));
   });
 
   it('keeps a one-item note that starts a line with Attachments', async () => {

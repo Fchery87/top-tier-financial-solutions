@@ -8,10 +8,12 @@ import { disputes, clients, inquiryDisputes, personalInfoDisputes } from '@/db/s
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq, and } from 'drizzle-orm';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
+import { BureauTemplateRefusedError, bureauItemLabel } from '@/lib/bureau-letter-templates';
+import { prepareBureauLetter } from '@/lib/disputes/bureau-letter-facts';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { sensitiveLimiter } from '@/lib/rate-limit';
-import { readableCreditorName, decryptDisputeData, decryptClientData, decryptPersonalInfoDisputeData, readableDecryptedValue } from '@/lib/db-encryption';
+import { readableCreditorName, encryptDisputeData, decryptDisputeData, decryptClientData, decryptPersonalInfoDisputeData, readableDecryptedValue } from '@/lib/db-encryption';
 import { PERSONAL_INFO_UNREADABLE_BODY } from '@/lib/disputes/personal-info-refusal';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
@@ -325,6 +327,23 @@ async function postHandler(request: NextRequest) {
     // applied); an item without a linked account states none.
     const effectiveAccountNumber = canonicalItemKind === 'tradeline' ? await loadEffectiveAccountNumber(negativeItemId) : null;
 
+    // A bureau letter is written from the recorded history of the item; a refusal is raised before anything is generated.
+    const letterItem = {
+      kind: canonicalItemKind,
+      creditorName: negativeItem?.creditorName || typedItemData?.creditorName || 'Unknown Creditor',
+      itemType: negativeItem?.itemType || typedItemData?.itemType || 'unknown',
+    };
+    const prepared = consumer && resolvedRecipient === 'bureau'
+      ? await prepareBureauLetter({
+        clientId,
+        bureau,
+        items: [{ id: canonicalItemId, kind: canonicalItemKind, label: bureauItemLabel(letterItem) }],
+        requestedDisputeType: disputeType,
+        reasonCodes: normalizedReasonCodes,
+        now: new Date(),
+      })
+      : null;
+
     const generation = !consumer ? null : await generateUniqueDisputeLetter({
       disputeType: disputeType || 'standard',
       round: round ?? 1,
@@ -339,6 +358,8 @@ async function postHandler(request: NextRequest) {
         dateReported: negativeItem?.dateReported?.toISOString() || typedItemData?.dateReported?.toISOString() || undefined,
         disputedValue: typedItemData?.disputedValue || undefined,
         bureau,
+        kind: canonicalItemKind,
+        bureauFacts: prepared?.facts[canonicalItemId],
       },
       reasonCodes: normalizedReasonCodes,
       customReason: disputeReason,
@@ -391,8 +412,10 @@ async function postHandler(request: NextRequest) {
         accountNumber: effectiveAccountNumber,
         dunningNoticeDate: parseDunningNoticeDate(dunningNoticeDate),
         items: [{
+          id: canonicalItemId,
           kind: canonicalItemKind,
           bureau,
+          bureauTemplate: prepared?.templates[canonicalItemId],
           creditorName: negativeItem?.creditorName || typedItemData?.creditorName || null,
           originalCreditor: negativeItem?.originalCreditor || null,
           accountNumber: effectiveAccountNumber || null,
@@ -415,7 +438,8 @@ async function postHandler(request: NextRequest) {
 
     await db.update(disputes).set({
       fcraSections: fcraSections ? JSON.stringify(fcraSections) : null,
-      disputedFields: disputedFields ? JSON.stringify(disputedFields) : null,
+      // Free text about the client's report: encrypted like the rest of the dispute's fields.
+      ...(disputedFields ? { disputedFields: String(encryptDisputeData({ disputedFields: JSON.stringify(disputedFields) }).disputedFields) } : {}),
       evidenceDocumentIds: evidenceDocumentIds ? JSON.stringify(evidenceDocumentIds) : null,
       escalationHistory: initialHistory,
       trackingNumber: trackingNumber || null,
@@ -452,11 +476,15 @@ async function postHandler(request: NextRequest) {
       policy_decision: createdDispute.policyDecision ? JSON.parse(createdDispute.policyDecision) : null,
       generation_source: generation ? generation.source : 'manual',
       generation_failure_reason: generation?.failureReason ?? null,
+      warnings: prepared?.warnings ?? [],
       analysis_confidence: createdDispute.analysisConfidence,
       auto_selected: createdDispute.autoSelected,
       created_at: createdDispute.createdAt?.toISOString(),
     }, { status: 201 });
   } catch (error) {
+    if (error instanceof BureauTemplateRefusedError) {
+      return NextResponse.json({ error: error.message, code: error.code, missing_fact: error.missingFact }, { status: 422 });
+    }
     if (isLetterLintBlockedError(error)) {
       return NextResponse.json(lintRefusalBody(error), { status: 422 });
     }

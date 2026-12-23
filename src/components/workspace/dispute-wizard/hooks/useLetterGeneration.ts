@@ -60,7 +60,10 @@ export function useLetterGeneration() {
           combined: request.combined,
           revision: typeof data.revision === 'number' ? data.revision : undefined,
           librarySelection: data.library_selection,
-          generationNotice: letterGenerationNotice(data.generation_source, data.generation_failure_reason),
+          generationNotice: [
+            letterGenerationNotice(data.generation_source, data.generation_failure_reason),
+            ...(Array.isArray(data.warnings) ? data.warnings : []),
+          ].filter(Boolean).join(' ') || undefined,
         });
       } catch (error) {
         options.onError?.(error, request);

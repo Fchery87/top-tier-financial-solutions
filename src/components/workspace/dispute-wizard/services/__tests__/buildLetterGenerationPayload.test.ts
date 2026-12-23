@@ -312,29 +312,51 @@ describe('buildLetterGenerationPayload', () => {
     }
   });
 
-  it('scopes structured bureau facts to their matching account in combined requests', () => {
+  const draft = (extra: Partial<Record<'field' | 'reported' | 'accurate' | 'frivolousReason', string>> = {}) => ({
+    field: 'payment status', reported: 'Late', accurate: 'Paid', frivolousReason: '', ...extra,
+  });
+
+  it.each([true, false])('keys staff facts by item and bureau (combined: %s)', (combineItemsPerBureau) => {
     const second: NegativeItem = { ...tradeline, id: 'neg-2', creditor_name: 'Bank Two', account_number: '5678' };
+    const plan = buildLetterGenerationPayload(baseInput({
+      generationMethod: 'template',
+      combineItemsPerBureau,
+      negativeItems: [tradeline, second],
+      selectedItems: ['neg-1', 'neg-2'],
+      selectedBureaus: ['transunion', 'experian'],
+      staffFacts: { 'neg-1:transunion': draft() },
+    }));
+
+    const sent = plan.requests.filter(request => request.body.staffFactsByItem);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].bureau).toBe('transunion');
+    expect(sent[0].body.staffFactsByItem).toEqual({ 'neg-1': { wrongField: { field: 'payment status', reported: 'Late', accurate: 'Paid' } } });
+  });
+
+  it('gives a high-risk item split into its own letter only its own facts', () => {
+    const second: NegativeItem = { ...tradeline, id: 'neg-2', creditor_name: 'Bank Two' };
     const plan = buildLetterGenerationPayload(baseInput({
       generationMethod: 'template',
       negativeItems: [tradeline, second],
       selectedItems: ['neg-1', 'neg-2'],
       selectedBureaus: ['transunion'],
-      bureauTemplateFactsByItem: {
-        'neg-1': { today: '2026-12-23', itemLabel: 'Bank One', wrongField: { field: 'payment status', reported: 'Late', accurate: 'Paid' } },
-      },
+      getItemReasonCode: itemId => (itemId === 'neg-2' ? 'not_mine' : 'wrong_balance'),
+      staffFacts: { 'neg-1:transunion': draft() },
     }));
 
-    const facts = plan.requests[0].body.bureauTemplateFactsByItem;
-    expect(facts).toHaveProperty('neg-1');
-    expect(facts).not.toHaveProperty('neg-2');
+    const split = plan.requests.find(request => request.itemIds === undefined && request.itemId === 'neg-2');
+    expect(split?.body.staffFactsByItem).toBeUndefined();
   });
 
-  it('does not send a partial wrong field as a recorded fact', () => {
-    const plan = buildLetterGenerationPayload(baseInput({
+  it('does not send a partial wrong field, and sends the frivolous reason in AI mode too', () => {
+    const partial = buildLetterGenerationPayload(baseInput({
       generationMethod: 'template',
-      wrongField: { field: 'payment status', reported: '', accurate: '' },
+      staffFacts: { 'neg-1:transunion': draft({ reported: '', accurate: '' }) },
     }));
-    expect(plan.requests[0].body.bureauTemplateFacts).toBeUndefined();
+    expect(partial.requests.every(request => request.body.staffFactsByItem === undefined)).toBe(true);
+
+    const ai = buildLetterGenerationPayload(baseInput({ staffFacts: { 'neg-1:transunion': draft({ frivolousReason: 'Too vague' }) } }));
+    expect(ai.requests[0].body.staffFactsByItem).toEqual({ 'neg-1': { frivolousReason: 'Too vague' } });
   });
 
   it('returns no requests when no selected dispute items exist', () => {

@@ -24,6 +24,8 @@ import { getResponseReviewRecommendation } from '@/lib/response-review-recommend
 import { citedInChain, loadNewFacts } from '@/lib/new-facts';
 import { bureauMailingAddress } from '@/lib/bureau-address';
 import { bureauLetterReasons } from '@/lib/disputes/bureau-letter-reasons';
+import { BureauTemplateRefusedError, bureauItemLabel } from '@/lib/bureau-letter-templates';
+import { prepareBureauLetter } from '@/lib/disputes/bureau-letter-facts';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadEffectiveNegativeItems, NOT_DISPUTABLE_BODY } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
@@ -164,7 +166,7 @@ export async function POST(
     }
     const letterReasons = escalationPlan.targetRecipient === 'bureau' && negativeItem
       ? await bureauLetterReasons({ clientId: currentDispute.clientId, itemIds: [negativeItem.id], bureau: currentDispute.bureau, round: escalationPlan.nextRound, reasonCodes: escalationPlan.reasonCodes })
-      : { reasonCodes: escalationPlan.reasonCodes, metro2Violations: undefined };
+      : { reasonCodes: escalationPlan.reasonCodes, metro2Violations: undefined, findingsByItem: {} };
     // A high-risk code needs the item's client-confirmed packet (ADR 0001).
     const claimDecision = await decideHighRiskClaims({
       clientId: currentDispute.clientId,
@@ -214,6 +216,20 @@ export async function POST(
         documentName: DOCUMENT_TYPE_LABELS[doc.fileType as keyof typeof DOCUMENT_TYPE_LABELS] || doc.fileName,
       }));
 
+    // A bureau letter is written from the recorded history of the item; a refusal is raised before anything is generated.
+    const itemType = negativeItem?.itemType ?? typed!.itemType;
+    const prepared = escalationPlan.targetRecipient === 'bureau'
+      ? await prepareBureauLetter({
+        clientId: currentDispute.clientId,
+        bureau: currentDispute.bureau,
+        items: [{ id: itemId, kind: itemKind, label: bureauItemLabel({ kind: itemKind, creditorName, itemType }) }],
+        findingsByItem: letterReasons.findingsByItem,
+        requestedDisputeType: escalationPlan.disputeType,
+        reasonCodes: escalationPlan.reasonCodes,
+        now: new Date(),
+      })
+      : null;
+
     const generation = await generateUniqueDisputeLetter({
       disputeType: escalationPlan.disputeType,
       round: escalationPlan.nextRound,
@@ -229,9 +245,12 @@ export async function POST(
         dateReported,
         disputedValue: typed?.disputedValue,
         bureau: currentDispute.bureau,
+        kind: itemKind,
+        bureauFacts: prepared?.facts[itemId],
       },
       reasonCodes: letterReasons.reasonCodes,
-      customReason: escalationPlan.letterDetail,
+      // The bureau templates state the history and new facts themselves.
+      customReason: escalationPlan.targetRecipient === 'bureau' ? undefined : escalationPlan.letterDetail,
       demandDeletion: escalationPlan.disputeType === 'demand_deletion',
       metro2Violations: letterReasons.metro2Violations,
       enclosures,
@@ -262,7 +281,9 @@ export async function POST(
       analysisConfidence: currentDispute.analysisConfidence,
       autoSelected: currentDispute.autoSelected ?? false,
       items: [{
+        id: itemId,
         kind: itemKind,
+        bureauTemplate: prepared?.templates[itemId],
         bureau: currentDispute.bureau,
         creditorName,
         originalCreditor: negativeItem?.originalCreditor ?? null,
@@ -292,6 +313,9 @@ export async function POST(
       generation_failure_reason: generation.failureReason ?? null,
     });
   } catch (error) {
+    if (error instanceof BureauTemplateRefusedError) {
+      return NextResponse.json({ error: error.message, code: error.code, missing_fact: error.missingFact }, { status: 422 });
+    }
     if (isLetterLintBlockedError(error)) {
       return NextResponse.json(lintRefusalBody(error), { status: 422 });
     }

@@ -15,6 +15,8 @@ import { tryLoadLetterConsumerIdentity, type LetterConsumerIdentity, type Letter
 import { logServerEvent } from '@/lib/server-logger';
 import { bureauLetterReasons } from '@/lib/disputes/bureau-letter-reasons';
 import { lockRoundItem } from '@/lib/next-round-store';
+import { BureauTemplateRefusedError, bureauItemLabel, type BureauRefusalFact } from '@/lib/bureau-letter-templates';
+import { prepareBureauLetter, type PreparedBureauLetter } from '@/lib/disputes/bureau-letter-facts';
 import { loadEffectiveNegativeItemsWithAccounts } from '@/lib/report-view/effective-items';
 
 export const ESCALATION_LAST_RUN_SETTING_KEY = 'automation.dispute_escalations.last_run';
@@ -40,6 +42,8 @@ export type EscalationSkipReason =
   | { dispute_id: string; reason: 'letter_identity_incomplete'; missing: LetterIdentityField[] }
   | { dispute_id: string; reason: 'engagement_refused' }
   | { dispute_id: string; reason: 'letter_generation_refused' }
+  /** The recorded history does not allow a bureau letter yet. Only the kind of fact is stored, never client data. */
+  | { dispute_id: string; reason: 'bureau_letter_refused'; missing: BureauRefusalFact }
   /** The dispute changed (deadline, response, status, archive, or another run) while its letter was generated. */
   | { dispute_id: string; reason: 'no_longer_eligible' }
   /** Staff marked the item not disputing, so no next-round draft is made for it. */
@@ -184,6 +188,24 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
     return skip({ dispute_id: dispute.id, reason: 'letter_identity_incomplete', missing: identityResult.error.missing });
   }
 
+  // The recorded history decides the bureau letter, and can refuse it; checked before a dry run reports it.
+  let prepared: PreparedBureauLetter | null = null;
+  if (plan.targetRecipient === 'bureau') {
+    try {
+      prepared = await prepareBureauLetter({
+        clientId: dispute.clientId,
+        bureau: dispute.bureau,
+        items: [{ id: negativeItem.id, kind: 'tradeline', label: bureauItemLabel(negativeItem) }],
+        requestedDisputeType: plan.disputeType,
+        reasonCodes: plan.reasonCodes,
+        now,
+      });
+    } catch (error) {
+      if (!(error instanceof BureauTemplateRefusedError)) throw error;
+      return skip({ dispute_id: dispute.id, reason: 'bureau_letter_refused', missing: error.missingFact });
+    }
+  }
+
   if (dryRun) return { kind: 'would_escalate' };
 
   const letterParams = buildEscalationLetterParams({
@@ -195,7 +217,7 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
   });
   const letterReasons = plan.targetRecipient === 'bureau'
     ? await bureauLetterReasons({ clientId: dispute.clientId, itemIds: [negativeItem.id], bureau: dispute.bureau, round: letterParams.round, reasonCodes: letterParams.reasonCodes })
-    : { reasonCodes: letterParams.reasonCodes, metro2Violations: undefined };
+    : { reasonCodes: letterParams.reasonCodes, metro2Violations: undefined, findingsByItem: {} as Record<string, string[]> };
   const librarySelection = await selectLibraryForGeneration({
     round: letterParams.round,
     targetRecipient: letterParams.targetRecipient,
@@ -207,7 +229,19 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
 
   let generation;
   try {
-    generation = await generateUniqueDisputeLetter({ ...letterParams, ...letterReasons, librarySelection });
+    const facts = prepared?.facts[negativeItem.id];
+    generation = await generateUniqueDisputeLetter({
+      ...letterParams,
+      // The bureau templates state the history themselves.
+      ...(facts ? { customReason: undefined } : {}),
+      itemData: {
+        ...letterParams.itemData,
+        bureauFacts: facts ? { ...facts, findings: letterReasons.findingsByItem[negativeItem.id] ?? [] } : undefined,
+      },
+      reasonCodes: letterReasons.reasonCodes,
+      metro2Violations: letterReasons.metro2Violations,
+      librarySelection,
+    });
   } catch (error) {
     if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'LETTER_LINT_BLOCKED') {
       logServerEvent({ level: 'warn', event: 'server.lib.dispute.escalation.letter_generation_refused', resourceType: 'dispute', resourceId: dispute.id });
@@ -259,7 +293,9 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
       policyDecision,
       evidencePacketIds,
       items: [{
+        id: negativeItem.id,
         kind: 'tradeline',
+        bureauTemplate: prepared?.templates[negativeItem.id],
         bureau: dispute.bureau,
         creditorName: negativeItem.creditorName,
         originalCreditor: negativeItem.originalCreditor,

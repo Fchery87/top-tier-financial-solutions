@@ -1,5 +1,5 @@
 import { analyzeItemsForBureau } from '@/lib/disputes/item-analysis';
-import { applyLetterFindings, loadLetterFindings } from '@/lib/letter-findings';
+import { applyLetterFindings, isCitable, loadLetterFindings } from '@/lib/letter-findings';
 
 /**
  * The reasons and cited findings of a letter to one bureau, decided from the database for that bureau only: the item
@@ -12,11 +12,22 @@ export async function bureauLetterReasons(input: {
   bureau: string;
   round: number;
   reasonCodes: string[];
-}): Promise<{ reasonCodes: string[]; metro2Violations?: string[] }> {
+}): Promise<{ reasonCodes: string[]; metro2Violations?: string[]; findingsByItem: Record<string, string[]> }> {
   const analyses = await analyzeItemsForBureau(input);
   const findings = await loadLetterFindings({ clientId: input.clientId, negativeItemIds: input.itemIds, bureau: input.bureau });
-  return applyLetterFindings(findings, {
-    reasonCodes: input.reasonCodes,
-    metro2Violations: analyses.flatMap(analysis => analysis.metro2Violations),
-  });
+  // The same findings per item, so a letter prints each under its own item.
+  const findingsByItem: Record<string, string[]> = {};
+  const add = (itemId: string | undefined, texts: string[]) => {
+    const id = itemId ?? (input.itemIds.length === 1 ? input.itemIds[0] : undefined);
+    if (id) findingsByItem[id] = [...new Set([...(findingsByItem[id] ?? []), ...texts])];
+  };
+  for (const analysis of analyses) add(analysis.itemId, analysis.metro2Violations);
+  for (const finding of findings.filter(isCitable)) add(finding.itemId, [finding.text]);
+  return {
+    ...applyLetterFindings(findings, {
+      reasonCodes: input.reasonCodes,
+      metro2Violations: analyses.flatMap(analysis => analysis.metro2Violations),
+    }),
+    findingsByItem,
+  };
 }

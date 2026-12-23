@@ -101,10 +101,11 @@ describe('POST generate-letter in template mode', () => {
       perItemInstructions: { 'i-1': 'The date shown for this lookup looks wrong.', 'i-2': 'Please check the name on this lookup.', 'i-9': 'Not in this letter.' },
     });
     const letter: string = json.letter_content;
+    const second = letter.lastIndexOf('Inquiry: ');
 
     expect(letter.indexOf('The date shown for this lookup looks wrong.')).toBeGreaterThan(letter.indexOf('Alpha Lending'));
-    expect(letter.indexOf('The date shown for this lookup looks wrong.')).toBeLessThan(letter.indexOf('ACCOUNT 2'));
-    expect(letter.indexOf('Please check the name on this lookup.')).toBeGreaterThan(letter.indexOf('ACCOUNT 2'));
+    expect(letter.indexOf('The date shown for this lookup looks wrong.')).toBeLessThan(second);
+    expect(letter.indexOf('Please check the name on this lookup.')).toBeGreaterThan(second);
     expect(letter).not.toContain('Not in this letter.');
     expect(generateLetterDraftMock).not.toHaveBeenCalled();
   });
