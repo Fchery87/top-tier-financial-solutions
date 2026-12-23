@@ -10,6 +10,8 @@ import type { LetterLintFinding } from '@/lib/letter-lint';
 import type { Selection } from '@/lib/letter-library-selector';
 import type { LetterRevisionSource } from '@/lib/dispute-letter-workflow';
 import type { DisputePolicyDecision } from '@/lib/dispute-policy-decision';
+import { encryptDisputeData } from '@/lib/db-encryption';
+import type { BureauLetterFacts } from '@/lib/bureau-letter-templates';
 
 export interface DraftItemSnapshotInput {
   /** The item this entry covers. Recorded so a combined letter's dispute can be matched to its items later. */
@@ -23,6 +25,7 @@ export interface DraftItemSnapshotInput {
   amount?: number | null;
   dateReported?: string | null;
   inquiryDate?: string | null;
+  bureauTemplateFacts?: BureauLetterFacts;
 }
 
 /** Thrown by `persistGeneratedDisputeDraft` when the engagement lock refuses; the route sends `response` (409). */
@@ -78,6 +81,7 @@ export interface PersistGeneratedDisputeDraftInput {
   citedFindings?: string[];
   /** Undefined keeps the stored date (a regeneration); null clears it. */
   dunningNoticeDate?: Date | null;
+  bureauTemplateFacts?: BureauLetterFacts;
 }
 
 export interface PersistedDisputeDraft {
@@ -96,7 +100,11 @@ function maskAccountNumber(value: string | null | undefined): string | undefined
 export function buildLetterContextSnapshot(input: {
   reasonCodes: string[];
   items: DraftItemSnapshotInput[];
+  bureauTemplateFacts?: BureauLetterFacts;
 }): string {
+  const encryptedFacts = input.bureauTemplateFacts
+    ? String(encryptDisputeData({ disputedFields: JSON.stringify(input.bureauTemplateFacts) }).disputedFields || '')
+    : undefined;
   return JSON.stringify({
     version: 1,
     reasonCodes: input.reasonCodes,
@@ -111,7 +119,11 @@ export function buildLetterContextSnapshot(input: {
       itemType: item.itemType || undefined,
       amount: item.amount ?? undefined,
       dateReported: item.dateReported || item.inquiryDate || undefined,
+      ...(item.bureauTemplateFacts
+        ? { bureauTemplateFacts: String(encryptDisputeData({ disputedFields: JSON.stringify(item.bureauTemplateFacts) }).disputedFields || '') }
+        : {}),
     })),
+    ...(encryptedFacts ? { bureauTemplateFacts: encryptedFacts } : {}),
   });
 }
 
@@ -125,6 +137,12 @@ export function buildGenerationMetadata(selection?: Selection | null): string {
 }
 
 function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
+  const storedTemplateFacts = input.bureauTemplateFacts ?? (input.items.some(item => item.bureauTemplateFacts)
+    ? { items: input.items.reduce<Record<string, BureauLetterFacts>>((facts, item) => {
+      if (item.id && item.bureauTemplateFacts) facts[item.id] = item.bureauTemplateFacts;
+      return facts;
+    }, {}) } as unknown as BureauLetterFacts
+    : undefined);
   return {
     clientId: input.clientId,
     serviceEngagementId: input.serviceEngagementId || null,
@@ -147,7 +165,11 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
     letterContextSnapshot: buildLetterContextSnapshot({
       reasonCodes: input.reasonCodes,
       items: input.items,
+      bureauTemplateFacts: input.bureauTemplateFacts,
     }),
+    ...(storedTemplateFacts
+      ? { disputedFields: String(encryptDisputeData({ disputedFields: JSON.stringify(storedTemplateFacts) }).disputedFields || '') }
+      : {}),
     letterTemplateId: input.letterTemplateId || input.selection?.chosen?.id || null,
     generatedByAi: input.generatedByAi,
     methodology: input.methodology || null,

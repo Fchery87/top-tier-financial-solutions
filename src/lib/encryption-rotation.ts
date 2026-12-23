@@ -252,6 +252,11 @@ function rotateRow(input: {
 
   for (const [field, value] of Object.entries(input.row.values)) {
     if (value === null || value === '') continue;
+    if (field === 'letterContextSnapshot') {
+      const rotated = rotateLetterContextSnapshot(value, input.cryptography);
+      if (rotated !== value) updatedValues[field] = rotated;
+      continue;
+    }
     if (isActiveCiphertext(value, input.cryptography)) continue;
 
     const plaintext = shouldDecrypt(value, input.cryptography)
@@ -261,6 +266,29 @@ function rotateRow(input: {
   }
 
   return updatedValues;
+}
+
+function rotateLetterContextSnapshot(value: string, cryptography: EncryptionRotationCryptography): string {
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); } catch { return value; }
+  if (!parsed || typeof parsed !== 'object') return value;
+  const root = parsed as { bureauTemplateFacts?: unknown; items?: unknown };
+  let changed = false;
+  const rotateFact = (fact: unknown): unknown => {
+    if (typeof fact !== 'string' || !cryptography.isCiphertext(fact) || isActiveCiphertext(fact, cryptography)) return fact;
+    changed = true;
+    return cryptography.encrypt(cryptography.decrypt(fact));
+  };
+  root.bureauTemplateFacts = rotateFact(root.bureauTemplateFacts);
+  if (Array.isArray(root.items)) {
+    for (const item of root.items) {
+      if (item && typeof item === 'object' && 'bureauTemplateFacts' in item) {
+        const entry = item as { bureauTemplateFacts?: unknown };
+        entry.bureauTemplateFacts = rotateFact(entry.bureauTemplateFacts);
+      }
+    }
+  }
+  return changed ? JSON.stringify(parsed) : value;
 }
 
 function isActiveCiphertext(value: string, cryptography: EncryptionRotationCryptography): boolean {

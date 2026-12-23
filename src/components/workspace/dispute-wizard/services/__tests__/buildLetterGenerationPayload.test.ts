@@ -312,6 +312,31 @@ describe('buildLetterGenerationPayload', () => {
     }
   });
 
+  it('scopes structured bureau facts to their matching account in combined requests', () => {
+    const second: NegativeItem = { ...tradeline, id: 'neg-2', creditor_name: 'Bank Two', account_number: '5678' };
+    const plan = buildLetterGenerationPayload(baseInput({
+      generationMethod: 'template',
+      negativeItems: [tradeline, second],
+      selectedItems: ['neg-1', 'neg-2'],
+      selectedBureaus: ['transunion'],
+      bureauTemplateFactsByItem: {
+        'neg-1': { today: '2026-12-23', itemLabel: 'Bank One', wrongField: { field: 'payment status', reported: 'Late', accurate: 'Paid' } },
+      },
+    }));
+
+    const facts = plan.requests[0].body.bureauTemplateFactsByItem;
+    expect(facts).toHaveProperty('neg-1');
+    expect(facts).not.toHaveProperty('neg-2');
+  });
+
+  it('does not send a partial wrong field as a recorded fact', () => {
+    const plan = buildLetterGenerationPayload(baseInput({
+      generationMethod: 'template',
+      wrongField: { field: 'payment status', reported: '', accurate: '' },
+    }));
+    expect(plan.requests[0].body.bureauTemplateFacts).toBeUndefined();
+  });
+
   it('returns no requests when no selected dispute items exist', () => {
     const plan = buildLetterGenerationPayload(baseInput({
       negativeItems: [],

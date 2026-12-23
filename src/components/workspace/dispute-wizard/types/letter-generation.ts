@@ -58,6 +58,10 @@ export interface LetterGenerationBuilderInput {
   recipientAddress?: RecipientAddress | null;
   /** The collection notice date as typed (YYYY-MM-DD), for debt-validation letters only. */
   dunningNoticeDate?: string;
+  wrongField?: { field: string; reported: string; accurate: string };
+  frivolousReason?: string;
+  /** Structured bureau facts are scoped to the item they describe. */
+  bureauTemplateFactsByItem?: Record<string, import('@/lib/bureau-letter-templates').BureauLetterFacts>;
 }
 
 export interface LetterGenerationRequestBody {
@@ -86,6 +90,10 @@ export interface LetterGenerationRequestBody {
   disputeCycleId?: string;
   recipientAddress?: RecipientAddress;
   dunningNoticeDate?: string;
+  wrongField?: { field: string; reported: string; accurate: string };
+  frivolousReason?: string;
+  bureauTemplateFacts?: import('@/lib/bureau-letter-templates').BureauLetterFacts;
+  bureauTemplateFactsByItem?: Record<string, import('@/lib/bureau-letter-templates').BureauLetterFacts>;
 }
 
 export interface LetterGenerationRequestPlan {

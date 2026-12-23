@@ -14,6 +14,8 @@ export function useDisputeWizardOptions() {
   const [customReason, _setCustomReason] = React.useState('');
   const [recipientAddress, setRecipientAddress] = React.useState<RecipientAddress | null>(null);
   const [dunningNoticeDate, setDunningNoticeDate] = React.useState('');
+  const [wrongField, setWrongField] = React.useState({ field: '', reported: '', accurate: '' });
+  const [frivolousReason, setFrivolousReason] = React.useState('');
 
   const handleToggleBureau = React.useCallback((bureau: string) => {
     setSelectedBureaus(prev => prev.includes(bureau) ? prev.filter(b => b !== bureau) : [...prev, bureau]);
@@ -42,6 +44,10 @@ export function useDisputeWizardOptions() {
     dunningNoticeDate,
     setDunningNoticeDate,
     setRecipientAddress,
+    wrongField,
+    setWrongField,
+    frivolousReason,
+    setFrivolousReason,
     handleToggleBureau,
   };
 }
