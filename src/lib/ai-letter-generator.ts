@@ -225,8 +225,8 @@ export function getReasonDescriptions(reasonCodes: string[]): string {
   return getPromptReasonDescriptions(reasonCodes);
 }
 
-/** The address the service agreement prints for the CFPB. */
-const CFPB_MAILING_ADDRESS = 'Consumer Financial Protection Bureau\nP.O. Box 4503\nIowa City, IA 52244';
+/** Where consumerfinance.gov/about-us/contact-us says to mail a complaint (read 2026-12-23). */
+const CFPB_MAILING_ADDRESS = 'Consumer Financial Protection Bureau\nPO Box 27170\nWashington, DC 20038';
 
 function formatRecipientAddress(targetRecipient: GenerateLetterParams['targetRecipient'], bureau: string, creditorName: string, address?: RecipientAddress): string {
   if (targetRecipient === 'bureau') {
