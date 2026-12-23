@@ -16,6 +16,10 @@ export function useLetterGeneration() {
   const [generatedLetters, setGeneratedLetters] = React.useState<GeneratedLetter[]>([]);
   const [generating, setGenerating] = React.useState(false);
   const [generationProgress, setGenerationProgress] = React.useState(0);
+  // Drafts saved by a run in which another failed, by request: a retry reuses them instead of saving second drafts.
+  const savedRef = React.useRef(new Map<string, string>());
+  const lettersRef = React.useRef<GeneratedLetter[]>([]);
+  React.useEffect(() => { lettersRef.current = generatedLetters; }, [generatedLetters]);
 
   const generateLettersFromPlan = React.useCallback(async (
     requests: LetterGenerationRequestPlan[],
@@ -28,7 +32,17 @@ export function useLetterGeneration() {
     let completed = 0;
     const totalLetters = requests.length;
 
+    let failed = false;
     for (const request of requests) {
+      const signature = JSON.stringify(request.body);
+      // The letter as it is now, so an edit made after the first run is kept.
+      const saved = lettersRef.current.find(letter => letter.id === savedRef.current.get(signature));
+      if (saved) {
+        letters.push(saved);
+        completed++;
+        setGenerationProgress(Math.round((completed / totalLetters) * 100));
+        continue;
+      }
       try {
         const response = await fetch('/api/workspace/disputes/drafts/generate', {
           method: 'POST',
@@ -65,7 +79,9 @@ export function useLetterGeneration() {
             ...(Array.isArray(data.warnings) ? data.warnings : []),
           ].filter(Boolean).join(' ') || undefined,
         });
+        savedRef.current.set(signature, data.dispute_id);
       } catch (error) {
+        failed = true;
         options.onError?.(error, request);
       }
 
@@ -73,6 +89,9 @@ export function useLetterGeneration() {
       setGenerationProgress(totalLetters === 0 ? 0 : Math.round((completed / totalLetters) * 100));
     }
 
+    // Every letter saved: a later run is a deliberate new one.
+    if (!failed) savedRef.current.clear();
+    lettersRef.current = letters;
     setGeneratedLetters(letters);
     setGenerating(false);
 

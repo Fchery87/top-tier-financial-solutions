@@ -20,6 +20,8 @@ export interface LetterLintContext {
   nonBureau?: boolean;
   /** A debt-validation request, which may not say where the 30-day validation window stands. */
   debtValidation?: boolean;
+  /** A bureau's words the letter quotes; they are not the letter's own voice. */
+  quoted?: string[];
 }
 
 export type LintSeverity = 'block' | 'warn';
@@ -99,12 +101,15 @@ const REPRESENTS_A_PERSON = /\b[Ww]e\s+represent\s+[A-Z][a-z]+\s+[A-Z][a-z]+/;
 const collapse = (text: string) => text.replace(/\s+/g, ' ').toLowerCase();
 
 /** Whether the text is in the company's voice. A creditor's own name is taken out first, so it never counts. */
-function speaksAsCompany(text: string, creditorNames: Array<string | undefined>, consumerName?: string): boolean {
+function speaksAsCompany(text: string, creditorNames: Array<string | undefined>, consumerName?: string, quoted: string[] = []): boolean {
+  // A bureau's quoted words are not the letter's voice. The company's name is never excused, quoted or not.
+  const voice = quoted.reduce((rest, words) => rest.split(`"${words.replace(/\s+/g, ' ')}"`).join(' '), text.replace(/\s+/g, ' '));
+  if (collapse(text).includes(collapse(COMPANY_NAME))) return true;
   const names = creditorNames.map(name => collapse(name ?? '').trim()).filter(name => name.length > 2)
     .sort((a, b) => b.length - a.length);
-  const own = names.reduce((rest, name) => rest.split(name).join(' '), collapse(text));
-  if (COMPANY_VOICE_PATTERNS.some(pattern => pattern.test(own)) || own.includes(collapse(COMPANY_NAME))) return true;
-  if (REPRESENTS_A_PERSON.test(text)) return true;
+  const own = names.reduce((rest, name) => rest.split(name).join(' '), collapse(voice));
+  if (COMPANY_VOICE_PATTERNS.some(pattern => pattern.test(own))) return true;
+  if (REPRESENTS_A_PERSON.test(voice)) return true;
   return Boolean(consumerName) && speaksFor(own, consumerName as string);
 }
 
@@ -126,10 +131,10 @@ function headerName(letter: string): string | undefined {
 /** The block findings that apply to any text going into a letter, whether a whole letter or a note staff typed. */
 export function lintLetterText(
   text: string,
-  options: { nonBureau?: boolean; debtValidation?: boolean; creditorNames?: Array<string | undefined>; consumerName?: string },
+  options: { nonBureau?: boolean; debtValidation?: boolean; creditorNames?: Array<string | undefined>; consumerName?: string; quoted?: string[] },
 ): LetterLintFinding[] {
   const findings: LetterLintFinding[] = [];
-  if (speaksAsCompany(text, options.creditorNames ?? [], options.consumerName)) {
+  if (speaksAsCompany(text, options.creditorNames ?? [], options.consumerName, options.quoted)) {
     findings.push({
       code: 'company_voice',
       severity: 'block',
@@ -288,6 +293,7 @@ export function lintGeneratedLetter(letter: string, context: LetterLintContext):
     debtValidation: context.debtValidation,
     creditorNames: context.items.flatMap(item => [item.creditorName, item.originalCreditor]),
     consumerName: headerName(letter),
+    quoted: context.quoted,
   }));
 
   if (context.creditorUnverifiable) {

@@ -252,6 +252,8 @@ function combinedRequests(
         targetRecipient: input.targetRecipient,
         priorDisputeId: input.priorDisputeId || undefined,
         reasonCodes: reasonCodesForEntries(input, entriesForThisBureau),
+        // The letter prints each item's reasons with that item.
+        reasonCodesByItem: Object.fromEntries(entriesForThisBureau.map(entry => [entry.payload.id, entryReasonCodes(input, entry)])),
         customReason: input.customReason || undefined,
         combineItems: true,
         methodology: context.methodologyToUse,

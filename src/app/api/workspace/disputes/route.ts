@@ -9,7 +9,11 @@ import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq, and } from 'drizzle-orm';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { BureauTemplateRefusedError, bureauItemLabel } from '@/lib/bureau-letter-templates';
-import { prepareBureauLetter } from '@/lib/disputes/bureau-letter-facts';
+import { loadBureauLetterFacts, prepareBureauLetter } from '@/lib/disputes/bureau-letter-facts';
+import { bureauLetterReasons } from '@/lib/disputes/bureau-letter-reasons';
+import { TEMPLATE_USED_NOTICE } from '@/lib/letter-generation-notice';
+import { deriveTargetRecipient } from '@/lib/dispute-policy-decision';
+import { DOCUMENT_TYPE_LABELS } from '@/lib/dispute-evidence';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { sensitiveLimiter } from '@/lib/rate-limit';
@@ -159,11 +163,19 @@ async function postHandler(request: NextRequest) {
       );
     }
 
+    // A generated bureau letter about a tradeline cites the findings on record for it, as generate-letter does.
+    const manualLetterContent = typeof letterContent === 'string' && letterContent ? letterContent : null;
+    const findings = !manualLetterContent && canonicalItemKind === 'tradeline' && negativeItemId
+      && deriveTargetRecipient({ targetRecipient, escalationPath, disputeType, methodology }) === 'bureau'
+      ? await bureauLetterReasons({ clientId, itemIds: [negativeItemId], bureau, round: round ?? 1, reasonCodes: normalizedReasonCodes })
+      : null;
+    const letterReasonCodes = findings?.reasonCodes ?? normalizedReasonCodes;
+
     // Policy is decided here from the database; a caller-supplied
     // `policyDecision` or confirmation flag is never trusted (ADR 0001).
     const claimDecision = await decideHighRiskClaims({
       clientId,
-      reasonCodes: normalizedReasonCodes,
+      reasonCodes: letterReasonCodes,
       items: [{ kind: canonicalItemKind, id: canonicalItemId }],
       recipient: { targetRecipient, escalationPath, disputeType, methodology },
     });
@@ -282,7 +294,6 @@ async function postHandler(request: NextRequest) {
       }
     }
 
-    const manualLetterContent = typeof letterContent === 'string' && letterContent ? letterContent : null;
     let consumer: LetterConsumerIdentity | null = null;
     // A generated letter is written from the decrypted identity; a manual
     // letter is the caller's own text.
@@ -302,7 +313,7 @@ async function postHandler(request: NextRequest) {
         targetRecipient: resolvedRecipient,
         bureau,
         itemType: negativeItem?.itemType || 'unknown',
-        reasonCodes: normalizedReasonCodes,
+        reasonCodes: letterReasonCodes,
         methodology: methodology || undefined,
       });
 
@@ -337,12 +348,35 @@ async function postHandler(request: NextRequest) {
       ? await prepareBureauLetter({
         clientId,
         bureau,
-        items: [{ id: canonicalItemId, kind: canonicalItemKind, label: bureauItemLabel(letterItem) }],
+        items: [{ id: canonicalItemId, kind: canonicalItemKind, label: bureauItemLabel(letterItem), name: letterItem.creditorName, itemType: letterItem.itemType }],
+        findingsByItem: findings?.findingsByItem,
         requestedDisputeType: disputeType,
+        round: round ?? 1,
         reasonCodes: normalizedReasonCodes,
         now: new Date(),
       })
       : null;
+    // A CFPB complaint states the recorded history; it is never refused for it.
+    const cfpbFacts = consumer && resolvedRecipient === 'cfpb'
+      ? (await loadBureauLetterFacts({
+        clientId,
+        bureau,
+        items: [{ id: canonicalItemId, kind: canonicalItemKind, label: bureauItemLabel(letterItem) }],
+        reasonCodes: normalizedReasonCodes,
+        now: new Date(),
+      })).facts[canonicalItemId]
+      : undefined;
+
+    // New evidence the letter states is enclosed with it and tied to the dispute.
+    for (const documentId of prepared?.documentIds ?? []) {
+      if (!enclosureIds.includes(documentId)) enclosureIds.push(documentId);
+    }
+    const enclosures = !consumer || enclosureIds.length === 0
+      ? []
+      : (await loadEvidenceDocuments({ id: clientId }, enclosureIds)).map(doc => ({
+        documentType: doc.fileType || 'other',
+        documentName: DOCUMENT_TYPE_LABELS[doc.fileType as keyof typeof DOCUMENT_TYPE_LABELS] || doc.fileName,
+      }));
 
     const generation = !consumer ? null : await generateUniqueDisputeLetter({
       disputeType: disputeType || 'standard',
@@ -359,10 +393,12 @@ async function postHandler(request: NextRequest) {
         disputedValue: typedItemData?.disputedValue || undefined,
         bureau,
         kind: canonicalItemKind,
-        bureauFacts: prepared?.facts[canonicalItemId],
+        bureauFacts: prepared?.facts[canonicalItemId] ?? cfpbFacts,
       },
-      reasonCodes: normalizedReasonCodes,
+      reasonCodes: letterReasonCodes,
       customReason: disputeReason,
+      metro2Violations: findings?.metro2Violations,
+      enclosures,
       librarySelection: generationSelection,
       methodology: methodology || undefined,
       recipientAddress,
@@ -400,7 +436,9 @@ async function postHandler(request: NextRequest) {
         disputeReason,
         disputeType: disputeType || 'standard',
         round: round ?? 1,
-        reasonCodes: normalizedReasonCodes,
+        reasonCodes: letterReasonCodes,
+        citedFindings: findings?.metro2Violations,
+        ...(enclosureIds.length > 0 ? { enclosureIds } : {}),
         policyDecision,
         escalationPath: resolvedRecipient,
         methodology,
@@ -427,7 +465,7 @@ async function postHandler(request: NextRequest) {
         priorDisputeId,
         analysisConfidence: normalizedConfidence,
         autoSelected: !!autoSelected,
-        evidencePacketIds,
+        evidencePacketIds: [...new Set([...evidencePacketIds, ...(prepared?.evidencePacketIds ?? [])])],
       });
     } catch (error) {
       const refusal = disputeRefusalResponse(error);
@@ -440,7 +478,6 @@ async function postHandler(request: NextRequest) {
       fcraSections: fcraSections ? JSON.stringify(fcraSections) : null,
       // Free text about the client's report: encrypted like the rest of the dispute's fields.
       ...(disputedFields ? { disputedFields: String(encryptDisputeData({ disputedFields: JSON.stringify(disputedFields) }).disputedFields) } : {}),
-      evidenceDocumentIds: evidenceDocumentIds ? JSON.stringify(evidenceDocumentIds) : null,
       escalationHistory: initialHistory,
       trackingNumber: trackingNumber || null,
       responseChannel: responseChannel || null,
@@ -476,7 +513,8 @@ async function postHandler(request: NextRequest) {
       policy_decision: createdDispute.policyDecision ? JSON.parse(createdDispute.policyDecision) : null,
       generation_source: generation ? generation.source : 'manual',
       generation_failure_reason: generation?.failureReason ?? null,
-      warnings: prepared?.warnings ?? [],
+      // This form asks for AI; say when the template wrote the letter instead.
+      warnings: [...(prepared?.warnings ?? []), ...((prepared?.followUp || cfpbFacts) && !manualLetterContent ? [TEMPLATE_USED_NOTICE] : [])],
       analysis_confidence: createdDispute.analysisConfidence,
       auto_selected: createdDispute.autoSelected,
       created_at: createdDispute.createdAt?.toISOString(),

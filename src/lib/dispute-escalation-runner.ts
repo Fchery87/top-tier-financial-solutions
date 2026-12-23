@@ -16,7 +16,8 @@ import { logServerEvent } from '@/lib/server-logger';
 import { bureauLetterReasons } from '@/lib/disputes/bureau-letter-reasons';
 import { lockRoundItem } from '@/lib/next-round-store';
 import { BureauTemplateRefusedError, bureauItemLabel, type BureauRefusalFact } from '@/lib/bureau-letter-templates';
-import { prepareBureauLetter, type PreparedBureauLetter } from '@/lib/disputes/bureau-letter-facts';
+import { loadBureauLetterFacts, prepareBureauLetter, type PreparedBureauLetter } from '@/lib/disputes/bureau-letter-facts';
+import { TEMPLATE_USED_NOTICE } from '@/lib/letter-generation-notice';
 import { loadEffectiveNegativeItemsWithAccounts } from '@/lib/report-view/effective-items';
 
 export const ESCALATION_LAST_RUN_SETTING_KEY = 'automation.dispute_escalations.last_run';
@@ -42,6 +43,7 @@ export type EscalationSkipReason =
   | { dispute_id: string; reason: 'letter_identity_incomplete'; missing: LetterIdentityField[] }
   | { dispute_id: string; reason: 'engagement_refused' }
   | { dispute_id: string; reason: 'letter_generation_refused' }
+  | { dispute_id: string; reason: 'newer_dispute_result' }
   /** The recorded history does not allow a bureau letter yet. Only the kind of fact is stored, never client data. */
   | { dispute_id: string; reason: 'bureau_letter_refused'; missing: BureauRefusalFact }
   /** The dispute changed (deadline, response, status, archive, or another run) while its letter was generated. */
@@ -197,12 +199,19 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
         bureau: dispute.bureau,
         items: [{ id: negativeItem.id, kind: 'tradeline', label: bureauItemLabel(negativeItem) }],
         requestedDisputeType: plan.disputeType,
+        round: plan.nextRound,
         reasonCodes: plan.reasonCodes,
         now,
       });
     } catch (error) {
       if (!(error instanceof BureauTemplateRefusedError)) throw error;
       return skip({ dispute_id: dispute.id, reason: 'bureau_letter_refused', missing: error.missingFact });
+    }
+    // This run follows a missed response. When a newer dispute of the item has a result, that plan and its type would
+    // misstate the history: staff choose the follow-up.
+    const latest = prepared.facts[negativeItem.id]?.earlier.at(-1);
+    if (latest && latest.outcome !== 'unanswered' && latest.outcome !== 'no_response') {
+      return skip({ dispute_id: dispute.id, reason: 'newer_dispute_result' });
     }
   }
 
@@ -229,14 +238,23 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
 
   let generation;
   try {
-    const facts = prepared?.facts[negativeItem.id];
+    // A CFPB complaint states the recorded history; it is never refused for it.
+    const facts = prepared?.facts[negativeItem.id] ?? (plan.targetRecipient === 'cfpb'
+      ? (await loadBureauLetterFacts({
+        clientId: dispute.clientId,
+        bureau: dispute.bureau,
+        items: [{ id: negativeItem.id, kind: 'tradeline', label: bureauItemLabel(negativeItem) }],
+        reasonCodes: plan.reasonCodes,
+        now,
+      })).facts[negativeItem.id]
+      : undefined);
     generation = await generateUniqueDisputeLetter({
       ...letterParams,
-      // The bureau templates state the history themselves.
+      // The templates state the recorded history themselves.
       ...(facts ? { customReason: undefined } : {}),
       itemData: {
         ...letterParams.itemData,
-        bureauFacts: facts ? { ...facts, findings: letterReasons.findingsByItem[negativeItem.id] ?? [] } : undefined,
+        bureauFacts: facts ? { ...facts, findings: letterReasons.findingsByItem[negativeItem.id] ?? facts.findings } : undefined,
       },
       reasonCodes: letterReasons.reasonCodes,
       metro2Violations: letterReasons.metro2Violations,
@@ -321,7 +339,7 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
       id: randomUUID(),
       clientId: dispute.clientId,
       title: `Review auto-escalated dispute R${plan.nextRound}`,
-      description: `${getTaskMarker(dispute.id)} Verify and send drafted escalation ${draft.disputeId} for ${dispute.bureau}.`,
+      description: `${getTaskMarker(dispute.id)} Verify and send drafted escalation ${draft.disputeId} for ${dispute.bureau}.${generation.source === 'template' ? ` ${TEMPLATE_USED_NOTICE}` : ''}`,
       status: 'todo',
       priority: 'high',
       dueDate: createdAt,

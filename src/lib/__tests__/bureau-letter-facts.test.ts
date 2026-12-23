@@ -100,10 +100,11 @@ describe('loadBureauLetterFacts', () => {
     expect((await load()).facts['item-1'].earlier[0].methodOfVerification).toBe(true);
   });
 
-  it('loads history for all items in one disputes query and one outcomes query, and keeps histories apart', async () => {
+  it('loads history for all items in a fixed number of queries, and keeps histories apart', async () => {
     rows.disputes = [dispute()];
     const result = await load({ items: [{ id: 'item-1', kind: 'tradeline', label: 'Alpha' }, { id: 'item-2', kind: 'tradeline', label: 'Beta' }] });
-    expect(rows.queries).toBe(2);
+    // Disputes, outcomes, and the client's items and accounts to match the dispute item-2 is not named in.
+    expect(rows.queries).toBe(4);
     expect(result.facts['item-1'].earlier).toHaveLength(1);
     expect(result.facts['item-2'].earlier).toEqual([]);
   });

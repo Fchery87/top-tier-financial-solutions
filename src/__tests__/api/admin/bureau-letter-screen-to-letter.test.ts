@@ -91,6 +91,7 @@ vi.mock('@/lib/disputes/bureau-letter-reasons', () => ({
   bureauLetterReasons: async ({ reasonCodes }: { reasonCodes: string[] }) => ({
     reasonCodes, metro2Violations: ['Bank One finding.', 'Bank Two finding.'],
     findingsByItem: { 'neg-1': ['Bank One finding.'], 'neg-2': ['Bank Two finding.'] },
+    reasonCodesByItem: {},
   }),
 }));
 vi.mock('@/lib/new-facts', () => ({ loadNewFacts: async () => [], citedInChain: () => new Set<string>() }));

@@ -3,7 +3,7 @@
  * next run looks at that dispute again and staff have nothing to do.
  */
 export const FOLLOW_UP_REASONS = [
-  'letter_identity_incomplete', 'engagement_refused', 'letter_generation_refused', 'bureau_letter_refused', 'not_disputing', 'manual_follow_up', 'company_letter', 'error',
+  'letter_identity_incomplete', 'engagement_refused', 'letter_generation_refused', 'bureau_letter_refused', 'newer_dispute_result', 'not_disputing', 'manual_follow_up', 'company_letter', 'error',
 ] as const;
 export type FollowUpReason = (typeof FOLLOW_UP_REASONS)[number];
 

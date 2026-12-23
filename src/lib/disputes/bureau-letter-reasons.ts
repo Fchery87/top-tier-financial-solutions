@@ -12,7 +12,7 @@ export async function bureauLetterReasons(input: {
   bureau: string;
   round: number;
   reasonCodes: string[];
-}): Promise<{ reasonCodes: string[]; metro2Violations?: string[]; findingsByItem: Record<string, string[]> }> {
+}): Promise<{ reasonCodes: string[]; metro2Violations?: string[]; findingsByItem: Record<string, string[]>; reasonCodesByItem: Record<string, string[]> }> {
   const analyses = await analyzeItemsForBureau(input);
   const findings = await loadLetterFindings({ clientId: input.clientId, negativeItemIds: input.itemIds, bureau: input.bureau });
   // The same findings per item, so a letter prints each under its own item.
@@ -22,12 +22,18 @@ export async function bureauLetterReasons(input: {
     if (id) findingsByItem[id] = [...new Set([...(findingsByItem[id] ?? []), ...texts])];
   };
   for (const analysis of analyses) add(analysis.itemId, analysis.metro2Violations);
-  for (const finding of findings.filter(isCitable)) add(finding.itemId, [finding.text]);
+  const reasonCodesByItem: Record<string, string[]> = {};
+  for (const finding of findings.filter(isCitable)) {
+    add(finding.itemId, [finding.text]);
+    const id = finding.itemId ?? (input.itemIds.length === 1 ? input.itemIds[0] : undefined);
+    if (id) reasonCodesByItem[id] = [...new Set([...(reasonCodesByItem[id] ?? []), finding.reasonCode])];
+  }
   return {
     ...applyLetterFindings(findings, {
       reasonCodes: input.reasonCodes,
       metro2Violations: analyses.flatMap(analysis => analysis.metro2Violations),
     }),
     findingsByItem,
+    reasonCodesByItem,
   };
 }

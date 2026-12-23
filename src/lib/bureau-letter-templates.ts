@@ -31,20 +31,25 @@ export interface StaffItemFacts {
 /** A sent dispute of one item with one bureau. Dates are business calendar dates (YYYY-MM-DD). */
 export interface EarlierBureauDispute {
   date: string;
-  outcome: 'unanswered' | 'result_not_recorded' | 'verified' | 'no_response' | 'frivolous' | 'updated' | 'deleted';
+  /** `combined_result`: one result was recorded for a dispute of several items, so it says nothing about any one. */
+  outcome: 'unanswered' | 'result_not_recorded' | 'combined_result' | 'verified' | 'no_response' | 'frivolous' | 'updated' | 'deleted';
   deadline: string | null;
   trackingNumber: string | null;
   methodOfVerification: boolean;
 }
 
 export type ReportingPeriod =
-  | { state: 'ended'; endedOn: string }
+  /** `endedOn` is left out when the date would be an estimate (only the last activity is known). */
+  | { state: 'ended'; endedOn?: string }
   | { state: 'not_ended' | 'report_date_only' | 'unknown' };
 
 export interface BureauLetterFacts {
   today: string;
   /** Oldest first. */
   earlier: EarlierBureauDispute[];
+  /** Sent disputes that may be about this item but could not be matched for certain. The letter never states them. */
+  possibleEarlier?: EarlierBureauDispute[];
+  round?: number;
   /** The dispute type staff or the automation asked for. */
   requestedType?: string;
   newFacts: string[];
@@ -86,6 +91,8 @@ export interface BureauLetterItem {
   disputedValue?: string;
   /** What staff wrote about this item. */
   instruction?: string;
+  /** The reasons for this item; left out, the letter's reasons apply. */
+  reasonCodes?: string[];
 }
 
 const BUREAU_NAMES: Record<string, string> = { transunion: 'TransUnion', experian: 'Experian', equifax: 'Equifax' };
@@ -95,65 +102,105 @@ export function bureauDisplayName(bureau: string): string {
   return BUREAU_NAMES[key] ?? getSecondaryBureau(key)?.name ?? bureau;
 }
 
-const DATE_OR_AMOUNT_OR_NUMBER = /(\d{4}-\d{2}-\d{2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\$\s?\d[\d,]*(?:\.\d+)?)|(\d(?:[ -]?\d){6,})/g;
+// Kept: dates, dollar amounts, comma or decimal amounts. Candidates: an SSN or card typed with spaces, else one token.
+const KEPT_OR_CANDIDATE = /((?<![\w-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})(?![\w-])|\$\s?\d[\d,]*(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{2}(?!\d))|(\d{3} \d{2} \d{4}(?!\d)|\d{4} \d{6} \d{5}(?!\d)|\d{4}(?: \d{4}){2,}(?: \d{1,3})?(?!\d)|[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)/g;
+const MONEY_BEFORE = /(?:balance|amount|limit|payment|owed?|paid|past due|credit)(?:\s+(?:is|of|was|at|reported as|listed as|shown as))*\s*[:=]?\s*$/i;
+const isMoneyField = (field: string) => /balance|amount|limit|payment|past due|owed/i.test(field) && !/account|number|ssn/i.test(field);
 
 /**
- * A typed account number or SSN is cut to its last four digits; dates and dollar amounts are left alone. Written as
- * words, not ****1234: letter lint reads that as an account number and blocks one that is not an item's.
+ * A typed account number or SSN is cut to its last four digits, whatever separates or mixes it; dates and money are
+ * left alone (`field` names what a bare value is). Written as words, not ****1234: letter lint reads that as an
+ * account number and blocks one that is not an item's.
  */
-export function maskLongNumbers(text: string): string {
-  return text.replace(DATE_OR_AMOUNT_OR_NUMBER, (match, kept: string | undefined) => kept ? match : `ending in ${match.replace(/\D/g, '').slice(-4)}`);
+export function maskLongNumbers(text: string, field?: string): string {
+  return text.replace(KEPT_OR_CANDIDATE, (match, kept: string | undefined, _candidate: string | undefined, at: number) => {
+    if (kept) return match;
+    const digits = match.replace(/\D/g, '');
+    if (/[A-Za-z]/.test(match)) {
+      if (digits.length < 5 || match.length < 8) return match;
+    } else {
+      if (digits.length < 7) return match;
+      const money = /^\d+$/.test(match) && ((field !== undefined && isMoneyField(field))
+        || MONEY_BEFORE.test(text.slice(0, at)) || /^\s*dollars\b/i.test(text.slice(at + match.length)));
+      if (money) return match;
+    }
+    return `ending in ${digits.slice(-4)}`;
+  });
 }
 
 const shown = (date: string) => formatCalendarDate(date);
 
+const OPEN_OUTCOMES = new Set<EarlierBureauDispute['outcome']>(['unanswered', 'no_response']);
+
 /** Selects the template for one item from its recorded history. History decides, never the round number. */
 export function chooseBureauLetterTemplate(facts: BureauLetterFacts, itemLabel = 'this item'): BureauTemplateChoice {
   const earlier = facts.earlier.at(-1);
+  const possible = facts.possibleEarlier ?? [];
   const refuse = (missingFact: BureauRefusalFact, message: string) => ({ missingFact, message });
+  // Passed only from the day after the deadline, on the business calendar.
+  const stillOpen = (dispute: EarlierBureauDispute) => OPEN_OUTCOMES.has(dispute.outcome) && (!dispute.deadline || dispute.deadline >= facts.today);
 
+  const openPossible = possible.find(stillOpen);
+  if (openPossible) {
+    return refuse(openPossible.deadline ? 'passed deadline' : 'response deadline',
+      `A dispute sent on ${shown(openPossible.date)} may be about ${itemLabel} and is still awaiting a response. Check it and record its response first.`);
+  }
   if (earlier?.outcome === 'result_not_recorded') {
     return refuse('response result', `A response to the earlier dispute of ${itemLabel} was received but its result is not recorded. Record the result first.`);
   }
-  if (earlier && (earlier.outcome === 'unanswered' || earlier.outcome === 'no_response')) {
-    if (!earlier.deadline) {
-      return refuse('response deadline', `The earlier dispute of ${itemLabel} has no recorded response deadline. Record its response before sending another.`);
-    }
-    // Passed only from the day after the deadline, on the business calendar.
-    if (earlier.deadline >= facts.today) {
-      return refuse('passed deadline', `The response deadline for the earlier dispute of ${itemLabel} is ${shown(earlier.deadline)} and has not passed.`);
-    }
+  if (earlier && stillOpen(earlier)) {
+    return earlier.deadline
+      ? refuse('passed deadline', `The response deadline for the earlier dispute of ${itemLabel} is ${shown(earlier.deadline)} and has not passed.`)
+      : refuse('response deadline', `The earlier dispute of ${itemLabel} has no recorded response deadline. Record its response before sending another.`);
   }
   if (facts.obsoleteChosen && facts.reportingPeriod && facts.reportingPeriod.state !== 'ended') {
     return refuse('reporting-period end', facts.reportingPeriod.state === 'not_ended'
       ? `The reporting period for ${itemLabel} has not ended, so it cannot be disputed as obsolete.`
       : `No date of first delinquency or removal date is recorded for ${itemLabel}, so it cannot be disputed as obsolete.`);
   }
-  if (facts.reportingPeriod?.state === 'ended') return { template: 'obsolete_item', earlier };
+
+  const warnings = possible.map(dispute => `A dispute sent on ${shown(dispute.date)} may be about ${itemLabel}. It could not be matched for certain, so the letter does not mention it. Check it before sending.`);
+  const chosen = (template: BureauLetterTemplate) => ({ template, earlier, ...(warnings.length > 0 ? { warning: warnings.join(' ') } : {}) });
+
+  if (facts.reportingPeriod?.state === 'ended') return chosen('obsolete_item');
 
   if (!earlier) {
-    return facts.staff.wrongField || facts.findings.length > 0
-      ? { template: 'first_dispute' }
-      : { template: 'first_dispute', warning: `No specific reporting error has been recorded for ${itemLabel}.` };
+    if ((facts.round ?? 1) >= 2) warnings.push(`Round ${facts.round} was chosen, but no earlier sent dispute of ${itemLabel} with this bureau is on record. The letter is written as a first dispute.`);
+    if (!facts.staff.wrongField && facts.findings.length === 0) warnings.push(`No specific reporting error has been recorded for ${itemLabel}.`);
+    return chosen('first_dispute');
   }
 
   switch (earlier.outcome) {
+    case 'combined_result':
+      return refuse('response result', `The dispute sent on ${shown(earlier.date)} covered several items and its result is not recorded per item, so a letter cannot say what happened to ${itemLabel}. Write this follow-up by hand.`);
     case 'frivolous':
       return facts.staff.frivolousReason
-        ? { template: 'frivolous_reply', earlier }
+        ? chosen('frivolous_reply')
         : refuse('frivolous-notice reason', `The bureau called the earlier dispute of ${itemLabel} frivolous. Enter the reason the bureau gave.`);
     case 'unanswered':
-    case 'no_response':
-      return { template: 'missed_deadline', earlier };
+    case 'no_response': {
+      const answeredSince = possible.some(dispute => dispute.date > earlier.date && !OPEN_OUTCOMES.has(dispute.outcome));
+      return answeredSince
+        ? refuse('response result', `A later dispute that may be about ${itemLabel} has a response, so the letter cannot say none was received. Check it first.`)
+        : chosen('missed_deadline');
+    }
     case 'verified':
       if (earlier.methodOfVerification && facts.newFacts.length === 0) {
         return refuse('new facts', `${itemLabel} was already verified after a method-of-verification request, and there are no new facts to send.`);
       }
-      if (facts.requestedType === 'method_of_verification') return { template: 'method_of_verification', earlier };
-      return { template: facts.newFacts.length > 0 ? 'new_evidence' : 'method_of_verification', earlier };
+      if (facts.requestedType === 'method_of_verification') return chosen('method_of_verification');
+      return chosen(facts.newFacts.length > 0 ? 'new_evidence' : 'method_of_verification');
     default:
-      return { template: 'first_dispute', earlier };
+      return chosen('first_dispute');
   }
+}
+
+/** Anything but a first dispute. Such a letter states recorded history, so only the template writes it. */
+export function isBureauFollowUp(facts: BureauLetterFacts | undefined): boolean {
+  if (!facts) return false;
+  if (facts.earlier.length > 0) return true;
+  const choice = chooseBureauLetterTemplate(facts);
+  return !('template' in choice) || choice.template !== 'first_dispute';
 }
 
 const KIND_WORDS: Record<BureauItemKind, { heading: string; subject: string }> = {
@@ -198,14 +245,15 @@ function templateParagraph(
     case 'frivolous_reply':
       return `${prior}You notified me that you considered that dispute frivolous or irrelevant, and gave this reason: "${unpunctuated(facts.staff.frivolousReason!)}". FCRA Section 611(a)(3) requires such a notice to state the reasons and to identify the information needed to investigate. I ask you to reinvestigate ${subject} under Section 611(a)(1). If you still consider my dispute insufficient, please tell me specifically what information you need.`;
     case 'obsolete_item': {
-      const period = facts.reportingPeriod as { endedOn: string };
-      return `${prior}The reporting period for ${subject} ended on ${shown(period.endedOn)}, so FCRA Section 605 no longer permits it to be reported. A later sale, collection placement or message from me does not restart that period. Please delete it.`;
+      const period = facts.reportingPeriod as { endedOn?: string };
+      const ended = period.endedOn ? `ended on ${shown(period.endedOn)}` : 'has ended';
+      return `${prior}The reporting period for ${subject} ${ended}, so FCRA Section 605 no longer permits it to be reported. A later sale, collection placement or message from me does not restart that period. Please delete it.`;
     }
   }
 }
 
 /** One item's section. Single and combined letters both print this, so they cannot drift apart. */
-function renderItemSection(item: BureauLetterItem & { facts: BureauLetterFacts }): string {
+function renderItemSection(item: BureauLetterItem & { facts: BureauLetterFacts }, letterReasonCodes: string[]): string {
   const kind = item.kind ?? 'tradeline';
   const words = KIND_WORDS[kind];
   const label = bureauItemLabel(item);
@@ -220,6 +268,7 @@ function renderItemSection(item: BureauLetterItem & { facts: BureauLetterFacts }
     item.dateReported ? `Date reported: ${shown(item.dateReported)}` : '',
     item.disputedValue ? `Reported information: ${item.disputedValue}` : '',
     templateParagraph(choice.template, choice.earlier, item.facts, words.subject),
+    reasonSentences(item.reasonCodes ?? letterReasonCodes),
   ];
   const wrong = item.facts.staff.wrongField;
   if (wrong) {
@@ -241,6 +290,15 @@ const HISTORY_REASON_CODES = new Set([
   'new_evidence', 'repeat_verification', 'fcra_non_compliance', 'obsolete',
 ]);
 
+function reasonSentences(reasonCodes: string[]): string {
+  return [...new Set(reasonCodes
+    .filter(code => !HISTORY_REASON_CODES.has(code) && Object.hasOwn(REASON_CODE_DESCRIPTIONS, code))
+    .map(code => REASON_CODE_DESCRIPTIONS[code]))].join(' ');
+}
+
+/** A bureau's words as the frivolous reply quotes them. */
+export const quotedBureauWords = (reason: string) => unpunctuated(reason);
+
 export interface BureauLetterBodyInput {
   clientName: string;
   bureau: string;
@@ -252,20 +310,61 @@ export interface BureauLetterBodyInput {
 /** The body of a letter to a bureau, from the subject line to the signature. */
 export function buildBureauLetterBody(input: BureauLetterBodyInput): string {
   const bureau = bureauDisplayName(input.bureau);
-  const sections = input.items.map(renderItemSection);
-  const reasons = [...new Set(input.reasonCodes
-    .filter(code => !HISTORY_REASON_CODES.has(code) && Object.hasOwn(REASON_CODE_DESCRIPTIONS, code))
-    .map(code => REASON_CODE_DESCRIPTIONS[code]))];
+  const sections = input.items.map(item => renderItemSection(item, input.reasonCodes));
   const staffNote = input.customReason?.trim();
   const repeatsNote = staffNote && input.items.some(item => item.instruction?.trim() === staffNote);
   return [
     `Re: Dispute of information on my ${bureau} credit report`,
     'To Whom It May Concern:',
     `I am writing about the following information on my ${bureau} ${input.items.every(item => item.kind === 'secondary_bureau') ? 'file' : 'credit report'}.`,
-    reasons.join(' '),
     staffNote && !repeatsNote ? sentence(staffNote) : '',
     ...sections,
     'Please send me written notice of the results of your reinvestigation and an updated copy of my report.',
+    'Sincerely,',
+    input.clientName,
+  ].filter(Boolean).join('\n\n');
+}
+
+const OUTCOME_SENTENCES: Partial<Record<EarlierBureauDispute['outcome'], (bureau: string) => string>> = {
+  verified: bureau => `${bureau} responded that the information was verified.`,
+  frivolous: bureau => `${bureau} responded that the dispute was frivolous or irrelevant.`,
+  updated: bureau => `${bureau} reported that the information was updated.`,
+  deleted: bureau => `${bureau} reported that the information was deleted.`,
+  result_not_recorded: bureau => `${bureau} sent a response.`,
+  combined_result: bureau => `${bureau} responded to that dispute, which covered several items.`,
+};
+
+/** One line of the complaint's history. A missed response is stated only once its deadline has passed. */
+function complaintLine(dispute: EarlierBureauDispute, bureau: string, today: string): string {
+  const sent = `On ${shown(dispute.date)}, I sent ${bureau} a written dispute${dispute.trackingNumber ? ` (tracking number ${dispute.trackingNumber})` : ''}.`;
+  const outcome = OPEN_OUTCOMES.has(dispute.outcome)
+    ? (dispute.deadline && dispute.deadline < today ? `The response deadline was ${shown(dispute.deadline)}, and I have not received the results of a reinvestigation.` : '')
+    : OUTCOME_SENTENCES[dispute.outcome]?.(bureau) ?? '';
+  return `- ${[sent, outcome].filter(Boolean).join(' ')}`;
+}
+
+/** The body of a complaint to the CFPB about how one bureau reports the items. Recorded facts only. */
+export function buildCfpbComplaintBody(input: BureauLetterBodyInput): string {
+  const bureau = bureauDisplayName(input.bureau);
+  const sections = input.items.map(item => {
+    const account = lastFour(item.accountNumber);
+    const findings = [...new Set(item.facts.findings)];
+    const concerns = [reasonSentences(item.reasonCodes ?? input.reasonCodes), ...findings.map(sentence)].filter(Boolean);
+    return [
+      `${KIND_WORDS[item.kind ?? 'tradeline'].heading}: ${bureauItemLabel(item)}${account ? ` (account number ${account})` : ''}`,
+      item.originalCreditor ? `Original creditor: ${item.originalCreditor}` : '',
+      item.facts.earlier.length > 0 ? `My earlier disputes:\n${item.facts.earlier.map(dispute => complaintLine(dispute, bureau, item.facts.today)).join('\n')}` : '',
+      concerns.length > 0 ? `What I believe is wrong:\n${concerns.map(concern => `- ${concern}`).join('\n')}` : '',
+    ].filter(Boolean).join('\n');
+  });
+  const staffNote = input.customReason?.trim();
+  return [
+    `Re: Complaint about information on my ${bureau} credit report`,
+    'To the Consumer Financial Protection Bureau:',
+    `I am filing a complaint about how ${bureau} reports the following.`,
+    ...sections,
+    staffNote ? sentence(staffNote) : '',
+    `I ask that ${bureau} be required to respond to this complaint, that anything inaccurate, incomplete or unverifiable be corrected or deleted, and that I be sent the result.`,
     'Sincerely,',
     input.clientName,
   ].filter(Boolean).join('\n\n');

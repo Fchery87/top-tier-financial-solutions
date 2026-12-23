@@ -17,7 +17,7 @@ import type { RecipientAddress } from './non-bureau-dispute';
 import { requireBureauMailingAddress } from '@/lib/bureau-address';
 import { buildNonBureauFallbackBody, nonBureauMethodologyFor, ReportedInfoTokenError, renderNonBureauRecipient, renderWithReportedInfo } from './letter-rendering/non-bureau-letter';
 import { GENERIC_DRAFT_FEEDBACK, lintFeedbackForCodes, PLACEHOLDER_FEEDBACK } from './letter-rendering/lint-feedback';
-import { buildBureauLetterBody, type BureauItemKind, type BureauLetterFacts } from './bureau-letter-templates';
+import { buildBureauLetterBody, buildCfpbComplaintBody, isBureauFollowUp, maskLongNumbers, quotedBureauWords, type BureauItemKind, type BureauLetterFacts } from './bureau-letter-templates';
 
 export { renderGeneratedLetter } from './letter-rendering/render-generated-letter';
 export { buildDisputeLetterPrompt } from './letter-rendering/build-dispute-letter-prompt';
@@ -156,6 +156,8 @@ interface NegativeItemInfo {
   disputedValue?: string;
   /** What staff wrote about this item of a combined letter. Template mode only; it never reaches a provider. */
   instruction?: string;
+  /** The reasons for this item of a combined bureau letter. */
+  reasonCodes?: string[];
   bureau: string;
   kind?: BureauItemKind;
   /** The recorded facts of this item at this bureau; a bureau letter without them is a first dispute. */
@@ -178,8 +180,6 @@ interface GenerateLetterParams {
   demandDeletion?: boolean;
   methodology?: string;
   metro2Violations?: string[];
-  priorDisputeDate?: string;
-  priorDisputeResult?: string;
   enclosures?: EvidenceEnclosure[];
   librarySelection?: Selection;
   recipientAddress?: RecipientAddress;
@@ -225,10 +225,14 @@ export function getReasonDescriptions(reasonCodes: string[]): string {
   return getPromptReasonDescriptions(reasonCodes);
 }
 
+/** The address the service agreement prints for the CFPB. */
+const CFPB_MAILING_ADDRESS = 'Consumer Financial Protection Bureau\nP.O. Box 4503\nIowa City, IA 52244';
+
 function formatRecipientAddress(targetRecipient: GenerateLetterParams['targetRecipient'], bureau: string, creditorName: string, address?: RecipientAddress): string {
   if (targetRecipient === 'bureau') {
     return requireBureauMailingAddress(bureau);
   }
+  if (targetRecipient === 'cfpb') return CFPB_MAILING_ADDRESS;
   return renderNonBureauRecipient(creditorName, address);
 }
 
@@ -239,6 +243,7 @@ function factsFor(item: NegativeItemInfo, findings: string[] | undefined): Burea
 
 /** The body of a company or CFPB letter; a bureau letter's body comes from the bureau templates. */
 function buildNeutralFallbackLetter(params: GenerateLetterParams): string {
+  if (params.targetRecipient === 'cfpb') return cfpbBody(params, [params.itemData], params.itemData.bureau);
   const reasonDescription = getReasonDescriptions(params.reasonCodes);
   const nonBureauMethodology = nonBureauMethodologyFor(params.targetRecipient, params.methodology);
   if (nonBureauMethodology) {
@@ -306,6 +311,41 @@ Sincerely,
 ${params.clientData.fullName}`;
 }
 
+/** The complaint to the CFPB: what is on record about each item, and the cited findings. */
+function cfpbBody(
+  params: { clientData: ClientInfo; reasonCodes: string[]; customReason?: string; metro2Violations?: string[] },
+  items: NegativeItemInfo[],
+  bureau: string,
+): string {
+  return buildCfpbComplaintBody({
+    clientName: params.clientData.fullName,
+    bureau,
+    reasonCodes: params.reasonCodes,
+    customReason: params.customReason,
+    items: items.map(item => {
+      const facts = factsFor(item, params.metro2Violations);
+      return { ...item, facts: { ...facts, findings: facts.findings.length > 0 ? facts.findings : params.metro2Violations ?? [] } };
+    }),
+  });
+}
+
+/**
+ * The provider never receives the recorded history, so a bureau follow-up and a CFPB complaint are written by the
+ * template in every mode.
+ */
+const templateWrites = (targetRecipient: string, items: NegativeItemInfo[]) =>
+  targetRecipient === 'cfpb' || (targetRecipient === 'bureau' && items.some(item => isBureauFollowUp(item.bureauFacts)));
+
+/** The bureau's words a frivolous reply quotes: they are not the letter's own voice. */
+const quotedWords = (items: NegativeItemInfo[]) =>
+  items.flatMap(item => item.bureauFacts?.staff.frivolousReason ? [quotedBureauWords(item.bureauFacts.staff.frivolousReason)] : []);
+
+/** A note staff typed, with any account number or SSN cut to its last four digits. */
+const staffNoteText = (note: string | undefined) => {
+  const typed = typedStaffText(note);
+  return typed === undefined ? undefined : maskLongNumbers(typed);
+};
+
 /** The template letter: the bureau templates for a bureau, else the company or CFPB body. */
 function singleTemplateBody(params: GenerateLetterParams): string {
   if (params.targetRecipient !== 'bureau') return buildNeutralFallbackLetter(params);
@@ -340,6 +380,7 @@ function buildLetterLintContext(params: GenerateLetterParams) {
     identityTheftFlag: params.reasonCodes.includes('identity_theft'),
     nonBureau: isNonBureauRecipient(params.targetRecipient),
     debtValidation: isDebtValidation(params),
+    quoted: quotedWords([params.itemData]),
   };
 }
 
@@ -381,6 +422,7 @@ function buildMultiItemLetterLintContext(params: GenerateMultiItemLetterParams) 
     identityTheftFlag: params.reasonCodes.includes('identity_theft'),
     nonBureau: isNonBureauRecipient(params.targetRecipient),
     debtValidation: isDebtValidation(params),
+    quoted: quotedWords(params.items),
   };
 }
 
@@ -438,9 +480,9 @@ function withoutNotesForProvider<T extends { customReason?: string }>(params: T,
 }
 
 export async function generateUniqueDisputeLetter(input: GenerateLetterParams): Promise<LetterGenerationResult> {
-  const params = { ...input, customReason: typedStaffText(input.customReason) };
+  const params = { ...input, customReason: staffNoteText(input.customReason) };
   assertStaffText(params, [params.itemData], [params.customReason]);
-  if (params.templateOnly) {
+  if (params.templateOnly || templateWrites(params.targetRecipient, [params.itemData])) {
     return renderTemplate(
       () => renderSingleItemLetter(singleTemplateBody(params), params, 'template'),
       (letter) => assertLetterLint(letter, buildLetterLintContext(params)),
@@ -482,11 +524,11 @@ interface GenerateMultiItemLetterParams {
 export async function generateMultiItemDisputeLetter(input: GenerateMultiItemLetterParams): Promise<LetterGenerationResult> {
   const params = {
     ...input,
-    customReason: typedStaffText(input.customReason),
-    items: input.items.map(item => ({ ...item, instruction: typedStaffText(item.instruction) })),
+    customReason: staffNoteText(input.customReason),
+    items: input.items.map(item => ({ ...item, instruction: staffNoteText(item.instruction) })),
   };
   assertStaffText(params, params.items, [params.customReason, ...params.items.map(item => item.instruction)]);
-  if (params.templateOnly) {
+  if (params.templateOnly || templateWrites(params.targetRecipient, params.items)) {
     return renderTemplate(
       () => renderMultiItemLetter(multiTemplateBody(params), params, 'template'),
       (letter) => assertLetterLint(letter, buildMultiItemLetterLintContext(params)),
@@ -503,9 +545,7 @@ export async function generateMultiItemDisputeLetter(input: GenerateMultiItemLet
 }
 
 function multiItemRecipientAddress(params: GenerateMultiItemLetterParams): string {
-  return params.targetRecipient === 'bureau'
-    ? requireBureauMailingAddress(params.bureau)
-    : renderNonBureauRecipient(params.items[0]?.creditorName ?? 'Credit Dispute Department', params.recipientAddress);
+  return formatRecipientAddress(params.targetRecipient, params.bureau, params.items[0]?.creditorName ?? 'Credit Dispute Department', params.recipientAddress);
 }
 
 function renderMultiItemLetter(body: string, params: GenerateMultiItemLetterParams, bodySource: 'draft' | 'template'): string {
@@ -532,6 +572,7 @@ function multiTemplateBody(params: GenerateMultiItemLetterParams): string {
       customReason: [params.customReason, ...params.items.map(item => item.instruction)].filter(Boolean).join('\n'),
     });
   }
+  if (params.targetRecipient === 'cfpb') return cfpbBody(params, params.items, params.bureau);
   return buildBureauLetterBody({
     clientName: params.clientData.fullName,
     bureau: params.bureau,
