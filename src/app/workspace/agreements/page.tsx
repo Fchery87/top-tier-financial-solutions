@@ -19,7 +19,7 @@ import { DataTable } from '@/components/workspace/DataTable';
 import { StatusBadge } from '@/components/workspace/StatusBadge';
 import { AdminPageHeader } from '@/components/workspace/AdminPageHeader';
 import { StatGrid } from '@/components/workspace/StatGrid';
-import { NY_SERVICE_AGREEMENT_TEMPLATE, REQUIRED_DISCLOSURES_NY } from '@/lib/service-agreement-template';
+import { NY_SERVICE_AGREEMENT_TEMPLATE, REQUIRED_DISCLOSURES_NY, type DisclosureType } from '@/lib/service-agreement-template';
 import { sanitizeHtml } from '@/lib/safe-html';
 import { toast } from 'sonner';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -44,7 +44,16 @@ const DISCLOSURE_OPTIONS = [
   { value: 'fee_disclosure', label: 'Fee Disclosure (No Advance Fees - NY Required)' },
   { value: 'ny_adverse_data', label: 'NY Time Limits on Adverse Data' },
   { value: 'information_statement', label: 'NY Information Statement (GBL 458-d)' },
-];
+] satisfies readonly { value: DisclosureType; label: string }[];
+
+type AgreementFormData = {
+  name: string;
+  version: string;
+  content: string;
+  requiredDisclosures: DisclosureType[];
+  cancellationPeriodDays: number;
+  isActive: boolean;
+};
 
 // Use the comprehensive NY GBL Article 28-BB compliant template as default
 const DEFAULT_TEMPLATE = NY_SERVICE_AGREEMENT_TEMPLATE;
@@ -59,11 +68,11 @@ export default function AgreementsPage() {
   const [saving, setSaving] = React.useState(false);
   const [pendingDeleteId, setPendingDeleteId] = React.useState<string | null>(null);
 
-  const [formData, setFormData] = React.useState({
+  const [formData, setFormData] = React.useState<AgreementFormData>({
     name: '',
     version: '1.0',
     content: DEFAULT_TEMPLATE,
-    requiredDisclosures: REQUIRED_DISCLOSURES_NY,
+    requiredDisclosures: [...REQUIRED_DISCLOSURES_NY],
     cancellationPeriodDays: 3,
     isActive: true,
   });
@@ -93,7 +102,7 @@ export default function AgreementsPage() {
       name: '',
       version: '1.0',
       content: DEFAULT_TEMPLATE,
-      requiredDisclosures: REQUIRED_DISCLOSURES_NY,
+      requiredDisclosures: [...REQUIRED_DISCLOSURES_NY],
       cancellationPeriodDays: 3,
       isActive: true,
     });
@@ -108,7 +117,7 @@ export default function AgreementsPage() {
       content: template.content || '',
       requiredDisclosures: template.requiredDisclosures 
         ? JSON.parse(template.requiredDisclosures) 
-        : REQUIRED_DISCLOSURES_NY,
+        : [...REQUIRED_DISCLOSURES_NY],
       cancellationPeriodDays: template.cancellationPeriodDays ?? 3,
       isActive: template.isActive ?? false,
     });
@@ -208,15 +217,15 @@ export default function AgreementsPage() {
       version: '1.0',
       content: template.content || '',
       requiredDisclosures: template.requiredDisclosures 
-        ? JSON.parse(template.requiredDisclosures) 
-        : REQUIRED_DISCLOSURES_NY,
+        ? JSON.parse(template.requiredDisclosures) as DisclosureType[]
+        : [...REQUIRED_DISCLOSURES_NY],
       cancellationPeriodDays: template.cancellationPeriodDays ?? 3,
       isActive: true,
     });
     setIsModalOpen(true);
   };
 
-  const toggleDisclosure = (value: string) => {
+  const toggleDisclosure = (value: DisclosureType) => {
     setFormData(prev => {
       const current = prev.requiredDisclosures || [];
       return {
