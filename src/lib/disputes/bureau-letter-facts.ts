@@ -5,9 +5,9 @@
  */
 import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { creditAccounts, disputeOutcomes, disputes, negativeItems } from '@/db/schema';
-import { readableCreditorName } from '@/lib/db-encryption';
-import { matchAccount, matchNamedItem, type ClientAccounts, type ItemMatch, type PriorItem } from '@/lib/disputes/earlier-dispute-match';
+import { creditAccounts, disputeOutcomes, disputes, inquiryDisputes, negativeItems, personalInfoDisputes } from '@/db/schema';
+import { decryptPersonalInfoDisputeData, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
+import { matchAccount, matchNamedItem, type ClientAccounts, type ItemMatch, type NamedRow, type PriorItem } from '@/lib/disputes/earlier-dispute-match';
 import {
   chooseBureauLetterTemplate,
   isBureauFollowUp,
@@ -22,7 +22,7 @@ import {
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { factForLetter } from '@/lib/dispute-automation';
 import { DOCUMENT_TYPE_LABELS } from '@/lib/dispute-evidence';
-import { isCompanyDispute } from '@/lib/dispute-policy-decision';
+import { isBureauDispute } from '@/lib/dispute-policy-decision';
 import { getObsolescenceClock, daysUntilExpiration } from '@/lib/fcra-clock';
 import { businessDate } from '@/lib/letter-rendering/letter-dates';
 import { citedInChain, loadNewFacts } from '@/lib/new-facts';
@@ -107,9 +107,9 @@ const coveredSeveralItems = (row: DisputeRow) =>
   new Set(snapshotItems(row).map((entry, index) => `${entry.kind}:${entry.id ?? index}`)).size > 1;
 
 /** Whether the dispute is certainly, or only possibly, about this item. */
-function matchDispute(row: DisputeRow, item: BureauFactsItem, bureau: string, accounts: ClientAccounts | null): ItemMatch {
+function matchDispute(row: DisputeRow, item: BureauFactsItem, bureau: string, accounts: ClientAccounts | null, named: NamedRow[]): ItemMatch {
   if (covers(row, item)) return { level: 'certain', priorIds: [] };
-  if (item.kind !== 'tradeline') return matchNamedItem(priorItems(row), item);
+  if (item.kind !== 'tradeline') return matchNamedItem(priorItems(row), item, named);
   return accounts ? matchAccount(priorItems(row), item.id, bureau, accounts) : { level: null, priorIds: [] };
 }
 
@@ -121,15 +121,25 @@ async function loadClientAccounts(clientId: string): Promise<ClientAccounts> {
   return { items: items.filter(row => row.clientId === clientId), accounts: accounts.filter(row => row.clientId === clientId) };
 }
 
-/** A dispute sent to this bureau: never a company letter or a CFPB complaint. */
-function isBureauDispute(row: DisputeRow): boolean {
-  if (isCompanyDispute(row) || row.escalationPath === 'cfpb') return false;
-  return parseJson(row.policyDecision)?.targetRecipient !== 'cfpb';
+async function loadNamedRows(clientId: string): Promise<NamedRow[]> {
+  const [inquiries, personal] = await Promise.all([
+    db.select().from(inquiryDisputes).where(eq(inquiryDisputes.clientId, clientId)),
+    db.select().from(personalInfoDisputes).where(eq(personalInfoDisputes.clientId, clientId)),
+  ]);
+  return [
+    ...inquiries.map((row): NamedRow => ({
+      id: row.id, kind: 'inquiry', creditReportId: row.creditReportId, value: readableCreditorName(row.creditorName), date: row.inquiryDate,
+    })),
+    ...personal.map((row): NamedRow => ({
+      id: row.id, kind: 'personal_info', creditReportId: row.creditReportId,
+      value: readableDecryptedValue(decryptPersonalInfoDisputeData(row).value), type: row.type,
+    })),
+  ];
 }
 
 const RESULTS = ['verified', 'no_response', 'frivolous', 'updated', 'deleted'] as const;
 
-function earlierDispute(row: DisputeRow, item: BureauFactsItem, bureau: string, outcomes: OutcomeRow[]): EarlierBureauDispute {
+function earlierDispute(row: DisputeRow, itemIds: string[], bureau: string, outcomes: OutcomeRow[]): EarlierBureauDispute {
   // The result recorded for this dispute at this bureau, then the dispute's own.
   const stored = outcomes
     .filter(outcome => outcome.disputeId === row.id && (!outcome.bureau || outcome.bureau.toLowerCase() === bureau))
@@ -137,7 +147,7 @@ function earlierDispute(row: DisputeRow, item: BureauFactsItem, bureau: string, 
   const result = RESULTS.find(value => value === stored);
   // Only a missed response is true of every item of a combined letter; any other result names none of them.
   const unattributed = result && result !== 'no_response' && coveredSeveralItems(row);
-  const template = snapshotItems(row).find(entry => entry.id === item.id)?.bureauTemplate;
+  const template = snapshotItems(row).find(entry => entry.id !== undefined && itemIds.includes(entry.id))?.bureauTemplate;
   return {
     date: businessDate(row.sentAt!),
     outcome: unattributed ? 'combined_result' : result ?? (row.responseReceivedAt ? 'result_not_recorded' : 'unanswered'),
@@ -211,16 +221,23 @@ export async function loadBureauLetterFacts(input: LoadBureauLetterFactsInput): 
 
   const needsAccounts = history.some(row => input.items.some(item => item.kind === 'tradeline' && !covers(row, item)));
   const accounts = needsAccounts ? await loadClientAccounts(input.clientId) : null;
+  const needsNamed = history.some(row => input.items.some(item => (item.kind === 'inquiry' || item.kind === 'personal_info') && !covers(row, item)));
+  const named = needsNamed ? await loadNamedRows(input.clientId) : [];
 
   const facts: Record<string, BureauLetterFacts> = {};
   const evidence: Record<string, BureauEvidence> = {};
   for (const item of input.items) {
-    const matches = history.map(row => ({ row, match: matchDispute(row, item, bureau, accounts) }));
+    const matches = history.map(row => ({ row, match: matchDispute(row, item, bureau, accounts, named) }));
+    const staff = input.staffFacts?.[item.id] ?? {};
     const chain = matches.filter(entry => entry.match.level === 'certain').map(entry => entry.row);
-    const possibleEarlier = matches.filter(entry => entry.match.level === 'uncertain')
-      .map(entry => earlierDispute(entry.row, item, bureau, outcomes));
+    // Staff checked the possible matches and said they are about another item.
+    const possibleEarlier = staff.differentItem ? [] : matches.filter(entry => entry.match.level === 'uncertain')
+      .map(entry => earlierDispute(entry.row, [item.id], bureau, outcomes));
     const priorIds = [...new Set(matches.filter(entry => entry.match.level === 'certain').flatMap(entry => entry.match.priorIds))];
-    const earlier = chain.map(row => earlierDispute(row, item, bureau, outcomes));
+    const earlier = chain.map(row => earlierDispute(row, [item.id, ...priorIds], bureau, outcomes));
+    // One result was recorded for several items: staff read this item's own from the bureau's response.
+    const last = earlier.at(-1);
+    if (last?.outcome === 'combined_result' && staff.earlierResult) last.outcome = staff.earlierResult;
     let newFacts: string[] = [];
     if (item.kind === 'tradeline' && earlier.at(-1)?.outcome === 'verified') {
       const loaded = await loadItemNewFacts(input.clientId, item.id, bureau, chain, priorIds);
@@ -234,7 +251,7 @@ export async function loadBureauLetterFacts(input: LoadBureauLetterFactsInput): 
       round: input.round,
       requestedType: input.requestedDisputeType ?? undefined,
       newFacts,
-      staff: input.staffFacts?.[item.id] ?? {},
+      staff,
       reportingPeriod: periods.get(item.id),
       obsoleteChosen: input.reasonCodes.includes('obsolete'),
       findings: input.findingsByItem?.[item.id] ?? [],

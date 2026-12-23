@@ -192,15 +192,6 @@ export async function POST(
       return NextResponse.json(letterIdentityIncompleteBody(identityResult.error), { status: 409 });
     }
 
-    const librarySelection = await selectLibraryForGeneration({
-      round: escalationPlan.nextRound,
-      targetRecipient: escalationPlan.targetRecipient,
-      bureau: currentDispute.bureau,
-      itemType: negativeItem?.itemType ?? typed!.itemType,
-      reasonCodes: letterReasons.reasonCodes,
-      methodology: escalationPlan.methodology,
-    });
-
     // The account number is the linked credit account's Effective Value (staff corrections applied).
     const accountNumber = negativeItem ? await loadEffectiveAccountNumber(negativeItem.id) : null;
     const creditorName = negativeItem?.creditorName ?? typed!.creditorName;
@@ -230,6 +221,16 @@ export async function POST(
         now: new Date(),
       })).facts[itemId]
       : undefined;
+
+    // The template writes a follow-up and a complaint, so no library letter is credited.
+    const librarySelection = prepared?.followUp || cfpbFacts ? undefined : await selectLibraryForGeneration({
+      round: escalationPlan.nextRound,
+      targetRecipient: escalationPlan.targetRecipient,
+      bureau: currentDispute.bureau,
+      itemType: negativeItem?.itemType ?? typed!.itemType,
+      reasonCodes: letterReasons.reasonCodes,
+      methodology: escalationPlan.methodology,
+    });
 
     // A new-evidence letter encloses the client's evidence documents that make it a new fact.
     const enclosureIds = escalationPlan.disputeType === 'new_evidence'

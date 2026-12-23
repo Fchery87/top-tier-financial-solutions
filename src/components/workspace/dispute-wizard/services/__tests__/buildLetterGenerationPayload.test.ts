@@ -316,6 +316,14 @@ describe('buildLetterGenerationPayload', () => {
     field: 'payment status', reported: 'Late', accurate: 'Paid', frivolousReason: '', ...extra,
   });
 
+  it('sends an item result and a different-item confirmation on their own, in AI mode too', () => {
+    const plan = buildLetterGenerationPayload(baseInput({
+      generationMethod: 'ai', selectedBureaus: ['transunion'],
+      staffFacts: { 'neg-1:transunion': { field: '', reported: '', accurate: '', frivolousReason: '', earlierResult: 'verified', differentItem: true } },
+    }));
+    expect(plan.requests[0].body.staffFactsByItem).toEqual({ 'neg-1': { earlierResult: 'verified', differentItem: true } });
+  });
+
   it.each([true, false])('keys staff facts by item and bureau (combined: %s)', (combineItemsPerBureau) => {
     const second: NegativeItem = { ...tradeline, id: 'neg-2', creditor_name: 'Bank Two', account_number: '5678' };
     const plan = buildLetterGenerationPayload(baseInput({

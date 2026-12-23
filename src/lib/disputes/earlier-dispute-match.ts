@@ -60,6 +60,9 @@ function matchRow(item: ItemRow, bureau: string, accounts: AccountRow[]): MatchR
   };
 }
 
+const CLEARLY_APART_MS = 62 * 24 * 60 * 60 * 1000;
+const openedApart = (a: Date | null, b: Date | null) => a !== null && b !== null && Math.abs(a.getTime() - b.getTime()) > CLEARLY_APART_MS;
+
 /** Certain needs the creditor and enough more to agree; anything merely plausible is uncertain. */
 function compare(prior: MatchRow, current: MatchRow): Level {
   const signals = scoreCandidate(prior, current);
@@ -68,6 +71,8 @@ function compare(prior: MatchRow, current: MatchRow): Level {
     return signals.creditor === 'agree' && signals.dateOpened === 'agree' && signals.balanceWithin10Percent ? 'uncertain' : null;
   }
   if (signals.score >= MATCH_THRESHOLDS.present && signals.creditor === 'agree') return 'certain';
+  // Two accounts of one company opened at clearly different times are different accounts, unless the numbers agree.
+  if (signals.digits !== 'agree' && openedApart(prior.dateOpened, current.dateOpened)) return null;
   return signals.creditor === 'agree' || signals.score >= MATCH_THRESHOLDS.review ? 'uncertain' : null;
 }
 
@@ -81,7 +86,7 @@ const sameAccount = (a: ItemRow, b: ItemRow, accounts: AccountRow[]) => {
 function matchOne(prior: PriorItem, current: ItemRow, bureau: string, data: ClientAccounts): Level {
   const earlier = data.items.find(item => item.id === prior.id);
   // Two rows of one report: the parser already said whether they are one account.
-  if (earlier && earlier.creditReportId === current.creditReportId && earlier.creditAccountId && current.creditAccountId) {
+  if (earlier && earlier.creditReportId && earlier.creditReportId === current.creditReportId) {
     return sameAccount(earlier, current, data.accounts) ? 'certain' : null;
   }
   if (!earlier && !prior.creditorName) return null;
@@ -110,11 +115,63 @@ export function matchAccount(priors: PriorItem[], itemId: string, bureau: string
   };
 }
 
-/** Inquiries and personal information carry nothing that proves a re-import is the same entry, so a name only warns. */
-export function matchNamedItem(priors: PriorItem[], item: { id: string; kind: string; name?: string; itemType?: string }): ItemMatch {
-  const wanted = normalizeCreditor(item.name ?? '');
-  const possible = wanted !== '' && priors.some(prior => prior.kind === item.kind && prior.id !== item.id
-    && normalizeCreditor(prior.creditorName ?? '') === wanted
-    && (!prior.itemType || !item.itemType || prior.itemType === item.itemType));
-  return { level: possible ? 'uncertain' : null, priorIds: [] };
+/** An inquiry or personal-information entry as one report listed it. */
+export interface NamedRow {
+  id: string;
+  kind: 'inquiry' | 'personal_info';
+  creditReportId: string | null;
+  /** The disputed personal value, or the company that inquired. Null when it cannot be read. */
+  value: string | null;
+  /** The kind of personal information. */
+  type?: string | null;
+  /** When the inquiry was made. */
+  date?: Date | null;
+}
+
+const infoType = (value: string | null | undefined) => (value ?? '').replace(/^personal_info_/, '').toLowerCase();
+const plainValue = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const day = (date: Date | null | undefined) => date ? date.toISOString().slice(0, 10) : null;
+
+/** Whether two entries are the same one: certain needs the same value, and for an inquiry the same date. */
+function compareNamed(earlier: NamedRow, current: NamedRow): Level {
+  if (earlier.creditReportId && earlier.creditReportId === current.creditReportId) return null;
+  if (current.kind === 'personal_info') {
+    if (infoType(earlier.type) !== infoType(current.type)) return null;
+    if (!earlier.value || !current.value) return 'uncertain';
+    return plainValue(earlier.value) === plainValue(current.value) ? 'certain' : null;
+  }
+  if (!earlier.value || !current.value) return 'uncertain';
+  if (normalizeCreditor(earlier.value) !== normalizeCreditor(current.value)) return null;
+  if (!day(earlier.date) || !day(current.date)) return 'uncertain';
+  return day(earlier.date) === day(current.date) ? 'certain' : null;
+}
+
+/** Matches an inquiry or personal-information item. Without the stored entries, the same name or type only warns. */
+export function matchNamedItem(
+  priors: PriorItem[],
+  item: { id: string; kind: string; name?: string; itemType?: string },
+  rows: NamedRow[],
+): ItemMatch {
+  const current = rows.find(row => row.id === item.id);
+  // A second entry like it on the same report makes the choice a guess.
+  const twin = current && rows.some(row => row.id !== current.id && row.kind === current.kind
+    && row.creditReportId === current.creditReportId && compareNamed({ ...row, creditReportId: null }, current) === 'certain');
+  const matches = priors.filter(prior => prior.kind === item.kind && prior.id !== item.id).map((prior): { id?: string; level: Level } => {
+    const earlier = rows.find(row => row.id === prior.id);
+    if (earlier && current) {
+      const level = compareNamed(earlier, current);
+      return { id: prior.id, level: level === 'certain' && twin ? 'uncertain' : level };
+    }
+    if (item.kind === 'personal_info') {
+      const type = infoType(prior.itemType);
+      return { level: !type || type === infoType(item.itemType) ? 'uncertain' : null };
+    }
+    const wanted = normalizeCreditor(item.name ?? '');
+    return { level: wanted !== '' && normalizeCreditor(prior.creditorName ?? '') === wanted ? 'uncertain' : null };
+  });
+  const certain = matches.filter(match => match.level === 'certain');
+  return {
+    level: certain.length > 0 ? 'certain' : matches.some(match => match.level === 'uncertain') ? 'uncertain' : null,
+    priorIds: certain.flatMap(match => match.id ? [match.id] : []),
+  };
 }

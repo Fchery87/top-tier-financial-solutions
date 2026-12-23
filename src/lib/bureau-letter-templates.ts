@@ -1,6 +1,7 @@
 /**
  * The fact-based bureau templates (ticket 21). Pure: every fact is passed in, loaded from the database by
- * `lib/disputes/bureau-letter-facts`. The only staff-typed facts are the wrong field and the frivolous-notice reason.
+ * `lib/disputes/bureau-letter-facts`. The only facts staff state are the wrong field, the frivolous-notice reason, one
+ * item's result from a response to several items, and that a possible earlier dispute was about another item.
  */
 import { formatCalendarDate } from '@/lib/letter-rendering/letter-dates';
 import { REASON_CODE_DESCRIPTIONS } from '@/lib/letter-rendering/letter-prompt-data';
@@ -26,7 +27,14 @@ export interface WrongField {
 export interface StaffItemFacts {
   wrongField?: WrongField;
   frivolousReason?: string;
+  /** What the bureau's response said about this item, when the earlier dispute covered several. */
+  earlierResult?: EarlierItemResult;
+  /** Staff checked the disputes that may be about this item: they are about another one. */
+  differentItem?: true;
 }
+
+export const EARLIER_ITEM_RESULTS = ['verified', 'updated', 'deleted', 'frivolous'] as const;
+export type EarlierItemResult = (typeof EARLIER_ITEM_RESULTS)[number];
 
 /** A sent dispute of one item with one bureau. Dates are business calendar dates (YYYY-MM-DD). */
 export interface EarlierBureauDispute {
@@ -102,10 +110,15 @@ export function bureauDisplayName(bureau: string): string {
   return BUREAU_NAMES[key] ?? getSecondaryBureau(key)?.name ?? bureau;
 }
 
-// Kept: dates, dollar amounts, comma or decimal amounts. Candidates: an SSN or card typed with spaces, else one token.
-const KEPT_OR_CANDIDATE = /((?<![\w-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})(?![\w-])|\$\s?\d[\d,]*(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{2}(?!\d))|(\d{3} \d{2} \d{4}(?!\d)|\d{4} \d{6} \d{5}(?!\d)|\d{4}(?: \d{4}){2,}(?: \d{1,3})?(?!\d)|[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)/g;
-const MONEY_BEFORE = /(?:balance|amount|limit|payment|owed?|paid|past due|credit)(?:\s+(?:is|of|was|at|reported as|listed as|shown as))*\s*[:=]?\s*$/i;
-const isMoneyField = (field: string) => /balance|amount|limit|payment|past due|owed/i.test(field) && !/account|number|ssn/i.test(field);
+// Groups of digits set apart by one repeated separator: a card, account number or SSN however it was typed.
+// Kept: dates, dollar amounts, comma or decimal amounts. Else one token at a time.
+const KEPT_OR_CANDIDATE = /(?<![\w$.,/-])(\d{2,6}([.,/]| +)\d{2,6}(?:\2\d{1,6})+)(?!\d)|((?<![\w-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})(?![\w-])|\$\s?\d[\d,]*(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{2}(?!\d))|([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)/g;
+const MONEY_BEFORE = /(?:balance|amount|limit|payment|owed?|paid|past due)(?:\s+(?:is|of|was|at|reported as|listed as|shown as))*\s*[:=]?\s*$/i;
+const isMoneyField = (field: string) => /balance|amount|limit|payment|past due|owed/i.test(field)
+  && !/account|number|ssn|status|history|date|rating/i.test(field);
+/** No reported amount has this many digits; card and account numbers do. */
+const NEVER_MONEY = 12;
+const DAYS_LATE = (group: string) => Number(group) % 30 === 0 && Number(group) <= 180;
 
 /**
  * A typed account number or SSN is cut to its last four digits, whatever separates or mixes it; dates and money are
@@ -113,18 +126,21 @@ const isMoneyField = (field: string) => /balance|amount|limit|payment|past due|o
  * account number and blocks one that is not an item's.
  */
 export function maskLongNumbers(text: string, field?: string): string {
-  return text.replace(KEPT_OR_CANDIDATE, (match, kept: string | undefined, _candidate: string | undefined, at: number) => {
-    if (kept) return match;
+  return text.replace(KEPT_OR_CANDIDATE, (match, groups: string | undefined, _separator: string | undefined, kept: string | undefined, _token: string | undefined, at: number) => {
     const digits = match.replace(/\D/g, '');
-    if (/[A-Za-z]/.test(match)) {
-      if (digits.length < 5 || match.length < 8) return match;
-    } else {
-      if (digits.length < 7) return match;
-      const money = /^\d+$/.test(match) && ((field !== undefined && isMoneyField(field))
-        || MONEY_BEFORE.test(text.slice(0, at)) || /^\s*dollars\b/i.test(text.slice(at + match.length)));
-      if (money) return match;
+    const masked = `ending in ${digits.slice(-4)}`;
+    if (groups) {
+      const parts = groups.split(/\D+/);
+      if (parts.every(DAYS_LATE)) return match;
+      const ssn = parts.map(part => part.length).join('-') === '3-2-4';
+      return ssn || digits.length >= NEVER_MONEY ? masked : match;
     }
-    return `ending in ${digits.slice(-4)}`;
+    if (kept) return digits.length >= NEVER_MONEY ? masked : match;
+    if (/[A-Za-z]/.test(match)) return digits.length < 5 || match.length < 8 ? match : masked;
+    if (digits.length < 7) return match;
+    const money = /^\d+$/.test(match) && digits.length < NEVER_MONEY && ((field !== undefined && isMoneyField(field))
+      || MONEY_BEFORE.test(text.slice(0, at)) || /^\s*dollars\b/i.test(text.slice(at + match.length)));
+    return money ? match : masked;
   });
 }
 
@@ -143,7 +159,7 @@ export function chooseBureauLetterTemplate(facts: BureauLetterFacts, itemLabel =
   const openPossible = possible.find(stillOpen);
   if (openPossible) {
     return refuse(openPossible.deadline ? 'passed deadline' : 'response deadline',
-      `A dispute sent on ${shown(openPossible.date)} may be about ${itemLabel} and is still awaiting a response. Check it and record its response first.`);
+      `A dispute sent on ${shown(openPossible.date)} may be about ${itemLabel} and is still awaiting a response. If it is about a different item, confirm that in this item's facts in the dispute wizard. If not, record its response first.`);
   }
   if (earlier?.outcome === 'result_not_recorded') {
     return refuse('response result', `A response to the earlier dispute of ${itemLabel} was received but its result is not recorded. Record the result first.`);
@@ -172,7 +188,7 @@ export function chooseBureauLetterTemplate(facts: BureauLetterFacts, itemLabel =
 
   switch (earlier.outcome) {
     case 'combined_result':
-      return refuse('response result', `The dispute sent on ${shown(earlier.date)} covered several items and its result is not recorded per item, so a letter cannot say what happened to ${itemLabel}. Write this follow-up by hand.`);
+      return refuse('response result', `The dispute sent on ${shown(earlier.date)} covered several items and its result is not recorded per item, so a letter cannot say what happened to ${itemLabel}. Read the bureau's response and choose this item's result in its facts in the dispute wizard.`);
     case 'frivolous':
       return facts.staff.frivolousReason
         ? chosen('frivolous_reply')
@@ -181,7 +197,7 @@ export function chooseBureauLetterTemplate(facts: BureauLetterFacts, itemLabel =
     case 'no_response': {
       const answeredSince = possible.some(dispute => dispute.date > earlier.date && !OPEN_OUTCOMES.has(dispute.outcome));
       return answeredSince
-        ? refuse('response result', `A later dispute that may be about ${itemLabel} has a response, so the letter cannot say none was received. Check it first.`)
+        ? refuse('response result', `A later dispute that may be about ${itemLabel} has a response, so the letter cannot say none was received. If it is about a different item, confirm that in this item's facts in the dispute wizard.`)
         : chosen('missed_deadline');
     }
     case 'verified':

@@ -18,6 +18,10 @@ export interface StaffFactDraft {
   reported: string;
   accurate: string;
   frivolousReason: string;
+  /** This item's result when the last letter covered several; empty when not stated. */
+  earlierResult?: import('@/lib/bureau-letter-templates').EarlierItemResult | '';
+  /** Disputes that may be about this item are about another one. */
+  differentItem?: boolean;
 }
 
 export interface SelectedDisputeItemEntry {

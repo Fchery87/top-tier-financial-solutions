@@ -176,8 +176,10 @@ function staffFactsField(
     const item: StaffItemFacts = {
       ...(complete ? { wrongField: { field: typed(draft.field), reported: typed(draft.reported), accurate: typed(draft.accurate) } } : {}),
       ...(typed(draft.frivolousReason) ? { frivolousReason: typed(draft.frivolousReason) } : {}),
+      ...(draft.earlierResult ? { earlierResult: draft.earlierResult } : {}),
+      ...(draft.differentItem ? { differentItem: true as const } : {}),
     };
-    return item.wrongField || item.frivolousReason ? [[entry.payload.id, item]] : [];
+    return Object.keys(item).length > 0 ? [[entry.payload.id, item]] : [];
   });
   return facts.length > 0 ? { staffFactsByItem: Object.fromEntries(facts) } : {};
 }

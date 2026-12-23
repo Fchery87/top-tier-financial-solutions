@@ -227,7 +227,8 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
   const letterReasons = plan.targetRecipient === 'bureau'
     ? await bureauLetterReasons({ clientId: dispute.clientId, itemIds: [negativeItem.id], bureau: dispute.bureau, round: letterParams.round, reasonCodes: letterParams.reasonCodes })
     : { reasonCodes: letterParams.reasonCodes, metro2Violations: undefined, findingsByItem: {} as Record<string, string[]> };
-  const librarySelection = await selectLibraryForGeneration({
+  // The template writes a follow-up and a complaint, so no library letter is credited.
+  const librarySelection = prepared?.followUp || plan.targetRecipient === 'cfpb' ? undefined : await selectLibraryForGeneration({
     round: letterParams.round,
     targetRecipient: letterParams.targetRecipient,
     bureau: letterParams.itemData.bureau,

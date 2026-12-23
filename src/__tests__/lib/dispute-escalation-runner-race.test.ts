@@ -9,12 +9,13 @@ const persist = vi.hoisted(() => vi.fn());
 const generate = vi.hoisted(() => vi.fn());
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
+const selectLibrary = vi.hoisted(() => vi.fn(async () => ({ chosen: { id: 'library-1' } })));
 const upsert = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/settings-service', () => ({ upsertJsonSetting: upsert }));
 const log = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/server-logger', () => ({ logServerEvent: log }));
 vi.mock('@/lib/ai-letter-generator', () => ({ generateUniqueDisputeLetter: generate }));
-vi.mock('@/lib/letter-generation-library', () => ({ selectLibraryForGeneration: async () => null }));
+vi.mock('@/lib/letter-generation-library', () => ({ selectLibraryForGeneration: selectLibrary }));
 vi.mock('@/lib/disputes/bureau-letter-reasons', () => ({ bureauLetterReasons: async () => ({ reasonCodes: ['verification_required'] }) }));
 vi.mock('@/lib/high-risk-claim-gate', () => ({ decideHighRiskClaims: async () => ({ kind: 'approved', policyDecision: { approved: true }, evidencePacketIds: [] }) }));
 vi.mock('@/lib/letter-consumer-identity', () => ({ tryLoadLetterConsumerIdentity: async () => ({ ok: true, identity: {} }) }));
@@ -102,6 +103,20 @@ describe('escalating a dispute that may change while its letter is generated', (
     for (const clause of ['"disputes"."status" in', '"disputes"."response_received_at" is null', '"disputes"."escalation_ready_at" <=', '"clients"."archived_at" is null']) {
       expect(lockedWhere).toContain(clause);
     }
+  });
+
+  it('credits no library letter for a follow-up the template writes', async () => {
+    const { prepareBureauLetter } = await import('@/lib/disputes/bureau-letter-facts');
+    await expect(run()).resolves.toMatchObject({ escalated: 1 });
+    expect(selectLibrary).toHaveBeenCalledTimes(1);
+    dbMock.select.mockReset();
+    dbMock.select.mockReturnValueOnce(queryChain([candidate])).mockReturnValue(queryChain([]));
+    vi.mocked(prepareBureauLetter).mockResolvedValueOnce({ facts: {}, templates: { 'item-1': 'missed_deadline' }, warnings: [], followUp: true, enclosures: [], documentIds: [], evidencePacketIds: [] });
+
+    await expect(run()).resolves.toMatchObject({ escalated: 1 });
+
+    expect(selectLibrary).toHaveBeenCalledTimes(1);
+    expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({ selection: undefined }), tx);
   });
 
   it.each([

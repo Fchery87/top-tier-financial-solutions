@@ -9,7 +9,7 @@ import { clients, inquiryDisputes, personalInfoDisputes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { and, eq } from 'drizzle-orm';
 import { generateUniqueDisputeLetter, generateMultiItemDisputeLetter, DISPUTE_REASON_CODES } from '@/lib/ai-letter-generator';
-import { BureauTemplateRefusedError, bureauItemLabel, maskLongNumbers } from '@/lib/bureau-letter-templates';
+import { BureauTemplateRefusedError, EARLIER_ITEM_RESULTS, bureauItemLabel, maskLongNumbers } from '@/lib/bureau-letter-templates';
 import { prepareBureauLetter, type PreparedBureauLetter } from '@/lib/disputes/bureau-letter-facts';
 import { TEMPLATE_USED_NOTICE } from '@/lib/letter-generation-notice';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
@@ -72,6 +72,8 @@ const wrongFieldSchema = z.strictObject({ field: typedText(200), reported: typed
 const staffFactsSchema = z.record(z.string().min(1), z.strictObject({
   wrongField: wrongFieldSchema.optional(),
   frivolousReason: typedText(2000).transform(text => maskLongNumbers(text)).optional(),
+  earlierResult: z.enum(EARLIER_ITEM_RESULTS).optional(),
+  differentItem: z.literal(true).optional(),
 }));
 
 /** Fact fields this route no longer takes. */

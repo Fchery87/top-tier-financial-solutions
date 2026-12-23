@@ -1,6 +1,6 @@
 /** Ticket 21 review: history across report imports, combined results, per-item reasons, masking and templates. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { creditAccounts, disputeOutcomes, disputes, evidencePackets, negativeItems } from '@/db/schema';
+import { creditAccounts, disputeOutcomes, disputes, evidencePackets, inquiryDisputes, negativeItems, personalInfoDisputes } from '@/db/schema';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const rows = vi.hoisted(() => new Map<unknown, unknown[]>());
@@ -83,6 +83,33 @@ describe('earlier disputes after a new report import', () => {
     await expect(prepare()).rejects.toMatchObject({ code: 'BUREAU_TEMPLATE_REFUSED', missingFact: 'passed deadline' });
   });
 
+  it('writes a first letter past an open possible match once staff say it is another item', async () => {
+    reimported({ accountNumber: null, dateOpened: null });
+    rows.set(disputes, [dispute({ sentAt: new Date('2026-12-10T12:00:00Z'), responseDeadline: new Date('2027-01-09T12:00:00Z') })]);
+    const prepared = await prepare({ round: 1, staffFacts: { 'new-1': { differentItem: true } } });
+    expect(prepared.templates['new-1']).toBe('first_dispute');
+    expect(prepared.warnings.join(' ')).not.toMatch(/may be about/);
+  });
+
+  it('never lets staff set aside a dispute that is certainly about the item', async () => {
+    reimported();
+    rows.set(disputes, [dispute({ sentAt: new Date('2026-12-10T12:00:00Z'), responseDeadline: new Date('2027-01-09T12:00:00Z') })]);
+    await expect(prepare({ staffFacts: { 'new-1': { differentItem: true } } })).rejects.toMatchObject({ missingFact: 'passed deadline' });
+  });
+
+  it('treats accounts of one company opened years apart as different', async () => {
+    reimported({ accountNumber: null, dateOpened: new Date('2020-01-01') });
+    rows.set(disputes, [dispute({ sentAt: new Date('2026-12-10T12:00:00Z'), responseDeadline: new Date('2027-01-09T12:00:00Z') })]);
+    const prepared = await prepare({ round: 1 });
+    expect(prepared.facts['new-1'].possibleEarlier).toEqual([]);
+  });
+
+  it('remembers a method-of-verification request made under the old item id', async () => {
+    reimported();
+    rows.set(disputes, [dispute({ outcome: 'verified', letterContextSnapshot: JSON.stringify({ items: [{ id: 'old-1', kind: 'tradeline', creditorName: 'Alpha Collections', bureauTemplate: 'method_of_verification' }] }) })]);
+    await expect(prepare()).rejects.toMatchObject({ missingFact: 'new facts' });
+  });
+
   it('leaves another account alone and warns that round 2 has no history', async () => {
     reimported({ accountNumber: 'XXXX9999' });
     rows.set(disputes, [dispute()]);
@@ -99,6 +126,45 @@ describe('an inquiry imported again', () => {
     expect(prepared.facts['new-inquiry'].earlier).toEqual([]);
     expect(prepared.warnings.join(' ')).toMatch(/may be about Alpha Lending/);
   });
+
+  const inquiry = (id: string, creditReportId: string, inquiryDate: string) => ({ id, clientId: 'client-1', creditReportId, creditorName: 'Alpha Lending', inquiryDate: new Date(inquiryDate), inquiryType: 'hard' });
+  const forInquiry = (list: unknown[]) => {
+    rows.set(inquiryDisputes, list);
+    rows.set(disputes, [dispute({ negativeItemId: null, itemKind: 'inquiry', itemId: 'old-inquiry', creditorName: 'Alpha Lending' })]);
+    return prepare({ items: [{ id: 'new-inquiry', kind: 'inquiry', label: 'Alpha Lending', name: 'Alpha Lending', itemType: 'inquiry' }] });
+  };
+  it('recognises the same company and date on a newer report', async () => {
+    expect((await forInquiry([inquiry('old-inquiry', 'r1', '2026-05-01'), inquiry('new-inquiry', 'r2', '2026-05-01')])).templates['new-inquiry']).toBe('missed_deadline');
+  });
+  it.each([
+    ['another date', 'r2', '2026-06-01'],
+    ['another entry of the same report', 'r1', '2026-05-01'],
+  ])('treats %s as a different inquiry', async (_name, report, date) => {
+    const prepared = await forInquiry([inquiry('old-inquiry', 'r1', '2026-05-01'), inquiry('new-inquiry', report, date)]);
+    expect(prepared.facts['new-inquiry']).toMatchObject({ earlier: [], possibleEarlier: [] });
+  });
+  it('is unsure when the newer report lists two alike', async () => {
+    const prepared = await forInquiry([inquiry('old-inquiry', 'r1', '2026-05-01'), inquiry('new-inquiry', 'r2', '2026-05-01'), inquiry('twin', 'r2', '2026-05-01')]);
+    expect(prepared.facts['new-inquiry'].earlier).toEqual([]);
+    expect(prepared.facts['new-inquiry'].possibleEarlier).toHaveLength(1);
+  });
+});
+
+describe('personal information imported again', () => {
+  const info = (id: string, creditReportId: string, value: string) => ({ id, clientId: 'client-1', creditReportId, bureau: 'experian', type: 'address', value });
+  const forInfo = (list: unknown[]) => {
+    rows.set(personalInfoDisputes, list);
+    rows.set(disputes, [dispute({ negativeItemId: null, itemKind: 'personal_info', itemId: 'old-info', sentAt: new Date('2026-12-10T12:00:00Z'), responseDeadline: new Date('2027-01-09T12:00:00Z') })]);
+    return prepare({ round: 1, items: [{ id: 'new-info', kind: 'personal_info', label: 'Address', name: 'Personal Information', itemType: 'personal_info_address' }] });
+  };
+  it('does not let an open dispute of one address block another', async () => {
+    const prepared = await forInfo([info('old-info', 'r1', '1 Old Rd'), info('new-info', 'r2', '9 Other St')]);
+    expect(prepared.templates['new-info']).toBe('first_dispute');
+    expect(prepared.warnings.join(' ')).not.toMatch(/may be about/);
+  });
+  it('recognises the same address', async () => {
+    await expect(forInfo([info('old-info', 'r1', '1 Old Rd'), info('new-info', 'r2', '1 OLD RD.')])).rejects.toMatchObject({ missingFact: 'passed deadline' });
+  });
 });
 
 describe('a combined earlier dispute', () => {
@@ -111,6 +177,17 @@ describe('a combined earlier dispute', () => {
   it.each(['verified', 'deleted', 'updated', 'frivolous'])('refuses to state one recorded %s result about an item', async (outcome) => {
     rows.set(disputes, [combined({ outcome, responseReceivedAt: new Date('2026-10-20') })]);
     await expect(prepare({ staffFacts: { 'new-1': { frivolousReason: 'Too vague' } } })).rejects.toMatchObject({ missingFact: 'response result', message: expect.stringMatching(/several items|not recorded per item/i) });
+  });
+
+  it('writes the follow-up once staff give this item its own result', async () => {
+    rows.set(disputes, [combined({ outcome: 'updated', responseReceivedAt: new Date('2026-10-20') })]);
+    expect((await prepare({ staffFacts: { 'new-1': { earlierResult: 'verified' } } })).templates['new-1']).toBe('method_of_verification');
+    expect((await prepare({ staffFacts: { 'new-1': { earlierResult: 'frivolous', frivolousReason: 'Too vague' } } })).templates['new-1']).toBe('frivolous_reply');
+  });
+
+  it('keeps a result recorded for one item over what staff state', async () => {
+    rows.set(disputes, [dispute({ negativeItemId: 'new-1', itemId: 'new-1', outcome: 'deleted' })]);
+    expect((await prepare({ staffFacts: { 'new-1': { earlierResult: 'verified' } } })).facts['new-1'].earlier[0].outcome).toBe('deleted');
   });
 
   it('applies a missed deadline to every item', async () => {
@@ -161,12 +238,21 @@ describe('masking', () => {
     ['4111 1111 1111 1111', 'ending in 1111'],
     ['SSN 123-45-6789', 'SSN ending in 6789'],
     ['account 123456789', 'account ending in 6789'],
+    ['4111.1111.1111.1111', 'ending in 1111'],
+    ['4111/1111/1111/1111', 'ending in 1111'],
+    ['4111,1111,1111,1111', 'ending in 1111'],
+    ['12 34 56 78 90 12', 'ending in 9012'],
+    ['3782 822463 10005', 'ending in 0005'],
+    ['123.45.6789', 'ending in 6789'],
+    ['credit 123456789', 'credit ending in 6789'],
+    ['balance 4111111111111111', 'balance ending in 1111'],
+    ['$4111111111111111', 'ending in 1111'],
   ])('masks %s', async (text, expected) => {
     const { maskLongNumbers } = await import('@/lib/bureau-letter-templates');
     expect(maskLongNumbers(text)).toBe(expected);
   });
 
-  it.each(['1250000 dollars', 'The balance is 1250000', 'Amount: 1,250,000', '$1250000', '2024-01-05', '30 60 90 120', 'Metro2 format'])('leaves %s alone', async (text) => {
+  it.each(['1250000 dollars', 'The balance is 1250000', 'Amount: 1,250,000', '$1250000', '2024-01-05', '30 60 90 120', '30 60 90 120 150 180', '05/01/2026', '01.05.2026', '1234.56 and 78.90', 'Metro2 format'])('leaves %s alone', async (text) => {
     const { maskLongNumbers } = await import('@/lib/bureau-letter-templates');
     expect(maskLongNumbers(text)).toBe(text);
   });
@@ -175,6 +261,8 @@ describe('masking', () => {
     const { maskLongNumbers } = await import('@/lib/bureau-letter-templates');
     expect(maskLongNumbers('1250000', 'balance')).toBe('1250000');
     expect(maskLongNumbers('1250000', 'account number')).toBe('ending in 0000');
+    expect(maskLongNumbers('4111111111111111', 'balance')).toBe('ending in 1111');
+    expect(maskLongNumbers('123456789', 'payment status')).toBe('ending in 6789');
   });
 });
 
@@ -251,9 +339,34 @@ describe('client evidence', () => {
     expect((await facts()).map(fact => fact.evidencePacketId)).toEqual(['p1']);
   });
 
+  it('stays new when only the CFPB was sent it', async () => {
+    rows.set(evidencePackets, [packet]);
+    rows.set(disputes, [
+      dispute({ escalationPath: 'cfpb', evidenceDocumentIds: JSON.stringify(['doc-1']) }),
+      dispute({ escalationPath: null, policyDecision: JSON.stringify({ targetRecipient: 'cfpb' }), evidenceDocumentIds: JSON.stringify(['doc-1']) }),
+    ]);
+    expect((await facts()).map(fact => fact.evidencePacketId)).toEqual(['p1']);
+  });
+
   it('is used once a letter enclosing it was sent to this bureau', async () => {
     rows.set(evidencePackets, [packet]);
     rows.set(disputes, [dispute({ evidenceDocumentIds: JSON.stringify(['doc-1', 'doc-9']) })]);
     expect(await facts()).toEqual([]);
+  });
+});
+
+describe('saving a frivolous reply again', () => {
+  it('reads the quoted words from the stored facts, and excuses only those', async () => {
+    const { buildLetterContextSnapshot } = await import('@/lib/dispute-draft-generator');
+    const { buildLetterLintContextForDispute } = await import('@/lib/letter-lint-context');
+    const { lintGeneratedLetter } = await import('@/lib/letter-lint');
+    const reason = 'It appears to be sent on behalf of the consumer by a third party.';
+    const context = buildLetterLintContextForDispute({
+      reasonCodes: ['verification_required'],
+      letterContextSnapshot: buildLetterContextSnapshot({ reasonCodes: ['verification_required'], items: [{ id: 'new-1', kind: 'tradeline', creditorName: 'Alpha Collections', staffFacts: { frivolousReason: reason } }] }),
+    });
+    const voice = (text: string) => lintGeneratedLetter(text, context).findings.filter(finding => finding.code === 'company_voice');
+    expect(voice('You gave this reason: "It appears to be sent on behalf of the consumer by a third party".')).toEqual([]);
+    expect(voice('I write on behalf of the consumer.')).toHaveLength(1);
   });
 });

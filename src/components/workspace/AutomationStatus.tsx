@@ -50,7 +50,7 @@ const ITEM_KIND_WORDS: Record<FollowUpItemKind, string> = {
 const MISSING_FACT_WORDS: Record<FollowUpMissingFact, string> = {
   'passed deadline': 'The bureau\u2019s response deadline has not passed yet.',
   'response deadline': 'No response deadline is recorded. Record the bureau\u2019s response first.',
-  'response result': 'A response was received but its result is not recorded. Record the result first.',
+  'response result': 'The result for this item is not recorded. Record it, or if the letter covered several items, choose this item\u2019s result in the dispute wizard.',
   'frivolous-notice reason': 'The bureau called the dispute frivolous. Enter the reason it gave in the dispute wizard.',
   'new facts': 'It was already verified after a method-of-verification request and there are no new facts to send.',
   'reporting-period end': 'The reporting period is not shown to have ended.',
