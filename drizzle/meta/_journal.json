@@ -526,6 +526,13 @@
       "when": 1797831784136,
       "tag": "0074_creditor_address_book",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797993772449,
+      "tag": "0075_fearless_morlun",
+      "breakpoints": true
     }
   ]
 }

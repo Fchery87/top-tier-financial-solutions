@@ -449,7 +449,9 @@ export const DISCLOSURE_TEXTS = {
   fee_disclosure: 'Under federal law (Credit Repair Organizations Act) and New York law (GBL Article 28-BB), no fees may be charged until services have been fully performed. You will not be charged any fee in advance of services being rendered.',
   ny_adverse_data: 'Under New York law, most adverse information may be reported for 7 years. Bankruptcy may be reported for 10 years. You have the right to add a 100-word statement disputing any information in your file.',
   information_statement: 'I acknowledge that I have received and read the Consumer Information Statement as required by New York General Business Law § 458-d BEFORE signing this Agreement.',
-};
+} as const;
+
+export type DisclosureType = keyof typeof DISCLOSURE_TEXTS;
 
 export const REQUIRED_DISCLOSURES_NY = [
   'right_to_cancel',
@@ -459,4 +461,4 @@ export const REQUIRED_DISCLOSURES_NY = [
   'fee_disclosure',
   'ny_adverse_data',
   'information_statement',
-];
+] as const satisfies readonly DisclosureType[];

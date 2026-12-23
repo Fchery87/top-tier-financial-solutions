@@ -1497,7 +1497,15 @@ export const evidencePacketsRelations = relations(evidencePackets, ({ one }) => 
 
 // Enums for compliance
 export const agreementStatusEnum = pgEnum('agreement_status', ['draft', 'pending', 'signed', 'cancelled', 'expired']);
-export const disclosureTypeEnum = pgEnum('disclosure_type', ['right_to_cancel', 'no_guarantee', 'credit_bureau_rights', 'written_contract', 'fee_disclosure']);
+export const disclosureTypeEnum = pgEnum('disclosure_type', [
+  'right_to_cancel',
+  'no_guarantee',
+  'credit_bureau_rights',
+  'written_contract',
+  'fee_disclosure',
+  'ny_adverse_data',
+  'information_statement',
+]);
 export const invoiceStatusEnum = pgEnum('invoice_status', ['draft', 'pending', 'paid', 'void', 'refunded']);
 export const messageThreadStatusEnum = pgEnum('message_thread_status', ['open', 'closed', 'archived']);
 export const senderTypeEnum = pgEnum('sender_type', ['admin', 'client']);
