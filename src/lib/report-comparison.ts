@@ -108,6 +108,15 @@ function covers(data: ReportData, bureau: SpecificBureau) {
   return reportCoversBureau(scope, bureau, data.accounts) || data.negativeItems.some(item => present(item, bureau));
 }
 
+/**
+ * Bureaus both reports should cover but only one shows anything for. Rows missing at a bureau are either all removed or
+ * never read (an empty or failed parse, or a cleared bureau flag), and nothing stored tells them apart, so neither is claimed.
+ */
+function unknownCoverage(older: ReportData, newer: ReportData): SpecificBureau[] {
+  const inScope = (data: ReportData, bureau: SpecificBureau) => ['combined', bureau].includes(canonicalBureau(data.report.bureau ?? 'combined') ?? '');
+  return SPECIFIC_BUREAUS.filter(bureau => inScope(older, bureau) && inScope(newer, bureau) && covers(older, bureau) !== covers(newer, bureau));
+}
+
 function facts(data: ReportData, other: ReportData) {
   const accounts = new Map(data.accounts.map(row => [row.id, row]));
   const result: PullComparisonNegativeItem[] = [];
@@ -172,6 +181,7 @@ export function compareReportData(older: ReportData, newer: ReportData) {
   const balance = (data: ReportData, bureau: SpecificBureau) => data.accounts.reduce((sum, row) =>
     sum + (canonicalBureau(row.bureau) === bureau ? row.balance ?? 0 : 0), 0);
   return {
+    coverage_unknown: unknownCoverage(older, newer),
     items_removed: removed, items_removed_count: removed.length,
     items_added: added, items_added_count: added.length,
     accounts_removed: diff.removedAccounts.map(label), accounts_added: diff.newAccounts.map(label),
@@ -186,7 +196,7 @@ export function compareReportData(older: ReportData, newer: ReportData) {
 
 export type GridComparison =
   | { status: 'compared'; previousReportId: string; newCount: number; removedCount: number; changedCount: number;
-      newItemIds: string[]; changedItemIds: string[]; newAccountRowIds: string[] }
+      newItemIds: string[]; changedItemIds: string[]; newAccountRowIds: string[]; coverageUnknown: SpecificBureau[] }
   | { status: 'review_required'; previousReportId: string }
   | { status: 'no_previous' };
 
@@ -199,5 +209,6 @@ export function gridComparisonFor(older: ReportData, newer: ReportData): GridCom
     newItemIds: [...new Set(diff.added.map(row => row.newerId))],
     changedItemIds: [...new Set(diff.updated.map(row => row.newerId))],
     newAccountRowIds: diff.newAccounts.map(row => row.id),
+    coverageUnknown: unknownCoverage(older, newer),
   };
 }

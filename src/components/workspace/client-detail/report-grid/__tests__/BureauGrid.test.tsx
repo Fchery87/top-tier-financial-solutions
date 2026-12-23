@@ -215,7 +215,7 @@ describe('BureauGrid', () => {
       accounts,
       comparison: {
         status: 'compared', previousReportId: 'r0', newCount: 1, removedCount: 2, changedCount: 1,
-        newItemIds: [], changedItemIds: ['ni-m'], newAccountRowIds: ['ex2'],
+        newItemIds: [], changedItemIds: ['ni-m'], newAccountRowIds: ['ex2'], coverageUnknown: ['equifax'],
       },
     });
     expect(screen.getByRole('region', { name: 'Report summary' })).toHaveTextContent('1 new · 2 removed · 1 changed');

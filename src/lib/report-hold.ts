@@ -22,3 +22,13 @@ export function pendingIngestion(raw: string | null | undefined): boolean {
 export function isHeldReparse(report: { parserReviewStatus: string | null; rawData: string | null | undefined }): boolean {
   return report.parserReviewStatus !== 'approved' && pendingIngestion(report.rawData);
 }
+
+/** The reports uploaded before this one whose held re-parse can keep its billing checks pending. */
+export function heldReportsBefore<T extends { id: string; uploadedAt: Date | null; parserReviewStatus: string | null; rawData: string | null }>(
+  report: Pick<T, 'id' | 'uploadedAt'>,
+  reports: readonly T[],
+): T[] {
+  const uploaded = report.uploadedAt?.getTime();
+  return reports.filter((other) => other.id !== report.id && isHeldReparse(other)
+    && (uploaded === undefined || !other.uploadedAt || other.uploadedAt.getTime() <= uploaded));
+}

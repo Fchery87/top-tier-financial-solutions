@@ -33,6 +33,18 @@ describe('compareReportData', () => {
     next.negativeItems[1] = item('n3', 'Capital One', { onTransunion: false, correctedFields: ['on_transunion'] });
     expect(compareReportData(older(), next).items_removed.map(i => i.id)).toContain('o3');
   });
+
+  it('says coverage is unknown when staff clear the last flag on a report with no accounts', () => {
+    const single = (id: string, items: ReportData['negativeItems']): ReportData => ({ report: { ...report(id, 'approved'), bureau: 'transunion' }, accounts: [], negativeItems: items });
+    const before = single('old', [item('o1', 'Midland', { onTransunion: true })]);
+    const cleared = single('new', [item('n1', 'Midland', { onTransunion: false, correctedFields: ['on_transunion'] })]);
+    expect(compareReportData(before, cleared)).toMatchObject({ items_removed: [], coverage_unknown: ['transunion'] });
+    expect(gridComparisonFor(before, cleared)).toMatchObject({ removedCount: 0, coverageUnknown: ['transunion'] });
+    // An empty parse is not a removal either, and a report for another bureau was never expected to show this one.
+    expect(compareReportData(before, single('empty', []))).toMatchObject({ items_removed: [], coverage_unknown: ['transunion'] });
+    expect(compareReportData(before, { ...cleared, report: { ...cleared.report, bureau: 'experian' } }).coverage_unknown).toEqual([]);
+  });
+
   const pull = (id: string, balance: number, experian: boolean): ReportData => ({
     report: { ...report(id, 'approved'), bureau: 'combined', parseStatus: 'completed' },
     accounts: ['transunion', 'experian', 'equifax'].map(bureau => ({
@@ -101,6 +113,7 @@ describe('gridComparisonFor', () => {
       newItemIds: ['n4'],
       changedItemIds: ['n2'],
       newAccountRowIds: ['na3'],
+      coverageUnknown: [],
     });
   });
 });

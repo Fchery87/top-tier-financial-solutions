@@ -39,6 +39,7 @@ import { loadTimelineFindings } from './item-timeline-loader';
 import { collectItemFindings } from './letter-findings';
 import { bureauName, type TimelineFinding } from './item-timeline';
 import { runPostImportBilling } from './post-import-billing';
+import { retryBillingWaitingOn } from './billing-retry';
 import { loadComparableTradelines } from './cross-bureau-loader';
 import { normalizeCreditReport } from './credit-report-normalization/normalize-report';
 import { requiresNormalizationReview } from './credit-report-normalization/review-gate';
@@ -248,12 +249,17 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       return persistParsedReport(tx, { ...report, ...owner }, parsedData, options, claimedAt, now);
     });
     // Hooks and billing use other connections and must see committed results.
-    if (!report.parsedAt && !options.reviewDecision) {
+    // Every successful ingest repeats the notice, so one that failed the first time is retried. It only closes requests
+    // still waiting that were opened before the upload: a request it already closed, or a newer one, is left alone.
+    const firstImport = !report.parsedAt && !options.reviewDecision;
+    if (firstImport || report.uploadedAt) {
       await onCreditReportImported(report.clientId, report.serviceEngagementId ?? null, report.uploadedAt ?? now);
     }
     if (status === 'approved') {
       const pending = await runPostImportBilling({ reportId, now: new Date(), claimedAt });
       await releaseReportClaim(reportId, claimedAt, pending);
+      // Only a report parsed before can be the original report that newer billing checks were waiting on.
+      if (report.parsedAt) await retryBillingWaitingOn(reportId);
       return pending;
     }
   } catch (error) {
