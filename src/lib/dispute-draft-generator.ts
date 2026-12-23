@@ -119,6 +119,9 @@ export function buildLetterContextSnapshot(input: {
       itemType: item.itemType || undefined,
       amount: item.amount ?? undefined,
       dateReported: item.dateReported || item.inquiryDate || undefined,
+      ...(item.bureauTemplateFacts
+        ? { bureauTemplateFacts: String(encryptDisputeData({ disputedFields: JSON.stringify(item.bureauTemplateFacts) }).disputedFields || '') }
+        : {}),
     })),
     ...(encryptedFacts ? { bureauTemplateFacts: encryptedFacts } : {}),
   });
@@ -134,6 +137,12 @@ export function buildGenerationMetadata(selection?: Selection | null): string {
 }
 
 function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
+  const storedTemplateFacts = input.bureauTemplateFacts ?? (input.items.some(item => item.bureauTemplateFacts)
+    ? { items: input.items.reduce<Record<string, BureauLetterFacts>>((facts, item) => {
+      if (item.id && item.bureauTemplateFacts) facts[item.id] = item.bureauTemplateFacts;
+      return facts;
+    }, {}) } as unknown as BureauLetterFacts
+    : undefined);
   return {
     clientId: input.clientId,
     serviceEngagementId: input.serviceEngagementId || null,
@@ -158,8 +167,8 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
       items: input.items,
       bureauTemplateFacts: input.bureauTemplateFacts,
     }),
-    ...(input.bureauTemplateFacts
-      ? { disputedFields: String(encryptDisputeData({ disputedFields: JSON.stringify(input.bureauTemplateFacts) }).disputedFields || '') }
+    ...(storedTemplateFacts
+      ? { disputedFields: String(encryptDisputeData({ disputedFields: JSON.stringify(storedTemplateFacts) }).disputedFields || '') }
       : {}),
     letterTemplateId: input.letterTemplateId || input.selection?.chosen?.id || null,
     generatedByAi: input.generatedByAi,

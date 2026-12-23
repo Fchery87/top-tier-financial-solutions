@@ -136,12 +136,12 @@ class DrizzleEncryptionRotationRepository implements EncryptionRotationRepositor
       }
       case 'disputes': {
         const rows = await db
-          .select({ id: disputes.id, creditorName: disputes.creditorName })
+          .select({ id: disputes.id, creditorName: disputes.creditorName, disputedFields: disputes.disputedFields, letterContextSnapshot: disputes.letterContextSnapshot })
           .from(disputes)
           .where(input.afterId ? gt(disputes.id, input.afterId) : undefined)
           .orderBy(asc(disputes.id))
           .limit(input.limit);
-        return rows.map((row) => ({ id: row.id, values: { creditorName: row.creditorName } }));
+        return rows.map((row) => ({ id: row.id, values: { creditorName: row.creditorName, disputedFields: row.disputedFields, letterContextSnapshot: row.letterContextSnapshot } }));
       }
       case 'bank_authorizations': {
         const rows = await db
@@ -402,7 +402,11 @@ function negativeItemRotationValues(values: Record<string, string>): Partial<typ
 }
 
 function disputeRotationValues(values: Record<string, string>): Partial<typeof disputes.$inferInsert> {
-  return values.creditorName === undefined ? {} : { creditorName: values.creditorName };
+  return {
+    ...(values.creditorName === undefined ? {} : { creditorName: values.creditorName }),
+    ...(values.disputedFields === undefined ? {} : { disputedFields: values.disputedFields }),
+    ...(values.letterContextSnapshot === undefined ? {} : { letterContextSnapshot: values.letterContextSnapshot }),
+  };
 }
 
 function consumerProfileRotationValues(values: Record<string, string>): Partial<typeof consumerProfiles.$inferInsert> {
