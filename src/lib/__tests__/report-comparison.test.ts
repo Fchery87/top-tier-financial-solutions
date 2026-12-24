@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { comparisonGaps } from '@/lib/report-comparison-notes';
 import { compareReportData, gridComparisonFor, reviewReportPulls, type ReportData } from '@/lib/report-comparison';
 
 const report = (id: string, parserReviewStatus: string | null) => ({ id, parserReviewStatus, parseStatus: 'completed' }) as ReportData['report'];
@@ -32,6 +33,15 @@ describe('compareReportData', () => {
     const next = newer();
     next.negativeItems[1] = item('n3', 'Capital One', { onTransunion: false, correctedFields: ['on_transunion'] });
     expect(compareReportData(older(), next).items_removed.map(i => i.id)).toContain('o3');
+  });
+
+  it('counts items and accounts that read the same instead of dropping them silently', () => {
+    const tu = (id: string, items: ReportData['negativeItems'], accounts: ReportData['accounts'] = []): ReportData => ({ report: { ...report(id, 'approved'), bureau: 'transunion' }, accounts, negativeItems: items });
+    const two = [item('o1', 'Midland', { onTransunion: true }), item('o2', 'Midland', { onTransunion: true })];
+    const other = item('x', 'LVNV', { onTransunion: true });
+    const result = compareReportData(tu('old', [...two, other], [account('a1', 'Midland'), account('a2', 'Midland')]), tu('new', [{ ...other, id: 'y' }]));
+    expect(result).toMatchObject({ items_removed: [], ambiguous_items: 2, ambiguous_accounts: 2 });
+    expect(comparisonGaps({ coverageUnknown: [], unplacedItems: 0, ambiguousItems: 2, ambiguousAccounts: 0 })).toEqual([expect.stringMatching(/^2 negative items could not be told apart/)]);
   });
 
   it('names the bureau of an item the report does not cover, and counts no change for it', () => {
@@ -126,7 +136,7 @@ describe('gridComparisonFor', () => {
       changedItemIds: ['n2'],
       newAccountRowIds: ['na3'],
       coverageUnknown: [],
-      unplacedItems: 0,
+      unplacedItems: 0, ambiguousItems: 0, ambiguousAccounts: 0,
     });
   });
 });

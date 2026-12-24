@@ -8,7 +8,7 @@ const report = (id: string) => ({ id, file_name: `${id}.html`, bureau: 'transuni
 
 it('never says "no changes" while a bureau could not be compared', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ comparison: {
-    items_removed: [], items_removed_count: 0, items_added: [], items_added_count: 0, coverage_unknown: ['transunion'], unplaced_items: 0,
+    items_removed: [], items_removed_count: 0, items_added: [], items_added_count: 0, coverage_unknown: ['transunion'], unplaced_items: 0, ambiguous_items: 0, ambiguous_accounts: 0,
     score_changes: null, older_total_negative_items: 1, newer_total_negative_items: 1,
     summary: { is_improvement: false, net_items_removed: 0, has_wins: false },
   } })));

@@ -65,6 +65,8 @@ interface ComparisonResult {
   items_added_count: number;
   coverage_unknown: SpecificBureau[];
   unplaced_items: number;
+  ambiguous_items: number;
+  ambiguous_accounts: number;
   score_changes: {
     by_bureau: Array<{
       bureau: string;
@@ -93,7 +95,7 @@ interface ProgressTabProps {
 
 export function ProgressTab({ clientId, creditReports, scoreHistory, disputes }: ProgressTabProps) {
   const [comparison, setComparison] = React.useState<ComparisonResult | null>(null);
-  const gaps = comparison ? comparisonGaps({ coverageUnknown: comparison.coverage_unknown, unplacedItems: comparison.unplaced_items }) : [];
+  const gaps = comparison ? comparisonGaps({ coverageUnknown: comparison.coverage_unknown, unplacedItems: comparison.unplaced_items, ambiguousItems: comparison.ambiguous_items, ambiguousAccounts: comparison.ambiguous_accounts }) : [];
   const [loading, setLoading] = React.useState(false);
   const [selectedReports, setSelectedReports] = React.useState<{ older: string; newer: string } | null>(null);
 

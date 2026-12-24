@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { and, asc, eq, isNull, lt, ne, or } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditReports, paymentAuditLog } from '@/db/schema';
-import { BILLING_PENDING, PROCESSING_STALE_MS, releaseReportClaim } from '@/lib/credit-report-claim';
+import { APPROVAL_PENDING, BILLING_PENDING, PROCESSING_STALE_MS, releaseReportClaim } from '@/lib/credit-report-claim';
 import { otherHeldReports } from '@/lib/report-hold';
 import { runPostImportBilling } from '@/lib/post-import-billing';
 import { logServerEvent } from '@/lib/server-logger';
@@ -52,9 +52,11 @@ export async function finishPendingBilling(reportId: string): Promise<'retry' | 
 }
 
 async function waitsOnHeldReport(reportId: string, clientId: string): Promise<boolean> {
-  const reports = await db.select({ id: creditReports.id, parserReviewStatus: creditReports.parserReviewStatus, rawData: creditReports.rawData })
+  const reports = await db.select({ id: creditReports.id, parserReviewStatus: creditReports.parserReviewStatus, rawData: creditReports.rawData, parseStatus: creditReports.parseStatus, parseError: creditReports.parseError })
     .from(creditReports).where(eq(creditReports.clientId, clientId));
-  return otherHeldReports(reportId, reports).length > 0;
+  // An approved original still being read in cannot be cited yet, and its own approval ends with a retry.
+  return otherHeldReports(reportId, reports).length > 0
+    || reports.some((other) => other.id !== reportId && other.parseStatus === 'processing' && other.parseError === APPROVAL_PENDING);
 }
 
 /** Enough for approvals that overlap one another; a report that fails for another reason must not loop. */

@@ -48,6 +48,14 @@ function changedFields(older: PullComparisonNegativeItem, newer: PullComparisonN
   return fields;
 }
 
+/** Rows left out because their report lists more than one that reads the same. The larger side counts. */
+function ambiguousRows<T>(older: T[], newer: T[], key: (row: T) => string): number {
+  const count = (rows: T[]) => rows.reduce((counts, row) => counts.set(key(row), (counts.get(key(row)) ?? 0) + 1), new Map<string, number>());
+  const [before, after] = [count(older), count(newer)];
+  return [...new Set([...before.keys(), ...after.keys()])]
+    .map(id => Math.max(before.get(id) ?? 0, after.get(id) ?? 0)).filter(rows => rows > 1).reduce((sum, rows) => sum + rows, 0);
+}
+
 export function compareCreditReportPulls(input: PullComparisonInput) {
   const newerByKey = uniqueIndex(input.newerNegativeItems, itemKey);
   const olderByKey = uniqueIndex(input.olderNegativeItems, itemKey);
@@ -158,8 +166,10 @@ function debt(rows: Account[]) {
   return total;
 }
 
+const accountKey = (row: Account) => JSON.stringify([canonicalBureau(row.bureau), identity(row)]);
+
 function accountChanges(from: ReportData, to: ReportData) {
-  const key = (row: Account) => JSON.stringify([canonicalBureau(row.bureau), identity(row)]);
+  const key = accountKey;
   const prior = uniqueIndex(from.accounts, key);
   const changes: Account[] = [];
   for (const [id, row] of uniqueIndex(to.accounts, key)) {
@@ -176,8 +186,9 @@ function displayItem(row: Item, bureau: string | null) {
 }
 
 function changes(older: ReportData, newer: ReportData) {
-  const items = compareCreditReportPulls({ olderNegativeItems: facts(older, newer), newerNegativeItems: facts(newer, older) });
-  return { ...items, newAccounts: accountChanges(older, newer), removedAccounts: accountChanges(newer, older) };
+  const [before, after] = [facts(older, newer), facts(newer, older)];
+  const items = compareCreditReportPulls({ olderNegativeItems: before, newerNegativeItems: after });
+  return { ...items, ambiguousItems: ambiguousRows(before, after, itemKey), ambiguousAccounts: ambiguousRows(older.accounts, newer.accounts, accountKey), newAccounts: accountChanges(older, newer), removedAccounts: accountChanges(newer, older) };
 }
 
 export function compareReportData(older: ReportData, newer: ReportData) {
@@ -191,6 +202,7 @@ export function compareReportData(older: ReportData, newer: ReportData) {
     sum + (canonicalBureau(row.bureau) === bureau ? row.balance ?? 0 : 0), 0);
   return {
     coverage_unknown: unknownCoverage(older, newer), unplaced_items: unplacedItems(older, newer),
+    ambiguous_items: diff.ambiguousItems, ambiguous_accounts: diff.ambiguousAccounts,
     items_removed: removed, items_removed_count: removed.length,
     items_added: added, items_added_count: added.length,
     accounts_removed: diff.removedAccounts.map(label), accounts_added: diff.newAccounts.map(label),
@@ -205,7 +217,7 @@ export function compareReportData(older: ReportData, newer: ReportData) {
 
 export type GridComparison =
   | { status: 'compared'; previousReportId: string; newCount: number; removedCount: number; changedCount: number;
-      newItemIds: string[]; changedItemIds: string[]; newAccountRowIds: string[]; coverageUnknown: SpecificBureau[]; unplacedItems: number }
+      newItemIds: string[]; changedItemIds: string[]; newAccountRowIds: string[]; coverageUnknown: SpecificBureau[]; unplacedItems: number; ambiguousItems: number; ambiguousAccounts: number }
   | { status: 'review_required'; previousReportId: string }
   | { status: 'no_previous' };
 
@@ -220,5 +232,6 @@ export function gridComparisonFor(older: ReportData, newer: ReportData): GridCom
     newAccountRowIds: diff.newAccounts.map(row => row.id),
     coverageUnknown: unknownCoverage(older, newer),
     unplacedItems: unplacedItems(older, newer),
+    ambiguousItems: diff.ambiguousItems, ambiguousAccounts: diff.ambiguousAccounts,
   };
 }

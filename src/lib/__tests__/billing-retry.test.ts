@@ -73,6 +73,15 @@ describe('retryBillingWaitingOn', () => {
     expect(release).toHaveBeenLastCalledWith('p1', expect.any(Date), undefined);
   });
 
+  it('leaves it for an approval that is still reading its report in', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1' }])).mockReturnValueOnce(waiting('p1'))
+      .mockReturnValueOnce(queryChain([report('p1', false), { ...report('b2', false), parseStatus: 'processing', parseError: 'Approval ingestion pending' }]));
+    dbMock.update.mockReturnValue(queryChain([{ id: 'p1' }]));
+    billing.mockResolvedValue('retry');
+    await retryBillingWaitingOn('b1');
+    expect(billing).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves it for the next approval while a report is held, and never loops', async () => {
     overlap(true);
     billing.mockResolvedValue('retry');
