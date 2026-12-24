@@ -150,4 +150,13 @@ describe('maskLongNumbers', () => {
   ])('%s', (input, expected) => {
     expect(maskLongNumbers(input)).toBe(expected);
   });
+
+  it.each([
+    ['account number', '1234 5678', 'ending in 5678'],
+    ['Acct #', '1234 567', 'ending in 4567'],
+    ['account status', '1234 5678', '1234 5678'],
+    ['balance', '1234 5678', '1234 5678'],
+  ])('masks a short spaced number only when the field is an account number (%s)', (field, input, expected) => {
+    expect(maskLongNumbers(input, field)).toBe(expected);
+  });
 });

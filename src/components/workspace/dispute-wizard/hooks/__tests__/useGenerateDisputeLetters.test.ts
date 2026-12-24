@@ -102,6 +102,23 @@ describe('useGenerateDisputeLetters', () => {
     ].join('\n'));
   });
 
+  it('generates the ready items when only a blocked item has a half-filled wrong field', async () => {
+    const generateLettersFromPlan = vi.fn(async () => ({ letters: [{ id: 'dispute-1' }] }));
+    const account = (id: string) => ({ id, creditor_name: id, item_type: 'collection', bureau: 'combined' });
+    const { result } = renderHook(() => useGenerateDisputeLetters(options({
+      generateLettersFromPlan,
+      negativeItems: [account('item-1'), account('item-2')],
+      selectedItems: ['item-1', 'item-2'],
+      getItemReasonCode: (id: string) => id === 'item-2' ? 'identity_theft' : 'inaccurate_balance',
+      staffFacts: { 'item-2:experian': { field: 'balance', reported: '', accurate: '', frivolousReason: '' } },
+    })));
+
+    await act(async () => { await result.current.generateLetters(undefined, { readyOnly: true }); });
+
+    expect(result.current.generationFailure).toBeNull();
+    expect(generateLettersFromPlan).toHaveBeenCalled();
+  });
+
   it('plans letters with the round list cycle and per-item bureaus', async () => {
     payloadInputs.length = 0;
     const generateLettersFromPlan = vi.fn(async () => ({ letters: [{ id: 'dispute-1' }] }));
