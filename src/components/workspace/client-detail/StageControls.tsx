@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { complianceCheckLabel } from '@/lib/compliance-gate';
 
 export type ServiceTypeOption = 'credit_restoration' | 'credit_audit';
 
@@ -22,17 +23,11 @@ const SERVICE_TYPE_LABELS: Record<ServiceTypeOption, string> = {
 
 const selectClass = 'h-9 min-w-0 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
-function humanize(key: string): string {
-  const words = key.replace(/_/g, ' ').trim();
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
 async function readRefusal(response: Response, fallback: string): Promise<{ message: string; blockers: string[] }> {
   const body = await response.json().catch(() => null) as { error?: unknown; blocking_checks?: unknown } | null;
   const message = typeof body?.error === 'string' && body.error ? body.error : fallback;
-  // Compliance Gate check keys (fee_terms_disclosed) read as plain words.
   const blockers = Array.isArray(body?.blocking_checks)
-    ? body.blocking_checks.filter((item): item is string => typeof item === 'string').map(humanize)
+    ? body.blocking_checks.filter((item): item is string => typeof item === 'string').map(complianceCheckLabel)
     : [];
   return { message, blockers };
 }

@@ -16,6 +16,11 @@ describe('ConfirmDialog', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it('leaves no empty strip between the question and the buttons', () => {
+    render(<ConfirmDialog open onOpenChange={vi.fn()} title="Discard changes?" description="It will be lost." variant="default" onConfirm={vi.fn()} />);
+    expect(screen.getByRole('dialog').children).toHaveLength(2);
+  });
+
   it('frees page scrolling when it and the dialog under it close together', async () => {
     function Both() {
       const [open, setOpen] = React.useState(false);

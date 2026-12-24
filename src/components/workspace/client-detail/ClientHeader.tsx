@@ -119,7 +119,7 @@ export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
 
       <Dialog
         open={showUpload}
-        onClose={() => setShowUpload(false)}
+        onClose={() => { if (!uploading) setShowUpload(false); }}
         title="Upload Credit Report"
         description="Upload a PDF or HTML credit report file."
         footer={

@@ -110,7 +110,7 @@ export function Dialog({ open, onClose, title, description, footer, size = 'sm',
             </button>
           )}
         </div>
-        <div className="space-y-4 p-4">{children}</div>
+        {children && <div className="space-y-4 p-4">{children}</div>}
         {footer && <div className="flex justify-end gap-2 border-t border-border p-4">{footer}</div>}
       </div>
     </div>,
