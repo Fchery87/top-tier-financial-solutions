@@ -101,7 +101,7 @@ export function DeletionChargesPanel({ clientId, engagementId, charges, reports 
 
   const undated = reports.filter((report) => !report.report_date).length;
   const recheckNote = !reports.length ? 'Upload a credit report to check for deletions.'
-    : !newestReport ? 'No report has a report date, so none can be checked. Upload a newer report with its date, or delete one and upload it again with its date (a report a charge cites cannot be deleted).'
+    : !newestReport ? 'No report has a report date, so none can be checked. Upload a newer report with its date, or delete one and upload it again with its date (a report that a charge or dispute cites cannot be deleted).'
       : undated ? `${undated} ${undated === 1 ? 'report has' : 'reports have'} no report date and ${undated === 1 ? 'is' : 'are'} not checked for deletions.`
         : null;
 

@@ -3,7 +3,7 @@ import { db } from '@/db/client';
 import { findPortalClientId } from '@/lib/portal/client';
 import { disputes, letterApprovals } from '@/db/schema';
 import { headers } from 'next/headers';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
 
@@ -14,7 +14,8 @@ async function getAuthenticatedUser() {
 const NOT_APPROVABLE = 'This letter has already been sent or withdrawn, so it cannot be approved.';
 
 /** Approval only applies to a letter that is still waiting to be sent. */
-const awaitingSend = (status: string | null) => status === null || status === 'draft' || status === 'ready';
+const AWAITING_SEND = ['draft', 'ready'];
+const awaitingSend = (status: string | null) => status === null || AWAITING_SEND.includes(status);
 
 export async function POST(request: NextRequest) {
   const user = await getAuthenticatedUser();
@@ -93,7 +94,7 @@ export async function POST(request: NextRequest) {
       })
       .where(and(
         eq(letterApprovals.id, approval.id),
-        sql`exists (select 1 from ${disputes} where ${disputes.id} = ${dispute.id} and ${disputes.clientId} = ${clientId} and (${disputes.status} is null or ${disputes.status} in ('draft', 'ready')))`,
+        sql`exists (select 1 from ${disputes} where ${disputes.id} = ${dispute.id} and ${disputes.clientId} = ${clientId} and (${disputes.status} is null or ${inArray(disputes.status, AWAITING_SEND)}))`,
       ))
       .returning({ id: letterApprovals.id });
     if (approved.length === 0) {

@@ -76,8 +76,8 @@ describe('POST /api/portal/letters/approve after sending', () => {
     expect((await post({ approval_id: 'approval-1' })).status).toBe(409);
     const { sql, params } = new PgDialect().sqlToQuery(state.updates[0] as SQL);
     expect(sql).toMatch(/exists \(select 1 from "disputes"/);
-    expect(sql).toMatch(/"disputes"\."status" is null or "disputes"\."status" in \('draft', 'ready'\)/);
-    expect(params).toEqual(expect.arrayContaining(['approval-1', 'dispute-1', 'client-1']));
+    expect(sql).toMatch(/"disputes"\."status" is null or "disputes"\."status" in \(\$\d+, \$\d+\)/);
+    expect(params).toEqual(expect.arrayContaining(['approval-1', 'dispute-1', 'client-1', 'draft', 'ready']));
   });
 
   it.each(both)('does not touch another client\'s letter (%j)', async (body) => {
