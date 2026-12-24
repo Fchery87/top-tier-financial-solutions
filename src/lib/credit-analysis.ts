@@ -260,7 +260,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       await releaseReportClaim(reportId, claimedAt, pending);
       // Only a report parsed before can be the original report that newer billing checks were waiting on.
       if (report.parsedAt) await retryBillingWaitingOn(reportId);
-      return pending && finishPendingBilling(reportId, report.clientId);
+      return pending && finishPendingBilling(reportId);
     }
   } catch (error) {
     if (error instanceof ReportBusyError) {

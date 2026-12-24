@@ -39,42 +39,70 @@ const isPending = (clientId: string) => and(
  * For a report whose own checks just ended as pending. The report it waited on may have been approved while this one was
  * still claimed, when the retry above had to pass it by, so with nothing held any more the checks run once again.
  */
-export async function finishPendingBilling(reportId: string, clientId: string): Promise<'retry' | undefined> {
+export async function finishPendingBilling(reportId: string): Promise<'retry' | undefined> {
   try {
-    const reports = await db.select({ id: creditReports.id, parserReviewStatus: creditReports.parserReviewStatus, rawData: creditReports.rawData })
-      .from(creditReports).where(eq(creditReports.clientId, clientId));
-    if (otherHeldReports(reportId, reports).length > 0) return 'retry';
+    const [report] = await db.select({ clientId: creditReports.clientId }).from(creditReports)
+      .where(eq(creditReports.id, reportId)).limit(1);
+    if (!report || await waitsOnHeldReport(reportId, report.clientId)) return 'retry';
+    return retryOne(reportId, report.clientId, null);
   } catch (error) {
     logServerEvent({ level: 'error', event: 'billing_retry_after_approval_failed', resourceType: 'credit_report', resourceId: reportId, error });
     return 'retry';
   }
-  return retryOne(reportId, clientId, null);
 }
 
-/** Runs one report's pending checks. 'retry' unless they finished here. */
+async function waitsOnHeldReport(reportId: string, clientId: string): Promise<boolean> {
+  const reports = await db.select({ id: creditReports.id, parserReviewStatus: creditReports.parserReviewStatus, rawData: creditReports.rawData })
+    .from(creditReports).where(eq(creditReports.clientId, clientId));
+  return otherHeldReports(reportId, reports).length > 0;
+}
+
+/** Enough for approvals that overlap one another; a report that fails for another reason must not loop. */
+const MAX_RUNS = 3;
+
+/**
+ * Runs one report's pending checks. 'retry' unless they are finished. While this holds the claim, an approval that would
+ * have retried the report passes it by, so after each release it looks again: a report still held will retry it later,
+ * and with none held nothing else would.
+ */
 async function retryOne(reportId: string, clientId: string, approvedReportId: string | null): Promise<'retry' | undefined> {
   try {
-    const claimedAt = new Date();
-    const claimed = await db.transaction(async (tx) => {
-      const rows = await tx.update(creditReports).set({ parseStartedAt: claimedAt }).where(and(
-        eq(creditReports.id, reportId),
-        isPending(clientId),
-        or(isNull(creditReports.parseStartedAt), lt(creditReports.parseStartedAt, new Date(claimedAt.getTime() - PROCESSING_STALE_MS))),
-      )).returning({ id: creditReports.id });
-      if (rows.length === 0) return false;
-      await tx.insert(paymentAuditLog).values({
-        id: randomUUID(), clientId, action: 'post_import_billing_retried',
-        details: JSON.stringify({ credit_report_id: reportId, after_approval_of: approvedReportId }),
-        performedById: null, createdAt: claimedAt,
-      });
-      return true;
-    });
-    if (!claimed) return 'retry';
-    const outcome = await runPostImportBilling({ reportId, now: new Date(), claimedAt });
-    await releaseReportClaim(reportId, claimedAt, outcome);
-    return outcome;
+    for (let run = 1; ; run += 1) {
+      const claimedAt = new Date();
+      if (!await claimPending(reportId, clientId, approvedReportId, claimedAt)) return await isFinished(reportId) ? undefined : 'retry';
+      const outcome = await runPostImportBilling({ reportId, now: new Date(), claimedAt });
+      await releaseReportClaim(reportId, claimedAt, outcome);
+      if (!outcome) return undefined;
+      if (run === MAX_RUNS || await waitsOnHeldReport(reportId, clientId)) return 'retry';
+    }
   } catch (error) {
     logServerEvent({ level: 'error', event: 'billing_retry_after_approval_failed', resourceType: 'credit_report', resourceId: reportId, error });
     return 'retry';
   }
+}
+
+async function claimPending(reportId: string, clientId: string, approvedReportId: string | null, claimedAt: Date): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const rows = await tx.update(creditReports).set({ parseStartedAt: claimedAt }).where(and(
+      eq(creditReports.id, reportId),
+      isPending(clientId),
+      or(isNull(creditReports.parseStartedAt), lt(creditReports.parseStartedAt, new Date(claimedAt.getTime() - PROCESSING_STALE_MS))),
+    )).returning({ id: creditReports.id });
+    if (rows.length === 0) return false;
+    await tx.insert(paymentAuditLog).values({
+      id: randomUUID(), clientId, action: 'post_import_billing_retried',
+      details: JSON.stringify({ credit_report_id: reportId, after_approval_of: approvedReportId }),
+      performedById: null, createdAt: claimedAt,
+    });
+    return true;
+  });
+}
+
+/** The claim also fails when another run finished the checks first; that is done, not pending. */
+async function isFinished(reportId: string): Promise<boolean> {
+  const [report] = await db.select({
+    parseStatus: creditReports.parseStatus, parserReviewStatus: creditReports.parserReviewStatus,
+    parseError: creditReports.parseError, parseStartedAt: creditReports.parseStartedAt,
+  }).from(creditReports).where(eq(creditReports.id, reportId)).limit(1);
+  return report?.parseStatus === 'completed' && report.parserReviewStatus === 'approved' && !report.parseError && !report.parseStartedAt;
 }

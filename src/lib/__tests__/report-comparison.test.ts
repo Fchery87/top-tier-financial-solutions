@@ -34,6 +34,16 @@ describe('compareReportData', () => {
     expect(compareReportData(older(), next).items_removed.map(i => i.id)).toContain('o3');
   });
 
+  it('names the bureau of an item the report does not cover, and counts no change for it', () => {
+    const tu = (id: string, items: ReportData['negativeItems']): ReportData => ({ report: { ...report(id, 'approved'), bureau: 'transunion' }, accounts: [], negativeItems: items });
+    const kept = item('o1', 'Midland', { onTransunion: true });
+    const added = item('n2', 'LVNV', { bureau: null, onExperian: true });
+    const after = tu('new', [{ ...kept, id: 'n1' }, added]);
+    expect(compareReportData(tu('old', [kept]), after)).toMatchObject({ items_added: [], items_removed: [], coverage_unknown: ['experian'] });
+    expect(compareReportData(after, tu('old', [kept]))).toMatchObject({ items_removed: [], coverage_unknown: ['experian'] });
+    expect(compareReportData(tu('old', [kept]), tu('new', [{ ...kept, id: 'n1' }])).coverage_unknown).toEqual([]);
+  });
+
   it('says coverage is unknown when staff clear the last flag on a report with no accounts', () => {
     const single = (id: string, items: ReportData['negativeItems']): ReportData => ({ report: { ...report(id, 'approved'), bureau: 'transunion' }, accounts: [], negativeItems: items });
     const before = single('old', [item('o1', 'Midland', { onTransunion: true })]);

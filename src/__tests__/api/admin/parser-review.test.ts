@@ -12,7 +12,8 @@ vi.mock('@/lib/credit-report-claim', async original => ({ ...await original<type
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/post-import-billing', () => billingMock);
 const retryMock = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/billing-retry', () => ({ retryBillingWaitingOn: retryMock }));
+const finishMock = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/billing-retry', () => ({ retryBillingWaitingOn: retryMock, finishPendingBilling: finishMock }));
 vi.mock('@/lib/parser-review-store', () => storeMock);
 vi.mock('@/lib/credit-analysis', () => analysisMock);
 vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers()) }));
@@ -85,12 +86,16 @@ describe('parser review route', () => {
   it('reports an incomplete billing retry without re-ingesting the report', async () => {
     storeMock.reviewParserReport.mockResolvedValue({ result: 'updated', parserReviewStatus: 'approved', transitioned: false, changed: false, resumed: true });
     billingMock.runPostImportBilling.mockResolvedValue('retry');
+    finishMock.mockResolvedValueOnce('retry').mockResolvedValueOnce(undefined);
     const { POST } = await import('@/app/api/workspace/credit-reports/[id]/parser-review/route');
     const response = await POST(post({ decision: 'approve' }), context);
     expect(await response.json()).toMatchObject({ parser_review_status: 'approved', billing_pending: true });
     expect(analysisMock.analyzeCreditReport).not.toHaveBeenCalled();
     expect(releaseMock).toHaveBeenCalledWith('rep-1', expect.any(Date), 'retry');
     expect(retryMock).toHaveBeenCalledExactlyOnceWith('rep-1');
+    expect(finishMock).toHaveBeenCalledAfter(releaseMock);
+    // The report it waited on was approved while this run held the claim: the second look finishes the checks.
+    expect(await (await POST(post({ decision: 'approve' }), context)).json()).toEqual({ parser_review_status: 'approved' });
   });
 
   it('approving a previously rejected report again re-runs billing only (its data is already ingested)', async () => {
@@ -105,6 +110,7 @@ describe('parser review route', () => {
     expect(releaseMock).toHaveBeenCalledAfter(billingMock.runPostImportBilling);
     expect(retryMock).toHaveBeenCalledExactlyOnceWith('rep-1');
     expect(retryMock).toHaveBeenCalledAfter(releaseMock);
+    expect(finishMock).not.toHaveBeenCalled();
   });
 
   it('returns a generic 500 when ingestion fails after approval, without raw error text', async () => {

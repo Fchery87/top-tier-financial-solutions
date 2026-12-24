@@ -108,12 +108,16 @@ function covers(data: ReportData, bureau: SpecificBureau) {
   return reportCoversBureau(scope, bureau, data.accounts) || data.negativeItems.some(item => present(item, bureau));
 }
 
+/** An item placed at a bureau its own report does not cover, such as one staff added by hand. */
+const outsideScope = (data: ReportData, bureau: SpecificBureau) => !covers(data, bureau) && data.negativeItems.some(item => present(item, bureau));
+
 /**
- * Bureaus only one of the two reports shows anything for. The rows missing from the other were all removed, never read
+ * Bureaus only one of the two reports shows anything for, or where a report lists an item it does not cover. The rows missing from the other were all removed, never read
  * (an empty or failed parse, a cleared bureau flag) or never part of that report, so no change is claimed there.
  */
 function unknownCoverage(older: ReportData, newer: ReportData): SpecificBureau[] {
-  return SPECIFIC_BUREAUS.filter(bureau => covers(older, bureau) !== covers(newer, bureau));
+  return SPECIFIC_BUREAUS.filter(bureau => covers(older, bureau) !== covers(newer, bureau)
+    || outsideScope(older, bureau) || outsideScope(newer, bureau));
 }
 
 /** Items that name no bureau at all. One whose flags staff cleared is not counted: they said where it is not. */

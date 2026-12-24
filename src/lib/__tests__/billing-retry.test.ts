@@ -16,6 +16,8 @@ import { finishPendingBilling, retryBillingWaitingOn } from '@/lib/billing-retry
 
 const waiting = (...ids: string[]) => queryChain(ids.map((id) => ({ id })));
 
+const report = (id: string, held: boolean) => ({ id, parserReviewStatus: held ? 'needs_review' : 'approved', rawData: held ? '{"ingestionPending":true}' : '{}' });
+
 beforeEach(() => {
   vi.resetAllMocks();
   dbMock.transaction.mockImplementation(async (run: (tx: typeof dbMock) => unknown) => run(dbMock));
@@ -56,27 +58,61 @@ describe('retryBillingWaitingOn', () => {
     dbMock.select.mockReturnValue(queryChain(Promise.reject(new Error('down'))));
     await expect(retryBillingWaitingOn('b1')).resolves.toBeUndefined();
   });
+
+  const overlap = (...afterEachRun: boolean[]) => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1' }])).mockReturnValueOnce(waiting('p1'));
+    for (const held of afterEachRun) dbMock.select.mockReturnValueOnce(queryChain([report('p1', false), report('b2', held)]));
+    dbMock.update.mockReturnValue(queryChain([{ id: 'p1' }]));
+  };
+
+  it('runs again when the last held report was approved while this run held the claim', async () => {
+    overlap(false);
+    billing.mockResolvedValueOnce('retry').mockResolvedValueOnce(undefined);
+    await retryBillingWaitingOn('b1');
+    expect(billing).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenLastCalledWith('p1', expect.any(Date), undefined);
+  });
+
+  it('leaves it for the next approval while a report is held, and never loops', async () => {
+    overlap(true);
+    billing.mockResolvedValue('retry');
+    await retryBillingWaitingOn('b1');
+    expect(billing).toHaveBeenCalledTimes(1);
+    billing.mockClear();
+    overlap(false, false, false);
+    await retryBillingWaitingOn('b1');
+    expect(billing).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('finishPendingBilling', () => {
-  const report = (id: string, held: boolean) => ({ id, parserReviewStatus: held ? 'needs_review' : 'approved', rawData: held ? '{"ingestionPending":true}' : '{}' });
-
   it('runs the checks once more when the report it waited on was approved meanwhile', async () => {
-    dbMock.select.mockReturnValueOnce(queryChain([report('p1', false), report('b1', false)]));
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1' }])).mockReturnValueOnce(queryChain([report('p1', false), report('b1', false)]));
     dbMock.update.mockReturnValue(queryChain([{ id: 'p1' }]));
     billing.mockResolvedValue(undefined);
-    await expect(finishPendingBilling('p1', 'c1')).resolves.toBeUndefined();
+    await expect(finishPendingBilling('p1')).resolves.toBeUndefined();
     expect(billing).toHaveBeenCalledTimes(1);
   });
 
   it('stays pending while a report is still held, or when the checks fail again', async () => {
-    dbMock.select.mockReturnValueOnce(queryChain([report('p1', false), report('b1', true)]));
-    await expect(finishPendingBilling('p1', 'c1')).resolves.toBe('retry');
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1' }])).mockReturnValueOnce(queryChain([report('p1', false), report('b1', true)]));
+    await expect(finishPendingBilling('p1')).resolves.toBe('retry');
     expect(billing).not.toHaveBeenCalled();
-    dbMock.select.mockReturnValueOnce(queryChain([report('p1', false)]));
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1' }])).mockReturnValueOnce(queryChain([report('p1', false)]));
     dbMock.update.mockReturnValue(queryChain([{ id: 'p1' }]));
     billing.mockRejectedValue(new Error('db'));
-    await expect(finishPendingBilling('p1', 'c1')).resolves.toBe('retry');
+    await expect(finishPendingBilling('p1')).resolves.toBe('retry');
     expect(billing).toHaveBeenCalledTimes(1);
+  });
+
+  it('says finished, not pending, when another approval completed the checks first', async () => {
+    const row = { parseStatus: 'completed', parserReviewStatus: 'approved', parseError: null, parseStartedAt: null };
+    dbMock.update.mockReturnValue(queryChain([]));
+    const arrange = (current: object) => dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1' }])).mockReturnValueOnce(queryChain([report('p1', false)])).mockReturnValueOnce(queryChain([current]));
+    arrange(row);
+    await expect(finishPendingBilling('p1')).resolves.toBeUndefined();
+    arrange({ ...row, parseError: 'Billing checks pending', parseStartedAt: new Date() });
+    await expect(finishPendingBilling('p1')).resolves.toBe('retry');
+    expect(billing).not.toHaveBeenCalled();
   });
 });
