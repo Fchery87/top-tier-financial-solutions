@@ -525,6 +525,22 @@ describe('every account and bureau a sent letter covers', () => {
     expect(skipped).toEqual([]);
   });
 
+  describe('a report saved without a grouping key', () => {
+    const ungrouped = (id: string, bureau: string, o: object = {}) => ({ ...reported(id, bureau), tradelineKey: null, ...o });
+
+    it('finds the account at each bureau by its digits and month opened, or its creditor and month', async () => {
+      const other = ungrouped('b-eq', 'equifax', { accountNumber: '****9999' });
+      expect((await load([row()], [ungrouped('a-ex', 'experian'), ungrouped('a-tu', 'transunion'), other])).pairs).toEqual([['d-1', 'n-1', 'transunion'], ['d-1', 'n-1', 'experian']]);
+      const hidden = { accountNumber: null };
+      const unreadable = ungrouped('c-eq', 'equifax', { ...hidden, creditorName: 'v1:not-a-real-ciphertext' });
+      expect((await load([row()], [ungrouped('a-ex', 'experian', hidden), ungrouped('a-tu', 'transunion', hidden), unreadable])).pairs).toEqual([['d-1', 'n-1', 'transunion'], ['d-1', 'n-1', 'experian']]);
+    });
+
+    it('does not guess when two rows of one bureau fit', async () => {
+      expect((await load([row()], [ungrouped('a-ex', 'experian'), ungrouped('a-tu', 'transunion'), ungrouped('b-tu', 'transunion')])).pairs).toEqual([['d-1', 'n-1', 'experian']]);
+    });
+  });
+
   it('plans one charge for each bureau a company letter cleared, and none where the account is still reported', async () => {
     const { candidates } = await load([row()], [reported('a-ex', 'experian'), reported('a-tu', 'transunion'), reported('a-eq', 'equifax')]);
     const other = (bureau: string) => ({ id: `o-${bureau}`, bureau, creditorName: 'LVNV', originalCreditor: null, accountNumber: '****9999', accountType: 'collection', accountStatus: 'collection', dateOpened: new Date('2020-01-01'), balance: 9, isNegative: true });

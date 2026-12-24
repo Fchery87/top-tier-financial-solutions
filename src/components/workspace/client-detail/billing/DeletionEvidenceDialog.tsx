@@ -24,6 +24,7 @@ const REVIEW_REASON_TEXT: Record<string, string> = {
   proof_report_rejected: "The report this deletion was based on was rejected in parser review. Check the item against a current report before verifying.",
   not_negative_at_bureau: 'This bureau reported the account, but not as negative. Check that this removal should be charged.',
   item_types_disagree: 'This account has items of different types at this bureau. Check the price before verifying: if it is wrong, reject this charge, because the price cannot be edited.',
+  other_letter_unreadable: 'This letter went out before the fee terms, and another disputed account at this bureau could not be read. If a later letter covered this account, reject this charge and record that letter instead.',
   manual_item: 'Staff added this item by hand, so there is no parsed account to match. Check it against the report before verifying.',
 };
 
@@ -70,10 +71,15 @@ export function reviewReasonOf(charge: Charge): string | null {
   return typeof reason === 'string' ? reason : null;
 }
 
-/** A second question on a detected or letter charge. Backfilled charges show theirs through specificReasonOf. */
+/**
+ * A second question on a charge. A backfilled one shows its first through specificReasonOf, so its second is what the
+ * matching itself said, such as a possible transfer.
+ */
 export function secondReasonOf(charge: Charge): string | null {
   const signals = charge.matchSignals;
-  return signals?.source !== 'backfill' && typeof signals?.priorReviewReason === 'string' ? signals.priorReviewReason : null;
+  if (typeof signals?.priorReviewReason !== 'string') return null;
+  if (signals.source !== 'backfill') return signals.priorReviewReason;
+  return typeof signals.reason === 'string' && signals.reason !== signals.priorReviewReason && signals.reason !== signals.reviewReason ? signals.reason : null;
 }
 
 /** Why a backfilled charge needs a closer look, beyond the fact that it is a past deletion. */

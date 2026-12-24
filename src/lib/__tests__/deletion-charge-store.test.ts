@@ -376,6 +376,17 @@ describe('recordLetterProof', () => {
       expect(uploadMock).not.toHaveBeenCalled();
     });
 
+    it('goes to review when another letter at that bureau could not be read', async () => {
+      detectionMock.loadDisputeCandidates.mockResolvedValue([early()]);
+      const unreadable = (bureau: string) => ({ candidates: [early()], skipped: [{ negativeItemId: 'n9', bureau, reason: 'billing_evidence_unreadable' }] });
+      dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
+      const { recordLetterProof } = await import('@/lib/deletion-charge-store');
+      detectionMock.loadEngagementCandidates.mockResolvedValue(unreadable('experian'));
+      await expect(recordLetterProof(base())).resolves.toMatchObject({ created: 1, needsReview: 1 });
+      detectionMock.loadEngagementCandidates.mockResolvedValue(unreadable('equifax'));
+      await expect(recordLetterProof(base())).resolves.toMatchObject({ created: 1, needsReview: 0 });
+    });
+
     it('still counts when it is the only letter, or the later one covers another bureau', async () => {
       detectionMock.loadDisputeCandidates.mockResolvedValue([early()]);
       detectionMock.loadEngagementCandidates.mockResolvedValue({ candidates: [early(), later({ bureau: 'equifax' })], skipped: [] });

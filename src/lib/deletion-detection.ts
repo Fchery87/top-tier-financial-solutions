@@ -17,7 +17,7 @@ import { MATCHING_FIELDS } from '@/lib/report-view/correction-fields';
 import { liveCorrections, type CorrectionRecord } from '@/lib/report-view/corrections';
 import { loadLiveCorrections } from '@/lib/report-view/effective-items';
 import { logServerEvent } from '@/lib/server-logger';
-import { reportCoversBureau, type SpecificBureau } from '@/lib/tradeline-matching';
+import { reportCoversBureau, tradelineMatchKey, type SpecificBureau } from '@/lib/tradeline-matching';
 
 export interface DetectionCandidate {
   negativeItemId: string;
@@ -423,7 +423,7 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
 
     const accounts = accountsByReport.get(row.baselineReportId) ?? [];
     const linked = row.creditAccountId ? accounts.find((account) => account.id === row.creditAccountId) : undefined;
-    const accountIds = new Set(accounts.filter((account) => account.id === row.creditAccountId || (linked?.tradelineKey && account.tradelineKey === linked.tradelineKey)).map((account) => account.id));
+    const accountIds = linked ? tradelineRowIds(accounts, linked) : new Set<string>();
     let reached = false;
     for (const bureau of bureaus) {
       const parsedRaw = accounts.find((account) => canonicalBureau(account.bureau) === bureau && accountIds.has(account.id));
@@ -507,6 +507,28 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
     if ((covered.get(candidate.disputeId)?.size ?? 0) > 1 || listsOtherItems(snapshots.get(candidate.disputeId) ?? null, candidate)) delete candidate.answeredDeleted;
   }
   return { candidates, skipped: uniqueSkips(skipped) };
+}
+
+/**
+ * The rows of one account on its report, one per bureau. Some reports are saved without a grouping key; there the visible
+ * digits and month opened (or the creditor and month) decide, unless two rows of one bureau fit, which names neither.
+ */
+function tradelineRowIds(accounts: SelectedAccount[], linked: SelectedAccount): Set<string> {
+  if (linked.tradelineKey) return new Set(accounts.filter((account) => account.id === linked.id || account.tradelineKey === linked.tradelineKey).map((account) => account.id));
+  const keyOf = (account: SelectedAccount) => {
+    if (account.tradelineKey) return null;
+    try {
+      const byNumber = (account.accountNumber ?? '').replace(/\D/g, '').length >= 4;
+      return tradelineMatchKey({ ...account, creditorName: byNumber ? '' : billingIdentity(account.creditorName) });
+    } catch (error) {
+      if (error instanceof BillingEvidenceError) return null;
+      throw error;
+    }
+  };
+  const key = keyOf(linked);
+  const alike = key ? accounts.filter((account) => canonicalBureau(account.bureau) && keyOf(account) === key) : [];
+  const oneEach = new Set(alike.map((account) => canonicalBureau(account.bureau))).size === alike.length;
+  return new Set([linked.id, ...(oneEach ? alike.map((account) => account.id) : [])]);
 }
 
 /** Whether the letter listed anything besides this account, an inquiry included. Items stored for one account count once. */
@@ -637,9 +659,8 @@ export async function loadBaselineRow(input: { baselineReportId: string; negativ
   }
   const accounts = await db.select(ACCOUNT_COLUMNS).from(creditAccounts).where(eq(creditAccounts.creditReportId, input.baselineReportId));
   const linked = accounts.find((account) => account.id === item.creditAccountId);
-  const baseline = accounts.find((account) =>
-    canonicalBureau(account.bureau) === input.bureau
-    && (account.id === item.creditAccountId || (linked?.tradelineKey && account.tradelineKey === linked.tradelineKey)));
+  const rowIds = linked ? tradelineRowIds(accounts, linked) : new Set<string>();
+  const baseline = accounts.find((account) => canonicalBureau(account.bureau) === input.bureau && rowIds.has(account.id));
   return baseline ? toMatchRow(baseline) : null;
 }
 

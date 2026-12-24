@@ -268,6 +268,16 @@ describe('DeletionChargesPanel', () => {
       expect(screen.getByText('Could not identify this account')).toBeInTheDocument();
     });
 
+    it('warns in the review dialog about both a possible transfer and a doubtful price', async () => {
+      const item = { ...backfilled, matchSignals: { ...backfilled.matchSignals, priorReviewReason: 'item_types_disagree' } };
+      render(<DeletionChargesPanel {...props} charges={[item] as never} />);
+      await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));
+      await userEvent.click(screen.getByRole('button', { name: /Review Old Collector/ }));
+      const dialog = screen.getByRole('dialog');
+      expect(within(dialog).getByText(/may be this debt sold or transferred/)).toBeInTheDocument();
+      expect(within(dialog).getByText(/so the price needs checking/)).toBeInTheDocument();
+    });
+
     it('blocks verifying a charge with no proof on file and points to rejecting it', async () => {
       render(<DeletionChargesPanel {...props} charges={[noProof] as never} />);
       await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));

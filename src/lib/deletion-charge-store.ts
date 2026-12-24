@@ -380,7 +380,7 @@ export async function recordLetterProof(input: {
   if (!prices) return refuse(409, 'FEE_TERMS_NOT_LOCKED', 'Fee terms are not locked for this engagement');
 
   const guards = await loadBillingGuards(input.engagementId);
-  const { candidates: all } = await loadEngagementCandidates(input.engagementId);
+  const { candidates: all, skipped: unchecked } = await loadEngagementCandidates(input.engagementId);
   const billable = new Set(all.filter((entry) => letterStanding(letterOf(entry), guards) === 0 && !sentAfterRemoval(entry, all, guards))
     .map((entry) => candidateIdentity(entry).identity));
   const plans = new Map<string, LetterPlan>();
@@ -434,6 +434,10 @@ export async function recordLetterProof(input: {
     if (candidate.notNegativeAtBureau) reviewReasons.push('not_negative_at_bureau');
     if (candidate.itemTypesDisagree) reviewReasons.push('item_types_disagree');
     if (!computed && !candidate.manual) reviewReasons.push('no_tradeline_identity');
+    // This letter would give way to a later one that can be billed, but one at this bureau could not be read.
+    if (letterStanding(letterOf(candidate), guards) > 0 && unchecked.some((skip) => skip.reason === 'billing_evidence_unreadable' && skip.bureau === candidate.bureau)) {
+      reviewReasons.push('other_letter_unreadable');
+    }
     // Settling the first question must not hide a second one, such as a doubtful price.
     if (reviewReasons[0]) signals.reviewReason = reviewReasons[0];
     if (reviewReasons[1]) signals.priorReviewReason = candidate.itemTypesDisagree && reviewReasons[0] !== 'item_types_disagree' ? 'item_types_disagree' : reviewReasons[1];
