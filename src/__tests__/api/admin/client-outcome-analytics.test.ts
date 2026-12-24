@@ -42,11 +42,13 @@ describe('GET /api/workspace/client-outcome-analytics', () => {
     const { GET } = await import('@/app/api/workspace/client-outcome-analytics/route');
 
     dbMock.select
-      .mockReturnValueOnce({ from: vi.fn().mockResolvedValue([
-        { outcome: 'deleted', bureau: 'experian', scoreImpact: 12 },
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ innerJoin: vi.fn().mockResolvedValue([
+        { outcome: 'deleted', bureau: 'experian', scoreImpact: 12, escalationPath: 'bureau' },
         { outcome: 'updated', bureau: 'transunion', scoreImpact: null },
-        { outcome: 'verified', bureau: 'equifax', scoreImpact: -2 },
-      ]) })
+        { outcome: 'verified', bureau: 'equifax', scoreImpact: -2, escalationPath: 'cfpb' },
+        // A collector's answer: the bureau on its row is a placeholder.
+        { outcome: 'deleted', bureau: 'equifax', scoreImpact: null, escalationPath: 'collector' },
+      ]) }) })
       .mockReturnValueOnce({ from: vi.fn().mockResolvedValue([
         { bureau: 'experian' },
         { bureau: 'transunion' },
@@ -58,7 +60,7 @@ describe('GET /api/workspace/client-outcome-analytics', () => {
     expect(response.status).toBe(200);
     expect(body.client_outcome_analytics).toEqual({
       outcomes: {
-        deleted: 1,
+        deleted: 2,
         updated: 1,
         verified: 1,
       },

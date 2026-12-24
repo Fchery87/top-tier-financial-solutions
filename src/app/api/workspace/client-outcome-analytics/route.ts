@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { creditReports, disputeOutcomes } from '@/db/schema';
+import { creditReports, disputeOutcomes, disputes } from '@/db/schema';
+import { eq } from 'drizzle-orm';
+import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
@@ -30,8 +32,13 @@ export async function GET(_request: NextRequest) {
         outcome: disputeOutcomes.outcome,
         bureau: disputeOutcomes.bureau,
         scoreImpact: disputeOutcomes.scoreImpact,
+        // The dispute says who the letter went to; outcomes saved earlier carry its placeholder bureau.
+        escalationPath: disputes.escalationPath,
+        disputeType: disputes.disputeType,
+        methodology: disputes.methodology,
       })
-      .from(disputeOutcomes);
+      .from(disputeOutcomes)
+      .innerJoin(disputes, eq(disputes.id, disputeOutcomes.disputeId));
 
     const newNegatives = await db
       .select({ bureau: creditReports.bureau })
@@ -51,7 +58,7 @@ export async function GET(_request: NextRequest) {
       if (outcome.outcome === 'verified') outcomeCounts.verified += 1;
       if (typeof outcome.scoreImpact === 'number') totalScoreMovement += outcome.scoreImpact;
 
-      if (outcome.bureau && bureauKeys.includes(outcome.bureau as BureauKey)) {
+      if (!isCompanyDispute(outcome) && outcome.bureau && bureauKeys.includes(outcome.bureau as BureauKey)) {
         const bureau = outcome.bureau as BureauKey;
         if (outcome.outcome === 'deleted') bureauProgress[bureau].deleted += 1;
         if (outcome.outcome === 'updated') bureauProgress[bureau].updated += 1;

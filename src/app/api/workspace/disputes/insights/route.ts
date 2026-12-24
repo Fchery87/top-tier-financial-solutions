@@ -6,6 +6,7 @@ import { readableCreditorName } from '@/lib/db-encryption';
 import { disputes, disputeOutcomes } from '@/db/schema';
 import { and, gte } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
+import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 
 function isMissingColumnError(error: unknown): boolean {
   const code = (error as { code?: string })?.code || (error as { cause?: { code?: string } })?.cause?.code;
@@ -52,6 +53,8 @@ export async function GET(request: NextRequest) {
       createdAt: Date | null;
       updatedAt: Date | null;
       methodology?: string | null;
+      escalationPath?: string | null;
+      disputeType?: string | null;
       reasonCodes?: string | null;
       creditorName?: string | null;
     }>;
@@ -224,6 +227,8 @@ export async function GET(request: NextRequest) {
     const bureauStats: Record<string, { total: number; deleted: number; noResponse: number; responseDaysSum: number; responseCount: number; }> = {};
 
     for (const d of allDisputes) {
+      // No bureau was written to: the column is a placeholder on a company letter.
+      if (isCompanyDispute(d)) continue;
       const bureau = d.bureau || 'unknown';
       if (!bureauStats[bureau]) {
         bureauStats[bureau] = { total: 0, deleted: 0, noResponse: 0, responseDaysSum: 0, responseCount: 0 };
