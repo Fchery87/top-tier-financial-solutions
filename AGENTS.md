@@ -121,7 +121,7 @@ Follow the full Shipwright workflow from context-file and sharpen through write-
 - Commits on ticket branches: no <!-- except under the Autopilot authorization below, which covers commits -->
 - Check command: `npm run validate`
 
-For new or reshaped screens, use `prototype-ui` before implementation. Honor the approved design. Inherit established patterns or follow a specific brief directly. Explore distinct clickable options when requested or the direction is undecided. Only explore pauses for selection, including in Autopilot. Record the source in the spec or ticket. Apply the modern AAA quality bar. Let the brief, approved brand and audience guide the visual style. Verify changed screens and accessibility with `verify-live` (its UI check).
+For new or reshaped screens, use `prototype-ui` before implementation. Honor the approved design. Inherit established patterns or follow a specific brief directly. Explore distinct clickable options when requested or the direction is undecided. Only explore pauses for selection, including in Autopilot. Record the source in the spec or ticket. A new or reshaped screen never takes the no-ticket shortcut for small changes. Apply the modern AAA quality bar. Let the brief, approved brand and audience guide the visual style. Verify changed screens and accessibility with `verify-live` (its UI check).
 
 ## Autopilot
 
