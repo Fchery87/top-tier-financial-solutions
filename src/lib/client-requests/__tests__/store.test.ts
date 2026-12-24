@@ -14,7 +14,7 @@ vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-activity', () => activityMock);
 
 import {
-  cancelRequest, cancelWaitingRequests, fulfilRequests, hasPendingAgreement, hasRequestForType, loadRequestFacts, openRequest,
+  cancelRequest, cancelWaitingRequests, fulfilRequests, hasPendingAgreement, hasRequestForType, listReimportCandidates, loadRequestFacts, openRequest,
 } from '@/lib/client-requests/store';
 import { clientIdentityDocuments } from '@/db/schema';
 
@@ -169,5 +169,28 @@ describe('loadRequestFacts', () => {
         { id: 'd-1', documentType: 'government_id', reviewStatus: 'rejected', createdAt: new Date('2026-11-01T00:00:00Z') },
       ]));
     expect(await loadRequestFacts('c-1')).toEqual({ openRequests: 4, openDocumentRequests: 2, openReimportRequests: 1, rejectedDocuments: 1 });
+  });
+});
+
+describe('listReimportCandidates and company letters', () => {
+  const row = (round: number, escalationPath: string, day: string) => ({
+    engagementId: 'eng-1', round, escalationPath, firstSentAt: new Date(`2026-10-${day}T00:00:00Z`), total: 1, responses: 0,
+  });
+  const candidatesFor = async (...linked: unknown[]) => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'eng-1', clientId: 'client-1' }]))
+      .mockReturnValueOnce(queryChain(linked))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([]));
+    return (await listReimportCandidates({ afterId: null, limit: 10 })).candidates;
+  };
+
+  it('asks about the bureau round, not a company letter with a higher number', async () => {
+    expect(await candidatesFor(row(1, 'bureau', '01'), row(3, 'collector', '20')))
+      .toEqual([expect.objectContaining({ round: 1, disputesInRound: 1, firstSentAt: new Date('2026-10-01T00:00:00Z') })]);
+  });
+
+  it('still asks after company letters when no bureau letter was sent', async () => {
+    expect(await candidatesFor(row(2, 'creditor', '05'))).toEqual([expect.objectContaining({ round: 2 })]);
   });
 });

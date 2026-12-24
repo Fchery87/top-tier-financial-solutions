@@ -177,7 +177,8 @@ describe('loadClientSummary', () => {
       [{ assignedTo: 'staff-2' }],
       [{ id: 'staff-2', name: 'Sam Staff' }],
       [{ id: 'eng-1', serviceType: 'credit_restoration', lifecycleStage: 'active_dispute_cycle' }],
-      [{ round: 1 }, { round: 3 }, { round: 2 }],
+      // Round 5 went to a collector, so it is no bureau round.
+      [{ round: 1 }, { round: 3 }, { round: 5, escalationPath: 'collector' }, { round: 2 }],
       [{ id: 'inv-1', amount: 10000, status: 'pending' }],
       [{ invoiceId: 'inv-1', kind: 'payment', amountCents: 2500, receivedAt: new Date() }],
       [{ id: 'dc-1' }, { id: 'dc-2' }],

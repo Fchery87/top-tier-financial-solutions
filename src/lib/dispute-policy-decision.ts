@@ -102,6 +102,15 @@ export function isCompanyDispute(stored: {
   return recipient !== 'bureau' && recipient !== 'cfpb';
 }
 
+/**
+ * The sent letters that decide which round an engagement is on: its bureau letters. Company letters count only when it
+ * has no bureau letter, so such an engagement is still asked for the report that shows what they removed.
+ */
+export function roundLetters<T extends Parameters<typeof isCompanyDispute>[0]>(rows: readonly T[]): T[] {
+  const bureau = rows.filter(row => !isCompanyDispute(row));
+  return bureau.length > 0 ? bureau : [...rows];
+}
+
 export interface DisputePolicyRequest {
   /** Who the letter is for; omitted means a bureau. */
   recipient?: DisputeRecipientHints;

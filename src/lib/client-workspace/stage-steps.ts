@@ -1,3 +1,4 @@
+import { roundLetters } from '@/lib/dispute-policy-decision';
 import { isSentDispute } from '@/lib/client-requests/sent-disputes';
 import { REIMPORT_MAX_AGE_DAYS } from '@/lib/client-requests/rules';
 import { stageGroupFor, type EngagementLifecycleStage } from '@/lib/client-workspace/stages';
@@ -87,8 +88,11 @@ export function latestRoundFacts(disputes: Array<{
   status: string | null;
   sentAt: Date | null;
   responseReceivedAt: Date | null;
+  escalationPath?: string | null;
+  disputeType?: string | null;
+  methodology?: string | null;
 }>): { roundsSent: number; latestRoundAllResponded: boolean; latestRoundFirstSentAt: Date | null } {
-  const sent = disputes.filter(isSentDispute);
+  const sent = roundLetters(disputes.filter(isSentDispute));
   if (sent.length === 0) return { roundsSent: 0, latestRoundAllResponded: false, latestRoundFirstSentAt: null };
   const roundOf = (dispute: { round: number | null }) => dispute.round ?? 1;
   const roundsSent = Math.max(...sent.map(roundOf));

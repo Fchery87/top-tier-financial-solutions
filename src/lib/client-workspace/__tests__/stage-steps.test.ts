@@ -192,3 +192,18 @@ describe('staleRoundNeedsManualReimport', () => {
     expect(staleRoundNeedsManualReimport({ ...base, serviceType: 'credit_audit' })).toBe(false);
   });
 });
+
+describe('latestRoundFacts and company letters', () => {
+  const sent = (round: number, escalationPath: string, day: string) => ({
+    round, escalationPath, status: 'sent', sentAt: new Date(`2026-10-${day}T00:00:00Z`), responseReceivedAt: null,
+  });
+
+  it('takes the round from the bureau letters when a company letter has a higher number', () => {
+    expect(latestRoundFacts([sent(1, 'bureau', '01'), sent(3, 'collector', '20')]))
+      .toMatchObject({ roundsSent: 1, latestRoundFirstSentAt: new Date('2026-10-01T00:00:00Z') });
+  });
+
+  it('still follows company letters when no bureau letter was sent', () => {
+    expect(latestRoundFacts([sent(2, 'creditor', '05')])).toMatchObject({ roundsSent: 2 });
+  });
+});
