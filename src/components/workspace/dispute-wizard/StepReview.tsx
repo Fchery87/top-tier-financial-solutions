@@ -212,7 +212,7 @@ export function StepReview() {
 
             return (
               <div key={letter.id} className="border border-border rounded-lg overflow-hidden">
-                <div className="bg-muted/50 px-4 py-3 flex items-center justify-between">
+                <div className="bg-muted/50 px-4 py-3 flex flex-wrap gap-2 items-center justify-between">
                   <div>
                     {letter.combined ? (
                       <>
