@@ -47,6 +47,12 @@ describe('ReportsTab parser review', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/billing checks/i)));
     expect(refresh).toHaveBeenCalled();
   });
+  it('says which earlier report the billing checks may be waiting on, and what to do', () => {
+    setup([{ ...report('r', 'approved'), retry_work: 'billing', billing_waits_on: [{ file_name: 'march.html', rejected: true }, { file_name: 'april.html', rejected: false }] }]);
+    expect(screen.getByText(/waiting on march\.html, whose last parse was rejected\. Re-analyze/)).toBeVisible();
+    expect(screen.getByText(/waiting on april\.html, which needs review\. Approve it/)).toBeVisible();
+  });
+
   beforeEach(() => vi.clearAllMocks());
 
   it('shows approve/reject only for needs_review reports', () => {

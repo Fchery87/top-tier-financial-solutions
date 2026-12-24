@@ -7,6 +7,7 @@ import { reviewParserReport } from '@/lib/parser-review-store';
 import { ReparseConflict } from '@/lib/report-reparse';
 import { releaseReportClaim, ReportBusyError } from '@/lib/credit-report-claim';
 import { runPostImportBilling } from '@/lib/post-import-billing';
+import { finishPendingBilling, retryBillingWaitingOn } from '@/lib/billing-retry';
 import { logServerEvent } from '@/lib/server-logger';
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -54,6 +55,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
       try {
         pending = await runPostImportBilling({ reportId, now: new Date(), claimedAt: now });
         await releaseReportClaim(reportId, now, pending);
+        // Also on a resumed approval: the run that approved this report may have stopped before it got here.
+        await retryBillingWaitingOn(reportId);
+        if (pending) pending = await finishPendingBilling(reportId);
       } catch (error) {
         if (error instanceof ReportBusyError) return NextResponse.json({ code: 'REPORT_PROCESSING', error: 'Another run took over this report.' }, { status: 409 });
         logServerEvent({ level: 'error', event: 'post_import_billing_failed', resourceId: reportId, error });

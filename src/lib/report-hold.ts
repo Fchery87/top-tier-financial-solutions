@@ -22,3 +22,8 @@ export function pendingIngestion(raw: string | null | undefined): boolean {
 export function isHeldReparse(report: { parserReviewStatus: string | null; rawData: string | null | undefined }): boolean {
   return report.parserReviewStatus !== 'approved' && pendingIngestion(report.rawData);
 }
+
+/** The client's other reports whose held re-parse can keep this one's billing checks pending, whatever the upload order. */
+export function otherHeldReports<T extends { id: string; parserReviewStatus: string | null; rawData: string | null }>(reportId: string, reports: readonly T[]): T[] {
+  return reports.filter((other) => other.id !== reportId && isHeldReparse(other));
+}
