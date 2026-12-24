@@ -48,12 +48,20 @@ function changedFields(older: PullComparisonNegativeItem, newer: PullComparisonN
   return fields;
 }
 
-/** Rows left out because their report lists more than one that reads the same. The larger side counts. */
-function ambiguousRows<T>(older: T[], newer: T[], key: (row: T) => string): number {
-  const count = (rows: T[]) => rows.reduce((counts, row) => counts.set(key(row), (counts.get(key(row)) ?? 0) + 1), new Map<string, number>());
-  const [before, after] = [count(older), count(newer)];
-  return [...new Set([...before.keys(), ...after.keys()])]
-    .map(id => Math.max(before.get(id) ?? 0, after.get(id) ?? 0)).filter(rows => rows > 1).reduce((sum, rows) => sum + rows, 0);
+/**
+ * Rows left out because their report lists more than one that reads the same. The larger side counts, and an item listed
+ * at several bureaus counts once.
+ */
+function ambiguousRows<T extends { id: string }>(older: T[], newer: T[], key: (row: T) => string): number {
+  const group = (rows: T[]) => rows.reduce((groups, row) => groups.set(key(row), [...(groups.get(key(row)) ?? []), row.id]), new Map<string, string[]>());
+  const [before, after] = [group(older), group(newer)];
+  const alike = new Set<string>();
+  for (const id of new Set([...before.keys(), ...after.keys()])) {
+    const [was, is] = [before.get(id) ?? [], after.get(id) ?? []];
+    const larger = is.length > was.length ? is : was;
+    if (larger.length > 1) larger.forEach(row => alike.add(row));
+  }
+  return alike.size;
 }
 
 export function compareCreditReportPulls(input: PullComparisonInput) {

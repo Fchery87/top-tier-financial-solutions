@@ -35,6 +35,13 @@ describe('compareReportData', () => {
     expect(compareReportData(older(), next).items_removed.map(i => i.id)).toContain('o3');
   });
 
+  it('counts an item once however many bureaus list it', () => {
+    const everywhere = { onTransunion: true, onExperian: true, onEquifax: true };
+    const combined = (id: string, items: ReportData['negativeItems']): ReportData => ({ report: { ...report(id, 'approved'), bureau: 'combined' }, accounts: [], negativeItems: items });
+    const pair = (name: string) => [item(`${name}1`, 'Midland', everywhere), item(`${name}2`, 'Midland', everywhere)];
+    expect(compareReportData(combined('old', pair('o')), combined('new', pair('n'))).ambiguous_items).toBe(2);
+  });
+
   it('counts items and accounts that read the same instead of dropping them silently', () => {
     const tu = (id: string, items: ReportData['negativeItems'], accounts: ReportData['accounts'] = []): ReportData => ({ report: { ...report(id, 'approved'), bureau: 'transunion' }, accounts, negativeItems: items });
     const two = [item('o1', 'Midland', { onTransunion: true }), item('o2', 'Midland', { onTransunion: true })];
