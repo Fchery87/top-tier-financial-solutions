@@ -31,7 +31,8 @@ const row = (creditorName: string | null) => ({ creditorName, methodology: 'fact
 describe('readers of dispute_outcomes.creditor_name', () => {
   it('groups encrypted, legacy plaintext and unreadable rows by the readable name', async () => {
     const { encrypt } = await import('@/lib/encryption');
-    const broken = `${String(encrypt('Other Bank')).slice(0, -4)}AAAA`;
+    const intact = String(encrypt('Other Bank'));
+    const broken = `${intact.slice(0, -1)}${intact.endsWith('0') ? '1' : '0'}`;
     // Two encryptions of one name differ, so grouping on the stored value would split the creditor.
     const rows = [row(encrypt('Acme Bank')), row(encrypt('Acme Bank')), row('Acme Bank'), row(broken), row(null)];
     dbMock.select.mockReturnValue(queryChain(rows));
