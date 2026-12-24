@@ -46,6 +46,8 @@ const NEVER_LATE_PATTERN = /\b(?:never late|never been late)\b/i;
 const UNAUTHORIZED_INQUIRY_PATTERN = /\b(?:unauthorized inquiry|did not authorize this inquiry|did not apply for credit with this company or authorize this inquiry|without my authorization or permissible purpose|not authorized(?: this)? inquiry)\b/i;
 const DIRECT_DISPUTE_PATTERN = /(?:FCRA\s*(?:Section|§|\x15)\s*623\(a\)\(8\)|15\s+U\.S\.C\.\s*(?:§|\x15)\s*1681s-2\(a\)\(8\))/i;
 const DIRECT_DISPUTE_DEMAND_PATTERN = /\b(?:must|shall|required|duty to|obligated to|please investigate|investigate|reinvestigate)\b/i;
+/** What db-encryption returns for a stored value it could not decrypt. */
+const UNREADABLE_VALUE_PATTERN = /\[decryption-failed\]/i;
 /** A note meant for staff, never for a recipient. */
 const STAFF_WARNING_PATTERN = /\bwarning\s*:/i;
 /** Requests and claims that belong to a bureau dispute under FCRA 611 or 623. */
@@ -230,6 +232,10 @@ function extractMatches(pattern: RegExp, text: string): string[] {
 export function lintGeneratedLetter(letter: string, context: LetterLintContext): LetterLintResult {
   const findings: LetterLintFinding[] = [];
   const normalizedReasonCodes = new Set(context.reasonCodes);
+
+  if (UNREADABLE_VALUE_PATTERN.test(letter)) {
+    findings.push({ code: 'unreadable_value', severity: 'block', message: 'A saved value in this letter could not be read. Check the account details before sending.' });
+  }
 
   const inquiryAuthorizationOnly = UNAUTHORIZED_INQUIRY_PATTERN.test(letter) && !/\baccount\b/i.test(letter);
   if (OWNERSHIP_DENIAL_PATTERN.test(letter) && !inquiryAuthorizationOnly) {

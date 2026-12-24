@@ -1,3 +1,5 @@
+import { readableDecryptedValue } from '@/lib/db-encryption';
+
 export interface DetectedReagingItem {
   itemId: string;
   creditorName: string;
@@ -83,7 +85,8 @@ export function detectDuplicateLiability(items: DetectorInputItem[]): DetectedDu
   const groups = new Map<string, DetectorInputItem[]>();
 
   for (const item of items) {
-    const creditorGroup = normalize(item.originalCreditor) || normalize(item.creditorName);
+    // An unreadable name says nothing about the debt, so two of them are never the same creditor.
+    const creditorGroup = normalize(readableDecryptedValue(item.originalCreditor)) || normalize(readableDecryptedValue(item.creditorName));
     if (!creditorGroup) continue;
 
     const last4 = item.accountNumber ? item.accountNumber.slice(-4) : '';

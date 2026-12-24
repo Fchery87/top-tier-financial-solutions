@@ -1,15 +1,18 @@
 // @vitest-environment node
 
-import { readFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
 import {
   ENCRYPTION_ROTATION_TABLES,
   formatEncryptionRotationSummary,
   runEncryptionRotation,
+  type EncryptionRotationCommit,
   type EncryptionRotationRepository,
   type EncryptionRotationRun,
   type EncryptionRotationTable,
 } from '@/lib/encryption-rotation';
+import { ENCRYPTED_FIELDS } from '@/lib/db-encryption';
+import { ROTATION_SOURCES, updateRotationRow } from '@/lib/encryption-rotation-store';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 const TABLE: EncryptionRotationTable = 'clients';
 
@@ -35,8 +38,7 @@ describe('encryption rotation', () => {
   // disputes.creditor_name was written in plaintext before issue #86; rotation is what encrypts those rows.
   it('covers existing plaintext disputes.creditor_name rows', async () => {
     expect(ENCRYPTION_ROTATION_TABLES).toContain('disputes');
-    const script = readFileSync('scripts/rotate-encryption-keys.ts', 'utf8');
-    expect(script).toMatch(/case 'disputes': \{[\s\S]{0,120}creditorName: disputes\.creditorName/);
+    expect(ROTATION_SOURCES.disputes.columns).toHaveProperty('creditorName');
     const repository = createRepository([{ id: 'd-1', values: { creditorName: 'Acme Bank' } }], 'disputes');
 
     await runEncryptionRotation({ repository, cryptography: testCryptography, execute: true, runId: 'run-disputes' });
@@ -77,6 +79,63 @@ describe('encryption rotation', () => {
     await runEncryptionRotation({ repository, cryptography: testCryptography, execute: true, runId: 'run-untouched' });
 
     expect(repository.rows[0].values.letterContextSnapshot).toBe(snapshot);
+  });
+
+  it('covers every column the app encrypts', () => {
+    const snake = (name: string) => name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`) as EncryptionRotationTable;
+    for (const [table, fields] of Object.entries(ENCRYPTED_FIELDS)) {
+      expect(ENCRYPTION_ROTATION_TABLES).toContain(snake(table));
+      expect(Object.keys(ROTATION_SOURCES[snake(table)].columns)).toEqual(expect.arrayContaining([...fields]));
+    }
+  });
+
+  it('keeps an edit saved between the read and the write, and encrypts the edited value', async () => {
+    const repository = createRepository([{ id: 'client-1', values: { firstName: 'legacy:Jordan' } }]);
+    repository.beforeCommit = (attempt) => { if (attempt === 1) repository.rows[0].values.firstName = 'legacy:Edited'; };
+
+    const result = await runEncryptionRotation({ repository, cryptography: testCryptography, execute: true, runId: 'run-1' });
+
+    expect(result).toMatchObject({ status: 'completed', scannedCount: 1, rotatedCount: 1 });
+    expect(repository.rows[0].values.firstName).toBe('v3:active-key:Edited');
+  });
+
+  it('moves past a row deleted between the read and the write', async () => {
+    const repository = createRepository([{ id: 'client-1', values: { firstName: 'legacy:Jordan' } }, { id: 'client-2', values: { firstName: 'legacy:Alex' } }]);
+    repository.beforeCommit = (attempt) => { if (attempt === 1) repository.rows.shift(); };
+
+    const result = await runEncryptionRotation({ repository, cryptography: testCryptography, execute: true, runId: 'run-1' });
+
+    expect(result).toMatchObject({ status: 'completed', scannedCount: 2, rotatedCount: 1 });
+    expect(repository.rows.map((row) => row.values.firstName)).toEqual(['v3:active-key:Alex']);
+  });
+
+  it('stops before a row that keeps changing, so a resume starts at that row', async () => {
+    const repository = createRepository([{ id: 'client-1', values: { firstName: 'legacy:A' } }, { id: 'client-2', values: { firstName: 'legacy:B' } }]);
+    repository.beforeCommit = (attempt) => { if (attempt > 1) repository.rows[1].values.firstName = `legacy:edit-${attempt}`; };
+
+    const result = await runEncryptionRotation({ repository, cryptography: testCryptography, execute: true, runId: 'run-1' });
+
+    expect(result).toMatchObject({ status: 'failed', failureClass: 'rotation_failed', scannedCount: 1, rotatedCount: 1 });
+    expect(repository.runs.get('run-1')).toMatchObject({ status: 'failed', checkpointId: 'client-1' });
+
+    repository.beforeCommit = undefined;
+    await expect(runEncryptionRotation({ repository, cryptography: testCryptography, execute: true, resumeRunId: 'run-1' }))
+      .resolves.toMatchObject({ status: 'completed', scannedCount: 2, rotatedCount: 2 });
+  });
+
+  it('writes a row only while it still holds the values that were read', async () => {
+    let condition: Parameters<PgDialect['sqlToQuery']>[0] | undefined;
+    const returned: Array<Array<{ id: string }>> = [[{ id: 'i-1' }], []];
+    const tx = { update: () => ({ set: () => ({ where: (where: typeof condition) => { condition = where; return { returning: async () => returned.shift() }; } }) }) };
+    const write = () => updateRotationRow(tx as unknown as Parameters<typeof updateRotationRow>[0], {
+      table: 'negative_items', rowId: 'i-1', values: { originalCreditor: 'new' }, expected: { originalCreditor: 'as-read' },
+    });
+
+    expect(await write()).toBe(true);
+    const query = new PgDialect().sqlToQuery(condition!);
+    expect(query.sql).toBe('("negative_items"."id" = $1 and "negative_items"."original_creditor" = $2)');
+    expect(query.params).toEqual(['i-1', 'as-read']);
+    expect(await write()).toBe(false);
   });
 
   it('does not write a run, row, or checkpoint during a dry run', async () => {
@@ -245,6 +304,9 @@ class TestRepository implements EncryptionRotationRepository {
   readonly fetches: Array<{ table: EncryptionRotationTable; afterId: string | null }> = [];
   readonly tableAdvances: Array<EncryptionRotationTable | null> = [];
   writeCount = 0;
+  /** Runs before each commit with its number, to edit rows as another user would. */
+  beforeCommit: ((attempt: number) => void) | undefined;
+  private commits = 0;
 
   constructor(rows: TestRow[], private readonly table: EncryptionRotationTable) {
     this.rows = rows;
@@ -273,19 +335,21 @@ class TestRepository implements EncryptionRotationRepository {
       .map((row) => ({ id: row.id, values: { ...row.values } }));
   }
 
-  async commitRow(input: {
-    runId: string;
-    table: EncryptionRotationTable;
-    rowId: string;
-    values: Record<string, string>;
-    scannedCount: number;
-    rotatedCount: number;
-  }): Promise<void> {
-    this.writeCount += 1;
+  async fetchRow(input: { rowId: string }): Promise<TestRow | null> {
     const row = this.rows.find((candidate) => candidate.id === input.rowId);
-    if (!row) throw new Error('missing test row');
+    return row ? { id: row.id, values: { ...row.values } } : null;
+  }
 
-    row.values = { ...row.values, ...input.values };
+  async commitRow(input: EncryptionRotationCommit): Promise<'committed' | 'conflict'> {
+    this.commits += 1;
+    this.beforeCommit?.(this.commits);
+    const row = this.rows.find((candidate) => candidate.id === input.rowId);
+    const fields = Object.keys(input.values);
+    if (fields.length > 0) {
+      if (!row || fields.some((field) => row.values[field] !== input.expected[field])) return 'conflict';
+      row.values = { ...row.values, ...input.values };
+    }
+    this.writeCount += 1;
     const run = this.runs.get(input.runId);
     if (!run) throw new Error('missing test run');
     this.runs.set(input.runId, {
@@ -295,6 +359,7 @@ class TestRepository implements EncryptionRotationRepository {
       scannedCount: input.scannedCount,
       rotatedCount: input.rotatedCount,
     });
+    return 'committed';
   }
 
   async advanceTable(input: {

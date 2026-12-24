@@ -86,6 +86,7 @@ describe('the company voice lint', () => {
 
     expect(lintRefusalBody(error).error).toMatch(/client’s own|client's own/);
     expect(lintFeedbackForCodes(['company_voice'])).toMatch(/first person/);
+    expect(lintRefusalBody({ findingCodes: ['unreadable_value'] }).error).toMatch(/cannot be read/);
   });
 
   it('replaces an AI draft in the company’s voice with the template', async () => {
