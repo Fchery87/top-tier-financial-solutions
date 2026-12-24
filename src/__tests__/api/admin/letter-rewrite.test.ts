@@ -293,6 +293,11 @@ describe('what a rewrite may not change', () => {
     expect(letter).toBe(stored);
   });
 
+  it('keeps the enclosure list of a letter saved without its header', async () => {
+    const stored = `${text}\n\n${signature}\n\n${enclosed}`;
+    expect(await rewrite(stored, `${text}\n\n${signature}`)).toBe(stored);
+  });
+
   it('adds no list to a bureau letter that had none', async () => {
     const stored = `${identified}\n\n${address}\n\n${text}\n\n${signature}`;
 

@@ -333,9 +333,10 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged, v
       }
 
       toast.success('Recommended draft created.');
-      const generation = data as { generation_source?: unknown; generation_failure_reason?: unknown } | null;
+      const generation = data as { generation_source?: unknown; generation_failure_reason?: unknown; warnings?: unknown } | null;
       const notice = letterGenerationNotice(generation?.generation_source, generation?.generation_failure_reason);
       if (notice) toast.warning(notice);
+      if (Array.isArray(generation?.warnings)) generation.warnings.forEach((warning: unknown) => toast.warning(String(warning)));
       onResponseLogged();
       onClose();
     } catch (error) {

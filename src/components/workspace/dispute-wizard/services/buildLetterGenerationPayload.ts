@@ -6,8 +6,9 @@ import type {
   LetterGenerationPayloadPlan,
   LetterGenerationRequestPlan,
   SelectedDisputeItemEntry,
+  StaffFactDraft,
 } from '../types/letter-generation';
-import type { BureauLetterFacts } from '@/lib/bureau-letter-templates';
+import type { StaffItemFacts } from '@/lib/bureau-letter-templates';
 
 /** How the wizard names one selected item across tables: `tradeline:<id>`, `inquiry:<id>`, `personal:<id>`. */
 export function disputeItemKey(kind: DisputeItemKind, id: string): string {
@@ -119,27 +120,6 @@ function buildPerItemInstructions(input: LetterGenerationBuilderInput): Record<s
   return perItemInstructions;
 }
 
-function completeWrongField(wrongField: LetterGenerationBuilderInput['wrongField']): BureauLetterFacts['wrongField'] | undefined {
-  return wrongField?.field.trim() && wrongField.reported.trim() && wrongField.accurate.trim()
-    ? { field: wrongField.field.trim(), reported: wrongField.reported.trim(), accurate: wrongField.accurate.trim() }
-    : undefined;
-}
-
-function factsForItem(input: LetterGenerationBuilderInput, itemId: string, itemLabel: string, includeSharedFacts = true): BureauLetterFacts | undefined {
-  if (input.generationMethod !== 'template' || input.targetRecipient !== 'bureau') return undefined;
-  const scoped = input.bureauTemplateFactsByItem?.[itemId];
-  const wrongField = includeSharedFacts ? completeWrongField(input.wrongField) : undefined;
-  const frivolousReason = includeSharedFacts ? (input.frivolousReason?.trim() ?? '') : '';
-  if (!scoped && !wrongField && !frivolousReason) return undefined;
-  return {
-    ...(scoped ?? {}),
-    today: new Date().toISOString().slice(0, 10),
-    itemLabel: scoped?.itemLabel || itemLabel,
-    wrongField: scoped?.wrongField ?? wrongField,
-    frivolousReason: scoped?.frivolousReason || frivolousReason || undefined,
-  };
-}
-
 function itemAppliesToBureau(input: LetterGenerationBuilderInput, entry: SelectedDisputeItemEntry, bureau: string): boolean {
   if (entry.kind === 'tradeline') {
     if (!input.itemAppearsOnBureau(entry.raw as NegativeItem, bureau)) return false;
@@ -147,6 +127,61 @@ function itemAppliesToBureau(input: LetterGenerationBuilderInput, entry: Selecte
     return !roundBureaus || roundBureaus.includes(bureau.toLowerCase());
   }
   return entry.payload.bureau?.toLowerCase() === bureau.toLowerCase();
+}
+
+/** A wrong field belongs to one item at one bureau. */
+export function staffFactKey(itemId: string, bureau: string): string {
+  return `${itemId}:${bureau.toLowerCase()}`;
+}
+
+export interface StaffFactTarget {
+  key: string;
+  itemId: string;
+  bureau: string;
+  label: string;
+}
+
+/** Every item and bureau a bureau letter will be written for, so staff can state facts for each. */
+export function staffFactTargets(input: LetterGenerationBuilderInput): StaffFactTarget[] {
+  if (input.targetRecipient !== 'bureau') return [];
+  return buildSelectedDisputeItems(input).flatMap(entry => input.selectedBureaus
+    .filter(bureau => itemAppliesToBureau(input, entry, bureau))
+    .map(bureau => ({
+      key: staffFactKey(entry.payload.id, bureau),
+      itemId: entry.payload.id,
+      bureau,
+      label: entry.payload.creditorName || (entry.kind === 'personal_info' ? (entry.payload.value ?? 'Personal information') : 'Selected account'),
+    })));
+}
+
+const typed = (value: string | undefined) => value?.trim() ?? '';
+
+/** True when some but not all three parts of a wrong field are filled in. */
+export function isPartialWrongField(draft: StaffFactDraft | undefined): boolean {
+  const filled = [draft?.field, draft?.reported, draft?.accurate].filter(part => typed(part)).length;
+  return filled > 0 && filled < 3;
+}
+
+function staffFactsField(
+  input: LetterGenerationBuilderInput,
+  entries: SelectedDisputeItemEntry[],
+  bureau: string,
+): { staffFactsByItem?: Record<string, StaffItemFacts> } {
+  if (input.targetRecipient !== 'bureau') return {};
+  const facts = entries.flatMap((entry): Array<[string, StaffItemFacts]> => {
+    const draft = input.staffFacts?.[staffFactKey(entry.payload.id, bureau)];
+    if (!draft) return [];
+    // Only a template letter states a wrong field; the frivolous reason also decides whether a letter is allowed.
+    const complete = input.generationMethod === 'template' && typed(draft.field) && typed(draft.reported) && typed(draft.accurate);
+    const item: StaffItemFacts = {
+      ...(complete ? { wrongField: { field: typed(draft.field), reported: typed(draft.reported), accurate: typed(draft.accurate) } } : {}),
+      ...(typed(draft.frivolousReason) ? { frivolousReason: typed(draft.frivolousReason) } : {}),
+      ...(draft.earlierResult ? { earlierResult: draft.earlierResult } : {}),
+      ...(draft.differentItem ? { differentItem: true as const } : {}),
+    };
+    return Object.keys(item).length > 0 ? [[entry.payload.id, item]] : [];
+  });
+  return facts.length > 0 ? { staffFactsByItem: Object.fromEntries(facts) } : {};
 }
 
 /** An item from the round list (prefill). Only letters made of these carry the cycle id. */
@@ -219,6 +254,8 @@ function combinedRequests(
         targetRecipient: input.targetRecipient,
         priorDisputeId: input.priorDisputeId || undefined,
         reasonCodes: reasonCodesForEntries(input, entriesForThisBureau),
+        // The letter prints each item's reasons with that item.
+        reasonCodesByItem: Object.fromEntries(entriesForThisBureau.map(entry => [entry.payload.id, entryReasonCodes(input, entry)])),
         customReason: input.customReason || undefined,
         combineItems: true,
         methodology: context.methodologyToUse,
@@ -227,9 +264,7 @@ function combinedRequests(
         // No metro2Violations: a combined letter's findings are decided by the server for this bureau's items only.
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
-        bureauTemplateFactsByItem: Object.fromEntries(entriesForThisBureau
-          .map(entry => [entry.payload.id, factsForItem(input, entry.payload.id, entry.payload.creditorName || 'Selected account', entriesForThisBureau.length === 1)])
-          .filter((entry): entry is [string, BureauLetterFacts] => Boolean(entry[1]))),
+        ...staffFactsField(input, entriesForThisBureau, bureau),
         ...cycleField(input, entriesForThisBureau),
         ...dunningField(input, entriesForThisBureau, context.methodologyToUse),
       },
@@ -291,7 +326,7 @@ function singleRequests(
           : undefined,
         evidenceDocumentIds: context.evidenceIds,
         requestManualReview: input.requestManualReview,
-        bureauTemplateFacts: factsForItem(input, entry.payload.id, entry.payload.creditorName || 'Selected account'),
+        ...staffFactsField(input, [entry], bureau),
         ...cycleField(input, [entry]),
         ...dunningField(input, [entry], context.methodologyToUse),
       },

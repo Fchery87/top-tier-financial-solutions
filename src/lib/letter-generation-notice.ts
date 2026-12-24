@@ -16,3 +16,6 @@ const FAILURE_REASON_LABELS: Record<string, string> = {
   provider_error: 'the AI provider returned an error',
   lint_failed: 'the AI draft failed compliance checks',
 };
+
+/** Said when AI was asked for and the recorded history meant only the template could write the letter. */
+export const TEMPLATE_USED_NOTICE = 'A follow-up letter states the recorded dispute history, so the template wrote it instead of AI. Review it before sending.';
