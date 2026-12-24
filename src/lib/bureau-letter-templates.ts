@@ -110,15 +110,24 @@ export function bureauDisplayName(bureau: string): string {
 
 const SPACE = String.raw`[^\S\r\n]`;
 const DASH = String.raw`[-_\u2010-\u2015\u2212]`;
+/** The next group starts a slashed date or an amount, so the run of digits ends before it. */
+const NOT_DATE_OR_MONEY = String.raw`(?!\d{1,2}/\d|\d{1,3}[.,]\d|(?<=${SPACE})\d+\.\d{2}(?!\d))`;
+/** Typed straight into what follows ("123 45 6789.00"), an SSN is still one. */
+const SSN_BEFORE_MARK = String.raw`\d{3}(?:${SPACE}|${DASH})\d{2}(?:${SPACE}|${DASH})\d{4}(?=[.,/]\d)`;
 // In order: groups of digits set apart by one repeated . , or / ; dates and money, which are kept; groups set apart by
 // spaces and dashes in any mix; else one token at a time. The groups are how a card, account number or SSN is typed.
 const KEPT_OR_CANDIDATE = new RegExp([
   String.raw`(?<![\w$.,/-])(\d{2,6}([.,/])\d{2,6}(?:\2\d{1,6})+)(?!\d)`,
-  String.raw`((?<![\w-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})(?![\w-])|\$\s?\d[\d,]*(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{2}(?!\d))`,
-  String.raw`(?<![\w$.,/-])(\d{2,}(?:(?:${SPACE}|${DASH})+\d+)+)(?![\d/]|[.,]\d)`,
+  String.raw`((?<![\w-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})(?![\w-])|\$(?!\s?\d{3}${DASH}\d{2}${DASH}\d{4}(?!\d))\s?\d[\d,]*(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{2}(?!\d))`,
+  String.raw`(?<![\w.,/-])(${SSN_BEFORE_MARK}|\d{2,}(?:(?:${SPACE}|${DASH})+${NOT_DATE_OR_MONEY}\d+)+)(?!\d)`,
   String.raw`([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)`,
 ].join('|'), 'g');
-const DATE_AFTER_SPACE = new RegExp(String.raw`(?<=${SPACE})(?:19|20)\d{2}-\d{2}-\d{2}(?!\S)|(?<=${SPACE})\d{1,2}-\d{1,2}-(?:19|20)\d{2}(?!\S)`);
+const MONTH = String.raw`(?:0?[1-9]|1[0-2])`;
+const DAY = String.raw`(?:0?[1-9]|[12]\d|3[01])`;
+/** A dashed date, or a month and year, standing alone among spaced numbers. */
+const DASHED_DATE = new RegExp(String.raw`(?<!\S)(?:(?:19|20)\d{2}-${MONTH}(?:-${DAY})?|(?:${MONTH}-${DAY}|${DAY}-${MONTH})-(?:(?:19|20)?\d{2})|${MONTH}-(?:19|20)\d{2})(?!\S)`, 'g');
+/** A card number typed with commas between its groups. */
+const COMMA_CARD = new RegExp(String.raw`(?<![\w$.,/-])(?:[3-6]\d{3}(?:,${SPACE}+\d{4}){3}|3[47]\d{2},${SPACE}+\d{6},${SPACE}+\d{5})(?!\d|[.,/]\d)`, 'g');
 const MONEY_BEFORE = /(?:balance|amount|limit|payment|owed?|paid|past due)(?:\s+(?:is|of|was|at|reported as|listed as|shown as))*\s*[:=]?\s*$/i;
 const isMoneyField = (field: string) => /balance|amount|limit|payment|past due|owed/i.test(field)
   && !/account|number|ssn|status|history|date|rating/i.test(field);
@@ -128,6 +137,14 @@ const DAYS_LATE = (group: string) => Number(group) % 30 === 0 && Number(group) <
 const YEAR = /^(?:19|20)\d{2}$/;
 /** Loosely spaced numbers can be two separate ones; a tight run such as 1234-5678 is one. */
 const longEnough = (groups: string, digits: number) => digits >= (/\s/.test(groups) ? 9 : 7);
+/** The check digit every card number carries. A list of balances rarely passes it. */
+function passesCardCheck(digits: string): boolean {
+  const sum = [...digits].reverse().reduce((total, digit, index) => {
+    const value = Number(digit) * (index % 2 === 1 ? 2 : 1);
+    return total + (value > 9 ? value - 9 : value);
+  }, 0);
+  return sum % 10 === 0;
+}
 const isSsn = (parts: string[]) => parts.map(part => part.length).join('-') === '3-2-4';
 
 /**
@@ -135,7 +152,11 @@ const isSsn = (parts: string[]) => parts.map(part => part.length).join('-') === 
  * left alone (`field` names what a bare value is). Written as words, not ****1234: letter lint reads that as an
  * account number and blocks one that is not an item's.
  */
-export function maskLongNumbers(text: string, field?: string): string {
+export function maskLongNumbers(input: string, field?: string): string {
+  const text = input.replace(COMMA_CARD, (match) => {
+    const digits = match.replace(/\D/g, '');
+    return passesCardCheck(digits) ? `ending in ${digits.slice(-4)}` : match;
+  });
   return text.replace(KEPT_OR_CANDIDATE, (match, groups: string | undefined, _separator: string | undefined, kept: string | undefined, spaced: string | undefined, _token: string | undefined, at: number): string => {
     const digits = match.replace(/\D/g, '');
     const masked = `ending in ${digits.slice(-4)}`;
@@ -148,8 +169,14 @@ export function maskLongNumbers(text: string, field?: string): string {
     }
     if (kept) return digits.length >= NEVER_MONEY ? masked : match;
     if (spaced) {
-      const date = DATE_AFTER_SPACE.exec(spaced);
-      if (date) return maskLongNumbers(spaced.slice(0, date.index), field) + date[0] + maskLongNumbers(spaced.slice(date.index + date[0].length), field);
+      const dates = spaced.match(DASHED_DATE);
+      if (dates) {
+        const rest = spaced.split(DASHED_DATE);
+        const outside = rest.join('').replace(/\D/g, '');
+        // One date inside a card or account number does not make it two short numbers.
+        if (dates.length === 1 && outside.length >= NEVER_MONEY) return `ending in ${outside.slice(-4)} ${dates[0]}`;
+        return rest.map((part, index) => maskLongNumbers(part, field) + (dates[index] ?? '')).join('');
+      }
       const parts = spaced.split(/\D+/);
       if (parts.every(DAYS_LATE) || parts.every(part => YEAR.test(part))) return match;
       // A day and a year, as in "March 13 2024 500".
