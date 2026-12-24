@@ -132,7 +132,8 @@ describe('generic secret settings', () => {
 
   it('logs an undecryptable secret by setting key only and returns null', async () => {
     const ciphertext = encrypt('whsec_plain') ?? '';
-    const tampered = `${ciphertext.slice(0, -2)}${ciphertext.endsWith('AA') ? 'BB' : 'AA'}`;
+    // Ciphertext is lowercase hex, so 'AA' over 'aa' would leave the bytes unchanged.
+    const tampered = `${ciphertext.slice(0, -1)}${ciphertext.endsWith('0') ? '1' : '0'}`;
     expect(isCiphertextValue(tampered)).toBe(true);
     const limitMock = vi.fn().mockResolvedValueOnce([{ settingType: 'string', settingValue: tampered, isSecret: true }]);
     dbMock.select.mockReturnValue(createSelectChain(limitMock));
