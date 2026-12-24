@@ -193,6 +193,8 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       const signed = resigned ? signRewrittenBody(spliced.header, spliced.body) : spliced.body;
       const body = keepEnclosureList(signed, rendered!.body);
       if (body !== spliced.body) updatedLetter = `${spliced.header}\n\n${body}`;
+    } else {
+      updatedLetter = keepEnclosureList(splicedLetter, dispute.letterContent);
     }
     if (rendered && lintContext.nonBureau) updatedLetter = dropPersonalIdentifiers(updatedLetter);
     const saveResult = await saveDisputeLetter({

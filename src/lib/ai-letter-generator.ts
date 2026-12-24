@@ -12,12 +12,12 @@ import { getNonBureauReasonDescriptions, getPromptReasonDescriptions } from './l
 import { generateLetterDraft, LetterDraftError } from './letter-rendering/provider-adapter';
 import type { LetterConsumerIdentity, LetterResponseFormat } from './letter-rendering/types';
 import { buildMultiItemDisputeLetterPrompt } from './letter-rendering/build-multi-item-dispute-letter-prompt';
-import { formatCalendarDate, formatLetterDate } from './letter-rendering/letter-dates';
+import { businessDate, formatCalendarDate, formatLetterDate } from './letter-rendering/letter-dates';
 import type { RecipientAddress } from './non-bureau-dispute';
 import { requireBureauMailingAddress } from '@/lib/bureau-address';
 import { buildNonBureauFallbackBody, nonBureauMethodologyFor, ReportedInfoTokenError, renderNonBureauRecipient, renderWithReportedInfo } from './letter-rendering/non-bureau-letter';
 import { GENERIC_DRAFT_FEEDBACK, lintFeedbackForCodes, PLACEHOLDER_FEEDBACK } from './letter-rendering/lint-feedback';
-import { chooseBureauLetterTemplate, type BureauLetterFacts, type BureauLetterTemplate } from './bureau-letter-templates';
+import { buildBureauLetterBody, buildCfpbComplaintBody, isBureauFollowUp, maskLongNumbers, quotedBureauWords, type BureauItemKind, type BureauLetterFacts } from './bureau-letter-templates';
 
 export { renderGeneratedLetter } from './letter-rendering/render-generated-letter';
 export { buildDisputeLetterPrompt } from './letter-rendering/build-dispute-letter-prompt';
@@ -61,14 +61,6 @@ export class LetterLintBlockedError extends Error {
     super(message);
     this.name = 'LetterLintBlockedError';
     this.findingCodes = findingCodes;
-  }
-}
-
-export class BureauTemplateRefusedError extends Error {
-  readonly code = 'BUREAU_TEMPLATE_REFUSED';
-  constructor(readonly missingFact: string) {
-    super(`Bureau template requires recorded ${missingFact}.`);
-    this.name = 'BureauTemplateRefusedError';
   }
 }
 
@@ -164,8 +156,12 @@ interface NegativeItemInfo {
   disputedValue?: string;
   /** What staff wrote about this item of a combined letter. Template mode only; it never reaches a provider. */
   instruction?: string;
+  /** The reasons for this item of a combined bureau letter. */
+  reasonCodes?: string[];
   bureau: string;
-  bureauTemplateFacts?: BureauLetterFacts;
+  kind?: BureauItemKind;
+  /** The recorded facts of this item at this bureau; a bureau letter without them is a first dispute. */
+  bureauFacts?: BureauLetterFacts;
 }
 
 interface EvidenceEnclosure {
@@ -184,14 +180,11 @@ interface GenerateLetterParams {
   demandDeletion?: boolean;
   methodology?: string;
   metro2Violations?: string[];
-  priorDisputeDate?: string;
-  priorDisputeResult?: string;
   enclosures?: EvidenceEnclosure[];
   librarySelection?: Selection;
   recipientAddress?: RecipientAddress;
   /** The staff member chose the template: no provider is called. */
   templateOnly?: boolean;
-  bureauTemplateFacts?: BureauLetterFacts;
 }
 
 async function recordLibraryUsage(selection?: Selection): Promise<void> {
@@ -232,15 +225,25 @@ export function getReasonDescriptions(reasonCodes: string[]): string {
   return getPromptReasonDescriptions(reasonCodes);
 }
 
+/** Where consumerfinance.gov/about-us/contact-us says to mail a complaint (read 2026-12-23). */
+const CFPB_MAILING_ADDRESS = 'Consumer Financial Protection Bureau\nPO Box 27170\nWashington, DC 20038';
+
 function formatRecipientAddress(targetRecipient: GenerateLetterParams['targetRecipient'], bureau: string, creditorName: string, address?: RecipientAddress): string {
   if (targetRecipient === 'bureau') {
     return requireBureauMailingAddress(bureau);
   }
+  if (targetRecipient === 'cfpb') return CFPB_MAILING_ADDRESS;
   return renderNonBureauRecipient(creditorName, address);
 }
 
-/** The template body; `renderLetter` adds the consumer header, date and recipient. */
+/** The facts of an item nothing is recorded about: a first dispute that states the findings it was given. */
+function factsFor(item: NegativeItemInfo, findings: string[] | undefined): BureauLetterFacts {
+  return item.bureauFacts ?? { today: businessDate(), earlier: [], newFacts: [], staff: {}, findings: findings ?? [] };
+}
+
+/** The body of a company or CFPB letter; a bureau letter's body comes from the bureau templates. */
 function buildNeutralFallbackLetter(params: GenerateLetterParams): string {
+  if (params.targetRecipient === 'cfpb') return cfpbBody(params, [params.itemData], params.itemData.bureau);
   const reasonDescription = getReasonDescriptions(params.reasonCodes);
   const nonBureauMethodology = nonBureauMethodologyFor(params.targetRecipient, params.methodology);
   if (nonBureauMethodology) {
@@ -260,8 +263,6 @@ function buildNeutralFallbackLetter(params: GenerateLetterParams): string {
     : '';
   const actionRequest = params.demandDeletion
     ? 'Because no timely response was received, please delete information that was not investigated and cannot be verified as accurate.'
-    : params.targetRecipient !== 'bureau' && params.targetRecipient !== 'cfpb'
-    ? 'Please review your reporting of this account and correct anything that is inaccurate or incomplete.'
     : params.round >= 3
     ? 'Please conduct a new reinvestigation that considers the information above, which my earlier disputes did not include, and send me the results in writing.'
     : params.round === 2
@@ -310,34 +311,51 @@ Sincerely,
 ${params.clientData.fullName}`;
 }
 
-function bureauTemplateBody(params: GenerateLetterParams): string {
-  const facts = params.bureauTemplateFacts ?? {
-    today: new Date().toISOString().slice(0, 10),
-    itemLabel: `${params.itemData.creditorName} account`,
-  };
-  const choice = chooseBureauLetterTemplate(facts);
-  if (params.round > 1 && !facts.earlierDispute && !(facts.earlierDisputes ?? []).some(dispute => dispute.target !== 'cfpb')) {
-    throw new BureauTemplateRefusedError('bureau dispute history');
-  }
-  if ('missingFact' in choice) throw new BureauTemplateRefusedError(choice.missingFact);
-  const item = params.itemData;
-  const account = item.accountNumber ? `****${item.accountNumber.slice(-4)}` : '';
-  const detail = item.disputedValue ? `The reported information is ${item.disputedValue}.` : 'The reported information is inaccurate or incomplete.';
-  const specific = facts.wrongField
-    ? `${facts.wrongField.field} is reported as ${facts.wrongField.reported}. The accurate information is ${facts.wrongField.accurate}.`
-    : detail;
-  const earlier = facts.earlierDispute?.date
-    ? ` My earlier dispute was dated ${formatCalendarDate(facts.earlierDispute.date)}${facts.earlierDispute.trackingNumber ? ` and tracking number ${facts.earlierDispute.trackingNumber}.` : '.'}`
-    : '';
-  const paragraphs: Record<BureauLetterTemplate, string> = {
-    first_dispute: `I am writing to dispute the accuracy and completeness of the ${item.creditorName} account reported by ${item.bureau}. ${specific}${params.customReason ? ` ${params.customReason}` : ''} Please investigate this account and correct or remove any information that cannot be verified as accurate.`,
-    method_of_verification: `I am following up on my earlier dispute of the ${item.creditorName} account.${earlier} The account was reported as verified.${params.customReason ? ` ${params.customReason}` : ''} Please provide the description of the procedure used to verify the disputed information, including the furnisher's name, address, and telephone number, and correct or remove information that remains inaccurate.`,
-    missed_deadline: `I am following up on my dispute of the ${item.creditorName} account.${earlier} The response deadline has passed without a response.${params.customReason ? ` ${params.customReason}` : ''} Please complete the required reinvestigation, correct or remove information that cannot be verified as accurate, and send me the results in writing.`,
-    new_evidence: `I am submitting new information about the ${item.creditorName} account.${earlier} The earlier investigation did not consider the following new facts: ${(facts.newFacts ?? []).filter(Boolean).join('; ')}. Please conduct a new reinvestigation that considers these facts and correct or remove information that cannot be verified as accurate.`,
-    frivolous_reply: `I am responding to the notice that my dispute of the ${item.creditorName} account was frivolous.${earlier} The stated reason was: ${facts.frivolousReason}.${params.customReason ? ` ${params.customReason}` : ''} The dispute identifies specific reported information and requests a reasonable investigation. Please review the dispute on its facts and send me the results in writing.`,
-    obsolete_item: `The reporting period for the ${item.creditorName} account has ended. Please remove this obsolete account information from my credit report and send me written confirmation of the correction.`,
-  };
-  return `Re: FCRA Dispute - ${item.creditorName}${account ? ` (${account})` : ''}\n\nTo Whom It May Concern:\n\n${paragraphs[choice.template]}\n\nSincerely,\n\n${params.clientData.fullName}`;
+/** The complaint to the CFPB: what is on record about each item, and the cited findings. */
+function cfpbBody(
+  params: { clientData: ClientInfo; reasonCodes: string[]; customReason?: string; metro2Violations?: string[] },
+  items: NegativeItemInfo[],
+  bureau: string,
+): string {
+  return buildCfpbComplaintBody({
+    clientName: params.clientData.fullName,
+    bureau,
+    reasonCodes: params.reasonCodes,
+    customReason: params.customReason,
+    items: items.map(item => {
+      const facts = factsFor(item, params.metro2Violations);
+      return { ...item, facts: { ...facts, findings: facts.findings.length > 0 ? facts.findings : params.metro2Violations ?? [] } };
+    }),
+  });
+}
+
+/**
+ * The provider never receives the recorded history, so a bureau follow-up and a CFPB complaint are written by the
+ * template in every mode.
+ */
+const templateWrites = (targetRecipient: string, items: NegativeItemInfo[]) =>
+  targetRecipient === 'cfpb' || (targetRecipient === 'bureau' && items.some(item => isBureauFollowUp(item.bureauFacts)));
+
+/** The bureau's words a frivolous reply quotes: they are not the letter's own voice. */
+const quotedWords = (items: NegativeItemInfo[]) =>
+  items.flatMap(item => item.bureauFacts?.staff.frivolousReason ? [quotedBureauWords(item.bureauFacts.staff.frivolousReason)] : []);
+
+/** A note staff typed, with any account number or SSN cut to its last four digits. */
+const staffNoteText = (note: string | undefined) => {
+  const typed = typedStaffText(note);
+  return typed === undefined ? undefined : maskLongNumbers(typed);
+};
+
+/** The template letter: the bureau templates for a bureau, else the company or CFPB body. */
+function singleTemplateBody(params: GenerateLetterParams): string {
+  if (params.targetRecipient !== 'bureau') return buildNeutralFallbackLetter(params);
+  return buildBureauLetterBody({
+    clientName: params.clientData.fullName,
+    bureau: params.itemData.bureau,
+    reasonCodes: params.reasonCodes,
+    customReason: params.customReason,
+    items: [{ ...params.itemData, facts: factsFor(params.itemData, params.metro2Violations) }],
+  });
 }
 
 /** Only the consumer's name reaches the provider; address, DOB and SSN are rendered by code. */
@@ -362,6 +380,7 @@ function buildLetterLintContext(params: GenerateLetterParams) {
     identityTheftFlag: params.reasonCodes.includes('identity_theft'),
     nonBureau: isNonBureauRecipient(params.targetRecipient),
     debtValidation: isDebtValidation(params),
+    quoted: quotedWords([params.itemData]),
   };
 }
 
@@ -403,6 +422,7 @@ function buildMultiItemLetterLintContext(params: GenerateMultiItemLetterParams) 
     identityTheftFlag: params.reasonCodes.includes('identity_theft'),
     nonBureau: isNonBureauRecipient(params.targetRecipient),
     debtValidation: isDebtValidation(params),
+    quoted: quotedWords(params.items),
   };
 }
 
@@ -460,11 +480,11 @@ function withoutNotesForProvider<T extends { customReason?: string }>(params: T,
 }
 
 export async function generateUniqueDisputeLetter(input: GenerateLetterParams): Promise<LetterGenerationResult> {
-  const params = { ...input, customReason: typedStaffText(input.customReason) };
+  const params = { ...input, customReason: staffNoteText(input.customReason) };
   assertStaffText(params, [params.itemData], [params.customReason]);
-  if (params.templateOnly) {
+  if (params.templateOnly || templateWrites(params.targetRecipient, [params.itemData])) {
     return renderTemplate(
-      () => renderSingleItemLetter(params.targetRecipient === 'bureau' && params.bureauTemplateFacts ? bureauTemplateBody(params) : buildNeutralFallbackLetter(params), params, 'template'),
+      () => renderSingleItemLetter(singleTemplateBody(params), params, 'template'),
       (letter) => assertLetterLint(letter, buildLetterLintContext(params)),
     );
   }
@@ -474,7 +494,7 @@ export async function generateUniqueDisputeLetter(input: GenerateLetterParams): 
     // The provider only ever sees a placeholder for a disputed personal value. The draft is rendered first (which can
     // drop text such as a model-written Enclosures section), then the placeholders that remain are checked and filled.
     render: (draft) => renderWithReportedInfo(draft, [params.itemData.disputedValue], tagged => renderSingleItemLetter(tagged, params, 'draft')),
-    fallback: () => renderSingleItemLetter(buildNeutralFallbackLetter(params), params, 'template'),
+    fallback: () => renderSingleItemLetter(singleTemplateBody(params), params, 'template'),
     lint: (letter) => assertLetterLint(letter, buildLetterLintContext(params)),
     librarySelection: params.librarySelection,
   });
@@ -499,19 +519,18 @@ interface GenerateMultiItemLetterParams {
   librarySelection?: Selection;
   recipientAddress?: RecipientAddress;
   templateOnly?: boolean;
-  bureauTemplateFactsByItem?: Record<string, BureauLetterFacts>;
 }
 
 export async function generateMultiItemDisputeLetter(input: GenerateMultiItemLetterParams): Promise<LetterGenerationResult> {
   const params = {
     ...input,
-    customReason: typedStaffText(input.customReason),
-    items: input.items.map(item => ({ ...item, instruction: typedStaffText(item.instruction) })),
+    customReason: staffNoteText(input.customReason),
+    items: input.items.map(item => ({ ...item, instruction: staffNoteText(item.instruction) })),
   };
   assertStaffText(params, params.items, [params.customReason, ...params.items.map(item => item.instruction)]);
-  if (params.templateOnly) {
+  if (params.templateOnly || templateWrites(params.targetRecipient, params.items)) {
     return renderTemplate(
-      () => renderMultiItemLetter(params.targetRecipient === 'bureau' && Object.keys(params.bureauTemplateFactsByItem ?? {}).length > 0 ? generateMultiItemBureauTemplateLetter(params) : generateMultiItemFallbackLetter(params), params, 'template'),
+      () => renderMultiItemLetter(multiTemplateBody(params), params, 'template'),
       (letter) => assertLetterLint(letter, buildMultiItemLetterLintContext(params)),
     );
   }
@@ -519,49 +538,14 @@ export async function generateMultiItemDisputeLetter(input: GenerateMultiItemLet
     llmConfig: await getLLMConfig(),
     buildPrompt: (feedback) => `${buildMultiItemDisputeLetterPrompt({ ...withoutNotesForProvider(params, params.items), clientData: { name: params.clientData.fullName } })}${feedback ? `\n\nLINT FEEDBACK\n${feedback}` : ''}`,
     render: (draft) => renderWithReportedInfo(draft, params.items.map(item => item.disputedValue), tagged => renderMultiItemLetter(tagged, params, 'draft')),
-    fallback: () => renderMultiItemLetter(generateMultiItemFallbackLetter(params), params, 'template'),
+    fallback: () => renderMultiItemLetter(multiTemplateBody(params), params, 'template'),
     lint: (letter) => assertLetterLint(letter, buildMultiItemLetterLintContext(params)),
     librarySelection: params.librarySelection,
   });
 }
 
-function generateMultiItemBureauTemplateLetter(params: GenerateMultiItemLetterParams): string {
-  const itemSections = params.items.map(item => {
-    const facts = item.id ? params.bureauTemplateFactsByItem?.[item.id] : undefined;
-    const resolvedFacts = facts ?? {
-      today: new Date().toISOString().slice(0, 10),
-      itemLabel: `${item.creditorName} account`,
-    };
-    const choice = chooseBureauLetterTemplate(resolvedFacts);
-    if (params.round > 1 && !resolvedFacts.earlierDispute && !(resolvedFacts.earlierDisputes ?? []).some(dispute => dispute.target !== 'cfpb')) {
-      throw new BureauTemplateRefusedError(`bureau dispute history for ${item.creditorName}`);
-    }
-    if ('missingFact' in choice) throw new BureauTemplateRefusedError(`${choice.missingFact} for ${item.creditorName}`);
-    const account = item.accountNumber ? ` (****${item.accountNumber.slice(-4)})` : '';
-    const wrongField = resolvedFacts.wrongField;
-    const detail = wrongField
-      ? `${wrongField.field} is reported as ${wrongField.reported}. The accurate information is ${wrongField.accurate}.`
-      : item.disputedValue ? `Reported information: ${item.disputedValue}.` : 'The reported information is inaccurate or incomplete.';
-    const earlier = resolvedFacts.earlierDispute?.date
-      ? ` Earlier dispute date: ${formatCalendarDate(resolvedFacts.earlierDispute.date)}${resolvedFacts.earlierDispute.trackingNumber ? `; tracking number: ${resolvedFacts.earlierDispute.trackingNumber}.` : '.'}`
-      : '';
-    const content: Record<BureauLetterTemplate, string> = {
-      first_dispute: `I am disputing the accuracy and completeness of this account. ${detail} Please investigate and correct or remove anything that cannot be verified as accurate.`,
-      method_of_verification: `I am following up on my earlier dispute.${earlier} Please provide the procedure used to verify this information, including the furnisher's name, address, and telephone number, and correct any information that remains inaccurate.`,
-      missed_deadline: `The response deadline for my earlier dispute has passed${earlier}. Please complete the required reinvestigation, correct or remove information that cannot be verified, and send the results in writing.`,
-      new_evidence: `I am submitting new information about this account${earlier}. New facts: ${(resolvedFacts.newFacts ?? []).filter(Boolean).join('; ')}. Please conduct a new reinvestigation that considers these facts.`,
-      frivolous_reply: `I am responding to the frivolous-dispute notice${earlier}. The bureau's stated reason was: ${resolvedFacts.frivolousReason}. Please review the dispute on its facts and send the results in writing.`,
-      obsolete_item: 'The reporting period for this account has ended. Please remove this obsolete information and send written confirmation.',
-    };
-    return `ACCOUNT: ${item.creditorName}${account}\nTemplate: ${choice.template}\n${content[choice.template]}\n${detail}${item.instruction ? `\n${item.instruction}` : ''}`;
-  }).join('\n\n');
-  return `Re: FCRA Dispute - Multiple Accounts\n\nTo Whom It May Concern:\n\nI am writing to dispute the following account information. ${params.customReason ? `${params.customReason} ` : ''}Please investigate each account separately and correct or remove information that cannot be verified as accurate.\n\n${itemSections}\n\nPlease send me the results in writing.\n\nSincerely,\n\n${params.clientData.fullName}`;
-}
-
 function multiItemRecipientAddress(params: GenerateMultiItemLetterParams): string {
-  return params.targetRecipient === 'bureau'
-    ? requireBureauMailingAddress(params.bureau)
-    : renderNonBureauRecipient(params.items[0]?.creditorName ?? 'Credit Dispute Department', params.recipientAddress);
+  return formatRecipientAddress(params.targetRecipient, params.bureau, params.items[0]?.creditorName ?? 'Credit Dispute Department', params.recipientAddress);
 }
 
 function renderMultiItemLetter(body: string, params: GenerateMultiItemLetterParams, bodySource: 'draft' | 'template'): string {
@@ -577,8 +561,7 @@ function renderMultiItemLetter(body: string, params: GenerateMultiItemLetterPara
 }
 
 /** The template body; `renderMultiItemLetter` adds the consumer header, date and recipient. */
-function generateMultiItemFallbackLetter(params: GenerateMultiItemLetterParams): string {
-  const reasonDescription = getReasonDescriptions(params.reasonCodes);
+function multiTemplateBody(params: GenerateMultiItemLetterParams): string {
   const nonBureauMethodology = nonBureauMethodologyFor(params.targetRecipient, params.methodology);
   if (nonBureauMethodology) {
     return buildNonBureauFallbackBody({
@@ -589,56 +572,14 @@ function generateMultiItemFallbackLetter(params: GenerateMultiItemLetterParams):
       customReason: [params.customReason, ...params.items.map(item => item.instruction)].filter(Boolean).join('\n'),
     });
   }
-  const metro2ViolationsRaw = params.metro2Violations && params.metro2Violations.length > 0 
-    ? params.metro2Violations.filter(Boolean) 
-    : [];
-  const itemsSection = params.items.map((item, index) => {
-    const maskedAccountNumber = item.accountNumber ? `****${item.accountNumber.slice(-4)}` : '';
-    return `
-ACCOUNT ${index + 1}:
-Creditor Name: ${item.creditorName}
-${item.originalCreditor ? `Original Creditor: ${item.originalCreditor}` : ''}
-${maskedAccountNumber ? `Account Number: ${maskedAccountNumber}` : ''}
-${item.disputedValue ? `Reported information: ${item.disputedValue}` : ''}
-Item Type: ${formatItemType(item.itemType)}
-${item.amount ? `Reported Amount: ${formatCurrency(item.amount)}` : ''}
-${item.dateReported ? `Date Reported: ${formatCalendarDate(item.dateReported)}` : ''}${item.instruction ? `\nDetails: ${item.instruction}` : ''}`;
-  }).join('\n');
-  const creditorList = params.items.map(item => item.creditorName).join(', ');
-  let metro2ViolationsText = '';
-  if (metro2ViolationsRaw.length > 0) {
-    metro2ViolationsText = `\nSPECIFIC REPORTING CONCERNS IDENTIFIED:\n${metro2ViolationsRaw.map((v, i) => `${i + 1}. ${v}`).join('\n')}`;
-  }
-  return `Re: FCRA Dispute - Request for Investigation and Verification of Multiple Accounts
-Disputed Accounts: ${creditorList}
-Number of Accounts: ${params.items.length}
-
-To Whom It May Concern:
-
-I am writing to dispute the accuracy and completeness of the following account information and to request a reasonable investigation under the Fair Credit Reporting Act.
-
-DISPUTED ACCOUNTS:
-${itemsSection}
-
-REASON FOR DISPUTE (APPLIES TO ALL ACCOUNTS):
-${reasonDescription}
-
-${params.customReason ? `Additional Information: ${params.customReason}` : ''}
-${metro2ViolationsText}
-
-REQUEST FOR REVIEW:
-1. Investigate each disputed account with the furnisher or the records you maintain
-2. Verify that the reported account details are complete and accurate
-3. Provide a written response describing the results of your review for each account
-4. Correct or remove any information that cannot be verified as accurate
-
-If this letter follows a prior dispute, please also provide the method of verification used in the earlier investigation.
-
-Please respond within the time allowed by the Fair Credit Reporting Act.
-
-Sincerely,
-
-${params.clientData.fullName}`;
+  if (params.targetRecipient === 'cfpb') return cfpbBody(params, params.items, params.bureau);
+  return buildBureauLetterBody({
+    clientName: params.clientData.fullName,
+    bureau: params.bureau,
+    reasonCodes: params.reasonCodes,
+    customReason: params.customReason,
+    items: params.items.map(item => ({ ...item, facts: factsFor(item, params.metro2Violations) })),
+  });
 }
 
 // ============================================

@@ -1,6 +1,7 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { evidencePackets } from '@/db/schema';
+import { disputes, evidencePackets } from '@/db/schema';
+import { isBureauDispute } from '@/lib/dispute-policy-decision';
 import { collectItemFindings, isCitable } from '@/lib/letter-findings';
 
 /** Something no earlier letter on the item cited, which justifies another Bureau Dispute. */
@@ -27,7 +28,7 @@ function parseDocumentIds(documentIds: string): string[] {
   }
 }
 
-/** A packet keeps the first dispute that used it, so a packet with no dispute was never cited. */
+/** Describes packets no sent letter has cited. */
 export function describeUnusedEvidence(packets: UnusedEvidencePacket[]): NewFact[] {
   return packets.flatMap(packet => {
     const ids = parseDocumentIds(packet.documentIds);
@@ -55,16 +56,40 @@ export function citedInChain(chain: Array<{ citedFindings: string | null }>): Se
   }));
 }
 
-export async function loadNewFacts(input: { clientId: string; negativeItemId: string; bureau: string; cited: Set<string> }): Promise<NewFact[]> {
-  const packets = await db
-    .select({ id: evidencePackets.id, claimType: evidencePackets.claimType, documentIds: evidencePackets.documentIds })
+/**
+ * The packets a sent letter to this bureau has not enclosed. A draft uses nothing up, and a bureau has not seen what
+ * another bureau or the CFPB was sent.
+ */
+async function notYetSent<T extends UnusedEvidencePacket & { disputeId?: string | null }>(clientId: string, bureau: string, packets: T[]): Promise<T[]> {
+  if (packets.length === 0) return packets;
+  const sent = (await db
+    .select({
+      id: disputes.id, bureau: disputes.bureau, sentAt: disputes.sentAt, evidenceDocumentIds: disputes.evidenceDocumentIds,
+      escalationPath: disputes.escalationPath, disputeType: disputes.disputeType, methodology: disputes.methodology,
+      policyDecision: disputes.policyDecision,
+    })
+    .from(disputes)
+    .where(and(eq(disputes.clientId, clientId), isNotNull(disputes.sentAt))))
+    .filter(row => row.sentAt && row.bureau?.toLowerCase() === bureau.toLowerCase() && isBureauDispute(row));
+  return packets.filter(packet => {
+    const ids = parseDocumentIds(packet.documentIds);
+    return !sent.some(row => {
+      const enclosed = new Set(parseDocumentIds(row.evidenceDocumentIds ?? '[]'));
+      return row.id === packet.disputeId || (ids.length > 0 && ids.every(id => enclosed.has(id)));
+    });
+  });
+}
+
+export async function loadNewFacts(input: { clientId: string; negativeItemId: string; bureau: string; cited: Set<string>; priorItemIds?: string[] }): Promise<NewFact[]> {
+  const stored = await db
+    .select({ id: evidencePackets.id, claimType: evidencePackets.claimType, documentIds: evidencePackets.documentIds, disputeId: evidencePackets.disputeId })
     .from(evidencePackets)
     .where(and(
       eq(evidencePackets.clientId, input.clientId),
       eq(evidencePackets.itemKind, 'tradeline'),
-      eq(evidencePackets.itemId, input.negativeItemId),
-      isNull(evidencePackets.disputeId),
+      inArray(evidencePackets.itemId, [input.negativeItemId, ...(input.priorItemIds ?? [])]),
     ));
+  const packets = await notYetSent(input.clientId, input.bureau, stored);
 
   const findings = (await collectItemFindings(input.clientId, [input.negativeItemId]))
     .filter(finding => finding.bureau === input.bureau && isCitable(finding) && !input.cited.has(finding.text))

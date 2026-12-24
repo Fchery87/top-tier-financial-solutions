@@ -1,8 +1,20 @@
 import type { LetterLintContext } from '@/lib/letter-lint';
-import { DECRYPTION_FAILED, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
+import { quotedBureauWords } from '@/lib/bureau-letter-templates';
+import { DECRYPTION_FAILED, decryptDisputeData, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The bureau's reason a frivolous reply quotes, from the facts stored with the item. */
+function quotedReason(item: Record<string, unknown>): string[] {
+  if (typeof item.bureauTemplateFacts !== 'string') return [];
+  try {
+    const facts: unknown = JSON.parse(String(decryptDisputeData({ disputedFields: item.bureauTemplateFacts }).disputedFields));
+    return isRecord(facts) && typeof facts.frivolousReason === 'string' ? [quotedBureauWords(facts.frivolousReason)] : [];
+  } catch {
+    return [];
+  }
 }
 
 function parseSnapshot(value: string | null | undefined): LetterLintContext | null {
@@ -28,9 +40,12 @@ function parseSnapshot(value: string | null | undefined): LetterLintContext | nu
     if (items.length !== candidate.items.length) return null;
     if (candidate.identityTheftFlag !== undefined && typeof candidate.identityTheftFlag !== 'boolean') return null;
 
+    const quoted = candidate.items.filter(isRecord).flatMap(quotedReason);
+
     return {
       reasonCodes: candidate.reasonCodes,
       items,
+      ...(quoted.length > 0 ? { quoted } : {}),
       identityTheftFlag: candidate.identityTheftFlag === true,
     };
   } catch {

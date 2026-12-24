@@ -88,6 +88,8 @@ export function DisputesTab({
         })),
       });
       if (response.ok) {
+        const created = await response.json().catch(() => ({}));
+        if (Array.isArray(created.warnings) && created.warnings.length > 0) toast.warning(created.warnings.join(' '));
         setShowDisputeModal(false);
         setSelectedNegativeItem(null);
         setDisputeReason('');

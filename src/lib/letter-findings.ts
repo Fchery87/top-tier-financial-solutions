@@ -19,7 +19,7 @@ export interface ItemFinding {
   review: 'approved' | 'dropped' | null;
 }
 
-export type LetterFinding = Pick<ItemFinding, 'tier' | 'reasonCode' | 'text' | 'review'>;
+export type LetterFinding = Pick<ItemFinding, 'tier' | 'reasonCode' | 'text' | 'review'> & { itemId?: string };
 
 const TIMELINE_REASON_CODES: Record<TimelineFindingKind, string> = {
   reaged: 'reaged_account',
@@ -129,7 +129,7 @@ export async function loadLetterFindings(input: { clientId: string; negativeItem
   if (!SPECIFIC_BUREAUS.includes(input.bureau as SpecificBureau)) return [];
   return (await collectItemFindings(input.clientId, input.negativeItemIds))
     .filter(finding => finding.bureau === input.bureau)
-    .map(({ tier, reasonCode, text, review }) => ({ tier, reasonCode, text, review }));
+    .map(({ itemId, tier, reasonCode, text, review }) => ({ itemId, tier, reasonCode, text, review }));
 }
 
 /** Objective findings, and Interpretive Findings staff approved, are what a letter may cite. */

@@ -47,7 +47,7 @@ export function calculateDisputeDeadlines(sentAt: Date, escalationPath?: string 
 // Never a Direct Dispute: a furnisher may ignore one this business prepares
 // (12 CFR 1022.43(b)(2)). See ADR 0004.
 /** A fact as the consumer would state it: without the staff wording about who supplied it or what it is new to. */
-function factForLetter(fact: string): string {
+export function factForLetter(fact: string): string {
   return fact.replace(/^client-supplied /i, '').replace(/ not included in an earlier dispute$/i, '').replace(/\.+$/, '');
 }
 

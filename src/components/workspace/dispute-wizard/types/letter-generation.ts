@@ -12,6 +12,18 @@ import type {
   RecipientAddress,
 } from '../types';
 
+/** What staff are typing for one item at one bureau. Keyed by `staffFactKey`. */
+export interface StaffFactDraft {
+  field: string;
+  reported: string;
+  accurate: string;
+  frivolousReason: string;
+  /** This item's result when the last letter covered several; empty when not stated. */
+  earlierResult?: import('@/lib/earlier-item-results').EarlierItemResult | '';
+  /** Disputes that may be about this item are about another one. */
+  differentItem?: boolean;
+}
+
 export interface SelectedDisputeItemEntry {
   kind: DisputeItemKind;
   raw: NegativeItem | PersonalInfoItem | InquiryItem;
@@ -58,10 +70,7 @@ export interface LetterGenerationBuilderInput {
   recipientAddress?: RecipientAddress | null;
   /** The collection notice date as typed (YYYY-MM-DD), for debt-validation letters only. */
   dunningNoticeDate?: string;
-  wrongField?: { field: string; reported: string; accurate: string };
-  frivolousReason?: string;
-  /** Structured bureau facts are scoped to the item they describe. */
-  bureauTemplateFactsByItem?: Record<string, import('@/lib/bureau-letter-templates').BureauLetterFacts>;
+  staffFacts?: Record<string, StaffFactDraft>;
 }
 
 export interface LetterGenerationRequestBody {
@@ -90,10 +99,8 @@ export interface LetterGenerationRequestBody {
   disputeCycleId?: string;
   recipientAddress?: RecipientAddress;
   dunningNoticeDate?: string;
-  wrongField?: { field: string; reported: string; accurate: string };
-  frivolousReason?: string;
-  bureauTemplateFacts?: import('@/lib/bureau-letter-templates').BureauLetterFacts;
-  bureauTemplateFactsByItem?: Record<string, import('@/lib/bureau-letter-templates').BureauLetterFacts>;
+  /** The facts staff typed for this letter's items at this letter's bureau. */
+  staffFactsByItem?: Record<string, import('@/lib/bureau-letter-templates').StaffItemFacts>;
 }
 
 export interface LetterGenerationRequestPlan {
