@@ -5,7 +5,9 @@
  * PII Fields to encrypt:
  * - clients: firstName, lastName, dateOfBirth, ssnLast4, streetAddress, city, state, zipCode, phone
  * - creditAccounts: creditorName, originalCreditor
- * - negativeItems: creditorName
+ * - negativeItems: creditorName, originalCreditor
+ * - disputeOutcomes: creditorName
+ * - auditReports: reportHtml
  * - consumerProfiles: firstName, lastName, ssnLast4, dateOfBirth, addressStreet, employer
  * - personalInfoDisputes: value
  */
@@ -29,11 +31,13 @@ export const ENCRYPTED_FIELDS = {
 
   creditAccounts: [
     'creditorName',
+    'originalCreditor',
   ] as const,
 
   deletionCharges: ['creditorName'] as const,
   negativeItems: [
     'creditorName',
+    'originalCreditor',
   ] as const,
 
   disputes: [
@@ -61,6 +65,8 @@ export const ENCRYPTED_FIELDS = {
   ] as const,
 
   creditorAddresses: ['street'] as const,
+  disputeOutcomes: ['creditorName'] as const,
+  auditReports: ['reportHtml'] as const,
 };
 
 type ClientEncryptedField = (typeof ENCRYPTED_FIELDS.clients)[number];
@@ -243,15 +249,30 @@ export function encryptDisputeData(data: Record<string, unknown>) {
   return encrypted;
 }
 
-/** disputes.creditor_name for a write: encrypted once (a value that is already ciphertext is kept). */
+/** A creditor-name column for a write (disputes, dispute outcomes, original creditors): encrypted once, ciphertext is kept. */
 export function encryptCreditorName(value: string | null | undefined): string | null {
   if (!value) return null;
   return isCiphertextValue(value) ? value : encrypt(value);
 }
 
-/** disputes.creditor_name as read: decrypted (legacy plaintext passes through), null when it cannot be read. */
+/** A creditor-name column as read: decrypted (legacy plaintext passes through), null when it cannot be read. */
 export function readableCreditorName(value: string | null | undefined): string | null {
   return readableDecryptedValue(safeDecryptValue(value) as string | null | undefined);
+}
+
+/** audit_reports.report_html for a write: the snapshot names the client and their creditors. */
+export function encryptReportHtml(html: string): string {
+  const ciphertext = encrypt(html);
+  if (!ciphertext) throw new Error('Refusing to store an empty audit report');
+  return ciphertext;
+}
+
+/** audit_reports.report_html as served. Older rows are plain HTML. Throws rather than serving an unreadable snapshot. */
+export function readableReportHtml(stored: string): string {
+  if (!isCiphertextValue(stored)) return stored;
+  const html = decrypt(stored);
+  if (!html) throw new Error('Unreadable audit report');
+  return html;
 }
 
 /**

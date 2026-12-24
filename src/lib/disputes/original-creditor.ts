@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { negativeItems } from '@/db/schema';
+import { readableCreditorName } from '@/lib/db-encryption';
 
 /**
  * The original creditor of the dispute's own item, the same value the locked letter save reads, so the letter view and
@@ -13,5 +14,5 @@ export async function loadDisputeOriginalCreditor(dispute: { clientId: string; n
     .from(negativeItems)
     .where(and(eq(negativeItems.id, dispute.negativeItemId), eq(negativeItems.clientId, dispute.clientId)))
     .limit(1);
-  return item?.originalCreditor ?? null;
+  return readableCreditorName(item?.originalCreditor);
 }

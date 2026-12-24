@@ -13,7 +13,7 @@ import {
 import { requireCapability } from '@/lib/admin-session';
 import type { Capability } from '@/lib/capabilities';
 import { decryptClientName } from '@/lib/client-display-identity';
-import { decryptClientData, decryptCreditAccountData, decryptPersonalInfoDisputeData, readableCreditorName } from '@/lib/db-encryption';
+import { decryptClientData, decryptCreditAccountData, decryptPersonalInfoDisputeData, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
 import { loadEffectiveNegativeItems, withLiveCorrections } from '@/lib/report-view/effective-items';
 import { wasMfaEnrollmentDenied } from '@/lib/capability-denial';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
@@ -305,7 +305,7 @@ export async function loadClientCreditDataFor(clientId: string) {
     .from(creditAccounts)
     .where(eq(creditAccounts.clientId, id))
     .orderBy(desc(creditAccounts.createdAt)))
-    .map(account => ({ ...account, creditorName: String(decryptCreditAccountData({ creditorName: account.creditorName }).creditorName ?? '') })));
+    .map(account => ({ ...account, creditorName: String(decryptCreditAccountData({ creditorName: account.creditorName }).creditorName ?? ''), originalCreditor: readableCreditorName(account.originalCreditor) })));
 
   // Get negative items (full list, not-disputing included so the wizard can show them), effective values
   const negativeItemsResult = await loadEffectiveNegativeItems({ clientId: id }, { includeNotDisputing: true });
@@ -399,7 +399,7 @@ export async function loadClientCreditDataFor(clientId: string) {
         id: n.id,
         item_type: n.itemType,
         creditor_name: n.creditorName,
-        original_creditor: n.originalCreditor,
+        original_creditor: readableDecryptedValue(n.originalCreditor),
         account_number: null,
         amount: n.amount,
         date_reported: toISOStringSafe(n.dateReported),
