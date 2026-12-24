@@ -128,9 +128,9 @@ export function covers(reportBureau: string | null, bureau: SpecificBureau, rows
 export function planDetection(facts: DetectionFacts): DetectionPlan {
   const plan: DetectionPlan = { charges: [], skipped: [] };
   const approved = facts.proofReport.parseStatus === 'completed' && facts.proofReport.parserReviewStatus === 'approved';
-  // Several letters can cover one account at one bureau. The first that can be billed claims it; one sent before the terms,
-  // or matched to the account only by likeness, gives way to another that is neither.
-  const planned = new Map<string, { charge: PlannedCharge; givesWay: boolean }>();
+  // Several letters can cover one account at one bureau. The first that can be billed claims it, but one sent before the
+  // terms gives way to one sent after, and one matched to the account only by likeness gives way to any that names it.
+  const planned = new Map<string, { charge: PlannedCharge; rank: 0 | 1 | 2 }>();
 
   const { guards } = facts;
   const candidates = guards ? facts.candidates.filter((entry) => !sentAfterRemoval(entry, facts.candidates, guards)) : facts.candidates;
@@ -168,8 +168,8 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
     const { identity, computed, isIn } = candidateIdentity(candidate);
     const claimed = planned.get(identity);
     const joined = candidate.joinedWithoutKey === true;
-    const givesWay = preTerms || joined;
-    if (isIn(facts.existingIdentities) || (claimed && (givesWay || !claimed.givesWay))) { skip('already_charged'); continue; }
+    const rank = joined ? 2 : preTerms ? 1 : 0;
+    if (isIn(facts.existingIdentities) || (claimed && rank >= claimed.rank)) { skip('already_charged'); continue; }
 
     // Coverage is established above, so only the rows for this bureau's report are compared.
     const result = classifyDeletion({ baseline: candidate.baseline, bureau: candidate.bureau, newRows: facts.proofRows });
@@ -190,7 +190,7 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
       ...(joined ? ['joined_without_key'] : []),
     ];
     const [priorReviewReason, reviewReason] = [reviewReasons.at(-2), reviewReasons.at(-1)];
-    planned.set(identity, { givesWay, charge: {
+    planned.set(identity, { rank, charge: {
       ...candidate,
       tradelineIdentity: identity,
       status: detected ? 'detected' : 'needs_review',
@@ -391,7 +391,7 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
   const candidates: LoadedCandidate[] = [];
   const itemsByReport = new Map<string, StoredItem[]>();
   /** One entry per letter, account and bureau: a letter can list two items of one account. */
-  const listed = new Set<string>();
+  const listed = new Map<string, number>();
   /** Everything each letter covers, checked or not, so a "deleted" answer is trusted only when it can mean one thing. */
   const covered = new Map<string, Set<string>>();
   const snapshots = new Map<string, string | null>();
@@ -480,10 +480,14 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
       }
 
       const entry = `${row.disputeId}|${bureau}|${baseline.id}`;
-      if (listed.has(entry)) continue;
-      listed.add(entry);
+      const joined = Boolean(parsedRaw && !linked?.tradelineKey && parsedRaw.id !== row.creditAccountId);
+      const earlier = listed.get(entry);
+      // The letter's own item for this row beats another of its items that only looks like it.
+      if (earlier !== undefined && (joined || !candidates[earlier].joinedWithoutKey)) continue;
+      const position = earlier ?? candidates.length;
+      listed.set(entry, position);
 
-      candidates.push({
+      candidates[position] = {
         negativeItemId: item.id,
         disputeId: row.disputeId,
         disputeRound: row.round ?? 1,
@@ -500,8 +504,8 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
         ...(manual ? { manual: true } : {}),
         ...(notNegativeAtBureau ? { notNegativeAtBureau: true } : {}),
         ...(itemTypesDisagree ? { itemTypesDisagree: true } : {}),
-        ...(parsedRaw && !linked?.tradelineKey && parsedRaw.id !== row.creditAccountId ? { joinedWithoutKey: true } : {}),
-      });
+        ...(joined ? { joinedWithoutKey: true } : {}),
+      };
     }
     if (toCompany && !reached) {
       logServerEvent({ level: 'warn', event: 'deletion_detection.baseline_row_not_found', resourceType: 'dispute', resourceId: row.disputeId });
@@ -1156,6 +1160,8 @@ export async function runBackfillDetection(input: {
   const charges: BackfillCharge[] = [];
   const reports = new Map<SpecificBureau, Awaited<ReturnType<typeof loadNewestCoveringReport>>>();
   const superseded = new Map<string, Set<string>>();
+  /** Rows matched only by likeness, taken last so a letter that names the account claims it first. */
+  const byLikeness: Array<() => Promise<void>> = [];
 
   for (const dispute of deleted) {
     const skip = (reason: BackfillSkipReason) => skipped.push({ disputeId: dispute.id, reason });
@@ -1169,21 +1175,22 @@ export async function runBackfillDetection(input: {
     }
     for (const item of unchecked) skip(item.reason);
     const corrections = await loadBaselineCorrections(candidates);
-    for (const candidate of candidates) {
-      if (sentAfterRemoval(candidate, all, guards)) { skip('removed_by_earlier_letter'); continue; }
+    const respondedAt = dispute.responseReceivedAt;
+    const claim = async (candidate: LoadedCandidate) => {
+      if (sentAfterRemoval(candidate, all, guards)) { skip('removed_by_earlier_letter'); return; }
       if (!reports.has(candidate.bureau)) reports.set(candidate.bureau, await loadNewestCoveringReport(clientId, candidate.bureau));
       const report = reports.get(candidate.bureau) ?? null;
 
       // Only a report pulled after the bureau responded can confirm the deletion.
-      if (!report || report.reportDate.getTime() <= dispute.responseReceivedAt.getTime()) {
+      if (!report || report.reportDate.getTime() <= respondedAt.getTime()) {
         // One "deleted" answer on a letter covering several accounts or bureaus does not say which were removed.
         // Everything the letter listed counts, an inquiry or an account that could not be checked included: any may be what was removed.
-        if (candidates.length + unchecked.length > 1 || listsOtherItems(dispute.letterContextSnapshot, candidate)) { skip('several_items_without_report'); continue; }
+        if (candidates.length + unchecked.length > 1 || listsOtherItems(dispute.letterContextSnapshot, candidate)) { skip('several_items_without_report'); return; }
         const planned = planBackfillWithoutReport({ candidate, prices, existingIdentities: seen, corrections: corrections[candidate.baseline.id] });
-        if ('skip' in planned) { skip(planned.skip); continue; }
+        if ('skip' in planned) { skip(planned.skip); return; }
         charges.push(planned.charge);
         seen.add(planned.charge.tradelineIdentity);
-        continue;
+        return;
       }
 
       if (!superseded.has(report.id)) superseded.set(report.id, await loadSupersededBureaus(clientId, { id: report.id, reportDate: report.reportDate }));
@@ -1202,8 +1209,13 @@ export async function runBackfillDetection(input: {
         charges.push({ ...charge, proofReportId: report.id, proofVersion: report.version });
         seen.add(charge.tradelineIdentity);
       }
+    };
+    for (const candidate of candidates) {
+      if (candidate.joinedWithoutKey) byLikeness.push(() => claim(candidate));
+      else await claim(candidate);
     }
   }
+  for (const claim of byLikeness) await claim();
 
   const marked = legacy.numbers.length === 0 ? charges : charges.map((charge) => ({ ...charge, matchSignals: withLegacyNumbers(charge.matchSignals, legacy.numbers) }));
   const persisted = await persistBackfillCharges({ clientId, engagementId: input.engagementId, charges: marked, actorUserId: input.actorUserId, ipAddress: input.ipAddress, now: input.now });

@@ -129,6 +129,25 @@ describe('runBackfillDetection', () => {
     expect(insert.values.mock.calls[0][0]).toMatchObject({ disputeId: 'd1' });
   });
 
+  it('charges the letter that names the account before an earlier one that only matched a look-alike', async () => {
+    const lookAlike = { ...account, id: 'a2', bureau: 'transunion', creditorName: 'LVNV' };
+    const items = [item, { ...item, id: 'n2', creditAccountId: 'a2', onExperian: false, onTransunion: true }];
+    const response = new Date('2024-03-10');
+    const letters = [{ id: 'd1', round: 1, sentAt: new Date('2024-01-15'), responseReceivedAt: response }, { id: 'd2', round: 1, sentAt: new Date('2024-01-20'), responseReceivedAt: response }];
+    // d1 names the Experian account but was sent to TransUnion; d2 names the TransUnion account.
+    const rows = [
+      { ...candidateRows[0], bureau: 'transunion', sentAt: letters[0].sentAt, responseReceivedAt: response, outcome: 'deleted' },
+      { ...candidateRows[0], disputeId: 'd2', bureau: 'transunion', negativeItemId: 'n2', creditAccountId: 'a2', sentAt: letters[1].sentAt, responseReceivedAt: response, outcome: 'deleted' },
+    ];
+    const accounts = [account, lookAlike];
+    arrange(letters, [rows, accounts, items, [rows[0]], accounts, items, [], [rows[1]], accounts, items, [], []]);
+    const insert = queryChain([{ id: 'x' }]);
+    dbMock.insert.mockReturnValue(insert);
+    const { runBackfillDetection } = await import('@/lib/deletion-detection');
+    await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 1, skipped: [{ disputeId: 'd1', reason: 'already_charged' }] });
+    expect(insert.values.mock.calls[0][0]).toMatchObject({ disputeId: 'd2' });
+  });
+
   it('does not guess which accounts a combined letter removed when no newer report shows it', async () => {
     const second = { ...candidateRows[0], negativeItemId: 'n2', creditAccountId: 'a2' };
     arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [[candidateRows[0], second], [account, { ...account, id: 'a2', accountNumber: '****5678' }], [item, { ...item, id: 'n2', creditAccountId: 'a2' }], [], []]);

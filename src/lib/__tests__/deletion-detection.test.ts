@@ -551,6 +551,23 @@ describe('every account and bureau a sent letter covers', () => {
       expect(charged((await load([row(), named], accounts, items)).candidates)).toContainEqual(['d-2', 'n-2', 'transunion', 'detected']);
     });
 
+    it('prefers a letter that names the row even when both went out before the terms', async () => {
+      const accounts = [ungrouped('a-ex', 'experian'), ungrouped('b-tu', 'transunion', { creditorName: 'LVNV' })];
+      const items = [item('n-1', 'a-ex', ['onExperian']), item('n-2', 'b-tu', ['onTransunion'])];
+      const named = row({ disputeId: 'd-2', negativeItemId: 'n-2', creditAccountId: 'b-tu', bureau: 'transunion', escalationPath: 'bureau', disputeType: 'standard', methodology: 'factual', sentAt: new Date('2024-01-20') });
+      const guards = { legacyCutoff: null, termsLockedAt: new Date('2024-02-01') };
+      expect(charged((await load([row(), named], accounts, items)).candidates, { guards })).toContainEqual(['d-2', 'n-2', 'transunion', 'needs_review']);
+    });
+
+    it('trusts a letter that names both rows', async () => {
+      const accounts = [ungrouped('a-ex', 'experian'), ungrouped('a-tu', 'transunion')];
+      const items = [item('n-1', 'a-ex', ['onExperian']), item('n-2', 'a-tu', ['onTransunion'])];
+      const both = [row(), row({ negativeItemId: 'n-2', creditAccountId: 'a-tu' })];
+      for (const letters of [both, [...both].reverse()]) {
+        expect(charged((await load(letters, accounts, items)).candidates).sort()).toEqual([['d-1', 'n-1', 'experian', 'detected'], ['d-1', 'n-2', 'transunion', 'detected']]);
+      }
+    });
+
     it('never joins rows whose visible digits differ', async () => {
       const accounts = [ungrouped('a-ex', 'experian', { accountNumber: '43121111' }), ungrouped('b-tu', 'transunion', { accountNumber: '98761111' })];
       expect((await load([row()], accounts)).pairs).toEqual([['d-1', 'n-1', 'experian']]);
