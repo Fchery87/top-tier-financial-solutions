@@ -23,10 +23,11 @@ const NUMERIC_DATE = /^\d{1,2}\/\d{1,2}\/\d{4}$/;
 const BODY_START = /^(re|subject)\s*:|^(to whom it may concern|dear\b)/i;
 const SIGN_OFFS = 'sincerely|sincerely yours|yours sincerely|yours truly|truly yours|very truly yours|yours faithfully|faithfully yours|faithfully|very sincerely'
   + '|respectfully|respectfully yours|yours respectfully|very respectfully|respectfully submitted|cordially|warmly|best|best wishes|all the best'
-  + '|regards|best regards|kind regards|warm regards|warmest regards|with regards|with respect|yours';
-const CLOSING = new RegExp(`^(${SIGN_OFFS}),?$`, 'i');
+  + '|regards|best regards|kind regards|warm regards|warmest regards|with regards|with respect';
+// "Yours" and "thanks again" are also ordinary words, so they close a letter only with their comma.
+const CLOSING = new RegExp(`^(?:(?:${SIGN_OFFS}),?|yours,)$`, 'i');
 /** Thanks also close a letter, but only when nothing above does: a "Thank you" under a signature is not a second one. */
-const THANKS = /^(thank you|thanks|thanks again|thank you again|many thanks|thank you for your (?:time|attention)(?: to this matter)?),?$/i;
+const THANKS = /^(?:(?:thank you|thanks|thank you again|many thanks|thank you for your (?:time|attention)(?: to this matter)?),?|thanks again,)$/i;
 const PLACEHOLDER = /^\[[^\]\n]{1,60}\]$/;
 /** "Sincerely, Jane Client" on one line. */
 const CLOSING_WITH_NAME = new RegExp(`^(${SIGN_OFFS}),\\s+[^.!?]{1,80}$`, 'i');
@@ -36,6 +37,8 @@ const AFTER_SIGNATURE = /^(enclosures?\b|enclosed documents\b|encl\b|attachments
 const LABELLED = /^[^:\n]{1,40}:\s*\S/;
 /** The heading of a list of enclosures. */
 const ENCLOSURE_HEADING = /^(?:enclosures?|enclosed documents|encl\.?|attachments?)\s*(?:\(\d+\))?\s*(?::.*)?$/i;
+/** An enclosure heading with nothing else on its line, so nothing the letter says goes unchecked. */
+export const isBareEnclosureHeading = (line: string) => /^[a-z. ]+(?:\(\d+\)\s*)?:?$/i.test(line) && ENCLOSURE_HEADING.test(line);
 /** A bare internal label line, which no letter prints. A sentence that starts with the same words stays. */
 const ROUND_LABEL = /^\W*dispute round\b\s*[:#-]?\s*\d+(?:\s*of\s*\d+)?\W*$/i;
 const BULLET = /^\s*(?:[-*•–]|\d+[.)])\s+/;
@@ -70,7 +73,7 @@ function isHeaderLine(line: string): boolean {
 }
 
 /** "Inc.", "L.L.C." or an initial: the full stop does not end a sentence. */
-const ABBREVIATION = /(?:^|\s)(?:[a-z]|l\.l\.[cp]|p\.[ac]|n\.a|inc|co|corp|ltd|llc|llp|esq|jr|sr|st|ave|rd|blvd|dept|ph\.?d|m\.?d|j\.?d)\.$/i;
+export const ABBREVIATION = /(?:^|\s)(?:[a-z]|l\.l\.[cp]|p\.[ac]|n\.a|inc|co|corp|ltd|llc|llp|esq|jr|sr|st|ave|rd|blvd|dept|ph\.?d|m\.?d|j\.?d)\.$/i;
 
 /** A signer's title on its own line, such as "Authorized Representative." */
 const TITLE = /^(?:(?:authorized|senior|credit|client|consumer|dispute|case|legal)\s+)*(?:representative|specialist|consultant|manager|agent|advocate|advisor)\.$/i;

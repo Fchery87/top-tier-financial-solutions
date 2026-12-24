@@ -312,7 +312,7 @@ export function StepConfigure() {
                 </ul>
               )}
               {similarNames.length > 0 && (
-                <ul data-testid="similar-creditor-warning" role="status" className="space-y-1 text-xs text-warning">
+                <ul data-testid="similar-creditor-warning" role="status" className="space-y-1 text-xs text-foreground">
                   {similarNames.map(({ creditor, saved }) => <li key={`${creditor}-${saved}`}>“{creditor}” may be the same company as the saved “{saved}”. The saved address is not used for it. Check before you add another.</li>)}
                 </ul>
               )}

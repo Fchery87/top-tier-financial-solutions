@@ -1,6 +1,6 @@
 import { COMPANY_NAME } from '@/lib/company';
 import { OWNERSHIP_CLAIM_TYPES } from '@/lib/high-risk-claim-registry';
-import { PERSONAL_IDENTIFIER_LINE } from '@/lib/letter-rendering/render-generated-letter';
+import { ABBREVIATION, isBareEnclosureHeading, PERSONAL_IDENTIFIER_LINE } from '@/lib/letter-rendering/render-generated-letter';
 
 export interface LetterLintItemContext {
   creditorName?: string;
@@ -55,12 +55,14 @@ const STAFF_GUIDANCE_PATTERNS = [
   /\bwarning\s*:/i,
   /\u26A0/,
   /\bclient\s+(?:must\s+)?confirms?\b/i,
-  /(?:^|[-\u2013\u2014(])\s*requires\s+(?:documentation|confirmation|a\s+police\s+report)\b/im,
-  /\bshould\s+have\s+(?:a\s+)?police\s+report\b/i,
+  /(?:^|[-\u2013\u2014(])[ \t]*requires\s+(?:documentation|confirmation|a\s+police\s+report)\b/im,
+  /(?<!\bI )\bshould\s+have\s+(?:a\s+)?police\s+report\b/i,
   /\bonly\s+use\s+(?:this\s+)?(?:if|when)\b/i,
   /\bnote\s+(?:to|for)\s+staff\b/i,
   /\bfor\s+(?:staff|internal)\s+(?:use\s+)?only\b/i,
 ];
+/** Something the recipient would do: "investigate", or "open an investigation". */
+const INVESTIGATE = '(?:investigate\\b|(?:conduct|open|perform|complete|begin|start|make|do)\\s+(?:an?\\s+|the\\s+|your\\s+)?(?:\\w+\\s+)?investigation\\b)';
 /** Requests and claims that belong to a bureau dispute under FCRA 611 or 623. */
 const BUREAU_DEMAND_PATTERNS = [
   /(?:\bsection|§)\s*(?:611|623)\b/i,
@@ -72,10 +74,15 @@ const BUREAU_DEMAND_PATTERNS = [
   /\b(?:demand(?:s|ing)?|require[ds]?)\b[^.\n]{0,60}\b(?:investigation|documented verification)\b/i,
   /\b(?:must|shall|required to|obligated to|demand(?:s|ing)?(?: that)?(?: you)?)\s+(?:\w+\s+){0,2}(?:investigate|verify|delete|remove)\b/i,
   // The same requests, worded softly. "Please review", "verify" or "remove" stay allowed: company letters ask those.
-  /\b(?:please|kindly)\s+(?:(?!not\b)[\w']+\s+){0,5}?(?:investigate|investigation)\b/i,
-  /\bI(?:\s+am|\s+would)?\s+(?:ask(?:ing)?|request(?:ing)?|want|need|like|appreciate)\b[^.?!\n]{0,60}\binvestigat(?:e|ion)\b/i,
-  /\b(?:can|could|would|will)\s+you\b[^.?!\n]{0,40}\binvestigat(?:e|ion)\b/i,
+  // An investigation someone else made ("an insurance investigation delayed my pay") is not a request for one.
+  new RegExp(`\\b(?:please|kindly)\\s+(?:(?!not\\b|note\\b)[\\w']+\\s+){0,5}?${INVESTIGATE}`, 'i'),
+  new RegExp(`\\b(?:can|could|would|will)\\s+you\\s+(?:(?!not\\b|consider\\b)[\\w']+\\s+){0,4}?${INVESTIGATE}`, 'i'),
+  new RegExp(`\\bI(?:\\s+am|\\s+would)?\\s+(?:ask(?:ing)?|request(?:ing)?|want|need|like|appreciate)\\b[^.?!\\n]{0,30}\\b(?:you|your\\s+\\w+)\\s+(?:to\\s+)?(?:[\\w']+\\s+){0,3}?${INVESTIGATE}`, 'i'),
+  /\bI(?:\s+am|\s+would)?\s+(?:ask(?:ing)?(?:\s+for)?|request(?:ing)?|want|need|like|appreciate)\s+(?:an?|your)\s+(?:(?:full|new|prompt|proper|thorough|complete|formal)\s+)?investigation\b/i,
   /(?:^|[.!?]\s+)(?:conduct|open|perform|complete|begin|start)\s+(?:an?\s+)?(?:\w+\s+)?investigation\b/im,
+];
+/** How a bureau verified an item. A collector asked to validate a debt may fairly be asked the same. */
+const VERIFICATION_METHOD_PATTERNS = [
   /\bhow\s+(?:you|it|this)\s+(?:was\s+|were\s+)?verified\b/i,
   /\bprocedure\s+(?:that\s+)?(?:you\s+)?used\s+to\s+verify\b/i,
 ];
@@ -83,19 +90,27 @@ const BUREAU_DEMAND_PATTERNS = [
 /** Claims that the reporting is wrong, which a goodwill request, conceding it is accurate, may not make. */
 const CLAIM_SUBJECT = '(?:account|information|entry|item|record|reporting|report|payment|lates?|balance|status|date|mark|notation|history)s?';
 const INACCURACY_PATTERNS = [
-  new RegExp(`\\b${CLAIM_SUBJECT}\\b(?:\\s+(?:shown|listed|reported))?\\s+(?:is|are|was|were|has been|have been)\\s+(?:being\\s+)?(?:reported\\s+)?`
+  new RegExp(`\\b${CLAIM_SUBJECT}\\b(?:\\s+(?:shown|listed|reported))?\\s+(?:is|are|was|were|has been|have been)\\s+(?:not only\\s+)?(?:being\\s+)?(?:reported\\s+)?`
     + '(?:inaccurate(?:ly)?|incorrect(?:ly)?|erroneous(?:ly)?|false(?:ly)?|wrong(?:ly)?|in error|not\\s+(?:accurate|correct))\\b(?!\\s+of\\b)', 'i'),
   /\breport(?:ed|ing|s)?\b[^.\n]{0,30}\b(?:inaccurately|incorrectly|wrongly|erroneously|in error)\b/i,
   /\b(?:inaccurate|incorrect|erroneous|false)\s+(?:\w+\s+)?(?:information|entry|item|record|reporting|payment|balance|status|date|data)\b/i,
   /\bI\s+(?:(?:am|formally|hereby)\s+)*disput(?:e|ing)\b/i,
   /\breport(?:ing)?\s+(?:error|inaccuracy)\b/i,
+  // "The late payment was a mistake" admits one, so only the reporting itself counts here.
+  /\b(?:mark|entry|notation|reporting|record|item)\s+(?:is|was)\s+an?\s+(?:mistake|error)\b/i,
+  /\bshould\s+(?:never|not)\s+have\s+been\s+report/i,
+  /\bchalleng(?:e|ing)\s+(?:the\s+)?(?:accuracy|validity|reporting)\b/i,
 ];
 /** "I am not claiming this is inaccurate" is the opposite of a claim. */
-const NOT_A_CLAIM_PATTERN = /\b(?:not|never)\s+(?:\w+\s+){0,2}?(?:disput|claim|suggest|say|contend)\w*|\bno\s+(?:claim|dispute)\b/i;
+const NOT_A_CLAIM_PATTERN = /\b(?:not|never)\s+(?:\w+\s+){0,2}?(?:disput|claim|suggest|say|contend|challeng)\w*|\bno\s+(?:claim|dispute)\b|\bnot\s+(?!only\b)(?:\w+\s+){0,2}?(?:in error|inaccurate|incorrect|erroneous|wrong|false)(?:ly)?\b/i;
+/** Why a payment was late, such as an old address or what a representative said, says nothing about the reporting. */
+const HARDSHIP_PATTERN = /\b(?:address|phone|e-?mail|auto-?pay|bank|paperwork|routing|due\s+date|statements?|representative|agent|told|gave\s+me|sent\s+me)\b/i;
+const REPORTING_PATTERN = /\breport(?:ed|ing|s)?\b/i;
 
 const sentences = (text: string) => text.split(/(?<=[.!?])\s+|\n+/);
 const claimsInaccuracy = (text: string) => sentences(text)
-  .some(sentence => !NOT_A_CLAIM_PATTERN.test(sentence) && INACCURACY_PATTERNS.some(pattern => pattern.test(sentence)));
+  .some(sentence => !NOT_A_CLAIM_PATTERN.test(sentence) && !(HARDSHIP_PATTERN.test(sentence) && !REPORTING_PATTERN.test(sentence))
+    && INACCURACY_PATTERNS.some(pattern => pattern.test(sentence)));
 
 /**
  * Claims about the FDCPA validation window in a debt-validation letter: whether it is open depends on when the client
@@ -135,12 +150,18 @@ const COMPANY_VOICE_PATTERNS = [
 /** Two capitalised words after "we represent" are a person's name; "we represent a household of four" is not. */
 const REPRESENTS_A_PERSON = /\b[Ww]e\s+represent\s+[A-Z][a-z]+\s+[A-Z][a-z]+/;
 
+/** The text without a bureau's words it quotes, which are not the letter's own. */
+const withoutQuotes = (text: string, quoted: string[] = []) => quoted.filter(words => words.trim()).reduce((rest, words) => {
+  const exact = words.trim().split(/\s+/).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+');
+  return rest.replace(new RegExp(`"${exact}"`, 'g'), ' ');
+}, text);
+
 const collapse = (text: string) => text.replace(/\s+/g, ' ').toLowerCase();
 
 /** Whether the text is in the company's voice. A creditor's own name is taken out first, so it never counts. */
 function speaksAsCompany(text: string, creditorNames: Array<string | undefined>, consumerName?: string, quoted: string[] = []): boolean {
   // A bureau's quoted words are not the letter's voice. The company's name is never excused, quoted or not.
-  const voice = quoted.reduce((rest, words) => rest.split(`"${words.replace(/\s+/g, ' ')}"`).join(' '), text.replace(/\s+/g, ' '));
+  const voice = withoutQuotes(text, quoted).replace(/\s+/g, ' ');
   if (collapse(text).includes(collapse(COMPANY_NAME))) return true;
   const names = creditorNames.map(name => collapse(name ?? '').trim()).filter(name => name.length > 2)
     .sort((a, b) => b.length - a.length);
@@ -187,10 +208,12 @@ export function lintLetterText(
       message: 'A letter is the client\'s own. It may not name the company or speak for the client, as in "my client", "on behalf of the client" or "our firm".',
     });
   }
-  if (STAFF_GUIDANCE_PATTERNS.some(pattern => pattern.test(text))) {
+  const own = withoutQuotes(text, options.quoted);
+  if (STAFF_GUIDANCE_PATTERNS.some(pattern => pattern.test(own))) {
     findings.push({ code: 'staff_warning', severity: 'block', message: 'Text carries a warning meant for staff. Remove it before it goes into a letter.' });
   }
-  if (options.nonBureau && BUREAU_DEMAND_PATTERNS.some(pattern => pattern.test(text))) {
+  const demands = options.debtValidation ? BUREAU_DEMAND_PATTERNS : [...BUREAU_DEMAND_PATTERNS, ...VERIFICATION_METHOD_PATTERNS];
+  if (options.nonBureau && demands.some(pattern => pattern.test(text))) {
     findings.push({
       code: 'bureau_demand_to_non_bureau',
       severity: 'block',
@@ -216,18 +239,20 @@ export function lintLetterText(
 
 /**
  * The letter without its enclosure list, whose lines are file names rather than claims the letter makes. Only the
- * heading and the listed entries are left out: a sentence, or anything after the list, is checked.
+ * heading and the listed entries are left out: a sentence, or anything after the list, is checked. An entry without a
+ * bullet counts only when it is a file name, so a demand cannot hide as one.
  */
 function withoutEnclosureList(letter: string): string {
   let listing = false;
   return letter.split('\n').filter(line => {
     const text = line.replace(/\*\*/g, '').trim();
-    if (text === 'Enclosures:') {
+    if (isBareEnclosureHeading(text)) {
       listing = true;
       return false;
     }
     if (!listing || !text) return true;
-    listing = /^(?:[-*\u2022\u2013]|\d+[.)])\s/.test(text) && !/[.!?]$/.test(text);
+    listing = /\.(?:pdf|png|jpe?g|docx?|txt)$/i.test(text)
+      || (/^(?:[-*\u2022\u2013]|\d+[.)])\s/.test(text) && (!/[.!?]$/.test(text) || ABBREVIATION.test(text)));
     return !listing;
   }).join('\n');
 }

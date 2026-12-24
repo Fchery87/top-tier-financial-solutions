@@ -52,6 +52,11 @@ describe('an inaccuracy claim in a goodwill letter', () => {
     'Please correct this inaccurate information.',
     'The balance is not correct.',
     'There is a reporting error on this account.',
+    'This late mark is a mistake.',
+    'The late payment should never have been reported.',
+    'I challenge the accuracy of this entry.',
+    'The address and balance are reported incorrectly.',
+    'This information is not only wrong but old.',
   ];
   const ALLOWED = [
     'I made a mistake and paid late.',
@@ -61,6 +66,11 @@ describe('an inaccuracy claim in a goodwill letter', () => {
     'I am not claiming that this information is inaccurate.',
     'I would be grateful for a goodwill adjustment to this account.',
     'My records may be incomplete, but I have paid on time since then.',
+    'My mailing address on the account was incorrect, so I never received the statement.',
+    'Your representative gave me incorrect information about the due date.',
+    'I agree the late payment was not reported in error.',
+    'The autopay date was wrong, so my payment went out two days late.',
+    'The late payment was a mistake on my part.',
   ];
 
   it.each(CLAIMS)('is refused: %s', (claim) => {
@@ -107,6 +117,7 @@ describe('staff guidance that shares a line with other text', () => {
     'I only use this card when I travel.',
     'Your staff only told me about the balance by phone.',
     'The lender requires documentation for every change.',
+    'I should have a police report number by Friday.',
     'I can confirm the payment was made.',
     'Please confirm in writing that you have noted this request.',
   ])('allows: %s', (text) => {
@@ -125,6 +136,9 @@ describe('a softly worded bureau demand to a company', () => {
     'Please tell me how you verified this account.',
     'Please describe the procedure used to verify it.',
     'I am asking you to reinvestigate this account.',
+    'I want you to look again and investigate.',
+    'I would like your office to open an investigation.',
+    'I request an investigation.',
   ])('is refused: %s', (text) => {
     expect(lintLetterText(text, { nonBureau: true }).map(finding => finding.code)).toEqual(['bureau_demand_to_non_bureau']);
     expect(lintLetterText(text, { nonBureau: false })).toEqual([]);
@@ -135,10 +149,38 @@ describe('a softly worded bureau demand to a company', () => {
     'Please verify my mailing address.',
     'Please remove the late payment as a courtesy.',
     'The police are investigating the theft.',
+    'Please note that an insurance investigation delayed my pay.',
+    'I need to explain that a police investigation froze my wages.',
+    'Could you consider that an investigation held up my benefits?',
     'I am not asking you to remove anything that is accurate.',
   ])('allows: %s', (text) => {
     expect(lintLetterText(text, { nonBureau: true })).toEqual([]);
   });
+});
+
+it('lets a debt-validation letter ask how the debt was verified', () => {
+  const text = 'Please explain how this was verified.';
+  expect(lintLetterText(text, { nonBureau: true, debtValidation: true })).toEqual([]);
+  expect(lintLetterText(text, { nonBureau: true })).toHaveLength(1);
+});
+
+describe('a bureau reason that reads like a note to staff', () => {
+  it.each(['Suspected third party - requires documentation', 'Incomplete (requires documentation of identity)', 'Notice: For internal use only'])('is quoted in the reply: %s', async (reason) => {
+    const { letter } = await generateUniqueDisputeLetter({
+      disputeType: 'standard', round: 2, targetRecipient: 'bureau', methodology: 'factual', clientData: CLIENT, reasonCodes: ['verification_required'], templateOnly: true,
+      itemData: { creditorName: 'Alpha Lending', itemType: 'collection', bureau: 'experian',
+        bureauFacts: { today: '2026-12-23', newFacts: [], findings: [], staff: { frivolousReason: reason },
+          earlier: [{ date: '2026-10-01', outcome: 'frivolous', deadline: '2026-10-31', trackingNumber: null, methodOfVerification: false }] } },
+    });
+    expect(letter).toContain(`"${reason}"`);
+    expect(lintLetterText(reason, {})).toHaveLength(1);
+  });
+});
+
+it('checks a long letter of blank lines quickly', () => {
+  const started = performance.now();
+  lintLetterText(`Body.${'\n'.repeat(100_000)}End.`, { nonBureau: true, goodwill: true });
+  expect(performance.now() - started).toBeLessThan(1000);
 });
 
 describe('text after an Enclosures heading', () => {
@@ -149,8 +191,18 @@ describe('text after an Enclosures heading', () => {
     ['- Receipt\nPlease reinvestigate this account.'],
     ['- Please reinvestigate this account.'],
     ['Please reinvestigate this account.'],
+    ['Reinvestigate this account'],
   ])('is still checked: %j', (rest) => {
     expect(after(rest)).toEqual(['bureau_demand_to_non_bureau']);
+  });
+
+  it.each(['Enclosures (2):', 'Attachments', 'Enclosures:'])('leaves names ending in a full stop, and bare file names, alone under %s', (heading) => {
+    expect(after('- Letter from Acme Inc.\n- Bureau reinvestigation results.pdf', heading)).toEqual([]);
+    expect(after('Letter from Acme.pdf\nBureau reinvestigation results.pdf', heading)).toEqual([]);
+  });
+
+  it('checks words on the heading line itself', () => {
+    expect(after('- Receipt', 'Enclosures: please reinvestigate this account')).toEqual(['bureau_demand_to_non_bureau']);
   });
 
   it('is still checked for the company voice and staff notes', () => {
@@ -177,6 +229,9 @@ describe('closings and headings written other ways', () => {
 
   it('keeps a sentence that only starts like a closing', () => {
     expect(hasSignOff('Yours is the only report that shows it.')).toBe(false);
+    for (const kept of ['Mine\nYours\nAccount 1234\nBalance 500', 'Yours, not mine\nCall 555-1234', 'Thanks again\nBalance 500']) {
+      expect(signRewrittenBody(HEADER, kept)).toBe(`${kept}\n\nSincerely,\n\nJane Sample`);
+    }
   });
 
   it('knows a bold enclosure heading', () => {
