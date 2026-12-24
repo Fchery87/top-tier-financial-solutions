@@ -629,7 +629,7 @@ async function postHandler(request: NextRequest) {
         requestedDisputeType: disputeType,
         round: typeof round === 'number' ? round : 1,
         reasonCodes: knownReasonCodes,
-        reasonCodesByItem: reasonsByItem.data,
+        reasonCodesByItem: Object.fromEntries(payloads.map(payload => [payload.id, chosenReasons(payload.id)])),
         now: new Date(),
       });
       // New evidence the letter states is enclosed with it and tied to the dispute.
@@ -642,18 +642,19 @@ async function postHandler(request: NextRequest) {
       if (prepared.followUp && !templateOnly) prepared.warnings.push(TEMPLATE_USED_NOTICE);
       return prepared;
     };
-    // The codes staff chose for this item (all of the request's when not sent per item) and those of its findings.
-    // An item left out of the per-item list never takes another item's reasons. The request's codes are its own only
+    // The codes staff chose for this item. An item left out of the per-item list never takes another item's reasons. The request's codes are its own only
     // when the letter covers it alone, or when nothing is listed per item and no account is in the letter.
-    const itemReasons = (itemId: string): string[] => {
+    const chosenReasons = (itemId: string): string[] => {
       const refs = letterItemRefs(body);
       const shared = refs.length === 1
         || (Object.keys(reasonsByItem.data).length === 0 && refs.every(ref => ref.kind !== 'tradeline'));
-      const chosen = Object.hasOwn(reasonsByItem.data, itemId)
+      return Object.hasOwn(reasonsByItem.data, itemId)
         ? reasonsByItem.data[itemId].filter(code => knownReasonCodes.includes(code))
         : shared ? knownReasonCodes : [];
-      return [...new Set([...chosen, ...(crossBureau.reasonCodesByItem[itemId] ?? [])])];
     };
+    /** With the codes of its own findings. */
+    const itemReasons = (itemId: string): string[] =>
+      [...new Set([...chosenReasons(itemId), ...(crossBureau.reasonCodesByItem[itemId] ?? [])])];
     const snapshotWithFacts = (payload: DisputeItemPayload, prepared: PreparedBureauLetter | null): DraftItemSnapshotInput => ({
       ...mapPayloadToSnapshot(payload),
       staffFacts: prepared && Object.hasOwn(staffFacts.data, payload.id) ? staffFacts.data[payload.id] : undefined,

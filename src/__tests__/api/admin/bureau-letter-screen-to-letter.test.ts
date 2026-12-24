@@ -182,6 +182,12 @@ describe('wizard to printed bureau letter', () => {
     expect(swapped.json.error).not.toContain('Bank One');
   });
 
+  it('asks for a reason for an account left out of the per-item list, rather than applying another\u2019s', async () => {
+    const body = wizardBody({ getItemReasonCode: (id: string) => id === 'neg-1' ? 'obsolete' : 'verification_required' });
+    const { json } = await generate({ ...body, reasonCodesByItem: { 'neg-2': ['verification_required'] } });
+    expect(json).toMatchObject({ code: 'REASON_REQUIRED', error: expect.stringContaining('Bank One') });
+  });
+
   it('masks a full account number typed as a fact', async () => {
     const { json } = await generate(wizardBody({
       staffFacts: { 'neg-1:experian': { field: 'account number', reported: '4111 1111 1111 1234', accurate: 'none', frivolousReason: '' } },

@@ -214,7 +214,8 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
   }
 
   // Staff read these in the review task, which is stored as plain text: the account is not named there.
-  const letterWarnings = (prepared?.warnings ?? []).map(warning => ` ${warning.replaceAll(bureauItemLabel(negativeItem), 'this account')}`).join('');
+  const accountLabel = bureauItemLabel(negativeItem);
+  const letterWarnings = (prepared?.warnings ?? []).map(warning => ` ${accountLabel ? warning.replaceAll(accountLabel, 'this account') : warning}`).join('');
 
   if (dryRun) return { kind: 'would_escalate' };
 
