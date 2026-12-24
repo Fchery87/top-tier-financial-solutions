@@ -27,6 +27,16 @@ describe('phase 3 detectors', () => {
     expect(result).toHaveLength(1);
     expect(result[0].itemIds).toEqual(['a', 'b']);
   });
+
+  it('does not treat two unreadable original creditors as the same debt', () => {
+    const unreadable = '[decryption-failed]';
+    expect(detectDuplicateLiability([
+      { id: 'a', creditorName: 'Collector A', originalCreditor: unreadable, accountNumber: '123456', itemType: 'collection' },
+      { id: 'b', creditorName: 'Collector B', originalCreditor: unreadable, accountNumber: '123456', itemType: 'collection' },
+      { id: 'c', creditorName: unreadable, accountNumber: '123456', itemType: 'collection' },
+      { id: 'd', creditorName: unreadable, accountNumber: '123456', itemType: 'collection' },
+    ])).toEqual([]);
+  });
 });
 
 describe('phase 3 triage recommendations', () => {

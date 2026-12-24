@@ -3,6 +3,7 @@ import { db } from '@/db/client';
 import { findPortalClientId } from '@/lib/portal/client';
 import { auditReports } from '@/db/schema';
 import { desc } from 'drizzle-orm';
+import { readableReportHtml } from '@/lib/db-encryption';
 import { logServerEvent } from '@/lib/server-logger';
 import { releasedAuditReportCondition } from '@/lib/audit-report-release';
 import { REPORT_HTML_HEADERS } from '@/lib/safe-html';
@@ -39,7 +40,7 @@ export async function GET() {
       return new NextResponse('Report not available', { status: 404 });
     }
 
-    return new NextResponse(released.reportHtml, {
+    return new NextResponse(readableReportHtml(released.reportHtml), {
       headers: REPORT_HTML_HEADERS,
     });
   } catch (error) {

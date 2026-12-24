@@ -15,7 +15,7 @@ import type { BureauSummary, BureauCreditUtilization, ExtendedParsedCreditData }
 import { logServerEvent } from '@/lib/server-logger';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { decryptClientName } from '@/lib/client-display-identity';
-import { DECRYPTION_FAILED, decryptClientData } from '@/lib/db-encryption';
+import { DECRYPTION_FAILED, decryptClientData, encryptReportHtml } from '@/lib/db-encryption';
 import { REPORT_HTML_HEADERS } from '@/lib/safe-html';
 
 /** Reports render the readable phone number, never the stored ciphertext or the decryption-failure sentinel. */
@@ -353,7 +353,7 @@ export async function POST(
       id: reportId,
       clientId,
       generatedById: adminUser.id,
-      reportHtml,
+      reportHtml: encryptReportHtml(reportHtml),
       scoreTransunion: analysis?.scoreTransunion || null,
       scoreExperian: analysis?.scoreExperian || null,
       scoreEquifax: analysis?.scoreEquifax || null,

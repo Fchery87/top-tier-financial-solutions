@@ -790,10 +790,7 @@ function extractIIQAccounts($: cheerio.CheerioAPI): {
       }
       const textOriginalCreditor = tableFields.has('originalCreditor') ? undefined : fromText.originalCreditor;
       const originalCreditor = cleanOriginalCreditorCell(data.originalCreditor) ?? headerOriginalCreditor ?? textOriginalCreditor;
-      if (originalCreditor) {
-        account.originalCreditor = originalCreditor;
-        account.remarks = account.remarks ? `${account.remarks} | Original Creditor: ${originalCreditor}` : `Original Creditor: ${originalCreditor}`;
-      }
+      if (originalCreditor) account.originalCreditor = originalCreditor;
       const dofd = parseDate(data.dateOfFirstDelinquency);
       if (dofd) account.dateOfFirstDelinquency = dofd;
       const removal = parseFlexibleDate(data.removalDate);
