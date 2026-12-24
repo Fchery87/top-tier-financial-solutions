@@ -207,9 +207,13 @@ export function useGenerateDisputeLetters({
       effectiveSummary: analysisData?.summary || builderInput.effectiveSummary,
     };
 
-    // A half-filled wrong field is never dropped silently.
+    // AI analysis can add a high-risk code, so the claims are re-derived here.
+    const blocked = highRiskClaimTargets(input).map(confirmationFor).filter(isClaimBlocked);
+    const leftOut = new Set(options.readyOnly ? blocked.map(claim => claim.itemId) : []);
+
+    // A half-filled wrong field is never dropped silently. An item left out of this run is checked when it is generated.
     const partial = input.generationMethod === 'template'
-      ? staffFactTargets(input).find(target => isPartialWrongField(input.staffFacts?.[target.key]))
+      ? staffFactTargets(input).find(target => !leftOut.has(target.itemId) && isPartialWrongField(input.staffFacts?.[target.key]))
       : undefined;
     if (partial) {
       const message = `Fill in the field, the reported value and the accurate value for ${partial.label} (${partial.bureau}), or clear all three.`;
@@ -218,8 +222,6 @@ export function useGenerateDisputeLetters({
       return;
     }
 
-    // AI analysis can add a high-risk code, so the claims are re-derived here.
-    const blocked = highRiskClaimTargets(input).map(confirmationFor).filter(isClaimBlocked);
     if (blocked.length > 0 && !options.readyOnly) {
       toast.error(`Client confirmation is needed before these letters can be generated. ${blocked.map(claimBlockerText).join('; ')}.`);
       return;

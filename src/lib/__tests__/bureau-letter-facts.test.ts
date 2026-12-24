@@ -61,9 +61,13 @@ describe('loadBureauLetterFacts', () => {
     expect((await load()).facts['item-1'].earlier).toEqual([]);
   });
 
-  it('leaves out the draft being regenerated', async () => {
-    rows.disputes = [dispute()];
-    expect((await load({ excludeDisputeId: 'd1' })).facts['item-1'].earlier).toEqual([]);
+  it('marks only the items staff chose obsolete for', async () => {
+    const result = await load({
+      items: [{ id: 'item-1', kind: 'tradeline', label: 'Alpha' }, { id: 'item-2', kind: 'tradeline', label: 'Beta' }, { id: 'item-3', kind: 'tradeline', label: 'Gamma' }],
+      reasonCodes: ['obsolete', 'wrong_balance'], reasonCodesByItem: { 'item-1': ['obsolete'], 'item-2': ['wrong_balance'] },
+    });
+    // An item with no codes of its own takes the letter's.
+    expect(['item-1', 'item-2', 'item-3'].map(id => result.facts[id].obsoleteChosen)).toEqual([true, false, true]);
   });
 
   it('finds disputes by item link, item kind and id, and a combined letter snapshot, oldest first', async () => {

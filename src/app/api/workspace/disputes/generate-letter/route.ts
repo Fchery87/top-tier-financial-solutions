@@ -619,11 +619,10 @@ async function postHandler(request: NextRequest) {
         }),
         staffFacts: staffFacts.data,
         findingsByItem: crossBureau.findingsByItem,
-        // The draft being regenerated only; a named prior dispute is part of the history.
-        excludeDisputeId: typeof body.disputeId === 'string' ? body.disputeId : typeof body.dispute_id === 'string' ? body.dispute_id : null,
         requestedDisputeType: disputeType,
         round: typeof round === 'number' ? round : 1,
         reasonCodes: knownReasonCodes,
+        reasonCodesByItem: reasonsByItem.data,
         now: new Date(),
       });
       // New evidence the letter states is enclosed with it and tied to the dispute.

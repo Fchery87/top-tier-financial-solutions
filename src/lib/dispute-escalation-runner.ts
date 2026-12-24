@@ -215,6 +215,9 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
     }
   }
 
+  // Staff read these in the review task, which is stored as plain text: the account is not named there.
+  const letterWarnings = (prepared?.warnings ?? []).map(warning => ` ${warning.replaceAll(bureauItemLabel(negativeItem), 'this account')}`).join('');
+
   if (dryRun) return { kind: 'would_escalate' };
 
   const letterParams = buildEscalationLetterParams({
@@ -340,7 +343,7 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
       id: randomUUID(),
       clientId: dispute.clientId,
       title: `Review auto-escalated dispute R${plan.nextRound}`,
-      description: `${getTaskMarker(dispute.id)} Verify and send drafted escalation ${draft.disputeId} for ${dispute.bureau}.${generation.source === 'template' ? ` ${TEMPLATE_USED_NOTICE}` : ''}`,
+      description: `${getTaskMarker(dispute.id)} Verify and send drafted escalation ${draft.disputeId} for ${dispute.bureau}.${generation.source === 'template' ? ` ${TEMPLATE_USED_NOTICE}` : ''}${letterWarnings}`,
       status: 'todo',
       priority: 'high',
       dueDate: createdAt,

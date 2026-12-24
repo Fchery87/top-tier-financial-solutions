@@ -131,12 +131,14 @@ const COMMA_CARD = new RegExp(String.raw`(?<![\w$.,/-])(?:[3-6]\d{3}(?:,${SPACE}
 const MONEY_BEFORE = /(?:balances?|amounts?|limits?|payments?|owed?|paid|past due)(?:\s+(?:is|are|of|was|were|at|reported as|listed as|shown as))*\s*[:=]?\s*$/i;
 const isMoneyField = (field: string) => /balance|amount|limit|payment|past due|owed/i.test(field)
   && !/account|number|ssn|status|history|date|rating/i.test(field);
+const isAccountNumberField = (field: string) => /\b(?:account|acct|card|loan|member|reference)\.?\s*(?:numbers?|nos?\b|nbr|#)|\bssn\b|social security/i.test(field);
 /** No reported amount has this many digits; card and account numbers do. */
 const NEVER_MONEY = 12;
 const DAYS_LATE = (group: string) => Number(group) % 30 === 0 && Number(group) <= 180;
 const YEAR = /^(?:19|20)\d{2}$/;
-/** Loosely spaced numbers can be two separate ones; a tight run such as 1234-5678 is one. */
-const longEnough = (groups: string, digits: number) => digits >= (/\s/.test(groups) ? 9 : 7);
+/** Loosely spaced numbers can be two separate ones, unless the field says otherwise; a tight run such as 1234-5678 is one. */
+const longEnough = (groups: string, digits: number, field?: string) =>
+  digits >= (/\s/.test(groups) && !(field !== undefined && isAccountNumberField(field)) ? 9 : 7);
 /** Card length and the check digit every card carries. About one list of balances in ten passes, so use it with other evidence. */
 function passesCardCheck(digits: string): boolean {
   if (digits.length < 13 || digits.length > 19) return false;
@@ -184,7 +186,7 @@ export function maskLongNumbers(input: string, field?: string): string {
       if (parts.every(DAYS_LATE) || parts.every(part => YEAR.test(part))) return match;
       // A day and a year, as in "March 13 2024 500".
       if (parts[0].length <= 2 && Number(parts[0]) <= 31 && YEAR.test(parts[1]) && digits.length < NEVER_MONEY) return match;
-      return !isSsn(parts) && (money || !longEnough(spaced, digits.length)) ? match : masked;
+      return !isSsn(parts) && (money || !longEnough(spaced, digits.length, field)) ? match : masked;
     }
     if (/[A-Za-z]/.test(match)) return digits.length < 5 || match.length < 8 ? match : masked;
     return digits.length < 7 || money ? match : masked;
