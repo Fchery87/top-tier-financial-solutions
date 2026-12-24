@@ -234,13 +234,13 @@ export function useGenerateDisputeLetters({
       return;
     }
 
-    let firstFailure: string | null = null;
+    const failures: string[] = [];
     const { letters } = await generateLettersFromPlan(generationPlan.requests, {
       onError: (error, request) => {
         if (error instanceof HighRiskConfirmationRequiredError) {
           const message = `Could not generate the ${request.bureau} letter. ${error.message}`;
           toast.error(message);
-          firstFailure ??= message;
+          failures.push(message);
           for (const item of request.items) refreshClientConfirmation({ itemKind: item.kind, itemId: item.id });
           return;
         }
@@ -249,13 +249,15 @@ export function useGenerateDisputeLetters({
         const company = request.body.targetRecipient === 'creditor' || request.body.targetRecipient === 'collector';
         const message = `Could not generate the ${(company && request.items[0]?.creditorName) || request.bureau} letter: ${error instanceof Error ? error.message : 'Unknown error'}`;
         toast.error(message);
-        firstFailure ??= message;
+        failures.push(message);
       },
     });
 
+    // Kept on screen after the toasts fade: a refused letter must not look like one that was never needed.
+    if (failures.length > 0) setGenerationFailure([...new Set(failures)].join('\n'));
     // Nothing to review, so stay on the configure step where the failure is shown.
     if (letters.length === 0) {
-      setGenerationFailure(firstFailure ?? 'No letters were generated. Check the selected items and try again.');
+      if (failures.length === 0) setGenerationFailure('No letters were generated. Check the selected items and try again.');
       return;
     }
     setCurrentStep(reviewStepId);

@@ -56,7 +56,7 @@ export function WizardGenerateControls() {
         </Button>
       </div>
       {generationFailure && (
-        <div data-testid="generation-failure" role="alert" className="max-w-xl text-right text-xs text-destructive">
+        <div data-testid="generation-failure" role="alert" className="max-w-xl whitespace-pre-line text-right text-xs text-destructive">
           {generationFailure}
         </div>
       )}

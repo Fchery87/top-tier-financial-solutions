@@ -35,7 +35,7 @@ export function StepReview() {
   const ctx = useWizardContext();
   const {
     generationMethod, aiAnalysisResults, aiAnalysisSummary,
-    generatedLetters,
+    generatedLetters, generationFailure,
     setGeneratedLetters,
     trackingNumbersByLetter, setTrackingNumbersByLetter,
     submissionMethodsByLetter, setSubmissionMethodsByLetter, bulkSendDate, setBulkSendDate,
@@ -58,6 +58,15 @@ export function StepReview() {
   return (
     <div className="space-y-4">
       {renderValidationMessages()}
+      {generationFailure && (
+        <div role="alert" className="flex items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
+          <div className="min-w-0 space-y-1">
+            <p className="font-medium text-foreground">Some letters were not generated</p>
+            <p className="whitespace-pre-line break-words text-muted-foreground">{generationFailure}</p>
+          </div>
+        </div>
+      )}
       {generatedLetters.length > 0 && <div className="space-y-2">
         <PacketDownload target={{ cycleId: ctx.disputeCycleId, ids: generatedLetters.map(letter => letter.id) }} disabled={markingAsSent} />
         <p className="text-xs text-muted-foreground">The bundle includes the last saved version of each letter. Save edits before downloading.</p>

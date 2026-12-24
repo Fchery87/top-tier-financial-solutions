@@ -83,6 +83,25 @@ describe('useGenerateDisputeLetters', () => {
     expect(setCurrentStep).toHaveBeenCalledWith(3);
     expect(result.current.generationFailure).toBeNull();
   });
+
+  it('advances to review but keeps every refused letter when only some are generated', async () => {
+    const setCurrentStep = vi.fn();
+    const generateLettersFromPlan = vi.fn(async (_requests, opts) => {
+      opts?.onError?.(new Error('Record the result for each item'), { ...request, bureau: 'equifax' });
+      opts?.onError?.(new Error('At least one reason code is required'), request);
+      return { letters: [{ id: 'dispute-1' }] };
+    });
+    const { result } = renderHook(() => useGenerateDisputeLetters(options({ generateLettersFromPlan, setCurrentStep })));
+
+    await act(async () => { await result.current.generateLetters(); });
+
+    expect(setCurrentStep).toHaveBeenCalledWith(3);
+    expect(result.current.generationFailure).toBe([
+      'Could not generate the equifax letter: Record the result for each item',
+      'Could not generate the experian letter: At least one reason code is required',
+    ].join('\n'));
+  });
+
   it('plans letters with the round list cycle and per-item bureaus', async () => {
     payloadInputs.length = 0;
     const generateLettersFromPlan = vi.fn(async () => ({ letters: [{ id: 'dispute-1' }] }));
