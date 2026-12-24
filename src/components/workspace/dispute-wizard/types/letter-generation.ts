@@ -19,7 +19,7 @@ export interface StaffFactDraft {
   accurate: string;
   frivolousReason: string;
   /** This item's result when the last letter covered several; empty when not stated. */
-  earlierResult?: import('@/lib/bureau-letter-templates').EarlierItemResult | '';
+  earlierResult?: import('@/lib/earlier-item-results').EarlierItemResult | '';
   /** Disputes that may be about this item are about another one. */
   differentItem?: boolean;
 }

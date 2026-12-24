@@ -247,12 +247,22 @@ describe('masking', () => {
     ['credit 123456789', 'credit ending in 6789'],
     ['balance 4111111111111111', 'balance ending in 1111'],
     ['$4111111111111111', 'ending in 1111'],
+    ['4111\t1111\t1111\t1111', 'ending in 1111'],
+    ['4111\u00a01111\u00a01111\u00a01111', 'ending in 1111'],
+    ['4111\u20131111\u20131111\u20131111', 'ending in 1111'],
+    ['4111 - 1111 - 1111 - 1111', 'ending in 1111'],
+    ['4111_1111_1111_1111', 'ending in 1111'],
+    ['account 123456 7890', 'account ending in 7890'],
+    ['123456789 1234', 'ending in 1234'],
+    ['SSN 123 45 6789', 'SSN ending in 6789'],
+    ['1234-5678', 'ending in 5678'],
+    ['4111 1111 1111 1111 2024-01-05', 'ending in 1111 2024-01-05'],
   ])('masks %s', async (text, expected) => {
     const { maskLongNumbers } = await import('@/lib/bureau-letter-templates');
     expect(maskLongNumbers(text)).toBe(expected);
   });
 
-  it.each(['1250000 dollars', 'The balance is 1250000', 'Amount: 1,250,000', '$1250000', '2024-01-05', '30 60 90 120', '30 60 90 120 150 180', '05/01/2026', '01.05.2026', '1234.56 and 78.90', 'Metro2 format'])('leaves %s alone', async (text) => {
+  it.each(['1250000 dollars', 'The balance is 1250000', 'Amount: 1,250,000', '$1250000', '2024-01-05', '30 60 90 120', '30 60 90 120 150 180', '05/01/2026', '01.05.2026', '1234.56 and 78.90', 'Metro2 format', '2020 2021 2022', '2019\u20132023', 'March 13 2024 500', '12 24 2026', '30-60-90-120', 'balance 500 2024-01-05', 'opened 2019-03-04 2020-05-06', 'line 1234\n567890'])('leaves %s alone', async (text) => {
     const { maskLongNumbers } = await import('@/lib/bureau-letter-templates');
     expect(maskLongNumbers(text)).toBe(text);
   });

@@ -5,6 +5,7 @@
  */
 import { formatCalendarDate } from '@/lib/letter-rendering/letter-dates';
 import { REASON_CODE_DESCRIPTIONS } from '@/lib/letter-rendering/letter-prompt-data';
+import type { EarlierItemResult } from '@/lib/earlier-item-results';
 import { getSecondaryBureau } from '@/lib/secondary-bureaus';
 
 export type BureauLetterTemplate =
@@ -32,9 +33,6 @@ export interface StaffItemFacts {
   /** Staff checked the disputes that may be about this item: they are about another one. */
   differentItem?: true;
 }
-
-export const EARLIER_ITEM_RESULTS = ['verified', 'updated', 'deleted', 'frivolous'] as const;
-export type EarlierItemResult = (typeof EARLIER_ITEM_RESULTS)[number];
 
 /** A sent dispute of one item with one bureau. Dates are business calendar dates (YYYY-MM-DD). */
 export interface EarlierBureauDispute {
@@ -110,15 +108,27 @@ export function bureauDisplayName(bureau: string): string {
   return BUREAU_NAMES[key] ?? getSecondaryBureau(key)?.name ?? bureau;
 }
 
-// Groups of digits set apart by one repeated separator: a card, account number or SSN however it was typed.
-// Kept: dates, dollar amounts, comma or decimal amounts. Else one token at a time.
-const KEPT_OR_CANDIDATE = /(?<![\w$.,/-])(\d{2,6}([.,/]| +)\d{2,6}(?:\2\d{1,6})+)(?!\d)|((?<![\w-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})(?![\w-])|\$\s?\d[\d,]*(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{2}(?!\d))|([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)/g;
+const SPACE = String.raw`[^\S\r\n]`;
+const DASH = String.raw`[-_\u2010-\u2015\u2212]`;
+// In order: groups of digits set apart by one repeated . , or / ; dates and money, which are kept; groups set apart by
+// spaces and dashes in any mix; else one token at a time. The groups are how a card, account number or SSN is typed.
+const KEPT_OR_CANDIDATE = new RegExp([
+  String.raw`(?<![\w$.,/-])(\d{2,6}([.,/])\d{2,6}(?:\2\d{1,6})+)(?!\d)`,
+  String.raw`((?<![\w-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})(?![\w-])|\$\s?\d[\d,]*(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{2}(?!\d))`,
+  String.raw`(?<![\w$.,/-])(\d{2,}(?:(?:${SPACE}|${DASH})+\d+)+)(?![\d/]|[.,]\d)`,
+  String.raw`([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)`,
+].join('|'), 'g');
+const DATE_AFTER_SPACE = new RegExp(String.raw`(?<=${SPACE})(?:19|20)\d{2}-\d{2}-\d{2}(?!\S)|(?<=${SPACE})\d{1,2}-\d{1,2}-(?:19|20)\d{2}(?!\S)`);
 const MONEY_BEFORE = /(?:balance|amount|limit|payment|owed?|paid|past due)(?:\s+(?:is|of|was|at|reported as|listed as|shown as))*\s*[:=]?\s*$/i;
 const isMoneyField = (field: string) => /balance|amount|limit|payment|past due|owed/i.test(field)
   && !/account|number|ssn|status|history|date|rating/i.test(field);
 /** No reported amount has this many digits; card and account numbers do. */
 const NEVER_MONEY = 12;
 const DAYS_LATE = (group: string) => Number(group) % 30 === 0 && Number(group) <= 180;
+const YEAR = /^(?:19|20)\d{2}$/;
+/** Loosely spaced numbers can be two separate ones; a tight run such as 1234-5678 is one. */
+const longEnough = (groups: string, digits: number) => digits >= (/\s/.test(groups) ? 9 : 7);
+const isSsn = (parts: string[]) => parts.map(part => part.length).join('-') === '3-2-4';
 
 /**
  * A typed account number or SSN is cut to its last four digits, whatever separates or mixes it; dates and money are
@@ -126,21 +136,28 @@ const DAYS_LATE = (group: string) => Number(group) % 30 === 0 && Number(group) <
  * account number and blocks one that is not an item's.
  */
 export function maskLongNumbers(text: string, field?: string): string {
-  return text.replace(KEPT_OR_CANDIDATE, (match, groups: string | undefined, _separator: string | undefined, kept: string | undefined, _token: string | undefined, at: number) => {
+  return text.replace(KEPT_OR_CANDIDATE, (match, groups: string | undefined, _separator: string | undefined, kept: string | undefined, spaced: string | undefined, _token: string | undefined, at: number): string => {
     const digits = match.replace(/\D/g, '');
     const masked = `ending in ${digits.slice(-4)}`;
+    const money = digits.length < NEVER_MONEY && ((field !== undefined && isMoneyField(field))
+      || MONEY_BEFORE.test(text.slice(0, at)) || /^\s*dollars\b/i.test(text.slice(at + match.length)));
     if (groups) {
       const parts = groups.split(/\D+/);
       if (parts.every(DAYS_LATE)) return match;
-      const ssn = parts.map(part => part.length).join('-') === '3-2-4';
-      return ssn || digits.length >= NEVER_MONEY ? masked : match;
+      return isSsn(parts) || digits.length >= NEVER_MONEY ? masked : match;
     }
     if (kept) return digits.length >= NEVER_MONEY ? masked : match;
+    if (spaced) {
+      const date = DATE_AFTER_SPACE.exec(spaced);
+      if (date) return maskLongNumbers(spaced.slice(0, date.index), field) + date[0] + maskLongNumbers(spaced.slice(date.index + date[0].length), field);
+      const parts = spaced.split(/\D+/);
+      if (parts.every(DAYS_LATE) || parts.every(part => YEAR.test(part))) return match;
+      // A day and a year, as in "March 13 2024 500".
+      if (parts[0].length <= 2 && Number(parts[0]) <= 31 && YEAR.test(parts[1]) && digits.length < NEVER_MONEY) return match;
+      return !isSsn(parts) && (money || !longEnough(spaced, digits.length)) ? match : masked;
+    }
     if (/[A-Za-z]/.test(match)) return digits.length < 5 || match.length < 8 ? match : masked;
-    if (digits.length < 7) return match;
-    const money = /^\d+$/.test(match) && digits.length < NEVER_MONEY && ((field !== undefined && isMoneyField(field))
-      || MONEY_BEFORE.test(text.slice(0, at)) || /^\s*dollars\b/i.test(text.slice(at + match.length)));
-    return money ? match : masked;
+    return digits.length < 7 || money ? match : masked;
   });
 }
 
@@ -156,10 +173,14 @@ export function chooseBureauLetterTemplate(facts: BureauLetterFacts, itemLabel =
   // Passed only from the day after the deadline, on the business calendar.
   const stillOpen = (dispute: EarlierBureauDispute) => OPEN_OUTCOMES.has(dispute.outcome) && (!dispute.deadline || dispute.deadline >= facts.today);
 
+  // Staff clear all of these with one tick, so a refusal names every one of them.
+  const possibleDates = [...new Set(possible.map(dispute => shown(dispute.date)))];
+  const several = possible.length > 1;
   const openPossible = possible.find(stillOpen);
   if (openPossible) {
-    return refuse(openPossible.deadline ? 'passed deadline' : 'response deadline',
-      `A dispute sent on ${shown(openPossible.date)} may be about ${itemLabel} and is still awaiting a response. If it is about a different item, confirm that in this item's facts in the dispute wizard. If not, record its response first.`);
+    return refuse(openPossible.deadline ? 'passed deadline' : 'response deadline', several
+      ? `${possible.length} earlier disputes may be about ${itemLabel}, sent on ${possibleDates.join('; ')}. The one sent on ${shown(openPossible.date)} is still awaiting a response. If every one of them is about a different item, confirm that in this item's facts in the dispute wizard. If not, record its response first.`
+      : `A dispute sent on ${shown(openPossible.date)} may be about ${itemLabel} and is still awaiting a response. If it is about a different item, confirm that in this item's facts in the dispute wizard. If not, record its response first.`);
   }
   if (earlier?.outcome === 'result_not_recorded') {
     return refuse('response result', `A response to the earlier dispute of ${itemLabel} was received but its result is not recorded. Record the result first.`);
@@ -197,7 +218,7 @@ export function chooseBureauLetterTemplate(facts: BureauLetterFacts, itemLabel =
     case 'no_response': {
       const answeredSince = possible.some(dispute => dispute.date > earlier.date && !OPEN_OUTCOMES.has(dispute.outcome));
       return answeredSince
-        ? refuse('response result', `A later dispute that may be about ${itemLabel} has a response, so the letter cannot say none was received. If it is about a different item, confirm that in this item's facts in the dispute wizard.`)
+        ? refuse('response result', `A later dispute that may be about ${itemLabel} has a response, so the letter cannot say none was received. ${several ? `Disputes that may be about it were sent on ${possibleDates.join('; ')}. If every one of them` : 'If it'} is about a different item, confirm that in this item's facts in the dispute wizard.`)
         : chosen('missed_deadline');
     }
     case 'verified':

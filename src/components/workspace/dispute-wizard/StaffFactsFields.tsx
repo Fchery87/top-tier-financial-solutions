@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
-import { EARLIER_ITEM_RESULTS, type EarlierItemResult } from '@/lib/bureau-letter-templates';
+import { EARLIER_ITEM_RESULTS, type EarlierItemResult } from '@/lib/earlier-item-results';
 import { isPartialWrongField, type StaffFactTarget } from './services/buildLetterGenerationPayload';
 import type { StaffFactDraft } from './types/letter-generation';
 import { BUREAUS, SECONDARY_BUREAUS } from './types';
