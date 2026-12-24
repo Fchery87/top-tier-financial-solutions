@@ -20,8 +20,8 @@ export const COMPLIANCE_GATE_CHECKS = [
 export type ComplianceGateCheckKey = (typeof COMPLIANCE_GATE_CHECKS)[number]['key'];
 
 /** The words staff see for a check, the same ones the Overview checklist shows. */
-export function complianceCheckLabel(key: ComplianceGateCheckKey): string {
-  return COMPLIANCE_GATE_CHECKS.find((check) => check.key === key)!.label;
+export function complianceCheckLabel(key: string): string {
+  return COMPLIANCE_GATE_CHECKS.find((check) => check.key === key)?.label ?? key.replace(/_/g, ' ');
 }
 
 export type DerivedComplianceGateCheckKey = Extract<

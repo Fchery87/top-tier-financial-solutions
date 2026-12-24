@@ -81,6 +81,9 @@ export default function AgreementsPage() {
   const [editingTemplate, setEditingTemplate] = React.useState<AgreementTemplate | null>(null);
   const [previewContent, setPreviewContent] = React.useState('');
   const [saving, setSaving] = React.useState(false);
+  const [confirmDiscard, setConfirmDiscard] = React.useState(false);
+  /** The form as it was opened, to tell whether closing would lose typed work. */
+  const openedForm = React.useRef('');
   const [pendingDeleteId, setPendingDeleteId] = React.useState<string | null>(null);
 
   const [formData, setFormData] = React.useState<AgreementFormData>({
@@ -111,9 +114,22 @@ export default function AgreementsPage() {
     fetchTemplates();
   }, []);
 
+  const openForm = (data: AgreementFormData) => {
+    openedForm.current = JSON.stringify(data);
+    setFormData(data);
+    setIsModalOpen(true);
+  };
+
+  /** Escape, the backdrop, the close button and Cancel all come here. */
+  const requestCloseForm = () => {
+    if (saving) return;
+    if (JSON.stringify(formData) !== openedForm.current) setConfirmDiscard(true);
+    else setIsModalOpen(false);
+  };
+
   const openCreateModal = () => {
     setEditingTemplate(null);
-    setFormData({
+    openForm({
       name: '',
       version: '1.0',
       content: DEFAULT_TEMPLATE,
@@ -121,7 +137,6 @@ export default function AgreementsPage() {
       cancellationPeriodDays: 3,
       isActive: true,
     });
-    setIsModalOpen(true);
   };
 
   const openEditModal = (template: AgreementTemplate) => {
@@ -132,7 +147,7 @@ export default function AgreementsPage() {
     }
 
     setEditingTemplate(template);
-    setFormData({
+    openForm({
       name: template.name || '',
       version: template.version || '1.0',
       content: template.content || '',
@@ -140,7 +155,6 @@ export default function AgreementsPage() {
       cancellationPeriodDays: template.cancellationPeriodDays ?? 3,
       isActive: template.isActive ?? false,
     });
-    setIsModalOpen(true);
   };
 
   const openPreview = (template: AgreementTemplate) => {
@@ -237,7 +251,7 @@ export default function AgreementsPage() {
     }
 
     setEditingTemplate(null);
-    setFormData({
+    openForm({
       name: `${template.name || ''} (Copy)`,
       version: '1.0',
       content: template.content || '',
@@ -245,7 +259,6 @@ export default function AgreementsPage() {
       cancellationPeriodDays: template.cancellationPeriodDays ?? 3,
       isActive: true,
     });
-    setIsModalOpen(true);
   };
 
   const toggleDisclosure = (value: DisclosureType) => {
@@ -412,7 +425,7 @@ export default function AgreementsPage() {
       {/* Create/Edit Modal */}
       <Dialog
         open={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={requestCloseForm}
         title={editingTemplate ? 'Edit Template' : 'Create Agreement Template'}
         description="Create a CROA-compliant client agreement template"
         size="xl"
@@ -502,7 +515,8 @@ export default function AgreementsPage() {
             <Button 
               variant="outline" 
               className="flex-1"
-              onClick={() => setIsModalOpen(false)}
+              onClick={requestCloseForm}
+            disabled={saving}
             >
               Cancel
             </Button>
@@ -533,6 +547,17 @@ export default function AgreementsPage() {
           </div>
         </div>
       </Dialog>
+
+      <ConfirmDialog
+        open={confirmDiscard}
+        onOpenChange={setConfirmDiscard}
+        title="Discard changes?"
+        description="What you typed in this template will be lost."
+        confirmLabel="Discard"
+        cancelLabel="Keep editing"
+        onConfirm={() => setIsModalOpen(false)}
+        variant="warning"
+      />
 
       {/* Preview Modal */}
       <Dialog open={isPreviewOpen} onClose={() => setIsPreviewOpen(false)} title="Agreement Preview" size="xl">

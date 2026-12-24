@@ -35,7 +35,7 @@ export default function PortalHeader({ userName }: PortalHeaderProps) {
             <div className="surface-panel rounded-lg p-4">
               <FileCheck2 className="h-5 w-5 text-secondary" />
               <p className="mt-3 text-sm font-semibold">Action-led</p>
-              <p className="mt-1 text-xs text-muted-foreground">Open tasks and approvals are surfaced before everything else.</p>
+              <p className="mt-1 text-xs text-muted-foreground">Open tasks are surfaced before everything else.</p>
             </div>
           </div>
         </div>

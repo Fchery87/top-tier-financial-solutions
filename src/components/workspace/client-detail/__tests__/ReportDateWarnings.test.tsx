@@ -41,6 +41,7 @@ describe('Re-check latest report', () => {
     panel([null, null]);
     expect(button()).toBeDisabled();
     expect(button()).toHaveAccessibleDescription(/no report has a report date/i);
+    expect(button()).toHaveAccessibleDescription(/upload a newer report with its date/i);
   });
 
   it('names the reports it skips while still checking the dated ones', () => {

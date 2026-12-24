@@ -3,13 +3,18 @@ import { db } from '@/db/client';
 import { findPortalClientId } from '@/lib/portal/client';
 import { disputes, letterApprovals } from '@/db/schema';
 import { headers } from 'next/headers';
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
 
 async function getAuthenticatedUser() {
   return getPortalSessionUser();
 }
+
+const NOT_APPROVABLE = 'This letter has already been sent or withdrawn, so it cannot be approved.';
+
+/** Approval only applies to a letter that is still waiting to be sent. */
+const awaitingSend = (status: string | null) => status === null || status === 'draft' || status === 'ready';
 
 export async function POST(request: NextRequest) {
   const user = await getAuthenticatedUser();
@@ -37,14 +42,28 @@ export async function POST(request: NextRequest) {
       .where(eq(letterApprovals.id, approval_id))
       .limit(1) : [];
 
-    if (!approval && dispute_id) {
-      const [dispute] = await db.select({ id: disputes.id, clientId: disputes.clientId, round: disputes.round })
+    const disputeId = approval ? approval.disputeId : dispute_id;
+    const [dispute] = disputeId
+      ? await db.select({ id: disputes.id, clientId: disputes.clientId, round: disputes.round, status: disputes.status })
         .from(disputes)
-        .where(eq(disputes.id, dispute_id))
-        .limit(1);
-      if (!dispute || dispute.clientId !== clientId) {
-        return NextResponse.json({ error: 'Letter approval not found' }, { status: 404 });
-      }
+        .where(eq(disputes.id, disputeId))
+        .limit(1)
+      : [];
+
+    if (!dispute || dispute.clientId !== clientId || (approval && approval.clientId !== clientId)) {
+      return NextResponse.json({ error: 'Letter approval not found' }, { status: 404 });
+    }
+
+    // Idempotent: if already approved, just return success
+    if (approval?.status === 'approved' && approval.approvedAt) {
+      return NextResponse.json({ success: true, alreadyApproved: true });
+    }
+
+    if (!awaitingSend(dispute.status)) {
+      return NextResponse.json({ error: NOT_APPROVABLE }, { status: 409 });
+    }
+
+    if (!approval) {
       [approval] = await db.insert(letterApprovals).values({
         id: crypto.randomUUID(),
         clientId,
@@ -54,21 +73,13 @@ export async function POST(request: NextRequest) {
       }).returning();
     }
 
-    if (!approval || approval.clientId !== clientId) {
-      return NextResponse.json({ error: 'Letter approval not found' }, { status: 404 });
-    }
-
-    // Idempotent: if already approved, just return success
-    if (approval.status === 'approved' && approval.approvedAt) {
-      return NextResponse.json({ success: true, alreadyApproved: true });
-    }
-
     const headerList = await headers();
     const ip = headerList.get('x-forwarded-for')?.split(',')[0]?.trim() || null;
     const userAgent = headerList.get('user-agent') || null;
     const now = new Date();
 
-    await db
+    // The status is checked again in the write itself, so a send after the read above cannot be approved.
+    const approved = await db
       .update(letterApprovals)
       .set({
         status: 'approved',
@@ -80,7 +91,14 @@ export async function POST(request: NextRequest) {
         rejectedAt: null,
         updatedAt: now,
       })
-      .where(eq(letterApprovals.id, approval.id));
+      .where(and(
+        eq(letterApprovals.id, approval.id),
+        sql`exists (select 1 from ${disputes} where ${disputes.id} = ${dispute.id} and ${disputes.clientId} = ${clientId} and (${disputes.status} is null or ${disputes.status} in ('draft', 'ready')))`,
+      ))
+      .returning({ id: letterApprovals.id });
+    if (approved.length === 0) {
+      return NextResponse.json({ error: NOT_APPROVABLE }, { status: 409 });
+    }
 
     return NextResponse.json({ success: true });
   } catch (error) {

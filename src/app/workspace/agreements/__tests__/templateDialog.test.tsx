@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AgreementsPage from '../page';
@@ -45,5 +45,38 @@ describe('Create Agreement Template pop-up', () => {
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByRole('dialog', { name: 'Agreement Preview' })).not.toBeInTheDocument();
     expect(screen.getByRole('dialog', { name: 'Create Agreement Template' })).toBeInTheDocument();
+  });
+});
+
+describe('closing the agreement template pop-up', () => {
+  beforeEach(() => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ items: [] }))) as never;
+  });
+
+  const openAndType = async () => {
+    render(<AgreementsPage />);
+    await userEvent.click(screen.getByRole('button', { name: 'Create Template' }));
+    await userEvent.type(screen.getByLabelText('Template Name *'), 'Draft');
+  };
+  const form = () => screen.queryByRole('dialog', { name: 'Create Agreement Template' });
+
+  it('asks before discarding typed work, and can keep it', async () => {
+    await openAndType();
+    await userEvent.keyboard('{Escape}');
+    const ask = screen.getByRole('dialog', { name: 'Discard changes?' });
+    await userEvent.click(within(ask).getByRole('button', { name: 'Keep editing' }));
+    expect(screen.getByLabelText('Template Name *')).toHaveValue('Draft');
+    await userEvent.click(within(form()!).getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('ignores close requests while saving', async () => {
+    await openAndType();
+    global.fetch = vi.fn(() => new Promise<Response>(() => {})) as never;
+    await userEvent.click(within(form()!).getByRole('button', { name: 'Create Template' }));
+    await userEvent.keyboard('{Escape}');
+    expect(form()).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Discard changes?' })).not.toBeInTheDocument();
   });
 });

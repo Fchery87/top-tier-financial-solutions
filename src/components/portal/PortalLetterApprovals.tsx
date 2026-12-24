@@ -43,6 +43,11 @@ export default function PortalLetterApprovals() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ approval_id: letter.approval_id, dispute_id: letter.dispute_id, signature_text: signature.trim() }),
         });
+        // Sent since the page loaded: say so and show the letters as they are now.
+        if (response.status === 409) {
+          toast.error((await response.json()).error);
+          continue;
+        }
         if (!response.ok) {
           toast.error('We were unable to record your approval for all letters. Please try again or contact support.');
           return;

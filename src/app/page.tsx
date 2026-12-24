@@ -75,7 +75,7 @@ const journey = [
     detail: 'Reports are parsed into accounts, negative items, and bureau-level differences.',
   },
   {
-    step: 'Policy-approved dispute cycle and letter approval',
+    step: 'Policy-approved dispute cycle and letter preparation',
     detail: 'Letters are generated only from approved claims, reason codes, and evidence state.',
   },
   {
@@ -121,7 +121,7 @@ export default function Home() {
 
               <p className="mt-7 max-w-xl text-base leading-7 text-ink-muted md:text-lg">
                 One operating system for the entire practice — onboarding, report analysis,
-                dispute cycles, letter approvals, and outcome tracking — with the compliance
+                dispute cycles, dispute letters, and outcome tracking — with the compliance
                 controls regulated credit repair demands.
               </p>
 

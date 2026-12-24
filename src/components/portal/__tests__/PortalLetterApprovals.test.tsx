@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { toast } from 'sonner';
 import PortalLetterApprovals from '../PortalLetterApprovals';
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -55,5 +56,35 @@ describe('PortalLetterApprovals', () => {
     setup([letter('a', false), letter('b', false), letter('c', false, 'approved')]);
     expect(await screen.findByRole('button', { name: /3 letters not sent yet/ })).toBeInTheDocument();
     expect(within(screen.getByRole('button', { name: /Creditor c/ })).getByText('Approved')).toBeInTheDocument();
+  });
+});
+
+describe('PortalLetterApprovals after a send', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('reloads the letters when one was sent in the meantime', async () => {
+    let loads = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url !== '/api/portal/letters') return new Response(JSON.stringify({ error: 'This letter has already been sent or withdrawn, so it cannot be approved.' }), { status: 409 });
+      loads += 1;
+      return new Response(JSON.stringify({ letters: [letter('a', loads > 1)] }));
+    }));
+    render(<PortalLetterApprovals />);
+    await userEvent.type(await screen.findByLabelText(/full name/i), 'Test Client');
+    await userEvent.click(screen.getByRole('button', { name: 'Approve letters not sent yet' }));
+    expect(await screen.findByText('Sent')).toBeInTheDocument();
+    expect(toast.error).toHaveBeenCalledWith('This letter has already been sent or withdrawn, so it cannot be approved.');
+  });
+
+  it('opens a letter in a named dialog that takes focus and closes on Escape', async () => {
+    setup([letter('a', true)]);
+    const trigger = await screen.findByRole('button', { name: /Creditor a/ });
+    await userEvent.click(trigger);
+    const dialog = screen.getByRole('dialog', { name: 'Dispute Letter Preview' });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(dialog).toHaveTextContent('Letter text');
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
   });
 });
