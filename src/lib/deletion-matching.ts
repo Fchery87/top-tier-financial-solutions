@@ -204,3 +204,73 @@ export function tradelineIdentity(input: { bureau: SpecificBureau; row: MatchRow
     ? { identity: `${input.bureau}|${key}`, computed: true }
     : { identity: `${input.bureau}|item:${input.negativeItemId}`, computed: false };
 }
+
+/**
+ * The identity a charge for this candidate is stored under, and whether these identities already hold one. Without a
+ * computed identity the item id stands in, and one account can have several items, so each of them is looked up.
+ */
+export function candidateIdentity(candidate: { bureau: SpecificBureau; baseline: MatchRow; negativeItemId: string; siblingItemIds?: string[] }): { identity: string; computed: boolean; isIn: (identities: ReadonlySet<string>) => boolean } {
+  const resolved = tradelineIdentity({ bureau: candidate.bureau, row: candidate.baseline, negativeItemId: candidate.negativeItemId });
+  const keys = [resolved.identity, ...(candidate.siblingItemIds ?? []).map((id) => `${candidate.bureau}|item:${id}`)];
+  return { ...resolved, isIn: (identities) => keys.some((key) => identities.has(key)) };
+}
+
+/**
+ * Which letter earns the charge when several cover one account at one bureau (ADR 0006). Lower wins, then the earliest sent.
+ * 0: billable. 1: sent before the terms were locked or a legacy invoice. 2: also answered before them.
+ */
+export function letterStanding(
+  letter: { sentAt?: Date | null; responseReceivedAt?: Date | null },
+  guards: { legacyCutoff: Date | null; termsLockedAt: Date | null },
+): 0 | 1 | 2 {
+  const { legacyCutoff, termsLockedAt } = guards;
+  const before = (at: Date | null | undefined) =>
+    !at || !termsLockedAt || at.getTime() < termsLockedAt.getTime() || Boolean(legacyCutoff && at.getTime() <= legacyCutoff.getTime());
+  if (letter.responseReceivedAt && before(letter.responseReceivedAt)) return 2;
+  return before(letter.sentAt) ? 1 : 0;
+}
+
+/** Sort order for letters that could earn the same charge. */
+export function compareLetters(
+  a: { sentAt?: Date | null; responseReceivedAt?: Date | null; round: number | null },
+  b: { sentAt?: Date | null; responseReceivedAt?: Date | null; round: number | null },
+  guards: { legacyCutoff: Date | null; termsLockedAt: Date | null },
+): number {
+  const sent = (at: Date | null | undefined) => at?.getTime() ?? Number.MAX_SAFE_INTEGER;
+  return letterStanding(a, guards) - letterStanding(b, guards) || sent(a.sentAt) - sent(b.sentAt) || (a.round ?? Number.MAX_SAFE_INTEGER) - (b.round ?? Number.MAX_SAFE_INTEGER);
+}
+
+type LetterCandidate = {
+  disputeId: string;
+  bureau: SpecificBureau;
+  baseline: MatchRow;
+  negativeItemId: string;
+  siblingItemIds?: string[];
+  baselineReportDate: Date | null;
+  disputeSentAt: Date | null;
+  disputeResponseReceivedAt: Date | null;
+  disputeRound: number;
+  answeredDeleted?: boolean;
+  joinedWithoutKey?: boolean;
+};
+
+export const letterOf = (entry: LetterCandidate) => ({ sentAt: entry.disputeSentAt, responseReceivedAt: entry.disputeResponseReceivedAt, round: entry.disputeRound });
+
+/**
+ * A letter sent after an earlier one was answered "deleted" did not cause that removal, so it never takes its charge
+ * (ADR 0006). When the later letter's own report is newer than that answer, the account was still listed: any removal
+ * after it is a new one, which the later letter can have caused. An earlier letter that cannot earn the charge itself
+ * never blocks a later one: its report has no date, its dates are crossed, or it was only matched to this row by likeness.
+ */
+export function sentAfterRemoval(letter: LetterCandidate, all: LetterCandidate[], guards: Parameters<typeof letterStanding>[1]): boolean {
+  const sentAt = letter.disputeSentAt;
+  if (!sentAt) return false;
+  const { identity } = candidateIdentity(letter);
+  return all.some((other) => {
+    const removedAt = other.disputeResponseReceivedAt;
+    if (other.joinedWithoutKey || !other.baselineReportDate || !other.disputeSentAt || !removedAt || other.disputeSentAt > removedAt) return false;
+    return Boolean(other.answeredDeleted && other.disputeId !== letter.disputeId && sentAt > removedAt
+      && !(letter.baselineReportDate && letter.baselineReportDate > removedAt)
+      && letterStanding(letterOf(other), guards) < 2 && candidateIdentity(other).identity === identity);
+  });
+}
