@@ -23,10 +23,10 @@ const NUMERIC_DATE = /^\d{1,2}\/\d{1,2}\/\d{4}$/;
 const BODY_START = /^(re|subject)\s*:|^(to whom it may concern|dear\b)/i;
 const SIGN_OFFS = 'sincerely|sincerely yours|yours sincerely|yours truly|truly yours|very truly yours|yours faithfully|faithfully yours|faithfully|very sincerely'
   + '|respectfully|respectfully yours|yours respectfully|very respectfully|respectfully submitted|cordially|warmly|best|best wishes|all the best'
-  + '|regards|best regards|kind regards|warm regards|warmest regards|with regards|with respect';
+  + '|regards|best regards|kind regards|warm regards|warmest regards|with regards|with respect|yours';
 const CLOSING = new RegExp(`^(${SIGN_OFFS}),?$`, 'i');
 /** Thanks also close a letter, but only when nothing above does: a "Thank you" under a signature is not a second one. */
-const THANKS = /^(thank you|thanks|many thanks|thank you for your (?:time|attention)(?: to this matter)?),?$/i;
+const THANKS = /^(thank you|thanks|thanks again|thank you again|many thanks|thank you for your (?:time|attention)(?: to this matter)?),?$/i;
 const PLACEHOLDER = /^\[[^\]\n]{1,60}\]$/;
 /** "Sincerely, Jane Client" on one line. */
 const CLOSING_WITH_NAME = new RegExp(`^(${SIGN_OFFS}),\\s+[^.!?]{1,80}$`, 'i');
@@ -117,7 +117,10 @@ function stripLeadingHeader(lines: string[], knownHeaderLines: Set<string>): str
   return lines.slice(start);
 }
 
-const isSignOff = (line: string) => CLOSING.test(line.trim()) || CLOSING_WITH_NAME.test(line.trim());
+/** A closing or heading as written without Markdown bold: "**Sincerely,**". */
+const unbold = (line: string) => line.replace(/\*\*/g, '').trim();
+
+const isSignOff = (line: string) => CLOSING.test(unbold(line)) || CLOSING_WITH_NAME.test(unbold(line));
 
 /** The line that closes the letter: the last sign-off, or failing that the last thanks. */
 function findClosing(lines: string[]): number {
@@ -125,7 +128,7 @@ function findClosing(lines: string[]): number {
   let thanks = -1;
   lines.forEach((line, index) => {
     if (isSignOff(line)) signOff = index;
-    else if (THANKS.test(line.trim())) thanks = index;
+    else if (THANKS.test(unbold(line))) thanks = index;
   });
   return signOff === -1 ? thanks : signOff;
 }
@@ -145,7 +148,7 @@ function enclosureListEnd(lines: string[], heading: number): number {
       gap = end > heading + 1;
       continue;
     }
-    const listed = BULLET.test(trimmed) || (!gap && !AFTER_SIGNATURE.test(trimmed) && !isProse(trimmed));
+    const listed = BULLET.test(trimmed) || (!gap && !AFTER_SIGNATURE.test(unbold(trimmed)) && !isProse(trimmed));
     if (!listed) break;
     end = index + 1;
   }
@@ -162,7 +165,7 @@ function takeEnclosureList(lines: string[]): { rest: string[]; list: string[] } 
   const rest: string[] = [];
   const list: string[] = [];
   for (let index = 0; index < lines.length; index += 1) {
-    if (index > closing && ENCLOSURE_HEADING.test(lines[index].trim())) {
+    if (index > closing && ENCLOSURE_HEADING.test(unbold(lines[index]))) {
       const end = enclosureListEnd(lines, index);
       if (closing !== -1 || lines.slice(end).every(line => !line.trim())) {
         list.push(...lines.slice(index, end));
@@ -183,17 +186,19 @@ function signWithConsumerName(lines: string[], fullName: string): string[] {
   const closing = findClosing(lines);
   if (closing === -1) return [...lines, '', 'Sincerely,', '', fullName];
 
-  const word = CLOSING_WITH_NAME.exec(lines[closing].trim());
+  // A letter is plain text, so a bold closing is written without its asterisks.
+  const closingLine = unbold(lines[closing]);
+  const word = CLOSING_WITH_NAME.exec(closingLine);
   const nameLine = lines.findIndex((line, index) => index > closing && line.trim() !== '');
   // The draft's own name (or placeholder) line keeps its place, so the spacing it chose is kept.
   const named = !word && nameLine !== -1
     && (normalize(lines[nameLine]).replace(/\.$/, '') === normalize(fullName).replace(/\.$/, '') || PLACEHOLDER.test(lines[nameLine].trim()));
   const signature = named
-    ? [...lines.slice(0, nameLine), fullName]
-    : [...lines.slice(0, closing), word ? `${word[1]},` : lines[closing], '', fullName];
+    ? [...lines.slice(0, closing), closingLine, ...lines.slice(closing + 1, nameLine), fullName]
+    : [...lines.slice(0, closing), word ? `${word[1]},` : closingLine, '', fullName];
 
   const found = lines.findIndex((line, index) => index > (named ? nameLine : closing)
-    && (AFTER_SIGNATURE.test(line.trim()) || LABELLED.test(line)
+    && (AFTER_SIGNATURE.test(unbold(line)) || LABELLED.test(line)
       || (isProse(line) && !isConsumerName(line, fullName))));
   return found === -1 ? signature : [...signature, '', ...lines.slice(found)];
 }

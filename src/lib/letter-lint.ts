@@ -20,6 +20,8 @@ export interface LetterLintContext {
   nonBureau?: boolean;
   /** A debt-validation request, which may not say where the 30-day validation window stands. */
   debtValidation?: boolean;
+  /** A goodwill request, which concedes the reporting is accurate. */
+  goodwill?: boolean;
   /** A bureau's words the letter quotes; they are not the letter's own voice. */
   quoted?: string[];
 }
@@ -48,8 +50,17 @@ const DIRECT_DISPUTE_PATTERN = /(?:FCRA\s*(?:Section|§|\x15)\s*623\(a\)\(8\)|15
 const DIRECT_DISPUTE_DEMAND_PATTERN = /\b(?:must|shall|required|duty to|obligated to|please investigate|investigate|reinvestigate)\b/i;
 /** What db-encryption returns for a stored value it could not decrypt. */
 const UNREADABLE_VALUE_PATTERN = /\[decryption-failed\]/i;
-/** A note meant for staff, never for a recipient. */
-const STAFF_WARNING_PATTERN = /\bwarning\s*:/i;
+/** Notes and guidance meant for staff, never for a recipient, wherever on a line they sit. */
+const STAFF_GUIDANCE_PATTERNS = [
+  /\bwarning\s*:/i,
+  /\u26A0/,
+  /\bclient\s+(?:must\s+)?confirms?\b/i,
+  /(?:^|[-\u2013\u2014(])\s*requires\s+(?:documentation|confirmation|a\s+police\s+report)\b/im,
+  /\bshould\s+have\s+(?:a\s+)?police\s+report\b/i,
+  /\bonly\s+use\s+(?:this\s+)?(?:if|when)\b/i,
+  /\bnote\s+(?:to|for)\s+staff\b/i,
+  /\bfor\s+(?:staff|internal)\s+(?:use\s+)?only\b/i,
+];
 /** Requests and claims that belong to a bureau dispute under FCRA 611 or 623. */
 const BUREAU_DEMAND_PATTERNS = [
   /(?:\bsection|§)\s*(?:611|623)\b/i,
@@ -60,7 +71,31 @@ const BUREAU_DEMAND_PATTERNS = [
   /\bmethod\s+of\s+verification\b/i,
   /\b(?:demand(?:s|ing)?|require[ds]?)\b[^.\n]{0,60}\b(?:investigation|documented verification)\b/i,
   /\b(?:must|shall|required to|obligated to|demand(?:s|ing)?(?: that)?(?: you)?)\s+(?:\w+\s+){0,2}(?:investigate|verify|delete|remove)\b/i,
+  // The same requests, worded softly. "Please review", "verify" or "remove" stay allowed: company letters ask those.
+  /\b(?:please|kindly)\s+(?:(?!not\b)[\w']+\s+){0,5}?(?:investigate|investigation)\b/i,
+  /\bI(?:\s+am|\s+would)?\s+(?:ask(?:ing)?|request(?:ing)?|want|need|like|appreciate)\b[^.?!\n]{0,60}\binvestigat(?:e|ion)\b/i,
+  /\b(?:can|could|would|will)\s+you\b[^.?!\n]{0,40}\binvestigat(?:e|ion)\b/i,
+  /(?:^|[.!?]\s+)(?:conduct|open|perform|complete|begin|start)\s+(?:an?\s+)?(?:\w+\s+)?investigation\b/im,
+  /\bhow\s+(?:you|it|this)\s+(?:was\s+|were\s+)?verified\b/i,
+  /\bprocedure\s+(?:that\s+)?(?:you\s+)?used\s+to\s+verify\b/i,
 ];
+
+/** Claims that the reporting is wrong, which a goodwill request, conceding it is accurate, may not make. */
+const CLAIM_SUBJECT = '(?:account|information|entry|item|record|reporting|report|payment|lates?|balance|status|date|mark|notation|history)s?';
+const INACCURACY_PATTERNS = [
+  new RegExp(`\\b${CLAIM_SUBJECT}\\b(?:\\s+(?:shown|listed|reported))?\\s+(?:is|are|was|were|has been|have been)\\s+(?:being\\s+)?(?:reported\\s+)?`
+    + '(?:inaccurate(?:ly)?|incorrect(?:ly)?|erroneous(?:ly)?|false(?:ly)?|wrong(?:ly)?|in error|not\\s+(?:accurate|correct))\\b(?!\\s+of\\b)', 'i'),
+  /\breport(?:ed|ing|s)?\b[^.\n]{0,30}\b(?:inaccurately|incorrectly|wrongly|erroneously|in error)\b/i,
+  /\b(?:inaccurate|incorrect|erroneous|false)\s+(?:\w+\s+)?(?:information|entry|item|record|reporting|payment|balance|status|date|data)\b/i,
+  /\bI\s+(?:(?:am|formally|hereby)\s+)*disput(?:e|ing)\b/i,
+  /\breport(?:ing)?\s+(?:error|inaccuracy)\b/i,
+];
+/** "I am not claiming this is inaccurate" is the opposite of a claim. */
+const NOT_A_CLAIM_PATTERN = /\b(?:not|never)\s+(?:\w+\s+){0,2}?(?:disput|claim|suggest|say|contend)\w*|\bno\s+(?:claim|dispute)\b/i;
+
+const sentences = (text: string) => text.split(/(?<=[.!?])\s+|\n+/);
+const claimsInaccuracy = (text: string) => sentences(text)
+  .some(sentence => !NOT_A_CLAIM_PATTERN.test(sentence) && INACCURACY_PATTERNS.some(pattern => pattern.test(sentence)));
 
 /**
  * Claims about the FDCPA validation window in a debt-validation letter: whether it is open depends on when the client
@@ -76,7 +111,7 @@ const VALIDATION_WINDOW_PATTERNS = [
 const COLLECTION_NOTICE_PATTERN = /\b(?:your|the|collection)\s+(?:\w+\s+){0,2}?notice\b/i;
 const DAY_COUNT_PATTERN = /\b(?:within|more than|less than|fewer than|over|after)\s+(?:the\s+)?(?:\d+|thirty)[\s-]*days?\b/i;
 
-const claimsValidationWindow = (text: string) => text.split(/(?<=[.!?])\s+|\n+/).some(sentence =>
+const claimsValidationWindow = (text: string) => sentences(text).some(sentence =>
   VALIDATION_WINDOW_PATTERNS.some(pattern => pattern.test(sentence))
   || (COLLECTION_NOTICE_PATTERN.test(sentence) && DAY_COUNT_PATTERN.test(sentence)));
 
@@ -115,12 +150,21 @@ function speaksAsCompany(text: string, creditorNames: Array<string | undefined>,
   return Boolean(consumerName) && speaksFor(own, consumerName as string);
 }
 
-/** Speaking for the person who signs: by full name, or by title and surname. */
+/** A word after a name that makes it a company's: "Mr. Cooper Home Loans", "John Deere Financial". */
+const COMPANY_WORDS = '(?:financial|finance|bank|home|loans?|lending|mortgage|credit|capital|servicing|services|group|company|co|inc|llc|llp|lp|corp|corporation|associates|recovery|collections?|auto|funding|union)';
+
+/**
+ * Speaking for the person who signs: by full name, or by title and surname. Another given name before the surname is
+ * someone else, and a company word after the name is a company.
+ */
 function speaksFor(text: string, consumerName: string): boolean {
   const name = collapse(consumerName).trim();
-  const surname = name.split(' ').filter(part => !/^(?:jr|sr|ii|iii|iv)\.?$/.test(part)).pop() ?? name;
+  const parts = name.split(' ').filter(part => !/^(?:jr|sr|ii|iii|iv)\.?$/.test(part));
+  const surname = parts.pop() ?? name;
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const person = `(?:${escape(name)}|(?:mr|ms|mrs|mx|miss)\\.?\\s+(?:[\\w'-]+\\s+)?${escape(surname)})(?![\\w'-])`;
+  const given = parts.flatMap(part => [escape(part), `${escape(part[0])}\\.?`]);
+  const before = given.length > 0 ? `(?:(?:${given.join('|')})\\s+)*` : '';
+  const person = `(?:${escape(name)}|(?:mr|ms|mrs|mx|miss)\\.?\\s+${before}${escape(surname)})(?![\\w'-])(?!\\s+${COMPANY_WORDS}\\b)`;
   return new RegExp(`\\b(?:on behalf of|(?:authori[sz]ed )?representative (?:of|for)|we represent) ${person}`).test(text);
 }
 
@@ -133,7 +177,7 @@ function headerName(letter: string): string | undefined {
 /** The block findings that apply to any text going into a letter, whether a whole letter or a note staff typed. */
 export function lintLetterText(
   text: string,
-  options: { nonBureau?: boolean; debtValidation?: boolean; creditorNames?: Array<string | undefined>; consumerName?: string; quoted?: string[] },
+  options: { nonBureau?: boolean; debtValidation?: boolean; goodwill?: boolean; creditorNames?: Array<string | undefined>; consumerName?: string; quoted?: string[] },
 ): LetterLintFinding[] {
   const findings: LetterLintFinding[] = [];
   if (speaksAsCompany(text, options.creditorNames ?? [], options.consumerName, options.quoted)) {
@@ -143,7 +187,7 @@ export function lintLetterText(
       message: 'A letter is the client\'s own. It may not name the company or speak for the client, as in "my client", "on behalf of the client" or "our firm".',
     });
   }
-  if (STAFF_WARNING_PATTERN.test(text)) {
+  if (STAFF_GUIDANCE_PATTERNS.some(pattern => pattern.test(text))) {
     findings.push({ code: 'staff_warning', severity: 'block', message: 'Text carries a warning meant for staff. Remove it before it goes into a letter.' });
   }
   if (options.nonBureau && BUREAU_DEMAND_PATTERNS.some(pattern => pattern.test(text))) {
@@ -160,7 +204,32 @@ export function lintLetterText(
       message: 'A letter may not say or suggest whether the 30-day validation window is open or has passed.',
     });
   }
+  if (options.goodwill && claimsInaccuracy(text)) {
+    findings.push({
+      code: 'goodwill_inaccuracy_claim',
+      severity: 'block',
+      message: 'A goodwill letter concedes the reporting is accurate. It may not say it is inaccurate or dispute it.',
+    });
+  }
   return findings;
+}
+
+/**
+ * The letter without its enclosure list, whose lines are file names rather than claims the letter makes. Only the
+ * heading and the listed entries are left out: a sentence, or anything after the list, is checked.
+ */
+function withoutEnclosureList(letter: string): string {
+  let listing = false;
+  return letter.split('\n').filter(line => {
+    const text = line.replace(/\*\*/g, '').trim();
+    if (text === 'Enclosures:') {
+      listing = true;
+      return false;
+    }
+    if (!listing || !text) return true;
+    listing = /^(?:[-*\u2022\u2013]|\d+[.)])\s/.test(text) && !/[.!?]$/.test(text);
+    return !listing;
+  }).join('\n');
 }
 
 const IDENTITY_THEFT_PATTERN = /\b(identity theft|identity fraud|fraudulent account)\b/i;
@@ -169,10 +238,10 @@ const ACCOUNT_NUMBER_PATTERN = /\*{2,}\d{4}/g;
 const CREDITOR_LINE_PATTERN = /^Creditor Name:\s*(.+)$/gim;
 const ORIGINAL_CREDITOR_LINE_PATTERN = /^Original Creditor:\s*(.+)$/gim;
 const STATUTE_PATTERNS = [
-  /15\s+U\.S\.C\.\s*§+\s*([\dA-Za-z\-]+(?:\([a-z0-9]+\))*)/gi,
-  /FCRA\s*(?:Section|§)\s*([\dA-Za-z\-]+(?:\([a-z0-9]+\))*)/gi,
+  /15\s+U\.?\s?S\.?\s?C\.?\s*(?:§+|Section\b|Sec\.)?\s*(\d[\dA-Za-z\-]*(?:\([a-z0-9]+\))*)/gi,
+  /FCRA\s*(?:Section|§)\s*(\d[\dA-Za-z\-]*(?:\([a-z0-9]+\))*)/gi,
   // "FDCPA 15 U.S.C. § 1692g" cites 1692g, which the first pattern reads; "15" is the title, not a section.
-  /FDCPA\s*(?:Section|§)?\s*(?!\d+\s+U\.S\.C)([\dA-Za-z\-]+(?:\([a-z0-9]+\))*)/gi,
+  /FDCPA\s*(?:Section|§)?\s*(?!\d+\s*U\.?\s?S\.?\s?C)(\d[\dA-Za-z\-]*(?:\([a-z0-9]+\))*)/gi,
 ];
 
 const ALLOWED_STATUTE_TOKENS = new Set([
@@ -210,6 +279,8 @@ const ALLOWED_STATUTE_TOKENS = new Set([
   '1692e',
   '1692f',
   '1692g',
+  '1692g(a)',
+  '1692g(b)',
   '809',
   '809(b)',
 ]);
@@ -293,10 +364,10 @@ export function lintGeneratedLetter(letter: string, context: LetterLintContext):
     });
   }
 
-  // Enclosure names are file names, not claims the letter makes.
-  findings.push(...lintLetterText(letter.split(/^Enclosures:\s*$/m)[0], {
+  findings.push(...lintLetterText(withoutEnclosureList(letter), {
     nonBureau: context.nonBureau,
     debtValidation: context.debtValidation,
+    goodwill: context.goodwill,
     creditorNames: context.items.flatMap(item => [item.creditorName, item.originalCreditor]),
     consumerName: headerName(letter),
     quoted: context.quoted,

@@ -1,0 +1,244 @@
+/** Issue #95: what the letter lint and the letter signing missed or raised falsely. All data here is invented. */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/lib/settings-service', () => ({ getLLMConfig: vi.fn(async () => ({ provider: 'custom', model: 'm', apiKey: '', maxTokens: 1000 })) }));
+vi.mock('@/db/client', () => ({ db: {} }));
+
+import { generateMultiItemDisputeLetter, generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
+import { DISPUTE_REASON_CODES, WIZARD_REASON_PRESETS } from '@/lib/dispute-reason-codes';
+import { lintGeneratedLetter, lintLetterText } from '@/lib/letter-lint';
+import { buildLetterLintContextForDispute } from '@/lib/letter-lint-context';
+import { lintFeedbackForCodes } from '@/lib/letter-rendering/lint-feedback';
+import { lintRefusalBody } from '@/lib/letter-rendering/lint-refusal';
+import { hasSignOff, keepEnclosureList, signRewrittenBody } from '@/lib/letter-rendering/render-generated-letter';
+
+beforeEach(() => vi.clearAllMocks());
+
+const context = { reasonCodes: ['inaccurate_reporting'], items: [] };
+const found = (letter: string, extra: Partial<Parameters<typeof lintGeneratedLetter>[1]> = {}) =>
+  lintGeneratedLetter(letter, { ...context, ...extra }).findings.map(finding => finding.code);
+
+describe('statute citations', () => {
+  it.each([
+    'This is a request under the FDCPA 15 U.S.C. § 1692g.',
+    'This is a request under the FDCPA 15 USC § 1692g.',
+    'FDCPA 15 U.S.C § 1692g applies.',
+    'FDCPA, 15 U.S.C. Section 1692g, applies.',
+    'Please see 15 U.S.C. § 1692g(b).',
+  ])('accepts %s', (sentence) => {
+    expect(found(sentence)).toEqual([]);
+  });
+
+  it.each([
+    ['15 U.S.C. § 1692z', '1692z'],
+    ['the FDCPA 15 USC § 1692z', '1692z'],
+    ['15 U.S.C § 9999', '9999'],
+    ['FDCPA 999', '999'],
+    ['FDCPA Section 15', '15'],
+  ])('still warns about %s', (cited, token) => {
+    const statute = lintGeneratedLetter(`I rely on ${cited}.`, context).findings.filter(finding => finding.code === 'statute_not_allowlisted');
+    expect(statute).toHaveLength(1);
+    expect(statute[0].message).toBe(`Letter cites statutes outside the allowlist: ${token}`);
+  });
+});
+
+describe('an inaccuracy claim in a goodwill letter', () => {
+  const CLAIMS = [
+    'This late payment is inaccurate.',
+    'The account information is being reported incorrectly.',
+    'You reported this payment in error.',
+    'I am disputing this account.',
+    'I dispute the late payment shown.',
+    'Please correct this inaccurate information.',
+    'The balance is not correct.',
+    'There is a reporting error on this account.',
+  ];
+  const ALLOWED = [
+    'I made a mistake and paid late.',
+    'It was wrong of me to miss that payment.',
+    'I do not dispute the accuracy of this account.',
+    'I am not disputing the late payment.',
+    'I am not claiming that this information is inaccurate.',
+    'I would be grateful for a goodwill adjustment to this account.',
+    'My records may be incomplete, but I have paid on time since then.',
+  ];
+
+  it.each(CLAIMS)('is refused: %s', (claim) => {
+    expect(lintLetterText(claim, { goodwill: true })).toEqual([expect.objectContaining({ code: 'goodwill_inaccuracy_claim', severity: 'block' })]);
+    expect(found(claim, { goodwill: true })).toContain('goodwill_inaccuracy_claim');
+    expect(found(claim)).not.toContain('goodwill_inaccuracy_claim');
+  });
+
+  it.each(ALLOWED)('allows: %s', (sentence) => {
+    expect(lintLetterText(sentence, { goodwill: true })).toEqual([]);
+  });
+
+  it('applies to a saved goodwill letter, and staff are told why', () => {
+    const saved = buildLetterLintContextForDispute({ reasonCodes: [], escalationPath: 'creditor', methodology: 'goodwill' });
+    expect(lintGeneratedLetter(CLAIMS[0], saved).blocked).toBe(true);
+    expect(lintRefusalBody({ findingCodes: ['goodwill_inaccuracy_claim'] }).error).toMatch(/goodwill/i);
+    expect(lintFeedbackForCodes(['goodwill_inaccuracy_claim'])).toMatch(/goodwill_inaccuracy_claim\].*accurate/);
+  });
+
+  it('is refused when staff type it into a goodwill letter', async () => {
+    await expect(generateUniqueDisputeLetter({
+      disputeType: 'goodwill', round: 1, targetRecipient: 'creditor', methodology: 'goodwill', clientData: CLIENT,
+      itemData: { creditorName: 'Alpha Lending', itemType: 'late_payment', bureau: 'experian' }, reasonCodes: [], customReason: 'This late payment is inaccurate.', templateOnly: true,
+    })).rejects.toMatchObject({ findingCodes: ['goodwill_inaccuracy_claim'] });
+  });
+});
+
+describe('staff guidance that shares a line with other text', () => {
+  it.each([
+    'The balance is wrong. Client confirms they never opened this account.',
+    'Balance is wrong - client must confirm before sending.',
+    'Opened in my name by someone else. Account opened fraudulently - requires documentation',
+    'This is fraud (REQUIRES DOCUMENTATION).',
+    'I was a victim. Should have police report or FTC Identity Theft Report.',
+    'Never late. Only use if the client agrees.',
+    '⚠️ Never Late',
+    'Please review. Note to staff: attach the receipt.',
+    'For internal use only: balance was checked.',
+  ])('is refused: %s', (text) => {
+    expect(lintLetterText(text, {}).map(finding => finding.code)).toContain('staff_warning');
+  });
+
+  it.each([
+    'I only use this card when I travel.',
+    'Your staff only told me about the balance by phone.',
+    'The lender requires documentation for every change.',
+    'I can confirm the payment was made.',
+    'Please confirm in writing that you have noted this request.',
+  ])('allows: %s', (text) => {
+    expect(lintLetterText(text, {})).toEqual([]);
+  });
+});
+
+describe('a softly worded bureau demand to a company', () => {
+  it.each([
+    'Please investigate this account.',
+    'Please take another look and investigate the March payment.',
+    'I ask that you investigate this balance.',
+    'I would appreciate an investigation of this account.',
+    'Could you investigate this entry?',
+    'Kindly open an investigation into this account.',
+    'Please tell me how you verified this account.',
+    'Please describe the procedure used to verify it.',
+    'I am asking you to reinvestigate this account.',
+  ])('is refused: %s', (text) => {
+    expect(lintLetterText(text, { nonBureau: true }).map(finding => finding.code)).toEqual(['bureau_demand_to_non_bureau']);
+    expect(lintLetterText(text, { nonBureau: false })).toEqual([]);
+  });
+
+  it.each([
+    'Please review this account and correct it.',
+    'Please verify my mailing address.',
+    'Please remove the late payment as a courtesy.',
+    'The police are investigating the theft.',
+    'I am not asking you to remove anything that is accurate.',
+  ])('allows: %s', (text) => {
+    expect(lintLetterText(text, { nonBureau: true })).toEqual([]);
+  });
+});
+
+describe('text after an Enclosures heading', () => {
+  const after = (rest: string, heading = 'Enclosures:') => found(`Please review this account.\n\n${heading}\n${rest}`, { nonBureau: true });
+
+  it.each([
+    ['- Receipt\n\nPlease reinvestigate this account.'],
+    ['- Receipt\nPlease reinvestigate this account.'],
+    ['- Please reinvestigate this account.'],
+    ['Please reinvestigate this account.'],
+  ])('is still checked: %j', (rest) => {
+    expect(after(rest)).toEqual(['bureau_demand_to_non_bureau']);
+  });
+
+  it('is still checked for the company voice and staff notes', () => {
+    expect(after('- Receipt\n\nMy client disputes this.')).toEqual(['company_voice']);
+    expect(after('- Receipt\nWARNING: check first', '**Enclosures:**')).toEqual(['staff_warning']);
+  });
+
+  it.each(['Enclosures:', '**Enclosures:**'])('leaves a list of files under %s alone', (heading) => {
+    expect(after('- Bureau reinvestigation results.pdf\n- Staff only scan.png\n\n- Copy of government-issued identification', heading)).toEqual([]);
+  });
+});
+
+describe('closings and headings written other ways', () => {
+  const HEADER = 'Jane Sample\n100 Main St\nAlbany, NY 12207';
+
+  it.each(['Yours,', 'Thanks again,', '**Sincerely,**', '**Sincerely**,'])('knows %s as the closing and signs once', (closing) => {
+    const signed = signRewrittenBody(HEADER, `The balance is wrong.\n\n${closing}\n\nJ. Sample\nCredit Specialist`);
+    expect(signed).toBe(`The balance is wrong.\n\n${closing.replaceAll('*', '')}\n\nJane Sample`);
+  });
+
+  it.each(['Yours,', '**Sincerely,**'])('counts %s as a sign-off', (closing) => {
+    expect(hasSignOff(`Body.\n\n${closing}\nJane Sample`)).toBe(true);
+  });
+
+  it('keeps a sentence that only starts like a closing', () => {
+    expect(hasSignOff('Yours is the only report that shows it.')).toBe(false);
+  });
+
+  it('knows a bold enclosure heading', () => {
+    const stored = 'Body.\n\nSincerely,\n\nJane Sample\n\nEnclosures:\n- Receipt';
+    const rewritten = 'Body again.\n\nSincerely,\n\nJane Sample\n\n**Enclosures:**\n- Invented affidavit';
+    expect(keepEnclosureList(rewritten, stored)).toBe('Body again.\n\nSincerely,\n\nJane Sample\n\nEnclosures:\n- Receipt');
+  });
+});
+
+describe('a client whose surname is part of another name', () => {
+  const codes = (text: string, consumerName: string) => lintLetterText(text, { consumerName }).map(finding => finding.code);
+
+  it.each([
+    ['I authorized nobody to act on behalf of Mr. John Cooper.', 'Jane Cooper'],
+    ['I spoke with a representative of Ms. Dana Cooper, your manager.', 'Jane Cooper'],
+    ['I was told this on behalf of Mr. Cooper Home Loans.', 'Jane Cooper'],
+    ['I paid a representative of John Deere Financial.', 'John Deere'],
+    ['They collect on behalf of Morgan Stanley Services.', 'Morgan Stanley'],
+  ])('is not refused: %s', (text, consumerName) => {
+    expect(codes(text, consumerName)).toEqual([]);
+  });
+
+  it.each([
+    ['I write on behalf of Ms. Sample.', 'Jane Sample'],
+    ['I write on behalf of Ms. Jane Sample.', 'Jane Sample'],
+    ['I write on behalf of Mrs. J. Sample.', 'Jane Sample'],
+    ['I am the authorized representative of Jane Sample.', 'Jane Sample'],
+    ['We represent Mr. Cooper.', 'John Cooper'],
+    ['Top Tier Financial Solutions, on behalf of the client.', 'Jane Cooper'],
+    ['My client, Jane Cooper, disputes this.', 'Jane Cooper'],
+  ])('is still refused: %s', (text, consumerName) => {
+    expect(codes(text, consumerName)).toEqual(['company_voice']);
+  });
+});
+
+const CLIENT = { fullName: 'Jane Sample', streetAddress: '100 Main St', city: 'Albany', state: 'NY', zip: '12207' };
+
+describe('every letter the templates write', () => {
+  const PRESETS = [...WIZARD_REASON_PRESETS.filter(preset => preset.code !== 'custom'), ...DISPUTE_REASON_CODES];
+  const METHODOLOGIES = ['factual', 'metro2_compliance', 'consumer_law', 'method_of_verification', 'debt_validation', 'goodwill', 'direct_dispute', 'pay_for_delete', 'cease_desist'];
+  const item = (creditorName: string) => ({ creditorName, itemType: 'collection', bureau: 'experian', accountNumber: '12345678', amount: 45000 });
+
+  it.each(['bureau', 'creditor', 'collector', 'furnisher', 'cfpb'] as const)('passes every check to a %s', async (recipient) => {
+    const problems = new Set<string>();
+    for (const methodology of METHODOLOGIES) {
+      for (const preset of PRESETS) {
+        const shared = { disputeType: 'standard', round: 1, targetRecipient: recipient, methodology, clientData: CLIENT, reasonCodes: [preset.code], templateOnly: true };
+        const letters = [
+          () => generateUniqueDisputeLetter({ ...shared, itemData: item('Alpha Lending') }),
+          () => generateMultiItemDisputeLetter({ ...shared, items: [item('Alpha Lending'), item('Beta Bank')], bureau: 'experian' }),
+        ];
+        for (const generate of letters) {
+          const { letter } = await generate();
+          const saved = buildLetterLintContextForDispute({ reasonCodes: [preset.code], escalationPath: recipient, methodology, creditorName: 'Alpha Lending', accountNumber: '12345678' });
+          const items = [{ creditorName: 'Alpha Lending', accountNumber: '12345678' }, { creditorName: 'Beta Bank', accountNumber: '12345678' }];
+          for (const finding of lintGeneratedLetter(letter, { ...saved, items }).findings) {
+            // Threat and ownership wording follow the reason code and are not what this issue is about.
+            if (finding.severity === 'block' || finding.code === 'statute_not_allowlisted') problems.add(`${methodology}/${preset.code}: ${finding.message}`);
+          }
+        }
+      }
+    }
+    expect([...problems].slice(0, 5)).toEqual([]);
+  }, 60_000);
+});
