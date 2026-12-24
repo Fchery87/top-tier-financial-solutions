@@ -1,10 +1,10 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { PDFDocument, PDFFont, StandardFonts } from 'pdf-lib';
 import { renderCfpbEvidenceBundle } from '@/lib/cfpb-packets/pdf';
 import { renderPackets } from '@/lib/mail-dispatch/pdf';
 import { PDFParse } from 'pdf-parse';
-import { embedPacketFont } from '@/lib/pdf-text';
+import { embedPacketFont, winAnsiSafe } from '@/lib/pdf-text';
 
 const fs = vi.hoisted(() => ({ readFile: vi.fn() }));
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -48,6 +48,23 @@ describe('packet font', () => {
 
   it('replaces only what the font cannot draw', async () => {
     expect(await text(await renderCfpbEvidenceBundle({ narrative: 'Łódź 銀行', letters: [], files: [] }))).toContain('Łódź ??');
+  });
+
+  it('marks right-to-left letters as missing, because they would be drawn in the wrong order', async () => {
+    const pdf = await PDFDocument.create();
+    const font = await embedPacketFont(pdf);
+    expect(winAnsiSafe(font, 'שלום abc')).toBe('???? abc');
+    expect(winAnsiSafe(font, '\uFB2A abc')).toBe('? abc');
+    expect(winAnsiSafe(font, 'Zero\u200Bwidth\u200E mark')).toBe('Zerowidth mark');
+  });
+
+  it('measures each character once, so a long letter does not hold up the server', async () => {
+    const paragraph = 'The quick brown fox pays office fees on time. '.repeat(400);
+    const layout = vi.spyOn(PDFFont.prototype, 'widthOfTextAtSize');
+    const mailed = await renderPackets([{ id: 'p-1', sender: 'Pat\n123 St\nAustin TX 78701', recipient: 'Bank\nPO Box 1\nAllen TX 75013', letter: paragraph, files: [] }], false);
+    if ('issues' in mailed) throw new Error(JSON.stringify(mailed.issues));
+    expect(layout.mock.calls.length).toBeLessThan(200);
+    expect(await text(mailed.bytes)).toContain(paragraph.trim());
   });
 
   it('still prints, in Helvetica, when the font file is missing', async () => {

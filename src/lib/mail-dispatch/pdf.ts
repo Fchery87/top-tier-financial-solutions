@@ -31,15 +31,25 @@ function renderLetter(pdf: PDFDocument, font: PDFFont, rawPacket: Packet) {
     page.drawText(line, { x: 54, y, font, size: 11 });
     y -= 15;
   }
+  // Measuring a whole line again for every character is slow with an embedded font.
+  const widths = new Map<string, number>();
+  const widthOf = (char: string) => {
+    let width = widths.get(char);
+    if (width === undefined) widths.set(char, width = font.widthOfTextAtSize(char, 11));
+    return width;
+  };
   for (const paragraph of packet.letter.replace(/\r\n?/g, '\n').replaceAll('\t', '    ').split('\n')) {
     let line = '';
+    let lineWidth = 0;
     for (const char of paragraph) {
-      if (font.widthOfTextAtSize(line + char, 11) > 504) {
+      if (lineWidth + widthOf(char) > 504) {
         const split = line.lastIndexOf(' ') + 1 || line.length;
         print(line.slice(0, split));
         line = line.slice(split);
+        lineWidth = [...line].reduce((sum, kept) => sum + widthOf(kept), 0);
       }
       line += char;
+      lineWidth += widthOf(char);
     }
     print(line);
   }

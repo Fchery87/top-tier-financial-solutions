@@ -33,18 +33,23 @@ const LATIN_FALLBACKS: Record<string, string> = {
   ẞ: 'SS', Þ: 'TH', þ: 'th', Ə: 'E', ə: 'e', Ƶ: 'Z', ƶ: 'z', Ŋ: 'N', ŋ: 'n',
 };
 
+/** The font has Hebrew letters, but pdf-lib draws every line left to right, so a right-to-left name would come out reversed. */
+const RIGHT_TO_LEFT = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u;
+
 /**
  * Text the given font can draw and measure. Characters it has are kept; the rest get NFKD normalisation with the combining marks dropped (so
  * "ó" and "İ" survive as "o" and "I" when needed), the explicit mappings above, and "?" for anything that still has
  * no form in the font. This is for PDF rendering only; the stored and JSON text keeps the exact characters.
  */
 export function winAnsiSafe(font: PDFFont, text: string): string {
-  const supported = new Set(font.getCharacterSet());
+  const characters = new Set(font.getCharacterSet());
+  const drawable = (char: string) => characters.has(char.codePointAt(0) as number) && !RIGHT_TO_LEFT.test(char);
   let safe = '';
   // Compose first so a decomposed accent ("e" + U+0301) becomes one WinAnsi character where one exists.
   for (const char of text.normalize('NFC')) {
-    const codePoint = char.codePointAt(0) as number;
-    if (char === '\n' || char === '\r' || char === '\t' || supported.has(codePoint)) {
+    // Zero-width spaces and direction marks are invisible; the font would print some of them as a gap.
+    if (/\p{Cf}/u.test(char)) continue;
+    if (char === '\n' || char === '\r' || char === '\t' || drawable(char)) {
       safe += char;
       continue;
     }
@@ -56,7 +61,7 @@ export function winAnsiSafe(font: PDFFont, text: string): string {
     const base = char.normalize('NFKD').replace(/\p{M}/gu, '');
     // A lone combining mark with no base letter is dropped rather than printed as "?".
     if (!base && /^\p{M}+$/u.test(char)) continue;
-    safe += base && [...base].every(part => supported.has(part.codePointAt(0) as number)) ? base : '?';
+    safe += base && [...base].every(drawable) ? base : '?';
   }
   return safe;
 }
