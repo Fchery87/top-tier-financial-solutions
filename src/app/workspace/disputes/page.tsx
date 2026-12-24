@@ -181,6 +181,7 @@ export default function DisputesPage() {
       if (data?.message) toast.success(data.message);
       const notice = letterGenerationNotice(data?.generation_source, data?.generation_failure_reason);
       if (notice) toast.warning(notice);
+      if (Array.isArray(data?.warnings)) data.warnings.forEach((warning: unknown) => toast.warning(String(warning)));
       fetchDisputes();
     } catch (error) {
       console.error('Error creating quick re-dispute:', error);

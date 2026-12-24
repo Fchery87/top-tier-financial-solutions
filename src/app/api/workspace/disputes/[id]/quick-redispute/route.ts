@@ -24,6 +24,9 @@ import { getResponseReviewRecommendation } from '@/lib/response-review-recommend
 import { citedInChain, loadNewFacts } from '@/lib/new-facts';
 import { bureauMailingAddress } from '@/lib/bureau-address';
 import { bureauLetterReasons } from '@/lib/disputes/bureau-letter-reasons';
+import { BureauTemplateRefusedError, bureauItemLabel } from '@/lib/bureau-letter-templates';
+import { loadBureauLetterFacts, prepareBureauLetter } from '@/lib/disputes/bureau-letter-facts';
+import { TEMPLATE_USED_NOTICE } from '@/lib/letter-generation-notice';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadEffectiveNegativeItems, NOT_DISPUTABLE_BODY } from '@/lib/report-view/effective-items';
 import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/lib/letter-consumer-identity';
@@ -164,7 +167,7 @@ export async function POST(
     }
     const letterReasons = escalationPlan.targetRecipient === 'bureau' && negativeItem
       ? await bureauLetterReasons({ clientId: currentDispute.clientId, itemIds: [negativeItem.id], bureau: currentDispute.bureau, round: escalationPlan.nextRound, reasonCodes: escalationPlan.reasonCodes })
-      : { reasonCodes: escalationPlan.reasonCodes, metro2Violations: undefined };
+      : { reasonCodes: escalationPlan.reasonCodes, metro2Violations: undefined, findingsByItem: {} as Record<string, string[]> };
     // A high-risk code needs the item's client-confirmed packet (ADR 0001).
     const claimDecision = await decideHighRiskClaims({
       clientId: currentDispute.clientId,
@@ -189,7 +192,38 @@ export async function POST(
       return NextResponse.json(letterIdentityIncompleteBody(identityResult.error), { status: 409 });
     }
 
-    const librarySelection = await selectLibraryForGeneration({
+    // The account number is the linked credit account's Effective Value (staff corrections applied).
+    const accountNumber = negativeItem ? await loadEffectiveAccountNumber(negativeItem.id) : null;
+    const creditorName = negativeItem?.creditorName ?? typed!.creditorName;
+    const dateReported = (negativeItem ? negativeItem.dateReported : typed!.dateReported)?.toISOString();
+
+    // A bureau letter is written from the recorded history of the item; a refusal is raised before anything is generated.
+    const itemType = negativeItem?.itemType ?? typed!.itemType;
+    const prepared = escalationPlan.targetRecipient === 'bureau'
+      ? await prepareBureauLetter({
+        clientId: currentDispute.clientId,
+        bureau: currentDispute.bureau,
+        items: [{ id: itemId, kind: itemKind, label: bureauItemLabel({ kind: itemKind, creditorName, itemType }), name: creditorName, itemType }],
+        findingsByItem: letterReasons.findingsByItem,
+        requestedDisputeType: escalationPlan.disputeType,
+        round: escalationPlan.nextRound,
+        reasonCodes: escalationPlan.reasonCodes,
+        now: new Date(),
+      })
+      : null;
+    // A CFPB complaint states the recorded history; it is never refused for it.
+    const cfpbFacts = escalationPlan.targetRecipient === 'cfpb'
+      ? (await loadBureauLetterFacts({
+        clientId: currentDispute.clientId,
+        bureau: currentDispute.bureau,
+        items: [{ id: itemId, kind: itemKind, label: bureauItemLabel({ kind: itemKind, creditorName, itemType }) }],
+        reasonCodes: escalationPlan.reasonCodes,
+        now: new Date(),
+      })).facts[itemId]
+      : undefined;
+
+    // The template writes a follow-up and a complaint, so no library letter is credited.
+    const librarySelection = prepared?.followUp || cfpbFacts ? undefined : await selectLibraryForGeneration({
       round: escalationPlan.nextRound,
       targetRecipient: escalationPlan.targetRecipient,
       bureau: currentDispute.bureau,
@@ -198,15 +232,10 @@ export async function POST(
       methodology: escalationPlan.methodology,
     });
 
-    // The account number is the linked credit account's Effective Value (staff corrections applied).
-    const accountNumber = negativeItem ? await loadEffectiveAccountNumber(negativeItem.id) : null;
-    const creditorName = negativeItem?.creditorName ?? typed!.creditorName;
-    const dateReported = (negativeItem ? negativeItem.dateReported : typed!.dateReported)?.toISOString();
-
     // A new-evidence letter encloses the client's evidence documents that make it a new fact.
     const enclosureIds = escalationPlan.disputeType === 'new_evidence'
-      ? [...new Set(newFacts.flatMap(fact => fact.documentIds ?? []))]
-      : [];
+      ? [...new Set([...newFacts.flatMap(fact => fact.documentIds ?? []), ...(prepared?.documentIds ?? [])])]
+      : prepared?.documentIds ?? [];
     const enclosures = enclosureIds.length === 0
       ? []
       : (await loadEvidenceDocuments({ id: currentDispute.clientId }, enclosureIds)).map(doc => ({
@@ -229,9 +258,12 @@ export async function POST(
         dateReported,
         disputedValue: typed?.disputedValue,
         bureau: currentDispute.bureau,
+        kind: itemKind,
+        bureauFacts: prepared?.facts[itemId] ?? cfpbFacts,
       },
       reasonCodes: letterReasons.reasonCodes,
-      customReason: escalationPlan.letterDetail,
+      // The bureau templates state the history and new facts themselves.
+      customReason: escalationPlan.targetRecipient === 'bureau' ? undefined : escalationPlan.letterDetail,
       demandDeletion: escalationPlan.disputeType === 'demand_deletion',
       metro2Violations: letterReasons.metro2Violations,
       enclosures,
@@ -259,10 +291,13 @@ export async function POST(
       reasonCodes: letterReasons.reasonCodes,
       policyDecision,
       priorDisputeId: currentDispute.id,
+      enclosureIds,
       analysisConfidence: currentDispute.analysisConfidence,
       autoSelected: currentDispute.autoSelected ?? false,
       items: [{
+        id: itemId,
         kind: itemKind,
+        bureauTemplate: prepared?.templates[itemId],
         bureau: currentDispute.bureau,
         creditorName,
         originalCreditor: negativeItem?.originalCreditor ?? null,
@@ -274,9 +309,12 @@ export async function POST(
       selection: librarySelection,
       actorUserId: adminUser.id,
       evidencePacketIds: escalationPlan.disputeType === 'new_evidence'
-        ? [...new Set([...evidencePacketIds, ...newFacts.flatMap(fact => fact.evidencePacketId ? [fact.evidencePacketId] : [])])]
-        : evidencePacketIds,
+        ? [...new Set([...evidencePacketIds, ...newFacts.flatMap(fact => fact.evidencePacketId ? [fact.evidencePacketId] : []), ...(prepared?.evidencePacketIds ?? [])])]
+        : [...new Set([...evidencePacketIds, ...(prepared?.evidencePacketIds ?? [])])],
     });
+
+    // This path asks for AI; say when the template wrote the letter instead.
+    const warnings = [...(prepared?.warnings ?? []), ...(prepared?.followUp || cfpbFacts ? [TEMPLATE_USED_NOTICE] : [])];
 
     const [created] = await db.select().from(disputes).where(eq(disputes.id, persistedDraft.disputeId)).limit(1);
 
@@ -290,8 +328,12 @@ export async function POST(
       },
       generation_source: generation.source,
       generation_failure_reason: generation.failureReason ?? null,
+      ...(warnings.length > 0 ? { warnings } : {}),
     });
   } catch (error) {
+    if (error instanceof BureauTemplateRefusedError) {
+      return NextResponse.json({ error: error.message, code: error.code, missing_fact: error.missingFact }, { status: 422 });
+    }
     if (isLetterLintBlockedError(error)) {
       return NextResponse.json(lintRefusalBody(error), { status: 422 });
     }

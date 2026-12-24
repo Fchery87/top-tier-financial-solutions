@@ -102,6 +102,22 @@ export function isCompanyDispute(stored: {
   return recipient !== 'bureau' && recipient !== 'cfpb';
 }
 
+/** True when a stored dispute's letter went to a bureau: never a company letter or a CFPB complaint. */
+export function isBureauDispute(stored: {
+  escalationPath?: string | null;
+  disputeType?: string | null;
+  methodology?: string | null;
+  policyDecision?: string | null;
+}): boolean {
+  if (isCompanyDispute(stored) || stored.escalationPath === 'cfpb') return false;
+  try {
+    const decision: unknown = JSON.parse(stored.policyDecision ?? 'null');
+    return !(decision && typeof decision === 'object' && 'targetRecipient' in decision && decision.targetRecipient === 'cfpb');
+  } catch {
+    return true;
+  }
+}
+
 export interface DisputePolicyRequest {
   /** Who the letter is for; omitted means a bureau. */
   recipient?: DisputeRecipientHints;

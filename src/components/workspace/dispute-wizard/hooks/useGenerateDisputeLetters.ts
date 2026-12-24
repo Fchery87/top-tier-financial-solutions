@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { toast } from 'sonner';
-import { buildLetterGenerationPayload, buildSelectedDisputeItems, disputeItemKey } from '../services/buildLetterGenerationPayload';
+import { buildLetterGenerationPayload, buildSelectedDisputeItems, disputeItemKey, isPartialWrongField, staffFactTargets } from '../services/buildLetterGenerationPayload';
 import {
   claimBlockerText,
   HighRiskConfirmationRequiredError,
@@ -21,7 +21,7 @@ import type {
   TargetRecipient,
   RecipientAddress,
 } from '../types';
-import type { LetterGenerationBuilderInput, LetterGenerationRequestPlan } from '../types/letter-generation';
+import type { LetterGenerationBuilderInput, LetterGenerationRequestPlan, StaffFactDraft } from '../types/letter-generation';
 
 interface UseGenerateDisputeLettersOptions {
   selectedClient: Client | null;
@@ -57,8 +57,7 @@ interface UseGenerateDisputeLettersOptions {
   disputeCycleId?: string | null;
   recipientAddress?: RecipientAddress | null;
   dunningNoticeDate?: string;
-  wrongField?: { field: string; reported: string; accurate: string };
-  frivolousReason?: string;
+  staffFacts?: Record<string, StaffFactDraft>;
   generateLettersFromPlan: (
     requests: LetterGenerationRequestPlan[],
     options?: { onError?: (error: unknown, request: LetterGenerationRequestPlan) => void },
@@ -105,8 +104,7 @@ export function useGenerateDisputeLetters({
   disputeCycleId,
   recipientAddress,
   dunningNoticeDate,
-  wrongField,
-  frivolousReason,
+  staffFacts,
   generateLettersFromPlan,
   setCurrentStep,
   reviewStepId,
@@ -146,8 +144,7 @@ export function useGenerateDisputeLetters({
       disputeCycleId,
       recipientAddress,
       dunningNoticeDate,
-      wrongField,
-      frivolousReason,
+      staffFacts,
     };
   }, [
     selectedClient,
@@ -180,8 +177,7 @@ export function useGenerateDisputeLetters({
     disputeCycleId,
     recipientAddress,
     dunningNoticeDate,
-    wrongField,
-    frivolousReason,
+    staffFacts,
   ]);
 
   const highRiskTargets = React.useMemo(() => (builderInput ? highRiskClaimTargets(builderInput) : []), [builderInput]);
@@ -213,6 +209,19 @@ export function useGenerateDisputeLetters({
 
     // AI analysis can add a high-risk code, so the claims are re-derived here.
     const blocked = highRiskClaimTargets(input).map(confirmationFor).filter(isClaimBlocked);
+    const leftOut = new Set(options.readyOnly ? blocked.map(claim => claim.itemId) : []);
+
+    // A half-filled wrong field is never dropped silently. An item left out of this run is checked when it is generated.
+    const partial = input.generationMethod === 'template'
+      ? staffFactTargets(input).find(target => !leftOut.has(target.itemId) && isPartialWrongField(input.staffFacts?.[target.key]))
+      : undefined;
+    if (partial) {
+      const message = `Fill in the field, the reported value and the accurate value for ${partial.label} (${partial.bureau}), or clear all three.`;
+      toast.error(message);
+      setGenerationFailure(message);
+      return;
+    }
+
     if (blocked.length > 0 && !options.readyOnly) {
       toast.error(`Client confirmation is needed before these letters can be generated. ${blocked.map(claimBlockerText).join('; ')}.`);
       return;
@@ -254,7 +263,10 @@ export function useGenerateDisputeLetters({
     setCurrentStep(reviewStepId);
   }, [builderInput, confirmationFor, generateLettersFromPlan, refreshClientConfirmation, setCurrentStep, reviewStepId]);
 
+  const factTargets = React.useMemo(() => (builderInput ? staffFactTargets(builderInput) : []), [builderInput]);
+
   return {
+    staffFactTargets: factTargets,
     generateLetters,
     generationFailure,
     highRiskClaims,
