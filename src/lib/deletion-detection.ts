@@ -11,7 +11,7 @@ import { snapshotItemIds } from '@/lib/disputes/dunning-notice';
 import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { isHeldReparse } from '@/lib/report-hold';
 import { BillingEvidenceError, billingIdentity, lockBillingEvidence, reportVersion } from '@/lib/billing-evidence';
-import { candidateIdentity, classifyDeletion, compareLetters, sentAfterRemoval, type MatchRow } from '@/lib/deletion-matching';
+import { candidateIdentity, classifyDeletion, compareLetters, compareMaskedDigits, sentAfterRemoval, type MatchRow } from '@/lib/deletion-matching';
 import { deletionPriceFor, type FeePrices } from '@/lib/fee-terms';
 import { MATCHING_FIELDS } from '@/lib/report-view/correction-fields';
 import { liveCorrections, type CorrectionRecord } from '@/lib/report-view/corrections';
@@ -44,6 +44,8 @@ export interface DetectionCandidate {
   notNegativeAtBureau?: boolean;
   /** Several stored items of this account were negative at this bureau with different types, so staff must check the price. */
   itemTypesDisagree?: boolean;
+  /** The report has no grouping key, and this bureau's row only looks like the disputed account, so staff must check it. */
+  joinedWithoutKey?: boolean;
 }
 
 export interface DetectionFacts {
@@ -126,9 +128,9 @@ export function covers(reportBureau: string | null, bureau: SpecificBureau, rows
 export function planDetection(facts: DetectionFacts): DetectionPlan {
   const plan: DetectionPlan = { charges: [], skipped: [] };
   const approved = facts.proofReport.parseStatus === 'completed' && facts.proofReport.parserReviewStatus === 'approved';
-  // Several letters can cover one account at one bureau. The first that can be billed claims it; one sent before the terms
-  // gives way to a later one that needs no review.
-  const planned = new Map<string, { charge: PlannedCharge; preTerms: boolean }>();
+  // Several letters can cover one account at one bureau. The first that can be billed claims it; one sent before the terms,
+  // or matched to the account only by likeness, gives way to another that is neither.
+  const planned = new Map<string, { charge: PlannedCharge; givesWay: boolean }>();
 
   const { guards } = facts;
   const candidates = guards ? facts.candidates.filter((entry) => !sentAfterRemoval(entry, facts.candidates, guards)) : facts.candidates;
@@ -165,7 +167,9 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
 
     const { identity, computed, isIn } = candidateIdentity(candidate);
     const claimed = planned.get(identity);
-    if (isIn(facts.existingIdentities) || (claimed && (preTerms || !claimed.preTerms))) { skip('already_charged'); continue; }
+    const joined = candidate.joinedWithoutKey === true;
+    const givesWay = preTerms || joined;
+    if (isIn(facts.existingIdentities) || (claimed && (givesWay || !claimed.givesWay))) { skip('already_charged'); continue; }
 
     // Coverage is established above, so only the rows for this bureau's report are compared.
     const result = classifyDeletion({ baseline: candidate.baseline, bureau: candidate.bureau, newRows: facts.proofRows });
@@ -174,7 +178,7 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
     const manual = candidate.manual === true;
     const notNegative = candidate.notNegativeAtBureau === true;
     const typesDisagree = candidate.itemTypesDisagree === true;
-    const detected = result.kind === 'gone' && computed && !preTerms && !manual && !notNegative && !typesDisagree;
+    const detected = result.kind === 'gone' && computed && !preTerms && !manual && !notNegative && !typesDisagree && !joined;
     // The last reason is the one shown; the one before it is kept as evidence.
     const reviewReasons = [
       ...(result.kind === 'gone' && !computed ? ['no_tradeline_identity'] : []),
@@ -183,9 +187,10 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
       ...(typesDisagree ? ['item_types_disagree'] : []),
       // A manual item has no parsed baseline; its own values stand in, so staff must check it.
       ...(manual ? ['manual_item'] : []),
+      ...(joined ? ['joined_without_key'] : []),
     ];
     const [priorReviewReason, reviewReason] = [reviewReasons.at(-2), reviewReasons.at(-1)];
-    planned.set(identity, { preTerms, charge: {
+    planned.set(identity, { givesWay, charge: {
       ...candidate,
       tradelineIdentity: identity,
       status: detected ? 'detected' : 'needs_review',
@@ -495,6 +500,7 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
         ...(manual ? { manual: true } : {}),
         ...(notNegativeAtBureau ? { notNegativeAtBureau: true } : {}),
         ...(itemTypesDisagree ? { itemTypesDisagree: true } : {}),
+        ...(parsedRaw && !linked?.tradelineKey && parsedRaw.id !== row.creditAccountId ? { joinedWithoutKey: true } : {}),
       });
     }
     if (toCompany && !reached) {
@@ -511,7 +517,8 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
 
 /**
  * The rows of one account on its report, one per bureau. Some reports are saved without a grouping key; there the visible
- * digits and month opened (or the creditor and month) decide, unless two rows of one bureau fit, which names neither.
+ * digits and month opened (or the creditor and month) decide, unless other digits differ or two rows of one bureau fit.
+ * That is only a likeness, so a charge for such a row always goes to staff (joinedWithoutKey).
  */
 function tradelineRowIds(accounts: SelectedAccount[], linked: SelectedAccount): Set<string> {
   if (linked.tradelineKey) return new Set(accounts.filter((account) => account.id === linked.id || account.tradelineKey === linked.tradelineKey).map((account) => account.id));
@@ -526,7 +533,8 @@ function tradelineRowIds(accounts: SelectedAccount[], linked: SelectedAccount): 
     }
   };
   const key = keyOf(linked);
-  const alike = key ? accounts.filter((account) => canonicalBureau(account.bureau) && keyOf(account) === key) : [];
+  const alike = key ? accounts.filter((account) => canonicalBureau(account.bureau) && keyOf(account) === key
+    && compareMaskedDigits(linked.accountNumber, account.accountNumber) !== 'disagree') : [];
   const oneEach = new Set(alike.map((account) => canonicalBureau(account.bureau))).size === alike.length;
   return new Set([linked.id, ...(oneEach ? alike.map((account) => account.id) : [])]);
 }
@@ -965,7 +973,7 @@ export function planBackfillWithoutReport(input: { candidate: DetectionCandidate
         reviewReason: 'backfill_without_report',
         source: 'backfill',
         accountNumberCompared: input.candidate.baseline.accountNumber,
-        ...(input.candidate.manual ? { priorReviewReason: 'manual_item' } : input.candidate.notNegativeAtBureau ? { priorReviewReason: 'not_negative_at_bureau' } : {}),
+        ...(input.candidate.joinedWithoutKey ? { priorReviewReason: 'joined_without_key' } : input.candidate.manual ? { priorReviewReason: 'manual_item' } : input.candidate.notNegativeAtBureau ? { priorReviewReason: 'not_negative_at_bureau' } : {}),
         ...correctionsEntry(input.corrections),
       }),
     },

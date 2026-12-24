@@ -251,6 +251,7 @@ type LetterCandidate = {
   disputeResponseReceivedAt: Date | null;
   disputeRound: number;
   answeredDeleted?: boolean;
+  joinedWithoutKey?: boolean;
 };
 
 export const letterOf = (entry: LetterCandidate) => ({ sentAt: entry.disputeSentAt, responseReceivedAt: entry.disputeResponseReceivedAt, round: entry.disputeRound });
@@ -258,7 +259,8 @@ export const letterOf = (entry: LetterCandidate) => ({ sentAt: entry.disputeSent
 /**
  * A letter sent after an earlier one was answered "deleted" did not cause that removal, so it never takes its charge
  * (ADR 0006). When the later letter's own report is newer than that answer, the account was still listed: any removal
- * after it is a new one, which the later letter can have caused.
+ * after it is a new one, which the later letter can have caused. An earlier letter that cannot earn the charge itself
+ * never blocks a later one: its report has no date, its dates are crossed, or it was only matched to this row by likeness.
  */
 export function sentAfterRemoval(letter: LetterCandidate, all: LetterCandidate[], guards: Parameters<typeof letterStanding>[1]): boolean {
   const sentAt = letter.disputeSentAt;
@@ -266,7 +268,8 @@ export function sentAfterRemoval(letter: LetterCandidate, all: LetterCandidate[]
   const { identity } = candidateIdentity(letter);
   return all.some((other) => {
     const removedAt = other.disputeResponseReceivedAt;
-    return Boolean(other.answeredDeleted && removedAt && other.disputeId !== letter.disputeId && sentAt > removedAt
+    if (other.joinedWithoutKey || !other.baselineReportDate || !other.disputeSentAt || !removedAt || other.disputeSentAt > removedAt) return false;
+    return Boolean(other.answeredDeleted && other.disputeId !== letter.disputeId && sentAt > removedAt
       && !(letter.baselineReportDate && letter.baselineReportDate > removedAt)
       && letterStanding(letterOf(other), guards) < 2 && candidateIdentity(other).identity === identity);
   });

@@ -334,7 +334,8 @@ export async function listLetterTargets(input: { clientId: string; engagementId:
   const listed = new Set<string>();
   const items: LetterTarget[] = [];
   const guards = await loadBillingGuards(input.engagementId);
-  const ordered = candidates.filter((entry) => !sentAfterRemoval(entry, candidates, guards)).sort((a, b) => compareLetters(letterOf(a), letterOf(b), guards));
+  const ordered = candidates.filter((entry) => !sentAfterRemoval(entry, candidates, guards))
+    .sort((a, b) => Number(a.joinedWithoutKey ?? false) - Number(b.joinedWithoutKey ?? false) || compareLetters(letterOf(a), letterOf(b), guards));
   for (const candidate of ordered) {
     // Several letters can cover one account and bureau; the earliest sent that can be billed comes first and is the one offered.
     const { identity, isIn } = candidateIdentity(candidate);
@@ -381,7 +382,7 @@ export async function recordLetterProof(input: {
 
   const guards = await loadBillingGuards(input.engagementId);
   const { candidates: all, skipped: unchecked } = await loadEngagementCandidates(input.engagementId);
-  const billable = new Set(all.filter((entry) => letterStanding(letterOf(entry), guards) === 0 && !sentAfterRemoval(entry, all, guards))
+  const billable = new Set(all.filter((entry) => letterStanding(letterOf(entry), guards) === 0 && !entry.joinedWithoutKey && !sentAfterRemoval(entry, all, guards))
     .map((entry) => candidateIdentity(entry).identity));
   const plans = new Map<string, LetterPlan>();
   const skipped: LetterSkip[] = [];
@@ -429,6 +430,7 @@ export async function recordLetterProof(input: {
         signals.classification = result;
       }
     }
+    if (candidate.joinedWithoutKey) reviewReasons.push('joined_without_key');
     // A manual item has no parsed baseline to compare; staff check it by hand.
     if (candidate.manual) reviewReasons.push('manual_item');
     if (candidate.notNegativeAtBureau) reviewReasons.push('not_negative_at_bureau');

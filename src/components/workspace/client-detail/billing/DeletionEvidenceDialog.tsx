@@ -24,6 +24,7 @@ const REVIEW_REASON_TEXT: Record<string, string> = {
   proof_report_rejected: "The report this deletion was based on was rejected in parser review. Check the item against a current report before verifying.",
   not_negative_at_bureau: 'This bureau reported the account, but not as negative. Check that this removal should be charged.',
   item_types_disagree: 'This account has items of different types at this bureau. Check the price before verifying: if it is wrong, reject this charge, because the price cannot be edited.',
+  joined_without_key: 'The report does not say which rows are one account. This row only looks like the disputed one, so check the creditor and account number before verifying.',
   other_letter_unreadable: 'This letter went out before the fee terms, and another disputed account at this bureau could not be read. If a later letter covered this account, reject this charge and record that letter instead.',
   manual_item: 'Staff added this item by hand, so there is no parsed account to match. Check it against the report before verifying.',
 };
@@ -108,6 +109,7 @@ export const BACKFILL_SPECIFIC_TEXT: Record<string, string> = {
   weak_candidate: 'Something similar is still on the report',
   not_negative_at_bureau: 'Not negative at this bureau',
   item_types_disagree: 'Items of different types, so the price needs checking',
+  joined_without_key: 'May not be the disputed account; the report does not group its rows',
   manual_item: 'Added by hand, with no parsed account to match',
 };
 

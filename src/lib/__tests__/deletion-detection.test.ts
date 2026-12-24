@@ -472,6 +472,12 @@ describe('every account and bureau a sent letter covers', () => {
       expect(charged(relisted, { guards })).toEqual([['d-9', 'n-1', 'experian', 'detected']]);
     });
 
+    it('can still earn it when the earlier letter cannot: its report is undated, or its dates are crossed', async () => {
+      expect(charged((await load([removed({ baselineReportDate: null }), after()], ex)).candidates, { guards })).toEqual([['d-9', 'n-1', 'experian', 'detected']]);
+      const crossed = [removed({ sentAt: new Date('2024-02-20'), responseReceivedAt: new Date('2024-02-05') }), after({ sentAt: new Date('2024-02-10'), outcome: 'deleted', responseReceivedAt: new Date('2024-02-15') })];
+      expect(charged((await load(crossed, ex)).candidates, { guards })).toHaveLength(1);
+    });
+
     const inquiry = JSON.stringify({ items: [{ id: 'n-1' }, { id: 'inquiry-1' }] });
     it.each([
       ['a second account', [removed(), removed({ negativeItemId: 'n-2', creditAccountId: 'b-ex' })], [...ex, reported('b-ex', 'experian', 'k2')]],
@@ -534,6 +540,20 @@ describe('every account and bureau a sent letter covers', () => {
       const hidden = { accountNumber: null };
       const unreadable = ungrouped('c-eq', 'equifax', { ...hidden, creditorName: 'v1:not-a-real-ciphertext' });
       expect((await load([row()], [ungrouped('a-ex', 'experian', hidden), ungrouped('a-tu', 'transunion', hidden), unreadable])).pairs).toEqual([['d-1', 'n-1', 'transunion'], ['d-1', 'n-1', 'experian']]);
+    });
+
+    it('sends a row matched only by likeness to review, and gives way to a letter that names that row', async () => {
+      const accounts = [ungrouped('a-ex', 'experian'), ungrouped('b-tu', 'transunion', { creditorName: 'LVNV' })];
+      const items = [item('n-1', 'a-ex', ['onExperian']), item('n-2', 'b-tu', ['onTransunion'])];
+      const alone = planCleared((await load([row()], accounts, items)).candidates);
+      expect(alone.charges.map((charge) => [charge.bureau, charge.status, JSON.parse(charge.matchSignals).reviewReason])).toEqual([['transunion', 'needs_review', 'joined_without_key'], ['experian', 'detected', undefined]]);
+      const named = row({ disputeId: 'd-2', negativeItemId: 'n-2', creditAccountId: 'b-tu', bureau: 'transunion', escalationPath: 'bureau', disputeType: 'standard', methodology: 'factual', sentAt: new Date('2024-02-01') });
+      expect(charged((await load([row(), named], accounts, items)).candidates)).toContainEqual(['d-2', 'n-2', 'transunion', 'detected']);
+    });
+
+    it('never joins rows whose visible digits differ', async () => {
+      const accounts = [ungrouped('a-ex', 'experian', { accountNumber: '43121111' }), ungrouped('b-tu', 'transunion', { accountNumber: '98761111' })];
+      expect((await load([row()], accounts)).pairs).toEqual([['d-1', 'n-1', 'experian']]);
     });
 
     it('does not guess when two rows of one bureau fit', async () => {

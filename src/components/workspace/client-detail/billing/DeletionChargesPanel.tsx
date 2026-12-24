@@ -30,6 +30,7 @@ const REVIEW_REASON_LABEL: Record<string, string> = {
   no_tradeline_identity: 'No date opened',
   not_negative_at_bureau: 'Not negative at this bureau',
   item_types_disagree: 'Check the price',
+  joined_without_key: 'Check it is the same account',
   other_letter_unreadable: 'Check for a later letter',
   letter_contradicted_by_report: 'A newer report still shows it',
   backfill: 'Past deletion, check before billing',
