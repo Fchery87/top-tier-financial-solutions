@@ -34,7 +34,7 @@ describe('winAnsiSafe', () => {
   });
 });
 
-describe('PDF rendering with a name Helvetica cannot encode', () => {
+describe('PDF rendering with a name outside WinAnsi', () => {
   it('renders a CFPB bundle for "ABC Łódź Bank" without throwing', async () => {
     const bytes = await renderCfpbEvidenceBundle({
       narrative: 'The complaint concerns ABC Łódź Bank (銀行).',
