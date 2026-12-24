@@ -10,6 +10,8 @@ export const ENCRYPTION_ROTATION_TABLES = [
   'public_records',
   'deletion_charges',
   'creditor_addresses',
+  'dispute_outcomes',
+  'audit_reports',
 ] as const;
 
 export type EncryptionRotationTable = (typeof ENCRYPTION_ROTATION_TABLES)[number];
@@ -32,6 +34,18 @@ export type EncryptionRotationRow = {
   values: Record<string, string | null>;
 };
 
+export type EncryptionRotationCommit = {
+  runId: string;
+  table: EncryptionRotationTable;
+  rowId: string;
+  /** The re-encrypted columns, empty when the row needed no change. */
+  values: Record<string, string>;
+  /** What those columns held when they were read. */
+  expected: Record<string, string>;
+  scannedCount: number;
+  rotatedCount: number;
+};
+
 export type EncryptionRotationRepository = {
   findRun(runId: string): Promise<EncryptionRotationRun | null>;
   createRun(run: EncryptionRotationRun): Promise<void>;
@@ -40,14 +54,10 @@ export type EncryptionRotationRepository = {
     afterId: string | null;
     limit: number;
   }): Promise<EncryptionRotationRow[]>;
-  commitRow(input: {
-    runId: string;
-    table: EncryptionRotationTable;
-    rowId: string;
-    values: Record<string, string>;
-    scannedCount: number;
-    rotatedCount: number;
-  }): Promise<void>;
+  /** The row as it stands now, or null when it is gone. */
+  fetchRow(input: { table: EncryptionRotationTable; rowId: string }): Promise<EncryptionRotationRow | null>;
+  /** Writes the row and the checkpoint together. 'conflict' means the row changed since it was read: nothing was written. */
+  commitRow(input: EncryptionRotationCommit): Promise<'committed' | 'conflict'>;
   advanceTable(input: {
     runId: string;
     nextTable: EncryptionRotationTable | null;
@@ -92,6 +102,8 @@ type RotationInput = {
 };
 
 const DEFAULT_BATCH_SIZE = 100;
+/** How often one row is read again after an edit got in first, before the run stops where it can be resumed. */
+const MAX_ROW_ATTEMPTS = 5;
 const LEGACY_CBC_PREFIX_PATTERN = /^[a-f0-9]{32}:/i;
 
 export async function runEncryptionRotation(input: RotationInput): Promise<EncryptionRotationResult> {
@@ -129,46 +141,17 @@ export async function runEncryptionRotation(input: RotationInput): Promise<Encry
       if (rows.length === 0) break;
 
       for (const row of rows) {
-        let values: Record<string, string>;
+        const outcome = await rotateStoredRow({ ...input, runId, table, row, scannedCount, rotatedCount });
 
-        try {
-          values = rotateRow({ row, cryptography: input.cryptography });
-        } catch {
-          const failureClass: EncryptionRotationFailureClass = 'decryption_failed';
-          const failureResult: EncryptionRotationResult = {
-            runId,
-            status: 'failed',
-            scannedCount,
-            rotatedCount,
-            failureClass,
-          };
-
+        if (outcome.failureClass) {
           if (input.execute) {
-            await input.repository.failRun({
-              runId,
-              failureClass,
-              scannedCount,
-              rotatedCount,
-            });
+            await input.repository.failRun({ runId, failureClass: outcome.failureClass, scannedCount, rotatedCount });
           }
-
-          return failureResult;
+          return { runId, status: 'failed', scannedCount, rotatedCount, failureClass: outcome.failureClass };
         }
 
         scannedCount += 1;
-        if (Object.keys(values).length > 0) rotatedCount += 1;
-
-        if (input.execute) {
-          await input.repository.commitRow({
-            runId,
-            table,
-            rowId: row.id,
-            values,
-            scannedCount,
-            rotatedCount,
-          });
-        }
-
+        if (outcome.rotated) rotatedCount += 1;
         checkpointId = row.id;
       }
     }
@@ -197,6 +180,50 @@ export async function runEncryptionRotation(input: RotationInput): Promise<Encry
   }
 
   return result;
+}
+
+/** Rotates one row, reading it again when an edit was saved between the read and the write, so the edit is never lost. */
+async function rotateStoredRow(input: {
+  repository: EncryptionRotationRepository;
+  cryptography: EncryptionRotationCryptography;
+  execute: boolean;
+  runId: string;
+  table: EncryptionRotationTable;
+  row: EncryptionRotationRow;
+  scannedCount: number;
+  rotatedCount: number;
+}): Promise<{ rotated: boolean; failureClass?: EncryptionRotationFailureClass }> {
+  const { repository, table } = input;
+  let row: EncryptionRotationRow | null = input.row;
+
+  for (let attempt = 0; attempt < MAX_ROW_ATTEMPTS; attempt += 1) {
+    let values: Record<string, string> = {};
+    try {
+      // A row deleted meanwhile has nothing to rotate; the checkpoint still moves past it.
+      if (row) values = rotateRow({ row, cryptography: input.cryptography });
+    } catch {
+      return { rotated: false, failureClass: 'decryption_failed' };
+    }
+
+    const rotated = Object.keys(values).length > 0;
+    if (!input.execute) return { rotated };
+
+    const read = row?.values ?? {};
+    const commit = await repository.commitRow({
+      runId: input.runId,
+      table,
+      rowId: input.row.id,
+      values,
+      expected: Object.fromEntries(Object.keys(values).map((field) => [field, read[field] as string])),
+      scannedCount: input.scannedCount + 1,
+      rotatedCount: input.rotatedCount + (rotated ? 1 : 0),
+    });
+    if (commit === 'committed') return { rotated };
+
+    row = await repository.fetchRow({ table, rowId: input.row.id });
+  }
+
+  return { rotated: false, failureClass: 'rotation_failed' };
 }
 
 export function formatEncryptionRotationSummary(result: EncryptionRotationResult): string {
