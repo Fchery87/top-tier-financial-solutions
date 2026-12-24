@@ -22,6 +22,10 @@ const REVIEW_REASON_TEXT: Record<string, string> = {
   no_tradeline_identity: "This item has no date opened, so it can't be matched automatically.",
   letter_contradicted_by_report: 'A newer report still shows this item.',
   proof_report_rejected: "The report this deletion was based on was rejected in parser review. Check the item against a current report before verifying.",
+  not_negative_at_bureau: 'This bureau reported the account, but not as negative. Check that this removal should be charged.',
+  item_types_disagree: 'This account has items of different types at this bureau. Check the price before verifying: if it is wrong, reject this charge, because the price cannot be edited.',
+  joined_without_key: 'The report does not say which rows are one account. This row only looks like the disputed one, so check the creditor and account number before verifying.',
+  other_letter_unreadable: 'This letter went out before the fee terms, and another disputed account at this bureau could not be read. If a later letter covered this account, reject this charge and record that letter instead.',
   manual_item: 'Staff added this item by hand, so there is no parsed account to match. Check it against the report before verifying.',
 };
 
@@ -68,6 +72,17 @@ export function reviewReasonOf(charge: Charge): string | null {
   return typeof reason === 'string' ? reason : null;
 }
 
+/**
+ * A second question on a charge. A backfilled one shows its first through specificReasonOf, so its second is what the
+ * matching itself said, such as a possible transfer.
+ */
+export function secondReasonOf(charge: Charge): string | null {
+  const signals = charge.matchSignals;
+  if (typeof signals?.priorReviewReason !== 'string') return null;
+  if (signals.source !== 'backfill') return signals.priorReviewReason;
+  return typeof signals.reason === 'string' && signals.reason !== signals.priorReviewReason && signals.reason !== signals.reviewReason ? signals.reason : null;
+}
+
 /** Why a backfilled charge needs a closer look, beyond the fact that it is a past deletion. */
 export function specificReasonOf(charge: Charge): string | null {
   const signals = charge.matchSignals;
@@ -92,6 +107,9 @@ export const BACKFILL_SPECIFIC_TEXT: Record<string, string> = {
   possible_transfer: 'Debt may have been transferred to another collector, not deleted',
   no_tradeline_identity: 'Could not identify this account',
   weak_candidate: 'Something similar is still on the report',
+  not_negative_at_bureau: 'Not negative at this bureau',
+  item_types_disagree: 'Items of different types, so the price needs checking',
+  joined_without_key: 'May not be the disputed account; the report does not group its rows',
   manual_item: 'Added by hand, with no parsed account to match',
 };
 
@@ -213,6 +231,9 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
       )}
       {charge.status === 'needs_review' && reasonKey && reasonKey !== 'proof_report_rejected' && REVIEW_REASON_TEXT[reasonKey] && (
         <Warning>{REVIEW_REASON_TEXT[reasonKey]}</Warning>
+      )}
+      {charge.status === 'needs_review' && secondReasonOf(charge) && REVIEW_REASON_TEXT[secondReasonOf(charge)!] && (
+        <Warning>{REVIEW_REASON_TEXT[secondReasonOf(charge)!]}</Warning>
       )}
       {charge.status === 'needs_review' && specificReasonOf(charge) && BACKFILL_SPECIFIC_TEXT[specificReasonOf(charge)!] && (
         <Warning>{BACKFILL_SPECIFIC_TEXT[specificReasonOf(charge)!]}</Warning>
