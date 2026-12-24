@@ -1,4 +1,4 @@
-import type { ComplianceGateCheckKey } from '@/lib/compliance-gate';
+import { complianceCheckLabel, type ComplianceGateCheckKey } from '@/lib/compliance-gate';
 import type { DeletionChargeStatus, InvoiceLineKind } from '@/db/schema';
 
 /** closure_reason written when the client cancels inside the CROA window (see cancel-store). */
@@ -172,7 +172,7 @@ function formatDay(date: Date): string {
 export function describeBlocker(blocker: Blocker): string {
   switch (blocker.kind) {
     case 'compliance_gate':
-      return `The compliance gate has open checks: ${blocker.blockingChecks.join(', ')}.`;
+      return `The compliance gate has open checks: ${blocker.blockingChecks.map(complianceCheckLabel).join(', ')}.`;
     case 'no_services_rendered':
       return 'No services-rendered event is recorded for this engagement.';
     case 'engagement_closed_without_service':

@@ -73,6 +73,7 @@ export async function GET() {
         bureau: d.bureau,
         round: d.round,
         status: approval?.status || 'pending',
+        sent: d.status === 'sent' || d.status === 'in_progress',
         creditor_name: readableCreditorName(d.creditorName) || 'Item under dispute',
         letter_content: d.letterContent,
         created_at: d.createdAt?.toISOString() || null,

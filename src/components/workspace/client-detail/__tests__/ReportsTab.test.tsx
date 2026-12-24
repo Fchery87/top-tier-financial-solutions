@@ -58,6 +58,7 @@ describe('ReportsTab parser review', () => {
   it('approves, toasts and refreshes', async () => {
     const { refresh: refreshed } = setup([report('a', 'needs_review')]);
     await userEvent.click(screen.getByRole('button', { name: 'Approve parse' }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Approve parse' }));
     await waitFor(() => expect(refreshed).toHaveBeenCalled());
     expect(reviewCalls()[0][0]).toBe('/api/workspace/credit-reports/a/parser-review');
     expect(JSON.parse(reviewCalls()[0][1]!.body as string)).toEqual({ decision: 'approve' });

@@ -140,7 +140,12 @@ export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
         </div>
         <div>
           <label htmlFor="upload-report-date" className="text-sm font-medium">Report Date (Optional)</label>
-          <Input id="upload-report-date" type="date" value={reportDate} onChange={(e) => setReportDate(e.target.value)} />
+          <Input id="upload-report-date" type="date" value={reportDate} onChange={(e) => setReportDate(e.target.value)} aria-describedby={reportDate ? undefined : 'upload-report-date-help'} />
+          {!reportDate && (
+            <p id="upload-report-date-help" className="mt-1 text-xs text-warning">
+              Without a date, this report may not be checked for deletions. We use the date in the file if it has one.
+            </p>
+          )}
         </div>
         <label className="flex items-start gap-2 text-sm">
           <input type="checkbox" className="mt-0.5 h-4 w-4 accent-secondary" checked={annualDisclosure} onChange={(e) => setAnnualDisclosure(e.target.checked)} />

@@ -1,7 +1,6 @@
 'use client';
 
 import * as React from 'react';
-import { motion } from 'framer-motion';
 import { 
   Plus, 
   FileSignature, 
@@ -13,7 +12,7 @@ import {
   Eye,
   Copy
 } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
+import { Card, CardContent } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { DataTable } from '@/components/workspace/DataTable';
 import { StatusBadge } from '@/components/workspace/StatusBadge';
@@ -23,6 +22,7 @@ import { DISCLOSURE_TEXTS, NY_SERVICE_AGREEMENT_TEMPLATE, REQUIRED_DISCLOSURES_N
 import { sanitizeHtml } from '@/lib/safe-html';
 import { toast } from 'sonner';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { Dialog } from '@/components/ui/Dialog';
 
 interface AgreementTemplate {
   id: string;
@@ -410,173 +410,139 @@ export default function AgreementsPage() {
       />
 
       {/* Create/Edit Modal */}
-      {isModalOpen && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm overflow-y-auto"
-          onClick={() => setIsModalOpen(false)}
-        >
-          <motion.div
-            initial={{ scale: 0.95, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-4xl my-8"
-          >
-            <Card className="bg-card border-border shadow-2xl max-h-[90vh] overflow-y-auto">
-              <CardHeader>
-                <CardTitle>{editingTemplate ? 'Edit Template' : 'Create Agreement Template'}</CardTitle>
-                <CardDescription>
-                  Create a CROA-compliant client agreement template
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-6">
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">Template Name *</label>
-                    <input
-                      type="text"
-                      value={formData.name || ''}
-                      onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border border-border bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-secondary"
-                      placeholder="Standard Client Agreement"
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">Version</label>
-                    <input
-                      type="text"
-                      value={formData.version || ''}
-                      onChange={(e) => setFormData({ ...formData, version: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border border-border bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-secondary"
-                      placeholder="1.0"
-                    />
-                  </div>
-                </div>
+      <Dialog
+        open={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title={editingTemplate ? 'Edit Template' : 'Create Agreement Template'}
+        description="Create a CROA-compliant client agreement template"
+        size="xl"
+      >
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <label htmlFor="agreement-template-name" className="text-sm font-medium">Template Name *</label>
+              <input
+                id="agreement-template-name"
+                type="text"
+                value={formData.name || ''}
+                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-border bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-secondary"
+                placeholder="Standard Client Agreement"
+              />
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="agreement-template-version" className="text-sm font-medium">Version</label>
+              <input
+                id="agreement-template-version"
+                type="text"
+                value={formData.version || ''}
+                onChange={(e) => setFormData({ ...formData, version: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-border bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-secondary"
+                placeholder="1.0"
+              />
+            </div>
+          </div>
 
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">Cancellation Period (Days)</label>
-                  <input
-                    type="number"
-                    min="3"
-                    value={formData.cancellationPeriodDays ?? 3}
-                    onChange={(e) => setFormData({ ...formData, cancellationPeriodDays: parseInt(e.target.value) || 3 })}
-                    className="w-32 px-3 py-2 rounded-lg border border-border bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-secondary"
-                  />
-                  <p className="text-xs text-muted-foreground">CROA requires minimum 3 business days</p>
-                </div>
+          <div className="space-y-2">
+            <label htmlFor="agreement-template-cancel-days" className="text-sm font-medium">Cancellation Period (Days)</label>
+            <input
+              id="agreement-template-cancel-days"
+              type="number"
+              min="3"
+              value={formData.cancellationPeriodDays ?? 3}
+              onChange={(e) => setFormData({ ...formData, cancellationPeriodDays: parseInt(e.target.value) || 3 })}
+              className="w-32 px-3 py-2 rounded-lg border border-border bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-secondary"
+            />
+            <p className="text-xs text-muted-foreground">CROA requires minimum 3 business days</p>
+          </div>
 
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">Required Disclosures</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    {DISCLOSURE_OPTIONS.map((option) => (
-                      <label key={option.value} className="flex items-center gap-2 p-2 rounded-lg border border-border hover:bg-muted/50 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={(formData.requiredDisclosures || []).includes(option.value)}
-                          onChange={() => toggleDisclosure(option.value)}
-                          className="w-4 h-4"
-                        />
-                        <span className="text-sm">{option.label}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">Agreement Content (HTML) *</label>
-                  <p className="text-xs text-muted-foreground mb-2">
-                    Available placeholders: {`{{client_name}}, {{client_email}}, {{client_phone}}, {{date}}, {{company_name}}`}
-                  </p>
-                  <textarea
-                    value={formData.content || ''}
-                    onChange={(e) => setFormData({ ...formData, content: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-border bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-secondary min-h-[300px] font-mono text-sm"
-                    placeholder="Enter HTML content..."
-                  />
-                </div>
-
-                <div className="flex items-center gap-2">
+          <fieldset className="space-y-2">
+            <legend className="text-sm font-medium">Required Disclosures</legend>
+            <div className="grid grid-cols-2 gap-2">
+              {DISCLOSURE_OPTIONS.map((option) => (
+                <label key={option.value} className="flex items-center gap-2 p-2 rounded-lg border border-border hover:bg-muted/50 cursor-pointer">
                   <input
                     type="checkbox"
-                    id="is_active"
-                    checked={formData.isActive ?? false}
-                    onChange={(e) => setFormData({ ...formData, isActive: e.target.checked })}
+                    checked={(formData.requiredDisclosures || []).includes(option.value)}
+                    onChange={() => toggleDisclosure(option.value)}
                     className="w-4 h-4"
                   />
-                  <label htmlFor="is_active" className="text-sm">Active (available for use)</label>
-                </div>
+                  <span className="text-sm">{option.label}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
 
-                <div className="flex gap-2 pt-4">
-                  <Button 
-                    variant="outline" 
-                    className="flex-1"
-                    onClick={() => setIsModalOpen(false)}
-                  >
-                    Cancel
-                  </Button>
-                  <Button 
-                    variant="outline"
-                    onClick={() => {
-                      let content = formData.content;
-                      content = content.replace(/\{\{client_name\}\}/g, 'John Doe');
-                      content = content.replace(/\{\{client_email\}\}/g, 'john.doe@example.com');
-                      content = content.replace(/\{\{client_phone\}\}/g, '(555) 123-4567');
-                      content = content.replace(/\{\{date\}\}/g, new Date().toLocaleDateString());
-                      content = content.replace(/\{\{company_name\}\}/g, 'Top Tier Financial Solutions');
-                      setPreviewContent(content);
-                      setIsPreviewOpen(true);
-                    }}
-                  >
-                    <Eye className="w-4 h-4 mr-2" />
-                    Preview
-                  </Button>
-                  <Button 
-                    className="flex-1"
-                    onClick={handleSave}
-                    disabled={saving || !formData.name || !formData.content}
-                  >
-                    {saving && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-                    {editingTemplate ? 'Update Template' : 'Create Template'}
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          </motion.div>
-        </motion.div>
-      )}
+          <div className="space-y-2">
+            <label htmlFor="agreement-template-content" className="text-sm font-medium">Agreement Content (HTML) *</label>
+            <p className="text-xs text-muted-foreground mb-2">
+              Available placeholders: {`{{client_name}}, {{client_email}}, {{client_phone}}, {{date}}, {{company_name}}`}
+            </p>
+            <textarea
+              id="agreement-template-content"
+              value={formData.content || ''}
+              onChange={(e) => setFormData({ ...formData, content: e.target.value })}
+              className="w-full px-3 py-2 rounded-lg border border-border bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-secondary min-h-[300px] font-mono text-sm"
+              placeholder="Enter HTML content..."
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              id="is_active"
+              checked={formData.isActive ?? false}
+              onChange={(e) => setFormData({ ...formData, isActive: e.target.checked })}
+              className="w-4 h-4"
+            />
+            <label htmlFor="is_active" className="text-sm">Active (available for use)</label>
+          </div>
+
+          <div className="flex gap-2 pt-4">
+            <Button 
+              variant="outline" 
+              className="flex-1"
+              onClick={() => setIsModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button 
+              variant="outline"
+              onClick={() => {
+                let content = formData.content;
+                content = content.replace(/\{\{client_name\}\}/g, 'John Doe');
+                content = content.replace(/\{\{client_email\}\}/g, 'john.doe@example.com');
+                content = content.replace(/\{\{client_phone\}\}/g, '(555) 123-4567');
+                content = content.replace(/\{\{date\}\}/g, new Date().toLocaleDateString());
+                content = content.replace(/\{\{company_name\}\}/g, 'Top Tier Financial Solutions');
+                setPreviewContent(content);
+                setIsPreviewOpen(true);
+              }}
+            >
+              <Eye className="w-4 h-4 mr-2" />
+              Preview
+            </Button>
+            <Button 
+              className="flex-1"
+              onClick={handleSave}
+              disabled={saving || !formData.name || !formData.content}
+            >
+              {saving && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+              {editingTemplate ? 'Update Template' : 'Create Template'}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
 
       {/* Preview Modal */}
-      {isPreviewOpen && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm overflow-y-auto"
-          onClick={() => setIsPreviewOpen(false)}
-        >
-          <motion.div
-            initial={{ scale: 0.95, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-4xl my-8"
-          >
-            <Card className="bg-white border-border shadow-2xl max-h-[90vh] overflow-y-auto">
-              <CardHeader className="flex flex-row items-center justify-between">
-                <CardTitle>Agreement Preview</CardTitle>
-                <Button variant="ghost" size="icon" onClick={() => setIsPreviewOpen(false)}>
-                  <X className="w-4 h-4" />
-                </Button>
-              </CardHeader>
-              <CardContent>
-                <div 
-                  className="prose max-w-none"
-                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(previewContent) }}
-                />
-              </CardContent>
-            </Card>
-          </motion.div>
-        </motion.div>
-      )}
+      <Dialog open={isPreviewOpen} onClose={() => setIsPreviewOpen(false)} title="Agreement Preview" size="xl">
+        <div className="rounded-md bg-white p-4 text-black">
+          <div
+            className="prose max-w-none"
+            dangerouslySetInnerHTML={{ __html: sanitizeHtml(previewContent) }}
+          />
+        </div>
+      </Dialog>
       <ConfirmDialog
         open={pendingDeleteId !== null}
         onOpenChange={(open) => { if (!open) setPendingDeleteId(null); }}

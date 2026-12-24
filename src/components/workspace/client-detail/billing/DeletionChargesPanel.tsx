@@ -92,6 +92,12 @@ export function DeletionChargesPanel({ clientId, engagementId, charges, reports 
     .filter((report) => report.report_date)
     .sort((a, b) => (b.report_date ?? '').localeCompare(a.report_date ?? ''))[0];
 
+  const undated = reports.filter((report) => !report.report_date).length;
+  const recheckNote = !reports.length ? 'Upload a credit report to check for deletions.'
+    : !newestReport ? 'No report has a report date, so none can be checked. Delete one and upload it again with its date.'
+      : undated ? `${undated} ${undated === 1 ? 'report has' : 'reports have'} no report date and ${undated === 1 ? 'is' : 'are'} not checked for deletions.`
+        : null;
+
   const recheck = async () => {
     if (!engagementId || !newestReport) return;
     setRechecking(true);
@@ -136,7 +142,7 @@ export function DeletionChargesPanel({ clientId, engagementId, charges, reports 
               <FileUp className="w-4 h-4 mr-2" />
               Upload bureau letter
             </Button>
-            <Button size="sm" variant="outline" onClick={recheck} disabled={rechecking || !newestReport}>
+            <Button size="sm" variant="outline" onClick={recheck} disabled={rechecking || !newestReport} aria-describedby={recheckNote ? `recheck-note-${engagementId}` : undefined}>
               {rechecking ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <RefreshCw className="w-4 h-4 mr-2" />}
               Re-check latest report
             </Button>
@@ -148,6 +154,7 @@ export function DeletionChargesPanel({ clientId, engagementId, charges, reports 
         )}
       </CardHeader>
       <CardContent className="space-y-4">
+        {engagementId && recheckNote && <p id={`recheck-note-${engagementId}`} className="text-xs text-muted-foreground">{recheckNote}</p>}
         {!feeTermsLocked && (
           <Notice>Fee terms are not locked for this engagement. Deletions can&apos;t be priced until the agreement is signed.</Notice>
         )}
