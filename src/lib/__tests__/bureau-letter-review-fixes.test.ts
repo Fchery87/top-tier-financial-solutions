@@ -279,6 +279,7 @@ describe('masking', () => {
   it('leaves a bare value of a money field alone', async () => {
     const { maskLongNumbers } = await import('@/lib/bureau-letter-templates');
     expect(maskLongNumbers('1250000', 'balance')).toBe('1250000');
+    expect(maskLongNumbers('1000 1200 2024-01-05 1400 1600', 'balance')).toBe('1000 1200 2024-01-05 1400 1600');
     expect(maskLongNumbers('4111, 1111, 1111, 1111', 'balance')).toBe('4111, 1111, 1111, 1111');
     expect(maskLongNumbers('1250000', 'account number')).toBe('ending in 0000');
     expect(maskLongNumbers('4111111111111111', 'balance')).toBe('ending in 1111');

@@ -162,8 +162,9 @@ export function maskLongNumbers(input: string, field?: string): string {
   return text.replace(KEPT_OR_CANDIDATE, (match, groups: string | undefined, _separator: string | undefined, kept: string | undefined, spaced: string | undefined, _token: string | undefined, at: number): string => {
     const digits = match.replace(/\D/g, '');
     const masked = `ending in ${digits.slice(-4)}`;
-    const money = digits.length < NEVER_MONEY && ((field !== undefined && isMoneyField(field))
-      || MONEY_BEFORE.test(text.slice(0, at)) || /^\s*dollars\b/i.test(text.slice(at + match.length)));
+    const saysMoney = (field !== undefined && isMoneyField(field))
+      || MONEY_BEFORE.test(text.slice(0, at)) || /^\s*dollars\b/i.test(text.slice(at + match.length));
+    const money = digits.length < NEVER_MONEY && saysMoney;
     if (groups) {
       const parts = groups.split(/\D+/);
       if (parts.every(DAYS_LATE)) return match;
@@ -176,7 +177,7 @@ export function maskLongNumbers(input: string, field?: string): string {
         const rest = spaced.split(DASHED_DATE);
         const outside = rest.join('').replace(/\D/g, '');
         // One date inside a card number does not make it two short numbers.
-        if (dates.length === 1 && passesCardCheck(outside)) return `ending in ${outside.slice(-4)} ${dates[0]}`;
+        if (!saysMoney && dates.length === 1 && passesCardCheck(outside)) return `ending in ${outside.slice(-4)} ${dates[0]}`;
         return rest.map((part, index) => maskLongNumbers(part, field) + (dates[index] ?? '')).join('');
       }
       const parts = spaced.split(/\D+/);
