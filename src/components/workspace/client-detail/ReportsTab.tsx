@@ -216,6 +216,13 @@ export function ReportsTab({
                       />
                       Free annual disclosure (45-day clock)
                     </label>
+                    {(report.billing_waits_on ?? []).map((held, index) => (
+                      <p key={`${held.file_name}-${index}`} className="pl-8 text-xs text-muted-foreground">
+                        {held.rejected
+                          ? `Billing checks are not finished. They may be waiting on ${held.file_name}, whose last parse was rejected. Re-analyze that report and approve it, and these checks run again.`
+                          : `Billing checks are not finished. They may be waiting on ${held.file_name}, which needs review. Approve it and these checks run again.`}
+                      </p>
+                    ))}
                     <div className="flex flex-wrap items-center gap-2 pl-8">
                       {report.retry_work && (
                         <Button size="sm" onClick={() => void handleReview(report.id, 'approve')} disabled={reviewing === report.id || analyzing === report.id}>
