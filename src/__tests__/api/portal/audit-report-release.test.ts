@@ -53,6 +53,25 @@ describe('portal audit report release gate', () => {
     expect(dbMock.select).toHaveBeenCalledTimes(2);
   });
 
+  it('view route decrypts an encrypted snapshot and refuses an unreadable one', async () => {
+    vi.stubEnv('ENCRYPTION_KEY', 'ab'.repeat(32));
+    const { encryptReportHtml } = await import('@/lib/db-encryption');
+    const stored = encryptReportHtml(r1.reportHtml);
+    expect(stored).toMatch(/^v3:/);
+    const { GET } = await import('@/app/api/portal/audit-report/view/route');
+    const serve = (reportHtml: string) => {
+      dbMock.select.mockReturnValueOnce(queryChain([{ id: 'client-1' }])).mockReturnValueOnce(queryChain([{ reportHtml }]));
+      return GET();
+    };
+
+    expect(await (await serve(stored)).text()).toBe('<p>R1 stored</p>');
+    const last = stored.endsWith('0') ? '1' : '0';
+    const broken = await serve(`${stored.slice(0, -1)}${last}`);
+    expect(broken.status).toBe(500);
+    expect(await broken.text()).not.toContain('v3:');
+    vi.unstubAllEnvs();
+  });
+
   it('view route 404s while nothing is released', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([{ id: 'client-1' }])).mockReturnValueOnce(queryChain([]));
     const { GET } = await import('@/app/api/portal/audit-report/view/route');

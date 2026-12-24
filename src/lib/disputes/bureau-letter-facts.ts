@@ -128,10 +128,10 @@ async function loadNamedRows(clientId: string): Promise<NamedRow[]> {
   ]);
   return [
     ...inquiries.map((row): NamedRow => ({
-      id: row.id, kind: 'inquiry', creditReportId: row.creditReportId, value: readableCreditorName(row.creditorName), date: row.inquiryDate,
+      id: row.id, kind: 'inquiry', creditReportId: row.creditReportId, bureau: row.bureau, value: readableCreditorName(row.creditorName), date: row.inquiryDate,
     })),
     ...personal.map((row): NamedRow => ({
-      id: row.id, kind: 'personal_info', creditReportId: row.creditReportId,
+      id: row.id, kind: 'personal_info', creditReportId: row.creditReportId, bureau: row.bureau,
       value: readableDecryptedValue(decryptPersonalInfoDisputeData(row).value), type: row.type,
     })),
   ];

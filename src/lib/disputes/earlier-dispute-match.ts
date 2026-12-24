@@ -87,7 +87,10 @@ function matchOne(prior: PriorItem, current: ItemRow, bureau: string, data: Clie
   const earlier = data.items.find(item => item.id === prior.id);
   // Two rows of one report: the parser already said whether they are one account.
   if (earlier && earlier.creditReportId && earlier.creditReportId === current.creditReportId) {
-    return sameAccount(earlier, current, data.accounts) ? 'certain' : null;
+    if (sameAccount(earlier, current, data.accounts)) return 'certain';
+    // Without a linked account the parser said nothing about whether they are one.
+    if (earlier.creditAccountId && current.creditAccountId) return null;
+    return scoreCandidate(matchRow(earlier, bureau, data.accounts), matchRow(current, bureau, data.accounts)).creditor === 'agree' ? 'uncertain' : null;
   }
   if (!earlier && !prior.creditorName) return null;
   const before: MatchRow = earlier ? matchRow(earlier, bureau, data.accounts) : {
@@ -120,6 +123,7 @@ export interface NamedRow {
   id: string;
   kind: 'inquiry' | 'personal_info';
   creditReportId: string | null;
+  bureau?: string | null;
   /** The disputed personal value, or the company that inquired. Null when it cannot be read. */
   value: string | null;
   /** The kind of personal information. */
@@ -130,15 +134,31 @@ export interface NamedRow {
 
 const infoType = (value: string | null | undefined) => (value ?? '').replace(/^personal_info_/, '').toLowerCase();
 const plainValue = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const houseNumber = (value: string) => /^\s*(\d+)/.exec(value)?.[1] ?? null;
+const zip = (value: string) => /\b(\d{5})(?:-\d{4})?\s*$/.exec(value)?.[1] ?? null;
+
+/** Two ways of writing one address: the same house number, and no ZIP code that says otherwise. */
+function likeAddress(a: string, b: string): boolean {
+  if (!houseNumber(a) || houseNumber(a) !== houseNumber(b)) return false;
+  return !zip(a) || !zip(b) || zip(a) === zip(b);
+}
+
+/** One bureau's own copy of an entry is not a second entry. */
+const sameBureau = (a: NamedRow, b: NamedRow) => !a.bureau || !b.bureau || a.bureau.toLowerCase() === b.bureau.toLowerCase();
+
 const day = (date: Date | null | undefined) => date ? date.toISOString().slice(0, 10) : null;
 
 /** Whether two entries are the same one: certain needs the same value, and for an inquiry the same date. */
 function compareNamed(earlier: NamedRow, current: NamedRow): Level {
   if (earlier.creditReportId && earlier.creditReportId === current.creditReportId) return null;
   if (current.kind === 'personal_info') {
-    if (infoType(earlier.type) !== infoType(current.type)) return null;
-    if (!earlier.value || !current.value) return 'uncertain';
-    return plainValue(earlier.value) === plainValue(current.value) ? 'certain' : null;
+    const sameType = infoType(earlier.type) === infoType(current.type);
+    if (!earlier.value || !current.value) return sameType ? 'uncertain' : null;
+    const address = /address/.test(infoType(earlier.type)) && /address/.test(infoType(current.type));
+    const same = plainValue(earlier.value) === plainValue(current.value);
+    // A current address becomes a previous one, and a name an alias, between reports.
+    if (same) return sameType ? 'certain' : 'uncertain';
+    return address && likeAddress(earlier.value, current.value) ? 'uncertain' : null;
   }
   if (!earlier.value || !current.value) return 'uncertain';
   if (normalizeCreditor(earlier.value) !== normalizeCreditor(current.value)) return null;
@@ -154,7 +174,7 @@ export function matchNamedItem(
 ): ItemMatch {
   const current = rows.find(row => row.id === item.id);
   // A second entry like it on the same report makes the choice a guess.
-  const twin = current && rows.some(row => row.id !== current.id && row.kind === current.kind
+  const twin = current && rows.some(row => row.id !== current.id && row.kind === current.kind && sameBureau(row, current)
     && row.creditReportId === current.creditReportId && compareNamed({ ...row, creditReportId: null }, current) === 'certain');
   const matches = priors.filter(prior => prior.kind === item.kind && prior.id !== item.id).map((prior): { id?: string; level: Level } => {
     const earlier = rows.find(row => row.id === prior.id);

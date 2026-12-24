@@ -32,7 +32,7 @@ Top Tier Financial Solutions is an internal credit repair CRM for our company, w
 ## Architecture and data
 
 - **UI design** — Preserve Midnight & Brass from `docs/DESIGN-SYSTEM.md` and `docs/brand-spec.md`. Record approved new screen designs in the root DESIGN.md after selection.
-- **Layers** — Route handlers (`src/app/api/**/route.ts`) check capability or portal session, validate the body with Zod, call a store, and map errors to generic JSON. Stores (`src/lib/<domain>/store.ts`) hold the Drizzle queries and transactions. Pure policy and rules (`rules.ts`, `dispute-policy-decision.ts`, `fcra-clock.ts`) take plain inputs and touch no DB. UI never queries the DB; it calls routes or server loaders (`src/lib/client-workspace/loaders.ts`).
+- **Layers** — Route handlers (`src/app/api/**/route.ts`) check capability or portal session, validate the body with Zod, call a store, and map errors to generic JSON. Stores (`src/lib/<domain>/store.ts`) hold the Drizzle queries and transactions. Pure policy and rules (`src/lib/client-requests/rules.ts`, `src/lib/dispute-policy-decision.ts`, `src/lib/fcra-clock.ts`) take plain inputs and touch no DB. UI never queries the DB; it calls routes or server loaders (`src/lib/client-workspace/loaders.ts`).
 - **Data shapes** — Every table and enum is defined once in `db/schema.ts` (single file); row types are exported from there (`type ClientRequest`) and imported elsewhere via `@/db/schema`. Request schemas live beside their route and are separate from row types. Route responses use snake_case.
 - **Schema changes** — Edit `db/schema.ts`, run `npm run db:generate` to emit the next numbered SQL file in `drizzle/` (currently up to `0070`), review the SQL, and apply only to a local or throwaway database. Shipped migrations are never edited.
 - **Units and formats** — Money is integer cents (`amountCents`, `setupFee`). Timestamps are `timestamp` without time zone (Drizzle default; write `new Date()`, serialize with `toISOString()`). IDs are `text` from `randomUUID()`.
@@ -117,21 +117,42 @@ Follow the full Shipwright workflow from context-file and sharpen through write-
 - Autopilot: on
 - Autopilot cap: off
 - Parallel lanes: up to 3
+- Shipwright version: 0.4.0 <!-- which version of the skills this file matches; upgrade-project.sh updates it -->
+- Commits on ticket branches: no <!-- except under the Autopilot authorization below, which covers commits -->
+- Check command: `npm run validate`
 
-For new or reshaped screens outside the approved design, run `prototype-ui` after `write-spec` and before technical design or ticketing. Show two or three distinct clickable prototypes and pause for the user to choose, even during autopilot. Only then document the choice, link it from the spec and UI tickets, and implement it. For changes already covered, follow the approved design directly. Use `ui-check` to verify changed screens and accessibility before review.
+For new or reshaped screens, use `prototype-ui` before implementation. Honor the approved design. Inherit established patterns or follow a specific brief directly. Explore distinct clickable options when requested or the direction is undecided. Only explore pauses for selection, including in Autopilot. Record the source in the spec or ticket. A new or reshaped screen never takes the no-ticket shortcut for small changes. Apply the modern AAA quality bar. Let the brief, approved brand and audience guide the visual style. Verify changed screens and accessibility with `verify-live` (its UI check).
 
 ## Autopilot
+
+"Build the tickets" runs the `autopilot` skill, which merges each ticket's PR once it is green and holds the current rules and limits.
+"Pause autopilot" stops it for one build; `Autopilot: off` in the settings turns it off for good.
 
 For a sequential multi-ticket build, start Shipwright `autopilot` by default. Announce the scope first. A single ticket requires an explicit autopilot request. Parallel work uses `run-lanes` with human review.
 
 Starting an autopilot build authorizes commits, pushes to its ticket branches, PR creation, squash merges of eligible tickets and deletion of those branches after confirmed merge. This replaces the previous manual approval requirement only for these steps. Keep all other project boundaries and host protections. Risky changes still require plan approval and a separate merge approval.
 
-Work in dependency order from current main. Run `build-ticket`, `verify-live` as applicable, `ui-check` for screen changes, `review-change`, `security-pass` where required and `ship-it`. Mark the ticket done in its PR. Merge only when the latest reviewed commit is current with main and every check passes. Never bypass checks or force-push. If CI is absent, run the full suite on the synced branch immediately before merging and disclose that no CI ran. Verify main and post-merge checks before starting the next ticket.
+Work in dependency order from current main. Run `build-ticket`, `verify-live` as applicable (with its UI check for screen changes), `review-change`, `security-pass` where required and `ship-it`. Mark the ticket done in its PR. Merge only when the latest reviewed commit is current with main and every check passes. Never bypass checks or force-push. If CI is absent, run the full suite on the synced branch immediately before merging and disclose that no CI ran. Verify main and post-merge checks before starting the next ticket.
 
 - "Pause autopilot" stops before the next merge. Leave the PR open. "Resume autopilot" rechecks the gates before continuing.
 - "Build these tickets with autopilot off" requires manual merge approval for this run. The next build uses the project default.
-- Stop for blockers, flaky checks, unresolved code conflicts, three identical failures in a row or about 45 minutes without progress. Save the build report in the handoffs folder on pause, stop or completion.
-- "Roll back the last ticket" invokes `rollback` through a revert PR. Confirm the target and follow the risk gates.
+- Record the check and observed result for each required criterion in the ticket or PR. Resolve missing checks, unexplained test coverage loss and unverified criteria before merging. Prefer a fresh reviewer for substantive work when authorized and available. Disclose self-review.
+- Follow Shipwright's Autopilot recovery instructions. Keep the temporary checkpoint in worktree-local Git metadata. On resume, reconcile it with Git, PRs and checks before repeating any action.
+- Stop for blockers, flaky checks, unresolved code conflicts or Shipwright's repair limits (three identical failing pushes, a repeated failure cycle without progress, eight unsuccessful repairs per ticket or about 45 minutes without measurable progress). Commits alone do not reset the timer. Save the build report in the handoffs folder on pause, stop or completion.
+- "Roll back the last ticket" invokes `ship-it` (its rollback steps) through a revert PR. Confirm the target and follow the risk gates.
+
+## Shipwright workflow
+
+Work moves through the Shipwright skills. Each skill ends with a `Next:` line naming the step after it.
+
+- **Starting or resuming:** read the tickets' `Status` lines and the newest handoff note first.
+- **New feature:** `sharpen`, `write-spec`, `prototype-ui` (screens), `design-solution` (data or several tickets), `cut-tickets`. The plan is committed before any ticket starts.
+- **Small change** (a clear bug, or one or two files, and nothing about auth, permissions, money, personal data, stored data, a public interface or security settings): no spec or ticket. Test it where behavior could break, run the check command, read your own diff.
+- **One ticket:** `build-ticket`, `review-change`, `ship-it`. **"Build the tickets":** `autopilot`.
+- **Broken, cause unknown:** `debug-loop`.
+- **The plan is wrong, or something is added mid-build:** change the spec and the remaining tickets (`write-spec`) before more code.
+- **Found on the side:** save it as a ticket marked `proposed`.
+- **Each ticket gets a fresh session.** After your context is summarized, reload the skill you were using and re-read the ticket.
 
 ## Lessons
 

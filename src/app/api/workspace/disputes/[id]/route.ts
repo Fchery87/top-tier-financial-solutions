@@ -8,7 +8,7 @@ import { clients, disputes, negativeItems, disputeOutcomes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
-import { decryptNegativeItemData, DECRYPTION_FAILED, readableCreditorName } from '@/lib/db-encryption';
+import { decryptNegativeItemData, DECRYPTION_FAILED, encryptCreditorName, readableCreditorName } from '@/lib/db-encryption';
 import { isAnnualDisclosureDispute, lockAnnualDisclosureForSend } from '@/lib/disputes/annual-disclosure';
 import { recordLibraryOutcome } from '@/lib/letter-library-effectiveness';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
@@ -175,7 +175,7 @@ export async function GET(
         id: negativeItem.id,
         item_type: negativeItem.itemType,
         creditor_name: negativeItemCreditorName,
-        original_creditor: negativeItem.originalCreditor,
+        original_creditor: readableCreditorName(negativeItem.originalCreditor),
         amount: negativeItem.amount,
         bureau: negativeItem.bureau,
         risk_severity: negativeItem.riskSeverity,
@@ -567,7 +567,7 @@ export async function PUT(
         // Outcomes are grouped by furnisher: a personal-information or secondary-bureau dispute names none.
         creditorName: currentDispute.itemKind === 'personal_info' || currentDispute.itemKind === 'secondary_bureau'
           ? null
-          : readableCreditorName(currentDispute.creditorName) || readableCreditorName(negativeItem?.creditorName),
+          : encryptCreditorName(readableCreditorName(currentDispute.creditorName) || readableCreditorName(negativeItem?.creditorName)),
         analysisConfidence: analysisConfidence !== undefined
           ? Math.round(analysisConfidence)
           : currentDispute.analysisConfidence ?? null,
