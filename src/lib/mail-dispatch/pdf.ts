@@ -1,11 +1,11 @@
 import { PDFDocument, StandardFonts, degrees, rgb, type PDFFont } from 'pdf-lib';
-import { winAnsiSafe } from '@/lib/pdf-text';
+import { embedPacketFont, winAnsiSafe } from '@/lib/pdf-text';
 import type { Enclosure, Issue, Packet } from './index';
 
 const letterSize: [number, number] = [612, 792];
 
 function renderLetter(pdf: PDFDocument, font: PDFFont, rawPacket: Packet) {
-  // Helvetica throws on a character outside WinAnsi; the text is mapped for the page only, the packet keeps the original.
+  // Only a character the font lacks is replaced, and on the page only; the packet keeps the original.
   const packet = {
     ...rawPacket,
     sender: winAnsiSafe(font, rawPacket.sender),
@@ -83,7 +83,7 @@ export async function appendPdfEnclosure(pdf: PDFDocument, file: Enclosure) {
 
 export async function renderPackets(packets: Packet[], draft: boolean) {
   const pdf = await PDFDocument.create();
-  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const font = await embedPacketFont(pdf);
   const issues: Issue[] = [];
   for (const packet of packets) {
     try { renderLetter(pdf, font, packet); }
@@ -96,8 +96,9 @@ export async function renderPackets(packets: Packet[], draft: boolean) {
     }
   }
   if (issues.length) return { issues };
-  if (draft) for (const page of pdf.getPages()) {
-    page.drawText('DRAFT - DO NOT MAIL', { x: 65, y: 235, size: 45, font, rotate: degrees(32), color: rgb(0.8,0,0), opacity: 0.42 });
+  const stamp = draft ? await pdf.embedFont(StandardFonts.Helvetica) : null;
+  if (stamp) for (const page of pdf.getPages()) {
+    page.drawText('DRAFT - DO NOT MAIL', { x: 65, y: 235, size: 45, font: stamp, rotate: degrees(32), color: rgb(0.8,0,0), opacity: 0.42 });
   }
   return { bytes: await pdf.save() };
 }
