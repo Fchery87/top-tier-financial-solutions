@@ -112,7 +112,7 @@ function parseLockedDispute(value: unknown): DisputeWorkflowRow | null {
     reasonCodes: getReasonCodes(value.reason_codes),
     creditorName: readableCreditorName(getString(value.creditor_name)),
     storedCreditorName: getString(value.creditor_name),
-    originalCreditor: getString(value.original_creditor),
+    originalCreditor: readableCreditorName(getString(value.original_creditor)),
     accountNumber: getString(value.account_number),
     bureau: getString(value.bureau),
     identityTheftFlag: value.identity_theft_flag === true,

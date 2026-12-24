@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, asc, desc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { clientFeeTerms, creditAccounts, creditReports, deletionCharges, disputes, invoiceLineItems, invoices, negativeItems, paymentAuditLog, serviceEngagements } from '@/db/schema';
 import type { NegativeItemType } from '@/db/schema';
@@ -7,15 +7,17 @@ import { maskAccountNumber } from '@/lib/account-mask';
 import { CLIENT_CANCELLATION_CLOSURE_REASON } from '@/lib/billing-readiness';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
 import { encryptChargeCreditor } from '@/lib/db-encryption';
+import { snapshotItemIds } from '@/lib/disputes/dunning-notice';
+import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { isHeldReparse } from '@/lib/report-hold';
 import { BillingEvidenceError, billingIdentity, lockBillingEvidence, reportVersion } from '@/lib/billing-evidence';
-import { classifyDeletion, tradelineIdentity, type MatchRow } from '@/lib/deletion-matching';
+import { candidateIdentity, classifyDeletion, compareLetters, compareMaskedDigits, sentAfterRemoval, type MatchRow } from '@/lib/deletion-matching';
 import { deletionPriceFor, type FeePrices } from '@/lib/fee-terms';
 import { MATCHING_FIELDS } from '@/lib/report-view/correction-fields';
 import { liveCorrections, type CorrectionRecord } from '@/lib/report-view/corrections';
 import { loadLiveCorrections } from '@/lib/report-view/effective-items';
 import { logServerEvent } from '@/lib/server-logger';
-import { reportCoversBureau, type SpecificBureau } from '@/lib/tradeline-matching';
+import { reportCoversBureau, tradelineMatchKey, type SpecificBureau } from '@/lib/tradeline-matching';
 
 export interface DetectionCandidate {
   negativeItemId: string;
@@ -29,11 +31,21 @@ export interface DetectionCandidate {
   baselineReportDate: Date | null;
   disputeSentAt: Date | null;
   disputeResponseReceivedAt: Date | null;
+  /** The dispute covers only this account and bureau and was recorded as answered "deleted", so the answer is about it. */
+  answeredDeleted?: boolean;
   /**
    * A staff-added item with no parsed account behind it: its baseline is the item's own values,
    * so a charge for it always needs review.
    */
   manual?: boolean;
+  /** Every stored item of this account on the baseline report; an older charge may be recorded against any of them. */
+  siblingItemIds?: string[];
+  /** This bureau reported the account, but no stored item says it was negative there, so staff must check the charge. */
+  notNegativeAtBureau?: boolean;
+  /** Several stored items of this account were negative at this bureau with different types, so staff must check the price. */
+  itemTypesDisagree?: boolean;
+  /** The report has no grouping key, and this bureau's row only looks like the disputed account, so staff must check it. */
+  joinedWithoutKey?: boolean;
 }
 
 export interface DetectionFacts {
@@ -76,16 +88,17 @@ export type SkipReason =
   | 'proof_report_undated' | 'baseline_undated' | 'dispute_not_sent' | 'proof_not_newer'
   | 'superseded_by_newer_report' | 'baseline_row_not_found' | 'proof_report_not_approved'
   | 'covered_by_legacy_invoice' | 'before_terms_locked' | 'engagement_cancelled' | 'baseline_report_under_review'
-  | 'missing_send_date';
+  | 'missing_send_date' | 'billing_evidence_unreadable';
 
-export type DetectionSkip = { negativeItemId: string; bureau: SpecificBureau; reason: SkipReason };
+/** `bureau` is null when a letter to a company was skipped before its bureaus were worked out. */
+export type DetectionSkip = { negativeItemId: string; bureau: SpecificBureau | null; reason: SkipReason };
 
 export interface DetectionPlan {
   charges: PlannedCharge[];
   skipped: DetectionSkip[];
 }
 
-const SPECIFIC: readonly string[] = ['transunion', 'experian', 'equifax'];
+const SPECIFIC: readonly SpecificBureau[] = ['transunion', 'experian', 'equifax'];
 
 export type CorrectionSignal = { field: string; original: string | null; corrected: string | null; reason: string; at: string };
 
@@ -115,9 +128,13 @@ export function covers(reportBureau: string | null, bureau: SpecificBureau, rows
 export function planDetection(facts: DetectionFacts): DetectionPlan {
   const plan: DetectionPlan = { charges: [], skipped: [] };
   const approved = facts.proofReport.parseStatus === 'completed' && facts.proofReport.parserReviewStatus === 'approved';
-  const seen = new Set(facts.existingIdentities);
+  // Several letters can cover one account at one bureau. The first that can be billed claims it, but one sent before the
+  // terms gives way to one sent after, and one matched to the account only by likeness gives way to any that names it.
+  const planned = new Map<string, { charge: PlannedCharge; rank: 0 | 1 | 2 }>();
 
-  for (const candidate of facts.candidates) {
+  const { guards } = facts;
+  const candidates = guards ? facts.candidates.filter((entry) => !sentAfterRemoval(entry, facts.candidates, guards)) : facts.candidates;
+  for (const candidate of candidates) {
     const skip = (reason: DetectionPlan['skipped'][number]['reason']) =>
       plan.skipped.push({ negativeItemId: candidate.negativeItemId, bureau: candidate.bureau, reason });
 
@@ -131,8 +148,8 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
     const sentTime = candidate.disputeSentAt?.getTime();
     if (sentTime === undefined || Number.isNaN(sentTime)) { skip('dispute_not_sent'); continue; }
     let preTerms = false;
-    if (facts.guards) {
-      const { legacyCutoff, termsLockedAt } = facts.guards;
+    if (guards) {
+      const { legacyCutoff, termsLockedAt } = guards;
       const responded = candidate.disputeResponseReceivedAt?.getTime();
       if (responded !== undefined && !Number.isNaN(responded)) {
         // Answered before the latest legacy invoice or before the terms existed: the backfill path owns it.
@@ -148,17 +165,32 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
     const amountCents = deletionPriceFor(facts.prices, candidate.itemType);
     if (!Number.isInteger(amountCents) || amountCents <= 0) { skip('fee_terms_not_locked'); continue; }
 
-    const { identity, computed } = tradelineIdentity({ bureau: candidate.bureau, row: candidate.baseline, negativeItemId: candidate.negativeItemId });
-    if (seen.has(identity)) { skip('already_charged'); continue; }
+    const { identity, computed, isIn } = candidateIdentity(candidate);
+    const claimed = planned.get(identity);
+    const joined = candidate.joinedWithoutKey === true;
+    const rank = joined ? 2 : preTerms ? 1 : 0;
+    if (isIn(facts.existingIdentities) || (claimed && rank >= claimed.rank)) { skip('already_charged'); continue; }
 
     // Coverage is established above, so only the rows for this bureau's report are compared.
     const result = classifyDeletion({ baseline: candidate.baseline, bureau: candidate.bureau, newRows: facts.proofRows });
     if (result.kind === 'present') { skip('still_present'); continue; }
 
     const manual = candidate.manual === true;
-    const detected = result.kind === 'gone' && computed && !preTerms && !manual;
-    const earlierReviewReason = preTerms ? 'pre_terms_dispute' : result.kind === 'gone' && !computed ? 'no_tradeline_identity' : null;
-    plan.charges.push({
+    const notNegative = candidate.notNegativeAtBureau === true;
+    const typesDisagree = candidate.itemTypesDisagree === true;
+    const detected = result.kind === 'gone' && computed && !preTerms && !manual && !notNegative && !typesDisagree && !joined;
+    // The last reason is the one shown; the one before it is kept as evidence.
+    const reviewReasons = [
+      ...(result.kind === 'gone' && !computed ? ['no_tradeline_identity'] : []),
+      ...(preTerms ? ['pre_terms_dispute'] : []),
+      ...(notNegative ? ['not_negative_at_bureau'] : []),
+      ...(typesDisagree ? ['item_types_disagree'] : []),
+      // A manual item has no parsed baseline; its own values stand in, so staff must check it.
+      ...(manual ? ['manual_item'] : []),
+      ...(joined ? ['joined_without_key'] : []),
+    ];
+    const [priorReviewReason, reviewReason] = [reviewReasons.at(-2), reviewReasons.at(-1)];
+    planned.set(identity, { rank, charge: {
       ...candidate,
       tradelineIdentity: identity,
       status: detected ? 'detected' : 'needs_review',
@@ -166,19 +198,28 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
       matchConfidence: result.confidence,
       matchSignals: JSON.stringify({
         ...result,
-        ...(result.kind === 'gone' && !computed ? { reviewReason: 'no_tradeline_identity' } : {}),
-        ...(preTerms ? { ...(result.kind === 'gone' && !computed ? { priorReviewReason: 'no_tradeline_identity' } : {}), reviewReason: 'pre_terms_dispute' } : {}),
-        // A manual item has no parsed baseline; its own values stand in, so staff must check it.
-        ...(manual ? { ...(earlierReviewReason ? { priorReviewReason: earlierReviewReason } : {}), reviewReason: 'manual_item' } : {}),
+        ...(priorReviewReason ? { priorReviewReason } : {}),
+        ...(reviewReason ? { reviewReason } : {}),
         proofReportId: facts.proofReport.id,
         accountNumberCompared: candidate.baseline.accountNumber,
         ...correctionsEntry(facts.corrections?.[candidate.baseline.id]),
       }),
-    });
-    seen.add(identity);
+    } });
   }
+  plan.charges = [...planned.values()].map((entry) => entry.charge);
+  // A letter that could not be billed is not worth reporting when another letter billed the same account and bureau.
+  const billed = new Set(plan.charges.map((charge) => `${charge.bureau}|${charge.negativeItemId}`));
+  plan.skipped = uniqueSkips(plan.skipped.filter((skip) => !billed.has(`${skip.bureau}|${skip.negativeItemId}`)));
   return plan;
 }
+
+/** Leaves out what a checked candidate for the same account and bureau already answers. A held baseline always stays: it drives the retry. */
+export function withoutAnswered(skips: DetectionSkip[], answered: DetectionCandidate[]): DetectionSkip[] {
+  const covered = new Set(answered.flatMap((entry) => [entry.negativeItemId, ...(entry.siblingItemIds ?? [])].map((id) => `${entry.bureau}|${id}`)));
+  return skips.filter((skip) => skip.reason === 'baseline_report_under_review' || !covered.has(`${skip.bureau}|${skip.negativeItemId}`));
+}
+
+const uniqueSkips = (skips: DetectionSkip[]) => [...new Map(skips.map((skip) => [`${skip.negativeItemId}|${skip.bureau}|${skip.reason}`, skip])).values()];
 
 const LATE_PAYMENT = /(^|[^0-9])(30|60|90|120|150|180)([^0-9]|$)|late|delinquent/i;
 
@@ -238,21 +279,86 @@ const ACCOUNT_COLUMNS = {
   tradelineKey: creditAccounts.tradelineKey,
 };
 
+/**
+ * The stored items a dispute covers: the one it names, or, for a combined letter (which names none), every item of the
+ * same client listed in its snapshot. Item ids are UUIDs and the snapshot is JSON the server wrote, so the text match is
+ * exact, and unlike a JSON cast it cannot fail on an unreadable legacy snapshot.
+ */
+const coversItem = or(
+  eq(disputes.negativeItemId, negativeItems.id),
+  and(isNull(disputes.negativeItemId), sql`strpos(${disputes.letterContextSnapshot}, '"id":"' || ${negativeItems.id} || '"') > 0`),
+);
+
+/**
+ * The bureaus a dispute can have removed an account from. A bureau dispute reaches its own bureau. A letter to a
+ * creditor or collector stores no real bureau: the company can stop reporting to all of them, and the client is charged
+ * for a removal whatever letter caused it (ADR 0006), so every bureau that reported the account is checked.
+ */
+function bureausReached(row: { bureau: string; escalationPath: string | null; disputeType: string | null; methodology: string | null }): readonly SpecificBureau[] {
+  return isCompanyDispute(row) ? SPECIFIC : SPECIFIC.filter((bureau) => bureau === row.bureau);
+}
+
 const DISPUTE_STATUSES = ['sent', 'in_progress', 'responded', 'resolved', 'escalated'];
 
 type LoadedCandidate = DetectionCandidate & { baselineVersion: string };
 
-async function loadCandidates(input: { engagementId: string; proofReportId?: string; disputeId?: string }): Promise<{ candidates: LoadedCandidate[]; skipped: DetectionSkip[] }> {
+type BureauFlags = { itemBureau: string | null; onTransunion: boolean | null; onExperian: boolean | null; onEquifax: boolean | null };
+type StoredItem = BureauFlags & { id: string; itemType: NegativeItemType; creditAccountId: string | null; source: string };
+
+const flagOf = (item: BureauFlags, bureau: SpecificBureau) => Boolean({ transunion: item.onTransunion, experian: item.onExperian, equifax: item.onEquifax }[bureau]);
+
+/** Whether the item was negative at this bureau. Items saved without any bureau flag count where their own account row is. */
+function itemNegativeAt(item: StoredItem, bureau: SpecificBureau, accountId: string): boolean {
+  if (item.onTransunion || item.onExperian || item.onEquifax) return flagOf(item, bureau);
+  return canonicalBureau(item.itemBureau) === bureau || item.creditAccountId === accountId;
+}
+
+/**
+ * One report's items, parsed ones first, in a fixed order. One account has several when its bureaus disagree on the type
+ * or the dates.
+ */
+async function loadReportItems(reportId: string): Promise<StoredItem[]> {
+  const items = await db
+    .select({
+      id: negativeItems.id, itemType: negativeItems.itemType, creditAccountId: negativeItems.creditAccountId, itemBureau: negativeItems.bureau, source: negativeItems.source,
+      onTransunion: negativeItems.onTransunion, onExperian: negativeItems.onExperian, onEquifax: negativeItems.onEquifax,
+    })
+    .from(negativeItems)
+    .where(eq(negativeItems.creditReportId, reportId))
+    .orderBy(asc(negativeItems.id));
+  return [...items].sort((a, b) => Number(a.source === 'manual') - Number(b.source === 'manual'));
+}
+
+type LoadInput = {
+  engagementId: string;
+  proofReportId?: string;
+  disputeId?: string;
+  /** Only this account or bureau: nothing else is read, so an unreadable account elsewhere in the letter cannot stop it. */
+  only?: { negativeItemId?: string; bureau?: SpecificBureau };
+  /** Report an unreadable account as skipped instead of refusing. For lists only: a charge decision always refuses. */
+  skipUnreadable?: boolean;
+};
+
+/**
+ * Every account and bureau each sent letter covers, one entry per letter, earliest sent first. The planner decides which
+ * letter claims an account: a letter that cannot be billed must not hide a later one that can.
+ */
+async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCandidate[]; skipped: DetectionSkip[] }> {
   const rows = await db
     .select({
       disputeId: disputes.id,
       round: disputes.round,
       bureau: disputes.bureau,
+      escalationPath: disputes.escalationPath,
+      disputeType: disputes.disputeType,
+      methodology: disputes.methodology,
       negativeItemId: negativeItems.id,
       itemType: negativeItems.itemType,
       creditAccountId: negativeItems.creditAccountId,
       sentAt: disputes.sentAt,
       responseReceivedAt: disputes.responseReceivedAt,
+      outcome: disputes.outcome,
+      letterContextSnapshot: disputes.letterContextSnapshot,
       baselineReportId: negativeItems.creditReportId,
       baselineVersion: reportVersion,
       baselineReportDate: creditReports.reportDate,
@@ -262,42 +368,56 @@ async function loadCandidates(input: { engagementId: string; proofReportId?: str
       creditorName: negativeItems.creditorName,
       originalCreditor: negativeItems.originalCreditor,
       amount: negativeItems.amount,
+      itemBureau: negativeItems.bureau,
+      onTransunion: negativeItems.onTransunion,
+      onExperian: negativeItems.onExperian,
+      onEquifax: negativeItems.onEquifax,
     })
     .from(disputes)
     // Same client only: a dispute can never match another client's negative item.
-    .innerJoin(negativeItems, and(eq(disputes.negativeItemId, negativeItems.id), eq(negativeItems.clientId, disputes.clientId)))
+    .innerJoin(negativeItems, and(coversItem, eq(negativeItems.clientId, disputes.clientId)))
     .innerJoin(creditReports, and(eq(creditReports.id, negativeItems.creditReportId), eq(creditReports.clientId, disputes.clientId)))
     .where(and(
       eq(disputes.serviceEngagementId, input.engagementId),
       ...(input.disputeId ? [eq(disputes.id, input.disputeId)] : []),
-      inArray(disputes.bureau, [...SPECIFIC]),
       inArray(disputes.status, DISPUTE_STATUSES),
-      isNotNull(disputes.negativeItemId),
     ))
-    .orderBy(asc(disputes.round), asc(disputes.createdAt));
+    .orderBy(asc(disputes.sentAt), asc(disputes.round), asc(disputes.createdAt), asc(disputes.id), asc(negativeItems.id));
 
   // Raw rows only: a creditor is decoded lazily for the one baseline row a candidate uses, so an unreadable
   // unrelated row cannot block the engagement. A chosen baseline that is unreadable still fails closed.
   const accountsByReport = new Map<string, SelectedAccount[]>();
   const skipped: DetectionSkip[] = [];
   const candidates: LoadedCandidate[] = [];
-  const claimed = new Set<string>();
+  const itemsByReport = new Map<string, StoredItem[]>();
+  /** One entry per letter, account and bureau: a letter can list two items of one account. */
+  const listed = new Map<string, number>();
+  /** Everything each letter covers, checked or not, so a "deleted" answer is trusted only when it can mean one thing. */
+  const covered = new Map<string, Set<string>>();
+  const snapshots = new Map<string, string | null>();
 
   for (const row of rows) {
-    const bureau = row.bureau as SpecificBureau;
+    const cover = (key: string) => covered.set(row.disputeId, (covered.get(row.disputeId) ?? new Set()).add(key));
+    snapshots.set(row.disputeId, row.letterContextSnapshot ?? null);
+    const bureaus = bureausReached(row);
+    if (bureaus.length === 0) continue;
+    const toCompany = isCompanyDispute(row);
+    const skippedBureau = toCompany ? null : bureaus[0];
     if (input.proofReportId && row.baselineReportId === input.proofReportId) continue;
 
     // A re-parse held for review must not be cited as a baseline (see lockBillingEvidence); the next run after approval picks it up.
     if (isHeldReparse({ parserReviewStatus: row.baselineReviewStatus, rawData: row.baselineRawData })) {
       logServerEvent({ level: 'warn', event: 'deletion_detection.baseline_report_under_review', resourceType: 'credit_report', resourceId: row.baselineReportId });
-      skipped.push({ negativeItemId: row.negativeItemId, bureau, reason: 'baseline_report_under_review' });
+      skipped.push({ negativeItemId: row.negativeItemId, bureau: skippedBureau, reason: 'baseline_report_under_review' });
+      cover(`unchecked|${row.negativeItemId}`);
       continue;
     }
 
     // A status alone never proves a dispute was sent: it must have a recorded send date. Checked after the held-baseline
     // test so that retry signal is kept, and reported on its own so staff are told what is missing. Never a candidate.
-    if (!row.sentAt) {
-      skipped.push({ negativeItemId: row.negativeItemId, bureau, reason: 'missing_send_date' });
+    // A letter to a company is checked per bureau below, so only the bureaus that reported the account are named.
+    if (!row.sentAt && skippedBureau) {
+      skipped.push({ negativeItemId: row.negativeItemId, bureau: skippedBureau, reason: 'missing_send_date' });
       continue;
     }
 
@@ -308,66 +428,136 @@ async function loadCandidates(input: { engagementId: string; proofReportId?: str
 
     const accounts = accountsByReport.get(row.baselineReportId) ?? [];
     const linked = row.creditAccountId ? accounts.find((account) => account.id === row.creditAccountId) : undefined;
-    const parsedRaw = accounts.find((account) =>
-      canonicalBureau(account.bureau) === bureau
-      && (account.id === row.creditAccountId || (linked?.tradelineKey && account.tradelineKey === linked.tradelineKey)));
-    let parsedBaseline: (MatchRow & { tradelineKey: string | null }) | undefined;
-    try {
-      parsedBaseline = parsedRaw ? { ...toMatchRow(parsedRaw), tradelineKey: parsedRaw.tradelineKey } : undefined;
-    } catch (error) {
-      if (error instanceof BillingEvidenceError) {
-        logServerEvent({ level: 'warn', event: 'deletion_detection.billing_evidence_unreadable', resourceType: 'credit_report', resourceId: row.baselineReportId });
+    const accountIds = linked ? tradelineRowIds(accounts, linked) : new Set<string>();
+    let reached = false;
+    for (const bureau of bureaus) {
+      const parsedRaw = accounts.find((account) => canonicalBureau(account.bureau) === bureau && accountIds.has(account.id));
+      // A manual item with no parsed row: its own values are the baseline (original values, never corrections).
+      const manual = !parsedRaw && row.source === 'manual' && (!toCompany || manualItemReportedOn(row, bureau));
+      if (!parsedRaw && !manual) {
+        // A bureau that never reported the account has nothing to remove: expected for a letter to a company.
+        if (toCompany) continue;
+        logServerEvent({ level: 'warn', event: 'deletion_detection.baseline_row_not_found', resourceType: 'dispute', resourceId: row.disputeId });
+        skipped.push({ negativeItemId: row.negativeItemId, bureau, reason: 'baseline_row_not_found' });
+        cover(`unchecked|${row.negativeItemId}`);
+        continue;
       }
+      reached = true;
+      if (!row.sentAt) {
+        skipped.push({ negativeItemId: row.negativeItemId, bureau, reason: 'missing_send_date' });
+        continue;
+      }
+
+      // The item that was negative at this bureau sets the type, the price and the charge's item, whichever item of the
+      // account the letter named, so every letter about the account agrees on them.
+      let item: { id: string; itemType: NegativeItemType } = { id: row.negativeItemId, itemType: row.itemType };
+      let siblingItemIds = [row.negativeItemId];
+      let notNegativeAtBureau = false;
+      let itemTypesDisagree = false;
+      if (parsedRaw) {
+        if (!itemsByReport.has(row.baselineReportId)) itemsByReport.set(row.baselineReportId, await loadReportItems(row.baselineReportId));
+        const siblings = (itemsByReport.get(row.baselineReportId) ?? []).filter((entry) => entry.id === row.negativeItemId || (entry.creditAccountId && accountIds.has(entry.creditAccountId)));
+        const negativeHere = siblings.filter((entry) => itemNegativeAt(entry, bureau, parsedRaw.id));
+        item = negativeHere[0] ?? siblings[0] ?? item;
+        itemTypesDisagree = new Set(negativeHere.map((entry) => entry.itemType)).size > 1;
+        siblingItemIds = [...new Set([row.negativeItemId, ...siblings.map((entry) => entry.id)])];
+        notNegativeAtBureau = negativeHere.length === 0;
+      }
+      cover(`${bureau}|${item.id}`);
+      if (input.only?.bureau && input.only.bureau !== bureau) continue;
+      if (input.only?.negativeItemId && input.only.negativeItemId !== item.id) continue;
+
+      let baseline: MatchRow;
+      try {
+        baseline = parsedRaw ? toMatchRow(parsedRaw) : manualBaseline(row, bureau);
+      } catch (error) {
+        if (!(error instanceof BillingEvidenceError)) throw error;
+        logServerEvent({ level: 'warn', event: 'deletion_detection.billing_evidence_unreadable',
+          ...(parsedRaw ? { resourceType: 'credit_report', resourceId: row.baselineReportId } : { resourceType: 'negative_item', resourceId: row.negativeItemId }) });
+        if (!input.skipUnreadable) throw error;
+        skipped.push({ negativeItemId: item.id, bureau, reason: 'billing_evidence_unreadable' });
+        continue;
+      }
+
+      const entry = `${row.disputeId}|${bureau}|${baseline.id}`;
+      const joined = Boolean(parsedRaw && !linked?.tradelineKey && parsedRaw.id !== row.creditAccountId);
+      const earlier = listed.get(entry);
+      // The letter's own item for this row beats another of its items that only looks like it.
+      if (earlier !== undefined && (joined || !candidates[earlier].joinedWithoutKey)) continue;
+      const position = earlier ?? candidates.length;
+      listed.set(entry, position);
+
+      candidates[position] = {
+        negativeItemId: item.id,
+        disputeId: row.disputeId,
+        disputeRound: row.round ?? 1,
+        bureau,
+        itemType: item.itemType,
+        baselineReportId: row.baselineReportId,
+        baseline,
+        baselineReportDate: row.baselineReportDate,
+        baselineVersion: row.baselineVersion,
+        disputeSentAt: row.sentAt,
+        disputeResponseReceivedAt: row.responseReceivedAt ?? null,
+        siblingItemIds,
+        ...(row.outcome === 'deleted' && row.responseReceivedAt ? { answeredDeleted: true } : {}),
+        ...(manual ? { manual: true } : {}),
+        ...(notNegativeAtBureau ? { notNegativeAtBureau: true } : {}),
+        ...(itemTypesDisagree ? { itemTypesDisagree: true } : {}),
+        ...(joined ? { joinedWithoutKey: true } : {}),
+      };
+    }
+    if (toCompany && !reached) {
+      logServerEvent({ level: 'warn', event: 'deletion_detection.baseline_row_not_found', resourceType: 'dispute', resourceId: row.disputeId });
+      skipped.push({ negativeItemId: row.negativeItemId, bureau: null, reason: 'baseline_row_not_found' });
+      cover(`unchecked|${row.negativeItemId}`);
+    }
+  }
+  for (const candidate of candidates) {
+    if ((covered.get(candidate.disputeId)?.size ?? 0) > 1 || listsOtherItems(snapshots.get(candidate.disputeId) ?? null, candidate)) delete candidate.answeredDeleted;
+  }
+  return { candidates, skipped: uniqueSkips(skipped) };
+}
+
+/**
+ * The rows of one account on its report, one per bureau. Some reports are saved without a grouping key; there the visible
+ * digits and month opened (or the creditor and month) decide, unless other digits differ or two rows of one bureau fit.
+ * That is only a likeness, so a charge for such a row always goes to staff (joinedWithoutKey).
+ */
+function tradelineRowIds(accounts: SelectedAccount[], linked: SelectedAccount): Set<string> {
+  if (linked.tradelineKey) return new Set(accounts.filter((account) => account.id === linked.id || account.tradelineKey === linked.tradelineKey).map((account) => account.id));
+  const keyOf = (account: SelectedAccount) => {
+    if (account.tradelineKey) return null;
+    try {
+      const byNumber = (account.accountNumber ?? '').replace(/\D/g, '').length >= 4;
+      return tradelineMatchKey({ ...account, creditorName: byNumber ? '' : billingIdentity(account.creditorName) });
+    } catch (error) {
+      if (error instanceof BillingEvidenceError) return null;
       throw error;
     }
-    // A manual item with no parsed row: its own values are the baseline (original values, never corrections).
-    const manual = !parsedBaseline && row.source === 'manual';
-    let baseline = parsedBaseline;
-    if (!baseline && manual) {
-      try {
-        baseline = manualBaseline(row, bureau);
-      } catch (error) {
-        if (error instanceof BillingEvidenceError) {
-          logServerEvent({ level: 'warn', event: 'deletion_detection.billing_evidence_unreadable', resourceType: 'negative_item', resourceId: row.negativeItemId });
-        }
-        throw error;
-      }
-    }
-    if (!baseline) {
-      logServerEvent({ level: 'warn', event: 'deletion_detection.baseline_row_not_found', resourceType: 'dispute', resourceId: row.disputeId });
-      skipped.push({ negativeItemId: row.negativeItemId, bureau, reason: 'baseline_row_not_found' });
-      continue;
-    }
+  };
+  const key = keyOf(linked);
+  const alike = key ? accounts.filter((account) => canonicalBureau(account.bureau) && keyOf(account) === key
+    && compareMaskedDigits(linked.accountNumber, account.accountNumber) !== 'disagree') : [];
+  const oneEach = new Set(alike.map((account) => canonicalBureau(account.bureau))).size === alike.length;
+  return new Set([linked.id, ...(oneEach ? alike.map((account) => account.id) : [])]);
+}
 
-    // Earliest round wins when two disputes point at the same tradeline on the same bureau.
-    const claim = `${bureau}|${baseline.id}`;
-    if (claimed.has(claim)) continue;
-    claimed.add(claim);
+/** Whether the letter listed anything besides this account, an inquiry included. Items stored for one account count once. */
+function listsOtherItems(snapshot: string | null, candidate: DetectionCandidate): boolean {
+  const sameAccount = new Set([candidate.negativeItemId, ...(candidate.siblingItemIds ?? [])]);
+  return new Set(snapshotItemIds(snapshot).map((id) => (sameAccount.has(id) ? candidate.negativeItemId : id))).size > 1;
+}
 
-    const { tradelineKey: _tradelineKey, ...matchRow } = baseline;
-    void _tradelineKey;
-    candidates.push({
-      negativeItemId: row.negativeItemId,
-      disputeId: row.disputeId,
-      disputeRound: row.round ?? 1,
-      bureau,
-      itemType: row.itemType,
-      baselineReportId: row.baselineReportId,
-      baseline: matchRow,
-      baselineReportDate: row.baselineReportDate,
-      baselineVersion: row.baselineVersion,
-      disputeSentAt: row.sentAt ?? null,
-      disputeResponseReceivedAt: row.responseReceivedAt ?? null,
-      ...(manual ? { manual: true } : {}),
-    });
-  }
-  return { candidates, skipped };
+/** The bureaus staff recorded for an item they added by hand. */
+function manualItemReportedOn(item: BureauFlags, bureau: SpecificBureau): boolean {
+  return canonicalBureau(item.itemBureau) === bureau || flagOf(item, bureau);
 }
 
 function manualBaseline(
   item: { negativeItemId: string; creditorName: string; originalCreditor: string | null; amount: number | null },
   bureau: SpecificBureau,
-): MatchRow & { tradelineKey: string | null } {
+): MatchRow {
   return {
     id: item.negativeItemId,
     bureau,
@@ -379,7 +569,6 @@ function manualBaseline(
     dateOpened: null,
     balance: item.amount,
     isNegative: true,
-    tradelineKey: null,
   };
 }
 
@@ -401,10 +590,19 @@ export async function loadBaselineCorrections(candidates: DetectionCandidate[]):
   return result;
 }
 
-/** The candidate for one dispute inside one engagement, or null when it is not a checkable disputed tradeline. */
-export async function loadDetectionCandidate(disputeId: string, engagementId: string): Promise<LoadedCandidate | null> {
-  const { candidates } = await loadCandidates({ engagementId, disputeId });
-  return candidates[0] ?? null;
+/**
+ * Every account and bureau one dispute covers inside one engagement; empty when it is not a checkable disputed
+ * tradeline. A combined letter covers several accounts and a letter to a company can cover several bureaus.
+ */
+export async function loadDisputeCandidates(disputeId: string, engagementId: string, only?: LoadInput['only']): Promise<LoadedCandidate[]> {
+  return (await loadCandidates({ engagementId, disputeId, only })).candidates;
+}
+
+/** Every account and bureau each letter in the engagement covers, with what could not be checked and why. For lists. */
+export async function loadEngagementCandidates(engagementId: string): Promise<{ candidates: LoadedCandidate[]; skipped: DetectionSkip[] }> {
+  const { candidates, skipped } = await loadCandidates({ engagementId, skipUnreadable: true });
+  // An account another letter covers at the same bureau is listed after all.
+  return { candidates, skipped: withoutAnswered(skipped, candidates) };
 }
 
 /**
@@ -469,15 +667,12 @@ export async function loadBaselineRow(input: { baselineReportId: string; negativ
   if (!item.creditAccountId) {
     // A manual item with no parsed account: its own original values are the baseline, as at detection.
     if (item.source !== 'manual') return null;
-    const { tradelineKey: _tradelineKey, ...row } = manualBaseline({ negativeItemId: input.negativeItemId, ...item }, input.bureau);
-    void _tradelineKey;
-    return row;
+    return manualBaseline({ negativeItemId: input.negativeItemId, ...item }, input.bureau);
   }
   const accounts = await db.select(ACCOUNT_COLUMNS).from(creditAccounts).where(eq(creditAccounts.creditReportId, input.baselineReportId));
   const linked = accounts.find((account) => account.id === item.creditAccountId);
-  const baseline = accounts.find((account) =>
-    canonicalBureau(account.bureau) === input.bureau
-    && (account.id === item.creditAccountId || (linked?.tradelineKey && account.tradelineKey === linked.tradelineKey)));
+  const rowIds = linked ? tradelineRowIds(accounts, linked) : new Set<string>();
+  const baseline = accounts.find((account) => canonicalBureau(account.bureau) === input.bureau && rowIds.has(account.id));
   return baseline ? toMatchRow(baseline) : null;
 }
 
@@ -705,11 +900,7 @@ export async function runDeletionDetection(input: { engagementId: string; proofR
     .from(deletionCharges)
     .where(eq(deletionCharges.serviceEngagementId, input.engagementId));
   const legacy = await loadLegacyInvoices(input.engagementId);
-  const [terms] = await db
-    .select({ lockedAt: clientFeeTerms.lockedAt })
-    .from(clientFeeTerms)
-    .where(and(eq(clientFeeTerms.serviceEngagementId, input.engagementId), eq(clientFeeTerms.status, 'locked')))
-    .limit(1);
+  const termsLockedAt = await loadTermsLockedAt(input.engagementId);
 
   const plan = planDetection({
     proofReport: { id: report.id, bureau: report.bureau, parseStatus: report.parseStatus, parserReviewStatus: report.parserReviewStatus, reportDate: report.reportDate },
@@ -718,17 +909,19 @@ export async function runDeletionDetection(input: { engagementId: string; proofR
     existingIdentities: blockingIdentities(existing, report.reportDate),
     prices: await loadLockedPrices(input.engagementId),
     supersededBureaus,
-    guards: { legacyCutoff: legacy.cutoff, termsLockedAt: terms?.lockedAt ?? null },
+    guards: { legacyCutoff: legacy.cutoff, termsLockedAt },
     corrections,
   });
-  plan.skipped.push(...loaderSkipped);
+  // Only a charge answers a letter that could not be checked: when nothing was billed, staff still need to hear about it.
+  const blocked = blockingIdentities(existing, report.reportDate);
+  plan.skipped.push(...withoutAnswered(loaderSkipped, [...plan.charges, ...candidates.filter((entry) => candidateIdentity(entry).isIn(blocked))]));
 
   const persisted = await persistDetectionPlan({ ...input, clientId: engagement.clientId, proofVersion: report.version, plan });
   return { result: 'ran', created: persisted.created, plan: persisted.plan };
 }
 
 
-export type BackfillSkipReason = SkipReason | 'covered_by_legacy_invoice' | 'no_response_date' | 'not_a_checkable_item' | 'fee_terms_not_locked';
+export type BackfillSkipReason = SkipReason | 'covered_by_legacy_invoice' | 'no_response_date' | 'not_a_checkable_item' | 'fee_terms_not_locked' | 'several_items_without_report' | 'removed_by_earlier_letter';
 export type BackfillSkip = { disputeId: string; reason: BackfillSkipReason };
 
 /** A charge created from a past deletion: always needs_review, with or without a proof report. */
@@ -769,8 +962,8 @@ export function planBackfillWithoutReport(input: { candidate: DetectionCandidate
   if (!input.prices) return { skip: 'fee_terms_not_locked' };
   const amountCents = deletionPriceFor(input.prices, input.candidate.itemType);
   if (!Number.isInteger(amountCents) || amountCents <= 0) return { skip: 'fee_terms_not_locked' };
-  const { identity } = tradelineIdentity({ bureau: input.candidate.bureau, row: input.candidate.baseline, negativeItemId: input.candidate.negativeItemId });
-  if (input.existingIdentities.has(identity)) return { skip: 'already_charged' };
+  const { identity, isIn } = candidateIdentity(input.candidate);
+  if (isIn(input.existingIdentities)) return { skip: 'already_charged' };
   return {
     charge: {
       ...input.candidate,
@@ -784,7 +977,7 @@ export function planBackfillWithoutReport(input: { candidate: DetectionCandidate
         reviewReason: 'backfill_without_report',
         source: 'backfill',
         accountNumberCompared: input.candidate.baseline.accountNumber,
-        ...(input.candidate.manual ? { priorReviewReason: 'manual_item' } : {}),
+        ...(input.candidate.joinedWithoutKey ? { priorReviewReason: 'joined_without_key' } : input.candidate.manual ? { priorReviewReason: 'manual_item' } : input.candidate.notNegativeAtBureau ? { priorReviewReason: 'not_negative_at_bureau' } : {}),
         ...correctionsEntry(input.corrections),
       }),
     },
@@ -905,6 +1098,21 @@ async function loadLegacyInvoices(engagementId: string): Promise<{ cutoff: Date 
   return { cutoff, numbers: legacy.map((row) => row.invoiceNumber).sort() };
 }
 
+async function loadTermsLockedAt(engagementId: string): Promise<Date | null> {
+  const [terms] = await db
+    .select({ lockedAt: clientFeeTerms.lockedAt })
+    .from(clientFeeTerms)
+    .where(and(eq(clientFeeTerms.serviceEngagementId, engagementId), eq(clientFeeTerms.status, 'locked')))
+    .limit(1);
+  return terms?.lockedAt ?? null;
+}
+
+export async function loadBillingGuards(engagementId: string): Promise<LiveBillingGuards> {
+  const termsLockedAt = await loadTermsLockedAt(engagementId);
+  const legacy = await loadLegacyInvoices(engagementId);
+  return { legacyCutoff: legacy.cutoff, termsLockedAt };
+}
+
 export type RunBackfillResult =
   | { result: 'ran'; created: number; skipped: BackfillSkip[] }
   | { result: 'skipped'; reason: 'not_pay_per_delete' | 'engagement_not_found' };
@@ -926,8 +1134,8 @@ export async function runBackfillDetection(input: {
   if (!eligible.ok) return { result: 'skipped', reason: eligible.reason };
   const clientId = eligible.clientId;
 
-  const deleted = await db
-    .select({ id: disputes.id, responseReceivedAt: disputes.responseReceivedAt })
+  const deletedRows = await db
+    .select({ id: disputes.id, round: disputes.round, sentAt: disputes.sentAt, responseReceivedAt: disputes.responseReceivedAt, letterContextSnapshot: disputes.letterContextSnapshot })
     .from(disputes)
     .where(and(eq(disputes.serviceEngagementId, input.engagementId), eq(disputes.outcome, 'deleted')))
     .orderBy(asc(disputes.round), asc(disputes.createdAt));
@@ -940,53 +1148,74 @@ export async function runBackfillDetection(input: {
     .from(deletionCharges)
     .where(eq(deletionCharges.serviceEngagementId, input.engagementId));
   const seen = new Set(existing.map((row) => row.identity));
+  const termsLockedAt = await loadTermsLockedAt(input.engagementId);
   const legacy = await loadLegacyInvoices(input.engagementId);
+  // The first letter to reach an account claims its charge, so take them in the order that decides who earns it.
+  const guards = { legacyCutoff: legacy.cutoff, termsLockedAt };
+  const deleted = [...deletedRows].sort((a, b) => compareLetters(a, b, guards));
+  // Only a second deleted dispute can have been sent after an earlier one's removal.
+  const all = deleted.length > 1 ? (await loadCandidates({ engagementId: input.engagementId, skipUnreadable: true })).candidates : [];
 
   const skipped: BackfillSkip[] = [];
   const charges: BackfillCharge[] = [];
   const reports = new Map<SpecificBureau, Awaited<ReturnType<typeof loadNewestCoveringReport>>>();
   const superseded = new Map<string, Set<string>>();
+  /** Rows matched only by likeness, taken last so a letter that names the account claims it first. */
+  const byLikeness: Array<() => Promise<void>> = [];
 
   for (const dispute of deleted) {
     const skip = (reason: BackfillSkipReason) => skipped.push({ disputeId: dispute.id, reason });
     if (!dispute.responseReceivedAt) { skip('no_response_date'); continue; }
     // Answered before the latest legacy invoice: already billed under the flat-fee model.
     if (legacy.cutoff && dispute.responseReceivedAt.getTime() <= legacy.cutoff.getTime()) { skip('covered_by_legacy_invoice'); continue; }
-    const candidate = await loadDetectionCandidate(dispute.id, input.engagementId);
-    if (!candidate) { skip(await baselineUnderReview(dispute.id, input.engagementId)
-      ? 'baseline_report_under_review'
-      : await disputeMissingSendDate(dispute.id, input.engagementId) ? 'missing_send_date' : 'not_a_checkable_item'); continue; }
-    const corrections = await loadBaselineCorrections([candidate]);
-
-    if (!reports.has(candidate.bureau)) reports.set(candidate.bureau, await loadNewestCoveringReport(clientId, candidate.bureau));
-    const report = reports.get(candidate.bureau) ?? null;
-
-    // Only a report pulled after the bureau responded can confirm the deletion.
-    if (!report || report.reportDate.getTime() <= dispute.responseReceivedAt.getTime()) {
-      const planned = planBackfillWithoutReport({ candidate, prices, existingIdentities: seen, corrections: corrections[candidate.baseline.id] });
-      if ('skip' in planned) { skip(planned.skip); continue; }
-      charges.push(planned.charge);
-      seen.add(planned.charge.tradelineIdentity);
+    const { candidates, skipped: unchecked } = await loadCandidates({ engagementId: input.engagementId, disputeId: dispute.id });
+    if (candidates.length === 0) {
+      skip((['baseline_report_under_review', 'missing_send_date'] as const).find((reason) => unchecked.some((item) => item.reason === reason)) ?? 'not_a_checkable_item');
       continue;
     }
+    for (const item of unchecked) skip(item.reason);
+    const corrections = await loadBaselineCorrections(candidates);
+    const respondedAt = dispute.responseReceivedAt;
+    const claim = async (candidate: LoadedCandidate) => {
+      if (sentAfterRemoval(candidate, all, guards)) { skip('removed_by_earlier_letter'); return; }
+      if (!reports.has(candidate.bureau)) reports.set(candidate.bureau, await loadNewestCoveringReport(clientId, candidate.bureau));
+      const report = reports.get(candidate.bureau) ?? null;
 
-    if (!superseded.has(report.id)) superseded.set(report.id, await loadSupersededBureaus(clientId, { id: report.id, reportDate: report.reportDate }));
-    const plan = planBackfill({
-      proofReport: { id: report.id, bureau: report.bureau, parseStatus: 'completed', parserReviewStatus: 'approved', reportDate: report.reportDate },
-      proofRows: report.rows,
-      candidates: [candidate],
-      existingIdentities: seen,
-      prices,
-      supersededBureaus: superseded.get(report.id) ?? new Set(),
-      guards: null,
-      corrections,
-    });
-    for (const item of plan.skipped) skip(item.reason);
-    for (const charge of plan.charges) {
-      charges.push({ ...charge, proofReportId: report.id, proofVersion: report.version });
-      seen.add(charge.tradelineIdentity);
+      // Only a report pulled after the bureau responded can confirm the deletion.
+      if (!report || report.reportDate.getTime() <= respondedAt.getTime()) {
+        // One "deleted" answer on a letter covering several accounts or bureaus does not say which were removed.
+        // Everything the letter listed counts, an inquiry or an account that could not be checked included: any may be what was removed.
+        if (candidates.length + unchecked.length > 1 || listsOtherItems(dispute.letterContextSnapshot, candidate)) { skip('several_items_without_report'); return; }
+        const planned = planBackfillWithoutReport({ candidate, prices, existingIdentities: seen, corrections: corrections[candidate.baseline.id] });
+        if ('skip' in planned) { skip(planned.skip); return; }
+        charges.push(planned.charge);
+        seen.add(planned.charge.tradelineIdentity);
+        return;
+      }
+
+      if (!superseded.has(report.id)) superseded.set(report.id, await loadSupersededBureaus(clientId, { id: report.id, reportDate: report.reportDate }));
+      const plan = planBackfill({
+        proofReport: { id: report.id, bureau: report.bureau, parseStatus: 'completed', parserReviewStatus: 'approved', reportDate: report.reportDate },
+        proofRows: report.rows,
+        candidates: [candidate],
+        existingIdentities: seen,
+        prices,
+        supersededBureaus: superseded.get(report.id) ?? new Set(),
+        guards: null,
+        corrections,
+      });
+      for (const item of plan.skipped) skip(item.reason);
+      for (const charge of plan.charges) {
+        charges.push({ ...charge, proofReportId: report.id, proofVersion: report.version });
+        seen.add(charge.tradelineIdentity);
+      }
+    };
+    for (const candidate of candidates) {
+      if (candidate.joinedWithoutKey) byLikeness.push(() => claim(candidate));
+      else await claim(candidate);
     }
   }
+  for (const claim of byLikeness) await claim();
 
   const marked = legacy.numbers.length === 0 ? charges : charges.map((charge) => ({ ...charge, matchSignals: withLegacyNumbers(charge.matchSignals, legacy.numbers) }));
   const persisted = await persistBackfillCharges({ clientId, engagementId: input.engagementId, charges: marked, actorUserId: input.actorUserId, ipAddress: input.ipAddress, now: input.now });

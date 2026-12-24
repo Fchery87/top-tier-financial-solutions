@@ -13,11 +13,13 @@ import {
   assertProofReportApproved,
   baselineUnderReview,
   disputeMissingSendDate,
-  loadDetectionCandidate,
+  loadBillingGuards,
+  loadDisputeCandidates,
+  loadEngagementCandidates,
   loadNewestCoveringReport,
   type DetectionCandidate,
 } from '@/lib/deletion-detection';
-import { classifyDeletion, tradelineIdentity } from '@/lib/deletion-matching';
+import { candidateIdentity, classifyDeletion, compareLetters, letterOf, letterStanding, sentAfterRemoval } from '@/lib/deletion-matching';
 import { validateProofFile } from '@/lib/deletion-proof-file';
 import { deletionPriceFor } from '@/lib/fee-terms';
 import { deleteFromR2, uploadToR2 } from '@/lib/r2-storage';
@@ -304,6 +306,54 @@ type LetterPlan = {
   matchSignals: string;
 };
 
+/** One account at one bureau a results letter can prove was removed. */
+export type LetterItem = { disputeId: string; negativeItemId?: string; bureau?: SpecificBureau };
+
+export type LetterTarget = { disputeId: string; negativeItemId: string; bureau: SpecificBureau; round: number; creditorName: string; accountNumberMasked: string | null };
+export type ListLetterTargetsResult =
+  | { result: 'listed'; items: LetterTarget[]; missingSendDate: number; underReview: number; unreadable: number }
+  | Refusal;
+
+/**
+ * What staff can pick when they upload a bureau's results letter: every disputed account at every bureau that has no
+ * live charge. A combined letter gives one entry for each account, a letter to a company one for each bureau.
+ */
+export async function listLetterTargets(input: { clientId: string; engagementId: string }): Promise<ListLetterTargetsResult> {
+  const eligible = await assertPayPerDeleteEngagement(input.engagementId, input.clientId);
+  if (!eligible.ok) {
+    return eligible.reason === 'engagement_not_found'
+      ? refuse(404, 'ENGAGEMENT_NOT_FOUND', 'Engagement not found for this client')
+      : refuse(409, 'NOT_PAY_PER_DELETE', 'This client is not billed per deletion, so bureau letter proof cannot create charges');
+  }
+  const { candidates, skipped } = await loadEngagementCandidates(input.engagementId);
+  const existing = await db
+    .select({ identity: deletionCharges.tradelineIdentity, status: deletionCharges.status })
+    .from(deletionCharges)
+    .where(eq(deletionCharges.serviceEngagementId, input.engagementId));
+  const taken = new Set(existing.filter((row) => row.status !== 'rejected').map((row) => row.identity));
+  const listed = new Set<string>();
+  const items: LetterTarget[] = [];
+  const guards = await loadBillingGuards(input.engagementId);
+  const ordered = candidates.filter((entry) => !sentAfterRemoval(entry, candidates, guards))
+    .sort((a, b) => Number(a.joinedWithoutKey ?? false) - Number(b.joinedWithoutKey ?? false) || compareLetters(letterOf(a), letterOf(b), guards));
+  for (const candidate of ordered) {
+    // Several letters can cover one account and bureau; the earliest sent that can be billed comes first and is the one offered.
+    const { identity, isIn } = candidateIdentity(candidate);
+    if (isIn(taken) || listed.has(identity)) continue;
+    listed.add(identity);
+    items.push({
+      disputeId: candidate.disputeId,
+      negativeItemId: candidate.negativeItemId,
+      bureau: candidate.bureau,
+      round: candidate.disputeRound,
+      creditorName: candidate.baseline.creditorName,
+      accountNumberMasked: maskAccountNumber(candidate.baseline.accountNumber),
+    });
+  }
+  const count = (reason: string) => new Set(skipped.filter((skip) => skip.reason === reason).map((skip) => skip.negativeItemId)).size;
+  return { result: 'listed', items, missingSendDate: count('missing_send_date'), underReview: count('baseline_report_under_review'), unreadable: count('billing_evidence_unreadable') };
+}
+
 export type LetterSkip = { disputeId: string; reason: 'duplicate_tradeline' | 'already_charged' };
 export type RecordLetterProofResult = { result: 'created'; created: number; needsReview: number; skipped: LetterSkip[] } | Refusal;
 
@@ -311,15 +361,15 @@ export async function recordLetterProof(input: {
   clientId: string;
   engagementId: string;
   file: { buffer: Buffer; name: string; type: string };
-  items: Array<{ disputeId: string }>;
+  items: LetterItem[];
   actorUserId: string;
   ipAddress: string | null;
   now: Date;
 }): Promise<RecordLetterProofResult> {
   const fileCheck = validateProofFile({ name: input.file.name, type: input.file.type, size: input.file.buffer.length });
   if (!fileCheck.ok) return refuse(400, 'INVALID_FILE', fileCheck.error);
-  const disputeIds = [...new Set(input.items.map((item) => item.disputeId))];
-  if (disputeIds.length === 0) return refuse(400, 'ITEMS_REQUIRED', 'Pick at least one item the letter covers');
+  const items = [...new Map(input.items.map((item) => [`${item.disputeId}|${item.negativeItemId ?? ''}|${item.bureau ?? ''}`, item])).values()];
+  if (items.length === 0) return refuse(400, 'ITEMS_REQUIRED', 'Pick at least one item the letter covers');
 
   const eligible = await assertPayPerDeleteEngagement(input.engagementId, input.clientId);
   if (!eligible.ok) {
@@ -330,11 +380,19 @@ export async function recordLetterProof(input: {
   const prices = await loadLockedPrices(input.engagementId);
   if (!prices) return refuse(409, 'FEE_TERMS_NOT_LOCKED', 'Fee terms are not locked for this engagement');
 
+  const guards = await loadBillingGuards(input.engagementId);
+  const { candidates: all, skipped: unchecked } = await loadEngagementCandidates(input.engagementId);
+  const billable = new Set(all.filter((entry) => letterStanding(letterOf(entry), guards) === 0 && !entry.joinedWithoutKey && !sentAfterRemoval(entry, all, guards))
+    .map((entry) => candidateIdentity(entry).identity));
   const plans = new Map<string, LetterPlan>();
   const skipped: LetterSkip[] = [];
   const coverCache = new Map<SpecificBureau, Awaited<ReturnType<typeof loadNewestCoveringReport>>>();
-  for (const disputeId of disputeIds) {
-    const candidate = await loadDetectionCandidate(disputeId, input.engagementId);
+  for (const { disputeId, negativeItemId, bureau } of items) {
+    const matching = (await loadDisputeCandidates(disputeId, input.engagementId, { negativeItemId, bureau })).filter((entry) =>
+      (!negativeItemId || entry.negativeItemId === negativeItemId) && (!bureau || entry.bureau === bureau));
+    // One dispute can cover several accounts or bureaus; the letter must never bill one staff did not pick.
+    if (matching.length > 1) return refuse(400, 'ITEM_AMBIGUOUS', 'Pick which account and bureau the letter covers');
+    const candidate = matching[0];
     if (!candidate && await baselineUnderReview(disputeId, input.engagementId)) {
       return refuse(409, 'BASELINE_REPORT_UNDER_REVIEW', 'The original report for a selected item is awaiting review. Approve or reject it, then try again.');
     }
@@ -345,7 +403,14 @@ export async function recordLetterProof(input: {
     const amountCents = deletionPriceFor(prices, candidate.itemType);
     if (!Number.isInteger(amountCents) || amountCents <= 0) return refuse(409, 'FEE_TERMS_NOT_LOCKED', 'Fee terms have no price for a selected item');
 
-    const { identity, computed } = tradelineIdentity({ bureau: candidate.bureau, row: candidate.baseline, negativeItemId: candidate.negativeItemId });
+    const { identity, computed, isIn } = candidateIdentity(candidate);
+    // A letter sent before the fee terms gives way to a later one that can be billed, so it must not set the round.
+    if (sentAfterRemoval(candidate, all, guards)) {
+      return refuse(409, 'EARLIER_LETTER_APPLIES', 'An earlier letter already had a selected item removed and is the one to bill. Reopen this window and pick the item again.');
+    }
+    if (letterStanding(letterOf(candidate), guards) > 0) {
+      if (isIn(billable)) return refuse(409, 'LATER_LETTER_APPLIES', 'A later letter covers a selected item and is the one to bill. Reopen this window and pick the item again.');
+    }
 
     if (!coverCache.has(candidate.bureau)) coverCache.set(candidate.bureau, await loadNewestCoveringReport(input.clientId, candidate.bureau));
     const report = coverCache.get(candidate.bureau) ?? null;
@@ -354,31 +419,35 @@ export async function recordLetterProof(input: {
       && report.id !== candidate.baselineReportId
       && (baselineTime === undefined || Number.isNaN(baselineTime) || report.reportDate.getTime() > baselineTime);
 
-    let status: LetterPlan['status'] = 'detected';
+    const reviewReasons: string[] = [];
     const signals: Record<string, unknown> = { source: 'bureau_letter', accountNumberCompared: candidate.baseline.accountNumber };
     if (newer && report) {
       const result = classifyDeletion({ baseline: candidate.baseline, bureau: candidate.bureau, newRows: report.rows });
       if (result.kind === 'present') {
-        status = 'needs_review';
+        reviewReasons.push('letter_contradicted_by_report');
         signals.reason = 'letter_contradicted_by_report';
-        signals.reviewReason = 'letter_contradicted_by_report';
         signals.contradictingReportId = report.id;
         signals.classification = result;
       }
     }
-    if (candidate.manual && status === 'detected') {
-      // A manual item has no parsed baseline to compare; staff check it by hand.
-      status = 'needs_review';
-      signals.reviewReason = 'manual_item';
+    if (candidate.joinedWithoutKey) reviewReasons.push('joined_without_key');
+    // A manual item has no parsed baseline to compare; staff check it by hand.
+    if (candidate.manual) reviewReasons.push('manual_item');
+    if (candidate.notNegativeAtBureau) reviewReasons.push('not_negative_at_bureau');
+    if (candidate.itemTypesDisagree) reviewReasons.push('item_types_disagree');
+    if (!computed && !candidate.manual) reviewReasons.push('no_tradeline_identity');
+    // This letter would give way to a later one that can be billed, but one at this bureau could not be read.
+    if (letterStanding(letterOf(candidate), guards) > 0 && unchecked.some((skip) => skip.reason === 'billing_evidence_unreadable' && skip.bureau === candidate.bureau)) {
+      reviewReasons.push('other_letter_unreadable');
     }
-    if (!computed && status === 'detected') {
-      status = 'needs_review';
-      signals.reviewReason = 'no_tradeline_identity';
-    }
+    // Settling the first question must not hide a second one, such as a doubtful price.
+    if (reviewReasons[0]) signals.reviewReason = reviewReasons[0];
+    if (reviewReasons[1]) signals.priorReviewReason = candidate.itemTypesDisagree && reviewReasons[0] !== 'item_types_disagree' ? 'item_types_disagree' : reviewReasons[1];
+    const status: LetterPlan['status'] = reviewReasons.length > 0 ? 'needs_review' : 'detected';
     const plan: LetterPlan = { candidate, identity, status, amountCents, matchSignals: JSON.stringify(signals) };
-    // Two disputes on one tradeline are one charge; the earliest round wins.
+    // Two disputes on one tradeline are one charge; the earliest letter sent wins (then the earliest round).
     const existing = plans.get(identity);
-    if (existing && existing.candidate.disputeRound <= candidate.disputeRound) {
+    if (existing && compareLetters(letterOf(existing.candidate), letterOf(candidate), guards) <= 0) {
       skipped.push({ disputeId, reason: 'duplicate_tradeline' });
     } else {
       if (existing) skipped.push({ disputeId: existing.candidate.disputeId, reason: 'duplicate_tradeline' });
@@ -394,9 +463,18 @@ export async function recordLetterProof(input: {
       ...Array.from(plans.values(), ({ candidate }) => ({ id: candidate.baselineReportId, version: candidate.baselineVersion })),
       ...Array.from(coverCache.values()).flatMap(report => report ? [{ id: report.id, version: report.version }] : []),
     ]);
+    // Read after the baseline reports are locked. The unique index covers one identity; this also finds a live charge
+    // recorded under another item of the same account.
+    const charged = new Set((await tx.select({ identity: deletionCharges.tradelineIdentity, status: deletionCharges.status })
+      .from(deletionCharges).where(eq(deletionCharges.serviceEngagementId, input.engagementId)))
+      .filter((row) => row.status !== 'rejected').map((row) => row.identity));
     let created = 0;
     let needsReview = 0;
     for (const plan of plans.values()) {
+      if (candidateIdentity(plan.candidate).isIn(charged)) {
+        skipped.push({ disputeId: plan.candidate.disputeId, reason: 'already_charged' });
+        continue;
+      }
       const id = randomUUID();
       const rows = await tx
         .insert(deletionCharges)

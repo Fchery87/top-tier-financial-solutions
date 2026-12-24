@@ -93,11 +93,23 @@ export const reviewCharge = (chargeId: string, body: { clientId: string; action:
   call<{ status: string; draft_invoice_id: string | null; draft_error?: string }>(`/api/workspace/deletion-charges/${chargeId}`, json('PATCH', body));
 export const resolveReinsertion = (chargeId: string, body: { clientId: string; action: 'confirm' | 'dismiss' | 'settle_by_refund'; reason?: string; refundPaymentId?: string }) =>
   call<{ status: string }>(`/api/workspace/deletion-charges/${chargeId}/reinsertion`, json('POST', body));
-export const uploadLetter = (clientId: string, engagementId: string, file: File, disputeIds: string[]) => {
+export interface LetterTarget {
+  disputeId: string;
+  negativeItemId: string;
+  bureau: 'transunion' | 'experian' | 'equifax';
+  round: number;
+  creditorName: string;
+  accountNumberMasked: string | null;
+}
+export const loadLetterTargets = (clientId: string, engagementId: string) =>
+  call<{ items: LetterTarget[]; missingSendDate: number; underReview: number; unreadable: number }>(
+    `/api/workspace/clients/${clientId}/deletion-charges/letter?engagementId=${encodeURIComponent(engagementId)}`,
+  );
+export const uploadLetter = (clientId: string, engagementId: string, file: File, items: LetterTarget[]) => {
   const form = new FormData();
   form.append('file', file);
   form.append('engagementId', engagementId);
-  form.append('items', JSON.stringify(disputeIds.map((disputeId) => ({ disputeId }))));
+  form.append('items', JSON.stringify(items.map(({ disputeId, negativeItemId, bureau }) => ({ disputeId, negativeItemId, bureau }))));
   return call<{ created: number; needsReview: number; skipped: Array<{ disputeId: string; reason: string }> }>(
     `/api/workspace/clients/${clientId}/deletion-charges/letter`,
     { method: 'POST', body: form },
@@ -111,9 +123,6 @@ export const issueRoundInvoice = (invoiceId: string) =>
   call<{ status: string }>(`/api/workspace/billing/invoices/${invoiceId}/issue`, json('POST', {}));
 export const voidRoundInvoice = (invoiceId: string, reason: string) =>
   call<{ status: string }>(`/api/workspace/billing/invoices/${invoiceId}/void`, json('POST', { reason }));
-export const loadClientDisputes = (clientId: string) =>
-  call<{ disputes?: Array<{ id: string; bureau: string; round: number | null; status: string; creditor_name: string | null }> }>(`/api/workspace/clients/${clientId}`);
-
 export interface FeeScheduleDto {
   id: string;
   name: string;

@@ -61,7 +61,12 @@ describe('report HTML routes', () => {
     const response = await routes[method](new NextRequest('http://localhost/api/workspace/clients/c1/audit-report?type=simple', { method }), { params: Promise.resolve({ id: 'c1' }) });
     expect(response.ok).toBe(true);
     if (method === 'GET') expect(await response.text()).toBe('Bank One/Bank Two');
-    else expect(values).toHaveBeenCalledWith(expect.objectContaining({ reportHtml: 'Bank One/Bank Two' }));
+    else {
+      const { readableReportHtml } = await import('@/lib/db-encryption');
+      const stored = values.mock.calls[0][0].reportHtml;
+      expect(stored).not.toContain('Bank');
+      expect(readableReportHtml(stored)).toBe('Bank One/Bank Two');
+    }
   });
 
   it.each(['GET', 'POST'] as const)('%s derives the summary counts from corrected item types, not the stale analysis', async method => {

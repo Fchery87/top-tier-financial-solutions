@@ -13,6 +13,7 @@ const REASONS: Record<string, string> = {
   direct_dispute_investigation_demand: 'A letter to a furnisher may not demand an investigation under FCRA 623(a)(8).',
   undocumented_identity_theft: 'The text mentions identity theft or fraud, which needs a documented identity theft claim.',
   creditor_unverifiable: 'The stored creditor name cannot be read, so the letter cannot be checked. The dispute record must be repaired first.',
+  unreadable_value: 'A stored value for this account cannot be read, so the letter would print an error marker. The record must be repaired first.',
   unknown_account_number: 'The letter names an account number that does not match the client record.',
   unknown_creditor: 'The letter names a creditor that does not match the client record.',
 };

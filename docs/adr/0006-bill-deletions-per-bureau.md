@@ -26,6 +26,20 @@ A reinsertion on the same bureau within 6 calendar months of the invoice's issue
 
 The engagement-level Results-Verified Billing Lock still applies to invoices whose lines are all `legacy`, so existing invoices are not newly blocked.
 
+### Amendment (2026-12-23): any letter can earn a charge
+
+The owner's rule is that a client is charged when an account is removed from a credit report, whatever letter caused it.
+
+- A sent letter to a creditor, furnisher or collector is checked against every bureau that reported the account on the original report. Each bureau that removes it is one charge.
+- A combined letter is checked for every account it lists.
+- One account at one bureau is charged once, however many letters covered it. The earliest letter sent that can be billed is recorded on the charge and sets its round. A letter answered before the fee terms were locked, or covered by a legacy invoice, never hides a later one, and a letter sent before the terms gives way to a later one. A letter sent after an earlier one was answered "deleted" never takes that removal's charge, on any path, unless its own report is newer than that answer and still listed the account. A "deleted" answer counts here only when the letter covered one account at one bureau.
+- When the bureaus disagree, one account is stored as several items. The item that was negative at the bureau sets the charge's type and price, whichever item the letter named. If the bureau reported the account but no item was negative there, the charge needs staff review.
+- A round's invoice drafts itself only when every dispute in the round has a response. Companies often never reply, so staff may need to draft that round by hand. A charge for a round already invoiced rides the next invoice.
+- A letter covers the accounts listed when it was generated. Staff who drop an account from a draft must generate the letter again, not only edit the text.
+- When staff upload a bureau's results letter they pick the exact account and bureau. A past "deleted" answer on a letter covering several accounts or bureaus creates a charge only for those a newer report shows were removed.
+
+Proof, the recorded send date, locked fee terms and staff verification are unchanged.
+
 ## Consequences
 
 Every deletion claim is backed by stored evidence and a named staff verifier, and every status change is written to the payment audit log.

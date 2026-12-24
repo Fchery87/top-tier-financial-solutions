@@ -61,7 +61,7 @@ describe('PUT /api/workspace/disputes/[id] outcomes', () => {
   };
   const outcomeRows = () => inserted.filter((row) => row.table === disputeOutcomes);
 
-  it('records one row, with the creditor name readable, when the locked row has no outcome yet', async () => {
+  it('records one row, with the creditor name encrypted, when the locked row has no outcome yet', async () => {
     dbMock.select
       .mockReturnValueOnce(chain([dispute]))
       .mockReturnValueOnce(chain([{ outcome: null, responseDeadline: new Date('2026-10-01T00:00:00.000Z') }]))
@@ -69,7 +69,10 @@ describe('PUT /api/workspace/disputes/[id] outcomes', () => {
 
     expect((await put()).status).toBe(200);
     expect(outcomeRows()).toHaveLength(1);
-    expect(outcomeRows()[0].values.creditorName).toBe('Acme Bank');
+    const stored = String(outcomeRows()[0].values.creditorName);
+    expect(stored).toMatch(/^v3:/);
+    const { readableCreditorName } = await import('@/lib/db-encryption');
+    expect(readableCreditorName(stored)).toBe('Acme Bank');
   });
 
   it.each([['bureau', 'experian'], ['collector', null]])('names a bureau only for a letter sent to one (%s)', async (escalationPath, bureau) => {
@@ -104,7 +107,8 @@ describe('PUT /api/workspace/disputes/[id] outcomes', () => {
       .mockReturnValue(chain([{ ...dispute, itemKind, outcome: 'no_response' }]));
 
     expect((await put()).status).toBe(200);
-    expect(outcomeRows()[0].values.creditorName).toBe(creditorName);
+    const { readableCreditorName } = await import('@/lib/db-encryption');
+    expect(readableCreditorName(outcomeRows()[0].values.creditorName as string | null)).toBe(creditorName);
   });
 
   const RESPONDED = 'No response cannot be recorded on a dispute that already has a response';

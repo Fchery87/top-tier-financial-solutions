@@ -53,7 +53,7 @@ async function detectDeletions(reportId: string, report: ApprovedReport, now: Da
   const outcome = await runDeletionDetection({ engagementId, proofReportId: reportId, now, claimedAt });
   // A disputed item with no send date cannot be checked and is not retried here (staff must record the date). Say so
   // in the log, with a count only, so the skip is not silent on this path, including when billing is also deferred.
-  const missingSendDate = outcome?.result === 'ran' ? outcome.plan.skipped.filter((skip) => skip.reason === 'missing_send_date').length : 0;
+  const missingSendDate = outcome?.result === 'ran' ? new Set(outcome.plan.skipped.filter((skip) => skip.reason === 'missing_send_date').map((skip) => skip.negativeItemId)).size : 0;
   if (missingSendDate > 0) {
     logServerEvent({
       level: 'warn',

@@ -17,8 +17,17 @@ import { and, eq, isNull, or } from 'drizzle-orm';
 import { db } from '../db/client';
 import { creditAccounts, creditReports, serviceEngagements } from '../db/schema';
 import { parseStoredCreditReport } from '../src/lib/credit-analysis';
-import { decryptCreditAccountData } from '../src/lib/db-encryption';
+import { decryptCreditAccountData, encryptCreditAccountData } from '../src/lib/db-encryption';
 import { planTradelineBackfill } from '../src/lib/tradeline-backfill';
+
+/** Parser and database errors can quote report text or query values, so only a code or class name is printed. */
+function errorLabel(error: unknown): string {
+  for (const candidate of [error, error instanceof Error ? error.cause : null]) {
+    const code = typeof candidate === 'object' && candidate !== null && 'code' in candidate ? candidate.code : null;
+    if (typeof code === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(code)) return code;
+  }
+  return error instanceof Error ? error.constructor.name : 'unknown error';
+}
 
 async function backfill(apply: boolean) {
   const reports = await db
@@ -48,13 +57,13 @@ async function backfill(apply: boolean) {
 
       if (apply) {
         for (const update of updates) {
-          await db.update(creditAccounts).set(update.set).where(eq(creditAccounts.id, update.id));
+          await db.update(creditAccounts).set(encryptCreditAccountData(update.set) as typeof update.set).where(eq(creditAccounts.id, update.id));
         }
       }
       rowsUpdated += updates.length;
     } catch (error) {
       failed += 1;
-      console.error(`report ${report.id}: skipped, ${error instanceof Error ? error.message : 'unknown error'}`);
+      console.error(`report ${report.id}: skipped, ${errorLabel(error)}`);
     }
   }
 
@@ -64,6 +73,6 @@ async function backfill(apply: boolean) {
 backfill(process.argv.includes('--apply'))
   .then(() => process.exit(0))
   .catch(error => {
-    console.error('Backfill failed:', error);
+    console.error(`Backfill failed: ${errorLabel(error)}`);
     process.exit(1);
   });
