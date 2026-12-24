@@ -28,6 +28,10 @@ const REVIEW_REASON_LABEL: Record<string, string> = {
   possible_transfer: 'May be sold or transferred',
   weak_candidate: 'Something similar is still on the report',
   no_tradeline_identity: 'No date opened',
+  not_negative_at_bureau: 'Not negative at this bureau',
+  item_types_disagree: 'Check the price',
+  joined_without_key: 'Check it is the same account',
+  other_letter_unreadable: 'Check for a later letter',
   letter_contradicted_by_report: 'A newer report still shows it',
   backfill: 'Past deletion, check before billing',
   backfill_without_report: 'No report after the response; needs a bureau letter',
@@ -37,6 +41,8 @@ const BACKFILL_SKIP_LABEL: Record<string, string> = {
   no_response_date: 'no response date recorded',
   covered_by_legacy_invoice: 'already billed on a legacy invoice',
   not_a_checkable_item: 'not a checkable disputed item',
+  removed_by_earlier_letter: 'an earlier letter had already removed the account',
+  several_items_without_report: 'the letter covered several accounts or bureaus; needs a newer report or a bureau letter',
   fee_terms_not_locked: 'fee terms not locked',
   still_present: 'still on the newer report',
   already_charged: 'already has a charge',
@@ -51,6 +57,7 @@ const BACKFILL_SKIP_LABEL: Record<string, string> = {
   proof_not_newer: 'report is not newer than the dispute',
   superseded_by_newer_report: 'a newer report decides it',
   baseline_row_not_found: 'original account not found',
+  billing_evidence_unreadable: 'saved account details could not be read',
   baseline_report_under_review: 'original report is awaiting review',
 };
 
@@ -224,7 +231,7 @@ export function DeletionChargesPanel({ clientId, engagementId, charges, reports 
         />
       )}
       {uploading && engagementId && (
-        <BureauLetterUploadDialog clientId={clientId} engagementId={engagementId} charges={charges} onClose={() => setUploading(false)} onChanged={onChanged} />
+        <BureauLetterUploadDialog clientId={clientId} engagementId={engagementId} onClose={() => setUploading(false)} onChanged={onChanged} />
       )}
     </Card>
   );
