@@ -84,7 +84,10 @@ it('explains a round of company letters only', async () => {
   rows([{ clientId: 'c', serviceEngagementId: 'eng' }], [{ ...dispute, escalationPath: 'creditor' }]);
   const response = await bundle(request(), ctx);
   expect(response.status).toBe(409);
-  expect((await response.json()).error).toMatch(/creditor or collector/);
+  const { error } = await response.json();
+  expect(error).toMatch(/creditor or collector/);
+  // The dispute's own screen offers this same packet, so it is not where to send them.
+  expect(error).toBe('These letters go to a creditor or collector, not a bureau. Copy the text of each letter and mail it to that company.');
   expect(mocks.write).not.toHaveBeenCalled();
 });
 it('rejects a corrupt round atomically with all affected disputes', async () => {

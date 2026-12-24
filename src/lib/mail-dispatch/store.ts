@@ -118,7 +118,7 @@ export async function downloadPackets(selection: Selection, connector: MailDispa
   // A packet is mailed to a bureau. A company letter in the round is left out and counted, so it cannot stop the rest.
   const rows = round.filter(d => !isCompanyDispute(d));
   const leftOut = round.length - rows.length;
-  if (!rows.length) return conflict('These letters go to a creditor or collector, not a bureau. Mail them from the dispute itself.');
+  if (!rows.length) return conflict('These letters go to a creditor or collector, not a bureau. Copy the text of each letter and mail it to that company.');
   let engagementId: string | undefined;
   try { engagementId = (await assertSubmissionAllowed(rows[0])).engagementId; }
   catch (error) {

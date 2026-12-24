@@ -42,7 +42,9 @@ export function PacketDownload({ target, disabled }: { target: Target; disabled?
       window.setTimeout(() => URL.revokeObjectURL(url), 30000);
       setPreview(false);
       const leftOut = Number(response.headers.get('x-company-letters-left-out') ?? 0);
-      if (leftOut > 0) setNotice(`${leftOut} ${leftOut === 1 ? 'letter to a creditor or collector is' : 'letters to creditors or collectors are'} not in this PDF. Open each one and mail it separately.`);
+      if (leftOut > 0) setNotice(leftOut === 1
+        ? '1 letter to a creditor or collector is not in this PDF. Copy its text and mail it separately.'
+        : `${leftOut} letters to creditors or collectors are not in this PDF. Copy the text of each and mail it separately.`);
     } catch {
       setMessage('PDF download failed. Try again.');
       toast.error('PDF download failed. Try again.');
