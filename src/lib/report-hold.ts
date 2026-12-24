@@ -35,3 +35,8 @@ export function reviewCounts(report: { parserReviewStatus: string | null; rawDat
     return null;
   }
 }
+
+/** The client's other reports whose held re-parse can keep this one's billing checks pending, whatever the upload order. */
+export function otherHeldReports<T extends { id: string; parserReviewStatus: string | null; rawData: string | null }>(reportId: string, reports: readonly T[]): T[] {
+  return reports.filter((other) => other.id !== reportId && isHeldReparse(other));
+}

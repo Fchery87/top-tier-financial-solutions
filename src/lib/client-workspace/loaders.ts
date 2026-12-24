@@ -3,7 +3,7 @@ import { headers } from 'next/headers';
 import { and, asc, count, desc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { retryWork } from '@/lib/credit-report-claim';
-import { reviewCounts } from '@/lib/report-hold';
+import { otherHeldReports, reviewCounts } from '@/lib/report-hold';
 import { analysisRecency } from '@/lib/credit-analysis-recency';
 import {
   clients, creditReports, creditAnalyses, creditAccounts, disputes, creditScoreHistory, user,
@@ -260,6 +260,9 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
       parser_review_status: r.parserReviewStatus,
       retry_work: retryWork(r, new Date()),
       review_counts: reviewCounts(r),
+      billing_waits_on: retryWork(r, new Date()) === 'billing'
+        ? otherHeldReports(r.id, reports).map(held => ({ file_name: held.fileName, rejected: held.parserReviewStatus === 'rejected' }))
+        : [],
       is_annual_disclosure: r.isAnnualDisclosure,
       uploaded_at: toISOStringSafe(r.uploadedAt),
     })),

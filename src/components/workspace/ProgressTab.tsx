@@ -18,6 +18,8 @@ import { Button } from '@/components/ui/Button';
 import { formatCurrency, formatItemType } from '@/lib/format';
 import { formatDate } from '@/components/workspace/client-detail/types';
 import { scoreChangeOf } from '@/lib/manual-scores';
+import { comparisonGaps } from '@/lib/report-comparison-notes';
+import type { SpecificBureau } from '@/lib/tradeline-matching';
 
 interface CreditReport {
   id: string;
@@ -61,6 +63,10 @@ interface ComparisonResult {
     item_type: string;
   }>;
   items_added_count: number;
+  coverage_unknown: SpecificBureau[];
+  unplaced_items: number;
+  ambiguous_items: number;
+  ambiguous_accounts: number;
   score_changes: {
     by_bureau: Array<{
       bureau: string;
@@ -89,6 +95,7 @@ interface ProgressTabProps {
 
 export function ProgressTab({ clientId, creditReports, scoreHistory, disputes }: ProgressTabProps) {
   const [comparison, setComparison] = React.useState<ComparisonResult | null>(null);
+  const gaps = comparison ? comparisonGaps({ coverageUnknown: comparison.coverage_unknown, unplacedItems: comparison.unplaced_items, ambiguousItems: comparison.ambiguous_items, ambiguousAccounts: comparison.ambiguous_accounts }) : [];
   const [loading, setLoading] = React.useState(false);
   const [selectedReports, setSelectedReports] = React.useState<{ older: string; newer: string } | null>(null);
 
@@ -380,6 +387,8 @@ export function ProgressTab({ clientId, creditReports, scoreHistory, disputes }:
                     </div>
                   )}
 
+                  {gaps.map((note) => <p key={note} className="text-sm text-warning">{note}</p>)}
+
                   {/* Summary */}
                   <div className={`p-4 rounded-lg ${
                     comparison.summary.is_improvement
@@ -394,7 +403,7 @@ export function ProgressTab({ clientId, creditReports, scoreHistory, disputes }:
                           {' '}Negative items: {comparison.older_total_negative_items} → {comparison.newer_total_negative_items}
                         </>
                       ) : comparison.items_removed_count === 0 && comparison.items_added_count === 0 ? (
-                        <span className="text-muted-foreground">No changes detected between reports.</span>
+                        <span className="text-muted-foreground">{gaps.length > 0 ? 'No changes found in the parts that could be compared.' : 'No changes detected between reports.'}</span>
                       ) : (
                         <>
                           {comparison.items_added_count} new items appeared.

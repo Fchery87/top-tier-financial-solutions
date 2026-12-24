@@ -27,6 +27,8 @@ vi.mock('@/lib/credit-account-ingest', () => ({ buildCreditAccountDerivedFields:
 vi.mock('@/lib/credit-account-bureau-presence', () => ({ getAccountBureaus: vi.fn(() => ['transunion']) }));
 vi.mock('@/lib/cross-bureau-loader', () => ({ loadComparableTradelines: vi.fn(async () => []) }));
 vi.mock('@/lib/item-timeline-loader', () => ({ loadTimelineFindings: vi.fn(async () => []) }));
+const retryMock = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/billing-retry', () => ({ retryBillingWaitingOn: retryMock, finishPendingBilling: vi.fn(async () => 'retry') }));
 vi.mock('@/lib/post-import-billing', () => ({ runPostImportBilling: vi.fn(async () => undefined) }));
 
 import { creditScoreHistory } from '@/db/schema';
@@ -50,12 +52,22 @@ beforeEach(() => {
 });
 
 describe('analyzeCreditReport closes re-import requests', () => {
-  it('never fulfills a request opened after the original upload on a later approval', async () => {
+  it('retries the notice on a later approval, and never for a request opened after the upload', async () => {
     dbMock.select.mockReset().mockReturnValueOnce(chain([report])).mockReturnValueOnce(chain([{ id: report.id }])).mockImplementation(() => chain([]));
     parsed.value = { accounts: [account], negativeItems: [], inquiries: [], scores: {}, summary: {} };
     normalized.value = { accounts: [{ account }], negativeItems: [], warnings: [] };
     await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true, claimedAt: new Date() });
-    expect(hooksMock.onCreditReportImported).not.toHaveBeenCalled();
+    // The cutoff is the upload time, not the approval time.
+    expect(hooksMock.onCreditReportImported).toHaveBeenCalledExactlyOnceWith('c-1', 'e-1', report.uploadedAt);
+    expect(retryMock).not.toHaveBeenCalled();
+  });
+
+  it('retries billing that waited on this report once a re-parse of it is approved', async () => {
+    dbMock.select.mockReset().mockReturnValueOnce(chain([{ ...report, parsedAt: new Date('2025-01-02') }])).mockReturnValueOnce(chain([{ id: report.id }])).mockImplementation(() => chain([]));
+    parsed.value = { accounts: [account], negativeItems: [], inquiries: [], scores: {}, summary: {} };
+    normalized.value = { accounts: [{ account }], negativeItems: [], warnings: [] };
+    await analyzeCreditReport('rep-1', { reviewDecision: 'approved', claimed: true, claimedAt: new Date() });
+    expect(retryMock).toHaveBeenCalledExactlyOnceWith('rep-1');
   });
   it('fires once the report is saved as completed but waiting for parser review', async () => {
     parsed.value = { accounts: [], negativeItems: [], scores: {}, summary: {}, detectedSource: { source: 'unknown', confidence: 'low', signatures: [] } };

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { comparisonGaps } from '@/lib/report-comparison-notes';
 import { compareReportData, gridComparisonFor, reviewReportPulls, type ReportData } from '@/lib/report-comparison';
 
 const report = (id: string, parserReviewStatus: string | null) => ({ id, parserReviewStatus, parseStatus: 'completed' }) as ReportData['report'];
@@ -33,6 +34,46 @@ describe('compareReportData', () => {
     next.negativeItems[1] = item('n3', 'Capital One', { onTransunion: false, correctedFields: ['on_transunion'] });
     expect(compareReportData(older(), next).items_removed.map(i => i.id)).toContain('o3');
   });
+
+  it('counts an item once however many bureaus list it', () => {
+    const everywhere = { onTransunion: true, onExperian: true, onEquifax: true };
+    const combined = (id: string, items: ReportData['negativeItems']): ReportData => ({ report: { ...report(id, 'approved'), bureau: 'combined' }, accounts: [], negativeItems: items });
+    const pair = (name: string) => [item(`${name}1`, 'Midland', everywhere), item(`${name}2`, 'Midland', everywhere)];
+    expect(compareReportData(combined('old', pair('o')), combined('new', pair('n'))).ambiguous_items).toBe(2);
+  });
+
+  it('counts items and accounts that read the same instead of dropping them silently', () => {
+    const tu = (id: string, items: ReportData['negativeItems'], accounts: ReportData['accounts'] = []): ReportData => ({ report: { ...report(id, 'approved'), bureau: 'transunion' }, accounts, negativeItems: items });
+    const two = [item('o1', 'Midland', { onTransunion: true }), item('o2', 'Midland', { onTransunion: true })];
+    const other = item('x', 'LVNV', { onTransunion: true });
+    const result = compareReportData(tu('old', [...two, other], [account('a1', 'Midland'), account('a2', 'Midland')]), tu('new', [{ ...other, id: 'y' }]));
+    expect(result).toMatchObject({ items_removed: [], ambiguous_items: 2, ambiguous_accounts: 2 });
+    expect(comparisonGaps({ coverageUnknown: [], unplacedItems: 0, ambiguousItems: 2, ambiguousAccounts: 0 })).toEqual([expect.stringMatching(/^2 negative items could not be told apart/)]);
+  });
+
+  it('names the bureau of an item the report does not cover, and counts no change for it', () => {
+    const tu = (id: string, items: ReportData['negativeItems']): ReportData => ({ report: { ...report(id, 'approved'), bureau: 'transunion' }, accounts: [], negativeItems: items });
+    const kept = item('o1', 'Midland', { onTransunion: true });
+    const added = item('n2', 'LVNV', { bureau: null, onExperian: true });
+    const after = tu('new', [{ ...kept, id: 'n1' }, added]);
+    expect(compareReportData(tu('old', [kept]), after)).toMatchObject({ items_added: [], items_removed: [], coverage_unknown: ['experian'] });
+    expect(compareReportData(after, tu('old', [kept]))).toMatchObject({ items_removed: [], coverage_unknown: ['experian'] });
+    expect(compareReportData(tu('old', [kept]), tu('new', [{ ...kept, id: 'n1' }])).coverage_unknown).toEqual([]);
+  });
+
+  it('says coverage is unknown when staff clear the last flag on a report with no accounts', () => {
+    const single = (id: string, items: ReportData['negativeItems']): ReportData => ({ report: { ...report(id, 'approved'), bureau: 'transunion' }, accounts: [], negativeItems: items });
+    const before = single('old', [item('o1', 'Midland', { onTransunion: true })]);
+    const cleared = single('new', [item('n1', 'Midland', { onTransunion: false, correctedFields: ['on_transunion'] })]);
+    expect(compareReportData(before, cleared)).toMatchObject({ items_removed: [], coverage_unknown: ['transunion'] });
+    expect(gridComparisonFor(before, cleared)).toMatchObject({ removedCount: 0, coverageUnknown: ['transunion'] });
+    // An empty parse is not a removal either, and a report for another bureau is said to be left out.
+    expect(compareReportData(before, single('empty', []))).toMatchObject({ items_removed: [], coverage_unknown: ['transunion'] });
+    expect(compareReportData(before, { ...cleared, report: { ...cleared.report, bureau: 'experian' } }).coverage_unknown).toEqual(['transunion']);
+    // An item that names no bureau is counted, never dropped in silence.
+    expect(compareReportData(before, single('new', [item('n1', 'Midland', { onTransunion: true }), item('n2', 'LVNV', { bureau: null })])).unplaced_items).toBe(1);
+  });
+
   const pull = (id: string, balance: number, experian: boolean): ReportData => ({
     report: { ...report(id, 'approved'), bureau: 'combined', parseStatus: 'completed' },
     accounts: ['transunion', 'experian', 'equifax'].map(bureau => ({
@@ -101,6 +142,8 @@ describe('gridComparisonFor', () => {
       newItemIds: ['n4'],
       changedItemIds: ['n2'],
       newAccountRowIds: ['na3'],
+      coverageUnknown: [],
+      unplacedItems: 0, ambiguousItems: 0, ambiguousAccounts: 0,
     });
   });
 });
