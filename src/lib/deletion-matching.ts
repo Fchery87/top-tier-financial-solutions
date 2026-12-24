@@ -214,3 +214,28 @@ export function candidateIdentity(candidate: { bureau: SpecificBureau; baseline:
   const keys = [resolved.identity, ...(candidate.siblingItemIds ?? []).map((id) => `${candidate.bureau}|item:${id}`)];
   return { ...resolved, isIn: (identities) => keys.some((key) => identities.has(key)) };
 }
+
+/**
+ * Which letter earns the charge when several cover one account at one bureau (ADR 0006). Lower wins, then the earliest sent.
+ * 0: billable. 1: sent before the terms were locked or a legacy invoice. 2: also answered before them.
+ */
+export function letterStanding(
+  letter: { sentAt?: Date | null; responseReceivedAt?: Date | null },
+  guards: { legacyCutoff: Date | null; termsLockedAt: Date | null },
+): 0 | 1 | 2 {
+  const { legacyCutoff, termsLockedAt } = guards;
+  const before = (at: Date | null | undefined) =>
+    !at || !termsLockedAt || at.getTime() < termsLockedAt.getTime() || Boolean(legacyCutoff && at.getTime() <= legacyCutoff.getTime());
+  if (letter.responseReceivedAt && before(letter.responseReceivedAt)) return 2;
+  return before(letter.sentAt) ? 1 : 0;
+}
+
+/** Sort order for letters that could earn the same charge. */
+export function compareLetters(
+  a: { sentAt?: Date | null; responseReceivedAt?: Date | null; round: number | null },
+  b: { sentAt?: Date | null; responseReceivedAt?: Date | null; round: number | null },
+  guards: { legacyCutoff: Date | null; termsLockedAt: Date | null },
+): number {
+  const sent = (at: Date | null | undefined) => at?.getTime() ?? Number.MAX_SAFE_INTEGER;
+  return letterStanding(a, guards) - letterStanding(b, guards) || sent(a.sentAt) - sent(b.sentAt) || (a.round ?? Number.MAX_SAFE_INTEGER) - (b.round ?? Number.MAX_SAFE_INTEGER);
+}

@@ -11,7 +11,7 @@ import { snapshotItemIds } from '@/lib/disputes/dunning-notice';
 import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { isHeldReparse } from '@/lib/report-hold';
 import { BillingEvidenceError, billingIdentity, lockBillingEvidence, reportVersion } from '@/lib/billing-evidence';
-import { candidateIdentity, classifyDeletion, type MatchRow } from '@/lib/deletion-matching';
+import { candidateIdentity, classifyDeletion, compareLetters, type MatchRow } from '@/lib/deletion-matching';
 import { deletionPriceFor, type FeePrices } from '@/lib/fee-terms';
 import { MATCHING_FIELDS } from '@/lib/report-view/correction-fields';
 import { liveCorrections, type CorrectionRecord } from '@/lib/report-view/corrections';
@@ -842,11 +842,7 @@ export async function runDeletionDetection(input: { engagementId: string; proofR
     .from(deletionCharges)
     .where(eq(deletionCharges.serviceEngagementId, input.engagementId));
   const legacy = await loadLegacyInvoices(input.engagementId);
-  const [terms] = await db
-    .select({ lockedAt: clientFeeTerms.lockedAt })
-    .from(clientFeeTerms)
-    .where(and(eq(clientFeeTerms.serviceEngagementId, input.engagementId), eq(clientFeeTerms.status, 'locked')))
-    .limit(1);
+  const termsLockedAt = await loadTermsLockedAt(input.engagementId);
 
   const plan = planDetection({
     proofReport: { id: report.id, bureau: report.bureau, parseStatus: report.parseStatus, parserReviewStatus: report.parserReviewStatus, reportDate: report.reportDate },
@@ -855,7 +851,7 @@ export async function runDeletionDetection(input: { engagementId: string; proofR
     existingIdentities: blockingIdentities(existing, report.reportDate),
     prices: await loadLockedPrices(input.engagementId),
     supersededBureaus,
-    guards: { legacyCutoff: legacy.cutoff, termsLockedAt: terms?.lockedAt ?? null },
+    guards: { legacyCutoff: legacy.cutoff, termsLockedAt },
     corrections,
   });
   // Only a charge answers a letter that could not be checked: when nothing was billed, staff still need to hear about it.
@@ -1044,6 +1040,21 @@ async function loadLegacyInvoices(engagementId: string): Promise<{ cutoff: Date 
   return { cutoff, numbers: legacy.map((row) => row.invoiceNumber).sort() };
 }
 
+async function loadTermsLockedAt(engagementId: string): Promise<Date | null> {
+  const [terms] = await db
+    .select({ lockedAt: clientFeeTerms.lockedAt })
+    .from(clientFeeTerms)
+    .where(and(eq(clientFeeTerms.serviceEngagementId, engagementId), eq(clientFeeTerms.status, 'locked')))
+    .limit(1);
+  return terms?.lockedAt ?? null;
+}
+
+export async function loadBillingGuards(engagementId: string): Promise<LiveBillingGuards> {
+  const termsLockedAt = await loadTermsLockedAt(engagementId);
+  const legacy = await loadLegacyInvoices(engagementId);
+  return { legacyCutoff: legacy.cutoff, termsLockedAt };
+}
+
 export type RunBackfillResult =
   | { result: 'ran'; created: number; skipped: BackfillSkip[] }
   | { result: 'skipped'; reason: 'not_pay_per_delete' | 'engagement_not_found' };
@@ -1065,8 +1076,8 @@ export async function runBackfillDetection(input: {
   if (!eligible.ok) return { result: 'skipped', reason: eligible.reason };
   const clientId = eligible.clientId;
 
-  const deleted = await db
-    .select({ id: disputes.id, responseReceivedAt: disputes.responseReceivedAt, letterContextSnapshot: disputes.letterContextSnapshot })
+  const deletedRows = await db
+    .select({ id: disputes.id, round: disputes.round, sentAt: disputes.sentAt, responseReceivedAt: disputes.responseReceivedAt, letterContextSnapshot: disputes.letterContextSnapshot })
     .from(disputes)
     .where(and(eq(disputes.serviceEngagementId, input.engagementId), eq(disputes.outcome, 'deleted')))
     .orderBy(asc(disputes.round), asc(disputes.createdAt));
@@ -1079,7 +1090,10 @@ export async function runBackfillDetection(input: {
     .from(deletionCharges)
     .where(eq(deletionCharges.serviceEngagementId, input.engagementId));
   const seen = new Set(existing.map((row) => row.identity));
+  const termsLockedAt = await loadTermsLockedAt(input.engagementId);
   const legacy = await loadLegacyInvoices(input.engagementId);
+  // The first letter to reach an account claims its charge, so take them in the order that decides who earns it.
+  const deleted = [...deletedRows].sort((a, b) => compareLetters(a, b, { legacyCutoff: legacy.cutoff, termsLockedAt }));
 
   const skipped: BackfillSkip[] = [];
   const charges: BackfillCharge[] = [];

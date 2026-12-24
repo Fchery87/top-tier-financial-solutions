@@ -21,12 +21,13 @@ const engagement = [{ id: 'e1', clientId: 'c1', serviceType: 'credit_restoration
 const item = { id: 'n1', itemType: 'collection', creditAccountId: 'a1', itemBureau: null, source: 'parsed', onTransunion: false, onExperian: true, onEquifax: false };
 const candidateRows = [{ disputeId: 'd1', round: 1, bureau: 'experian', negativeItemId: 'n1', itemType: 'collection', creditAccountId: 'a1', sentAt: new Date('2024-01-15'), baselineReportId: 'r1', baselineVersion: '1', baselineReportDate: new Date('2024-01-01') }];
 
-/** Selects: engagement, disputes, existing identities, legacy invoices, candidate rows, accounts, the report's items, corrections. */
+/** Selects: engagement, disputes, existing identities, fee terms, legacy invoices, candidate rows, accounts, the report's items, corrections. */
 function arrange(disputeRows: unknown[], extra: unknown[][] = [], existing: unknown[] = [], invoiceRows: unknown[] = []) {
   dbMock.select
     .mockReturnValueOnce(queryChain(engagement))
     .mockReturnValueOnce(queryChain(disputeRows))
     .mockReturnValueOnce(queryChain(existing))
+    .mockReturnValueOnce(queryChain([{ lockedAt: new Date('2024-01-10') }]))
     .mockReturnValueOnce(queryChain(invoiceRows));
   for (const rows of extra) dbMock.select.mockReturnValueOnce(queryChain(rows));
   dbMock.select.mockReturnValue(queryChain([{ id: 'r1', version: '1', parseStatus: 'completed' }]));
@@ -92,6 +93,24 @@ describe('runBackfillDetection', () => {
     expect(writes[0]).toMatchObject({ status: 'needs_review', proofKind: 'bureau_letter', proofReportId: null, amountCents: 15000, disputeId: 'd1' });
     expect(JSON.parse(writes[0].matchSignals)).toMatchObject({ reason: 'backfill_without_report', source: 'backfill' });
     expect(writes[1]).toMatchObject({ performedById: 'u1', ipAddress: '1.2.3.4' });
+  });
+
+  it.each([
+    ['the earliest letter sent, even when its round is later', '2024-01-20', 'd2'],
+    ['a letter sent after the fee terms over an earlier one', '2024-01-05', 'd1'],
+  ])('charges %s', async (_name, secondSentAt, expected) => {
+    const sent = { d1: new Date('2024-02-20'), d2: new Date(secondSentAt) };
+    const response = new Date('2024-03-10');
+    const row = (id: 'd1' | 'd2', round: number) => ({ id, round, sentAt: sent[id], responseReceivedAt: response });
+    const load = (id: 'd1' | 'd2') => [[{ ...candidateRows[0], disputeId: id, sentAt: sent[id] }], [account], [item], []];
+    const [first, second] = expected === 'd2' ? (['d2', 'd1'] as const) : (['d1', 'd2'] as const);
+    // One newest-report lookup is cached after the first letter.
+    arrange([row('d1', 1), row('d2', 2)], [...load(first), [], ...load(second)]);
+    const insert = queryChain([{ id: 'x' }]);
+    dbMock.insert.mockReturnValue(insert);
+    const { runBackfillDetection } = await import('@/lib/deletion-detection');
+    await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 1, skipped: [{ disputeId: second, reason: 'already_charged' }] });
+    expect(insert.values.mock.calls[0][0]).toMatchObject({ disputeId: expected });
   });
 
   it('does not guess which accounts a combined letter removed when no newer report shows it', async () => {
@@ -178,7 +197,7 @@ describe('runBackfillDetection', () => {
   });
 
   it('does not exclude rejected charges from the existing-identity lookup', async () => {
-    dbMock.select.mockReturnValueOnce(queryChain(engagement)).mockReturnValueOnce(queryChain([])).mockReturnValueOnce(queryChain([])).mockReturnValueOnce(queryChain([]));
+    dbMock.select.mockReturnValueOnce(queryChain(engagement)).mockReturnValueOnce(queryChain([])).mockReturnValueOnce(queryChain([])).mockReturnValueOnce(queryChain([])).mockReturnValueOnce(queryChain([]));
     neSpy.mockClear();
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
     await runBackfillDetection(input);

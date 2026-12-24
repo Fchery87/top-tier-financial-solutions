@@ -13,12 +13,13 @@ import {
   assertProofReportApproved,
   baselineUnderReview,
   disputeMissingSendDate,
+  loadBillingGuards,
   loadDisputeCandidates,
   loadEngagementCandidates,
   loadNewestCoveringReport,
   type DetectionCandidate,
 } from '@/lib/deletion-detection';
-import { candidateIdentity, classifyDeletion } from '@/lib/deletion-matching';
+import { candidateIdentity, classifyDeletion, compareLetters, letterStanding } from '@/lib/deletion-matching';
 import { validateProofFile } from '@/lib/deletion-proof-file';
 import { deletionPriceFor } from '@/lib/fee-terms';
 import { deleteFromR2, uploadToR2 } from '@/lib/r2-storage';
@@ -305,8 +306,7 @@ type LetterPlan = {
   matchSignals: string;
 };
 
-const sentOrder = (a: DetectionCandidate, b: DetectionCandidate) =>
-  (a.disputeSentAt?.getTime() ?? Infinity) - (b.disputeSentAt?.getTime() ?? Infinity) || a.disputeRound - b.disputeRound;
+const letterOf = (entry: DetectionCandidate) => ({ sentAt: entry.disputeSentAt, responseReceivedAt: entry.disputeResponseReceivedAt, round: entry.disputeRound });
 
 /** One account at one bureau a results letter can prove was removed. */
 export type LetterItem = { disputeId: string; negativeItemId?: string; bureau?: SpecificBureau };
@@ -335,8 +335,10 @@ export async function listLetterTargets(input: { clientId: string; engagementId:
   const taken = new Set(existing.filter((row) => row.status !== 'rejected').map((row) => row.identity));
   const listed = new Set<string>();
   const items: LetterTarget[] = [];
-  for (const candidate of candidates) {
-    // Several letters can cover one account and bureau; the earliest sent comes first and is the one offered.
+  const guards = await loadBillingGuards(input.engagementId);
+  const ordered = [...candidates].sort((a, b) => compareLetters(letterOf(a), letterOf(b), guards));
+  for (const candidate of ordered) {
+    // Several letters can cover one account and bureau; the earliest sent that can be billed comes first and is the one offered.
     const { identity, isIn } = candidateIdentity(candidate);
     if (isIn(taken) || listed.has(identity)) continue;
     listed.add(identity);
@@ -379,6 +381,8 @@ export async function recordLetterProof(input: {
   const prices = await loadLockedPrices(input.engagementId);
   if (!prices) return refuse(409, 'FEE_TERMS_NOT_LOCKED', 'Fee terms are not locked for this engagement');
 
+  const guards = await loadBillingGuards(input.engagementId);
+  let billable: Set<string> | null = null;
   const plans = new Map<string, LetterPlan>();
   const skipped: LetterSkip[] = [];
   const coverCache = new Map<SpecificBureau, Awaited<ReturnType<typeof loadNewestCoveringReport>>>();
@@ -398,7 +402,13 @@ export async function recordLetterProof(input: {
     const amountCents = deletionPriceFor(prices, candidate.itemType);
     if (!Number.isInteger(amountCents) || amountCents <= 0) return refuse(409, 'FEE_TERMS_NOT_LOCKED', 'Fee terms have no price for a selected item');
 
-    const { identity, computed } = candidateIdentity(candidate);
+    const { identity, computed, isIn } = candidateIdentity(candidate);
+    // A letter sent before the fee terms gives way to a later one that can be billed, so it must not set the round.
+    if (letterStanding(letterOf(candidate), guards) > 0) {
+      billable ??= new Set((await loadEngagementCandidates(input.engagementId)).candidates
+        .filter((entry) => letterStanding(letterOf(entry), guards) === 0).map((entry) => candidateIdentity(entry).identity));
+      if (isIn(billable)) return refuse(409, 'LATER_LETTER_APPLIES', 'A later letter covers a selected item and is the one to bill. Reopen this window and pick the item again.');
+    }
 
     if (!coverCache.has(candidate.bureau)) coverCache.set(candidate.bureau, await loadNewestCoveringReport(input.clientId, candidate.bureau));
     const report = coverCache.get(candidate.bureau) ?? null;
@@ -430,7 +440,7 @@ export async function recordLetterProof(input: {
     const plan: LetterPlan = { candidate, identity, status, amountCents, matchSignals: JSON.stringify(signals) };
     // Two disputes on one tradeline are one charge; the earliest letter sent wins (then the earliest round).
     const existing = plans.get(identity);
-    if (existing && sentOrder(existing.candidate, candidate) <= 0) {
+    if (existing && compareLetters(letterOf(existing.candidate), letterOf(candidate), guards) <= 0) {
       skipped.push({ disputeId, reason: 'duplicate_tradeline' });
     } else {
       if (existing) skipped.push({ disputeId: existing.candidate.disputeId, reason: 'duplicate_tradeline' });

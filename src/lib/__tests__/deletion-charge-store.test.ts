@@ -3,7 +3,7 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
 const detectionMock = vi.hoisted(() => ({
-  assertProofReportApproved: vi.fn(), assertPayPerDeleteEngagement: vi.fn(), loadDisputeCandidates: vi.fn(), loadEngagementCandidates: vi.fn(), baselineUnderReview: vi.fn(), disputeMissingSendDate: vi.fn(), loadNewestCoveringReport: vi.fn(),
+  assertProofReportApproved: vi.fn(), assertPayPerDeleteEngagement: vi.fn(), loadDisputeCandidates: vi.fn(), loadEngagementCandidates: vi.fn(), loadBillingGuards: vi.fn(), baselineUnderReview: vi.fn(), disputeMissingSendDate: vi.fn(), loadNewestCoveringReport: vi.fn(),
 }));
 const uploadMock = vi.hoisted(() => vi.fn());
 const deleteMock = vi.hoisted(() => vi.fn());
@@ -177,6 +177,7 @@ describe('recordLetterProof', () => {
     pricesMock.mockResolvedValue({ deletion: { other: 1000, collection: 5000 } });
     uploadMock.mockResolvedValue({ key: 'deletion-proof/c1/1-letter.pdf', url: 'u', size: 1 });
     detectionMock.assertPayPerDeleteEngagement.mockResolvedValue({ ok: true, clientId: 'c1' });
+    detectionMock.loadBillingGuards.mockResolvedValue({ legacyCutoff: null, termsLockedAt: new Date('2024-01-01') });
     detectionMock.loadDisputeCandidates.mockResolvedValue([candidate()]);
     detectionMock.loadNewestCoveringReport.mockResolvedValue(null);
     dbMock.select.mockReturnValue(queryChain([{ id: 'b1', version: '1' }, { id: 'r9', version: '2' }]));
@@ -326,6 +327,37 @@ describe('recordLetterProof', () => {
     expect(listed).toMatchObject({ result: 'listed', items: [{ disputeId: 'd1', negativeItemId: 'n1', bureau: 'equifax', round: 1, creditorName: 'Midland' }], missingSendDate: 1, underReview: 0, unreadable: 1 });
     detectionMock.assertPayPerDeleteEngagement.mockResolvedValue({ ok: false, reason: 'engagement_not_found' });
     await expect(listLetterTargets({ clientId: 'other', engagementId: 'e1' })).resolves.toMatchObject({ result: 'rejected', status: 404 });
+  });
+
+  describe('a letter sent before the fee terms were locked', () => {
+    const early = (o: object = {}) => candidate({ disputeId: 'early', disputeRound: 1, disputeSentAt: new Date('2023-12-20'), ...o });
+    const later = (o: object = {}) => candidate({ disputeId: 'later', disputeRound: 2, disputeSentAt: new Date('2024-01-20'), ...o });
+
+    it('gives way in the list to a later letter that can be billed', async () => {
+      dbMock.select.mockReturnValue(queryChain([]));
+      detectionMock.loadEngagementCandidates.mockResolvedValue({ candidates: [early(), later()], skipped: [] });
+      const { listLetterTargets } = await import('@/lib/deletion-charge-store');
+      const listed = await listLetterTargets({ clientId: 'c1', engagementId: 'e1' });
+      expect(listed).toMatchObject({ result: 'listed', items: [{ disputeId: 'later', round: 2 }] });
+      expect((listed as { items: unknown[] }).items).toHaveLength(1);
+    });
+
+    it('is refused, before any upload, when a later letter should be billed instead', async () => {
+      detectionMock.loadDisputeCandidates.mockResolvedValue([early()]);
+      detectionMock.loadEngagementCandidates.mockResolvedValue({ candidates: [early(), later()], skipped: [] });
+      const { recordLetterProof } = await import('@/lib/deletion-charge-store');
+      await expect(recordLetterProof(base())).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'LATER_LETTER_APPLIES' });
+      expect(uploadMock).not.toHaveBeenCalled();
+      expect(dbMock.insert).not.toHaveBeenCalled();
+    });
+
+    it('still counts when it is the only letter, or the later one covers another bureau', async () => {
+      detectionMock.loadDisputeCandidates.mockResolvedValue([early()]);
+      detectionMock.loadEngagementCandidates.mockResolvedValue({ candidates: [early(), later({ bureau: 'equifax' })], skipped: [] });
+      dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
+      const { recordLetterProof } = await import('@/lib/deletion-charge-store');
+      await expect(recordLetterProof(base())).resolves.toMatchObject({ result: 'created', created: 1 });
+    });
   });
 
   it('sends a manual item charge to review even with a letter', async () => {
