@@ -49,6 +49,8 @@ interface UseWizardValidationOptions {
   itemNames?: Record<string, string>;
   /** The way back to the item step from the Configure step. */
   onBackToItems?: () => void;
+  /** False for an item that gets no letter, or a letter that states no reason. */
+  needsReason?: (itemId: string) => boolean;
 }
 
 export function useWizardValidation({
@@ -69,16 +71,18 @@ export function useWizardValidation({
   recipientBlocker = null,
   itemNames,
   onBackToItems,
+  needsReason,
 }: UseWizardValidationOptions) {
   const [validationErrors, setValidationErrors] = React.useState<Record<number, string[]>>({});
   const [validationWarnings, setValidationWarnings] = React.useState<Record<number, string[]>>({});
 
   /** A template prints the reason staff chose, so each account needs one. The method can be changed on Configure. */
-  const templateReasonErrors = React.useCallback((): string[] => {
+  const templateReasonErrors = React.useCallback((onConfigure = false): string[] => {
     if (generationMethod !== 'template') return [];
     // A custom instruction counts only when it has text and the staff member chose its reason code; free text is
     // never a reason code.
-    return selectedItems.flatMap(itemId => {
+    // The strategy is chosen on the Configure step, so what gets no letter is known only there.
+    return selectedItems.filter(itemId => !onConfigure || (needsReason?.(itemId) ?? true)).flatMap(itemId => {
       const instruction = itemDisputeInstructions.get(itemId);
       const blank = instruction?.instructionType === 'custom' && !instruction.customText?.trim();
       const reasonCode = blank ? null : getInstructionReasonCode(instruction);
@@ -86,7 +90,7 @@ export function useWizardValidation({
       const name = itemNames?.[itemId];
       return name ? getStep2ItemErrors(itemId, codes, { creditor_name: name }) : validateStep2([itemId], { [itemId]: codes }).errors;
     });
-  }, [generationMethod, itemDisputeInstructions, itemNames, selectedItems]);
+  }, [generationMethod, itemDisputeInstructions, itemNames, needsReason, selectedItems]);
 
   const getStepValidation = React.useCallback((step: number): { errors: string[]; warnings: string[] } => {
     let validationResult: { errors: string[]; warnings: string[] } | null = null;
@@ -123,7 +127,7 @@ export function useWizardValidation({
         if (requirePriorSteps) {
           errors.push(...validateStep1(selectedClient?.id ?? null).errors, ...itemStepErrors().errors);
         }
-        errors.push(...templateReasonErrors());
+        errors.push(...templateReasonErrors(true));
         validationResult = validateStep3(selectedBureaus, disputeRound);
         if (recipientBlocker) errors.push(recipientBlocker);
         if (discrepancySummary?.highSeverity && discrepancySummary.highSeverity > 0) errors.push('Unable to proceed with high-severity discrepancies detected');
@@ -171,7 +175,7 @@ export function useWizardValidation({
 
   const renderValidationMessages = React.useCallback(() => {
     // Shown as soon as the method is chosen, because the Generate button it holds back cannot be pressed to ask.
-    const missingReasons = currentStep === 3 ? templateReasonErrors() : [];
+    const missingReasons = currentStep === 3 ? templateReasonErrors(true) : [];
     const errors = [...new Set([...(validationErrors[currentStep] || []), ...missingReasons])];
     const warnings = validationWarnings[currentStep] || [];
     return (

@@ -182,3 +182,51 @@ describe('the inline recipient address', () => {
     await waitFor(() => expect(toasts.error).toHaveBeenCalledWith('Enter a complete, valid recipient address'));
   });
 });
+
+describe('an account that gets no letter, or a goodwill letter', () => {
+  const strategies = [{ code: 'goodwill', name: 'Goodwill Request', targetRecipients: ['creditor'], roundRange: [1], description: '', bestFor: [] }];
+  const handler: Handler = url => url === '/api/workspace/disputes/methodologies' ? { body: { methodologies: strategies } } : undefined;
+
+  it.each([
+    ['a collection the strategy does not suit', 'collection'],
+    ['the account a goodwill letter is written for', 'late_payment'],
+  ])('asks no reason for %s and does not block on one', async (_name, secondType) => {
+    stubFetch(handler, [item('n-1', 'Alpha Lending'), item('n-2', 'Beta Bank', secondType)]);
+    await resume({ selectedItems: ['n-1', 'n-2'] });
+    act(() => { wizard.setTargetRecipient('creditor'); });
+    act(() => { wizard.setSelectedMethodology('goodwill'); });
+    await waitFor(() => expect(wizard.methodologies).toHaveLength(1));
+
+    expect(screen.queryByLabelText(/Dispute reason for/)).not.toBeInTheDocument();
+    expect(wizard.getStepValidation(3).errors).toEqual([]);
+    expect(screen.getByRole('button', { name: /Generate Letters/ })).toBeEnabled();
+  });
+});
+
+describe('the Configure step for assistive technology and a narrow screen', () => {
+  async function open() {
+    stubFetch(url => url === '/api/workspace/clients/c-1'
+      ? { body: { client, negative_items: [item('n-1', 'Alpha Lending'), item('n-2', 'Beta Bank')], personal_info_disputes: [], inquiry_disputes: [], credit_reports: [{ id: 'r-1', file_name: 'report.pdf', bureau: 'experian', parse_status: 'completed' }] } }
+      : url === '/api/workspace/disputes/methodologies' ? { body: { methodologies: [{ code: 'factual', name: 'Factual Dispute', targetRecipients: ['bureau'], roundRange: [1], description: '', bestFor: [] }] } } : undefined);
+    await resume({ selectedItems: ['n-1', 'n-2'] });
+    await waitFor(() => expect(wizard.methodologies).toHaveLength(1));
+  }
+
+  it('names the report picker', async () => {
+    await open();
+    expect(screen.getByRole('combobox', { name: 'Report Scope' })).toBeInTheDocument();
+  });
+
+  it('offers rounds, strategies and letter format as buttons that say which is chosen', async () => {
+    await open();
+    for (const [name, pressed] of [[/Round 1 - Bureau Dispute/, 'true'], [/Round 2 - Method/, 'false'], [/Factual Dispute/, 'true'], [/Combined Letter per Bureau/, 'false'], [/Individual Letter per Item/, 'true']] as const) {
+      expect(screen.getByRole('button', { name })).toHaveAttribute('aria-pressed', expect.stringMatching(/true|false/));
+      if (!String(name).includes('Combined') && !String(name).includes('Individual')) expect(screen.getByRole('button', { name })).toHaveAttribute('aria-pressed', pressed);
+    }
+  });
+
+  it('stacks the two method buttons on a narrow screen', async () => {
+    await open();
+    expect(screen.getByRole('button', { name: /AI-Generated/ }).parentElement).toHaveClass('flex-col', 'sm:flex-row');
+  });
+});

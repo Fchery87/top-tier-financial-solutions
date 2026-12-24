@@ -15,6 +15,7 @@ import { dunningWindowNotice, isCompleteRecipientAddress } from '@/lib/non-burea
 import { normalizeCreditorName } from '@/lib/creditor-name';
 import { companyRecipientForItem, isCompanyRecipient, selectedForStrategy, strategyFits, unsuitedItems } from './services/strategyFit';
 import { BUREAUS, PRESET_DISPUTE_INSTRUCTIONS, SECONDARY_BUREAUS, type RecipientAddress } from './types';
+import { needsStaffReason } from './services/buildLetterGenerationPayload';
 import { getInstructionReasonCode } from './hooks/useItemDisputeInstructions';
 
 interface CfpbEligibilityPreview {
@@ -74,6 +75,7 @@ export function StepConfigure() {
   // A template prints the reason staff chose, so an account without one is asked for here.
   const missingReasons = generationMethod === 'template' ? negativeItems.filter(item => {
     if (!selectedItems.includes(item.id)) return false;
+    if (!needsStaffReason({ generationMethod, effectiveSummary: null, selectedMethodology, strategies: methodologies, targetRecipient, disputeRound }, item)) return false;
     const instruction = itemDisputeInstructions.get(item.id);
     const blank = instruction?.instructionType === 'custom' && !instruction.customText?.trim();
     return blank || !getInstructionReasonCode(instruction);
@@ -243,9 +245,10 @@ export function StepConfigure() {
         {renderValidationMessages()}
 
         <div className="space-y-3">
-          <label className="text-sm font-medium">Report Scope</label>
+          <label htmlFor="report-scope" className="text-sm font-medium">Report Scope</label>
           {creditReports.length > 0 ? (
             <select
+              id="report-scope"
               value={selectedReportId ?? ''}
               onChange={(e) => setSelectedReportId(e.target.value || null)}
               className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
@@ -325,12 +328,12 @@ export function StepConfigure() {
                 ? isCompanyRecipient(targetRecipient)
                 : disputeRound === round && targetRecipient === target;
               return (
-              <div key={key} className={`p-4 rounded-lg border cursor-pointer transition-all ${selected ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => { setDisputeRound(round); setTargetRecipient(target); }}>
-                <div className="flex items-center gap-3">
-                  <div className={`w-4 h-4 rounded-full border-2 ${selected ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
-                  <div><p className="font-medium">{label}</p><p className="text-sm text-muted-foreground">{desc}</p></div>
-                </div>
-              </div>
+              <button type="button" key={key} aria-pressed={selected} className={`block w-full text-left p-4 rounded-lg border cursor-pointer transition-all ${selected ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => { setDisputeRound(round); setTargetRecipient(target); }}>
+                <span className="flex items-center gap-3">
+                  <span className={`w-4 h-4 rounded-full border-2 ${selected ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
+                  <span><span className="block font-medium">{label}</span><span className="block text-sm text-muted-foreground">{desc}</span></span>
+                </span>
+              </button>
               );
             })}
           </div>
@@ -363,24 +366,24 @@ export function StepConfigure() {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {methodologies.filter(m => strategyFits(m, targetRecipient, disputeRound)).map((methodology) => (
-                <div key={methodology.code} className={`p-4 rounded-lg border cursor-pointer transition-all ${selectedMethodology === methodology.code ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => setSelectedMethodology(methodology.code)}>
-                  <div className="flex items-start gap-3">
-                    <div className={`w-4 h-4 mt-0.5 rounded-full border-2 flex-shrink-0 ${selectedMethodology === methodology.code ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="font-medium">{methodology.name}</p>
+                <button type="button" key={methodology.code} aria-pressed={selectedMethodology === methodology.code} className={`block w-full text-left p-4 rounded-lg border cursor-pointer transition-all ${selectedMethodology === methodology.code ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => setSelectedMethodology(methodology.code)}>
+                  <span className="flex items-start gap-3">
+                    <span className={`w-4 h-4 mt-0.5 rounded-full border-2 flex-shrink-0 ${selectedMethodology === methodology.code ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
+                    <span className="block flex-1 min-w-0">
+                      <span className="flex items-center gap-2">
+                        <span className="font-medium">{methodology.name}</span>
                         {recommendedMethodology === methodology.code && <span className="text-xs px-1.5 py-0.5 rounded bg-success/15 text-success">Recommended</span>}
-                      </div>
-                      <p className="text-sm text-muted-foreground mt-1 line-clamp-2">{methodology.description}</p>
+                      </span>
+                      <span className="text-sm text-muted-foreground mt-1 line-clamp-2">{methodology.description}</span>
                       {methodology.bestFor.length > 0 && (
-                        <div className="flex flex-wrap gap-1 mt-2">
+                        <span className="flex flex-wrap gap-1 mt-2">
                           {methodology.bestFor.slice(0, 2).map((use, i) => <span key={i} className="text-xs px-1.5 py-0.5 rounded bg-muted text-muted-foreground">{use}</span>)}
                           {methodology.bestFor.length > 2 && <span className="text-xs text-muted-foreground">+{methodology.bestFor.length - 2} more</span>}
-                        </div>
+                        </span>
                       )}
-                    </div>
-                  </div>
-                </div>
+                    </span>
+                  </span>
+                </button>
               ))}
             </div>
           )}
@@ -423,7 +426,7 @@ export function StepConfigure() {
             <label className="text-sm font-medium">Select Credit Bureaus</label>
             <div className="flex flex-wrap gap-3">
               {BUREAUS.map((bureau) => (
-                <Button key={bureau.code} variant={selectedBureaus.includes(bureau.code) ? 'secondary' : 'outline'} onClick={() => handleToggleBureau(bureau.code)}>
+                <Button key={bureau.code} className="h-auto min-h-10 whitespace-normal" variant={selectedBureaus.includes(bureau.code) ? 'secondary' : 'outline'} onClick={() => handleToggleBureau(bureau.code)}>
                   {selectedBureaus.includes(bureau.code) && <Check className="w-4 h-4 mr-2" />}
                   {bureau.label}
                 </Button>
@@ -432,7 +435,7 @@ export function StepConfigure() {
             <label className="text-sm font-medium block pt-2">Secondary Agencies (optional)</label>
             <div className="flex flex-wrap gap-3">
               {SECONDARY_BUREAUS.map((bureau) => (
-                <Button key={bureau.code} variant={selectedBureaus.includes(bureau.code) ? 'secondary' : 'outline'} onClick={() => handleToggleBureau(bureau.code)}>
+                <Button key={bureau.code} className="h-auto min-h-10 whitespace-normal" variant={selectedBureaus.includes(bureau.code) ? 'secondary' : 'outline'} onClick={() => handleToggleBureau(bureau.code)}>
                   {selectedBureaus.includes(bureau.code) && <Check className="w-4 h-4 mr-2" />}
                   {bureau.label}
                 </Button>
@@ -452,7 +455,7 @@ export function StepConfigure() {
         {/* Generation Method */}
         <div className="space-y-3">
           <label className="text-sm font-medium">Letter Generation Method</label>
-          <div className="flex gap-3">
+          <div className="flex flex-col gap-3 sm:flex-row">
             <Button variant={generationMethod === 'ai' ? 'secondary' : 'outline'} className="flex-1" onClick={() => setGenerationMethod('ai')}>
               <Sparkles className="w-4 h-4 mr-2" />AI-Generated (Unique)
             </Button>
@@ -500,18 +503,18 @@ export function StepConfigure() {
           <div className="space-y-3">
             <label className="text-sm font-medium">Letter Format</label>
             <div className="space-y-2">
-              <div className={`p-4 rounded-lg border cursor-pointer transition-all ${combineItemsPerBureau ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => setCombineItemsPerBureau(true)}>
-                <div className="flex items-center gap-3">
-                  <div className={`w-4 h-4 rounded-full border-2 ${combineItemsPerBureau ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
-                  <div><p className="font-medium">Combined Letter per Bureau (Recommended)</p><p className="text-sm text-muted-foreground">{totalSelected} items combined into {selectedBureaus.length} letter(s) - one per bureau</p></div>
-                </div>
-              </div>
-              <div className={`p-4 rounded-lg border cursor-pointer transition-all ${!combineItemsPerBureau ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => setCombineItemsPerBureau(false)}>
-                <div className="flex items-center gap-3">
-                  <div className={`w-4 h-4 rounded-full border-2 ${!combineItemsPerBureau ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
-                  <div><p className="font-medium">Individual Letter per Item</p><p className="text-sm text-muted-foreground">{totalSelected * selectedBureaus.length} separate letters - one per item per bureau</p></div>
-                </div>
-              </div>
+              <button type="button" aria-pressed={combineItemsPerBureau} className={`block w-full text-left p-4 rounded-lg border cursor-pointer transition-all ${combineItemsPerBureau ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => setCombineItemsPerBureau(true)}>
+                <span className="flex items-center gap-3">
+                  <span className={`w-4 h-4 rounded-full border-2 ${combineItemsPerBureau ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
+                  <span><span className="block font-medium">Combined Letter per Bureau (Recommended)</span><span className="block text-sm text-muted-foreground">{totalSelected} items combined into {selectedBureaus.length} letter(s) - one per bureau</span></span>
+                </span>
+              </button>
+              <button type="button" aria-pressed={!combineItemsPerBureau} className={`block w-full text-left p-4 rounded-lg border cursor-pointer transition-all ${!combineItemsPerBureau ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => setCombineItemsPerBureau(false)}>
+                <span className="flex items-center gap-3">
+                  <span className={`w-4 h-4 rounded-full border-2 ${!combineItemsPerBureau ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
+                  <span><span className="block font-medium">Individual Letter per Item</span><span className="block text-sm text-muted-foreground">{totalSelected * selectedBureaus.length} separate letters - one per item per bureau</span></span>
+                </span>
+              </button>
             </div>
           </div>
         )}

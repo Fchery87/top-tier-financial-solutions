@@ -1,4 +1,5 @@
-import { companyStrategyRefusal } from '@/lib/disputes/strategy-recipient';
+import { companyStrategyRefusal, goodwillCollectionRefusal } from '@/lib/disputes/strategy-recipient';
+import { REASON_CODE_DESCRIPTIONS } from '@/lib/letter-rendering/letter-prompt-data';
 import { lintRefusalBody } from '@/lib/letter-rendering/lint-refusal';
 import { isCompanyDispute, isGoodwillRequest } from '@/lib/dispute-policy-decision';
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
@@ -151,7 +152,8 @@ async function postHandler(request: NextRequest) {
     // Reason codes are chosen by staff. They are never inferred from the
     // free-text dispute reason.
     const normalizedReasonCodes: string[] = Array.isArray(reasonCodes)
-      ? reasonCodes.filter((code: unknown): code is string => typeof code === 'string' && code.length > 0)
+      // An unknown code is dropped, so it never counts as a reason.
+      ? reasonCodes.filter((code: unknown): code is string => typeof code === 'string' && Object.hasOwn(REASON_CODE_DESCRIPTIONS, code))
       : [];
     // A goodwill letter asks a creditor for a courtesy and states no reason.
     if (normalizedReasonCodes.length === 0 && !isGoodwillRequest({ targetRecipient, escalationPath, disputeType, methodology })) {
@@ -232,6 +234,8 @@ async function postHandler(request: NextRequest) {
       if (negativeItem.disposition === 'not_disputing') {
         return NextResponse.json(NOT_DISPUTABLE_BODY, { status: 409 });
       }
+      const goodwillRefusal = goodwillCollectionRefusal({ methodology, disputeType }, [negativeItem.itemType]);
+      if (goodwillRefusal) return NextResponse.json({ error: goodwillRefusal }, { status: 400 });
     }
     if (canonicalItemKind === 'personal_info' || canonicalItemKind === 'inquiry') {
       const table = canonicalItemKind === 'personal_info' ? personalInfoDisputes : inquiryDisputes;

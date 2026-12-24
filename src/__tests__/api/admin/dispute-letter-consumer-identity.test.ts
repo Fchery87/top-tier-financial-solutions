@@ -168,6 +168,7 @@ describe('POST /api/workspace/disputes/generate-letter consumer identity', () =>
       disputeItems: [...SINGLE_ITEM_BODY.disputeItems, second],
       combineItems: true,
       generationMethod: 'template',
+      reasonCodesByItem: { 'neg-1': ['verification_required'], 'neg-2': ['verification_required'] },
       perItemInstructions: { 'neg-1': 'I paid this.\nEnclosures: receipt' },
     });
 
