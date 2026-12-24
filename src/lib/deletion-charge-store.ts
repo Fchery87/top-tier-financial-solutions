@@ -308,6 +308,14 @@ type LetterPlan = {
 
 const letterOf = (entry: DetectionCandidate) => ({ sentAt: entry.disputeSentAt, responseReceivedAt: entry.disputeResponseReceivedAt, round: entry.disputeRound });
 
+/** A letter sent after an earlier one was answered "deleted" did not cause that removal, so it never takes its charge. */
+function sentAfterRemoval(letter: DetectionCandidate, all: DetectionCandidate[], guards: Parameters<typeof letterStanding>[1]): boolean {
+  const { identity } = candidateIdentity(letter);
+  return all.some((other) => other.answeredDeleted && other.disputeId !== letter.disputeId && letterStanding(letterOf(other), guards) < 2
+    && letter.disputeSentAt !== null && other.disputeResponseReceivedAt !== null && letter.disputeSentAt > other.disputeResponseReceivedAt
+    && candidateIdentity(other).identity === identity);
+}
+
 /** One account at one bureau a results letter can prove was removed. */
 export type LetterItem = { disputeId: string; negativeItemId?: string; bureau?: SpecificBureau };
 
@@ -336,7 +344,7 @@ export async function listLetterTargets(input: { clientId: string; engagementId:
   const listed = new Set<string>();
   const items: LetterTarget[] = [];
   const guards = await loadBillingGuards(input.engagementId);
-  const ordered = [...candidates].sort((a, b) => compareLetters(letterOf(a), letterOf(b), guards));
+  const ordered = candidates.filter((entry) => !sentAfterRemoval(entry, candidates, guards)).sort((a, b) => compareLetters(letterOf(a), letterOf(b), guards));
   for (const candidate of ordered) {
     // Several letters can cover one account and bureau; the earliest sent that can be billed comes first and is the one offered.
     const { identity, isIn } = candidateIdentity(candidate);
@@ -405,8 +413,11 @@ export async function recordLetterProof(input: {
     const { identity, computed, isIn } = candidateIdentity(candidate);
     // A letter sent before the fee terms gives way to a later one that can be billed, so it must not set the round.
     if (letterStanding(letterOf(candidate), guards) > 0) {
-      billable ??= new Set((await loadEngagementCandidates(input.engagementId)).candidates
-        .filter((entry) => letterStanding(letterOf(entry), guards) === 0).map((entry) => candidateIdentity(entry).identity));
+      if (!billable) {
+        const { candidates: all } = await loadEngagementCandidates(input.engagementId);
+        billable = new Set(all.filter((entry) => letterStanding(letterOf(entry), guards) === 0 && !sentAfterRemoval(entry, all, guards))
+          .map((entry) => candidateIdentity(entry).identity));
+      }
       if (isIn(billable)) return refuse(409, 'LATER_LETTER_APPLIES', 'A later letter covers a selected item and is the one to bill. Reopen this window and pick the item again.');
     }
 

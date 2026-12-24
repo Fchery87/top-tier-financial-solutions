@@ -31,6 +31,8 @@ export interface DetectionCandidate {
   baselineReportDate: Date | null;
   disputeSentAt: Date | null;
   disputeResponseReceivedAt: Date | null;
+  /** The dispute was recorded as answered "deleted". */
+  answeredDeleted?: boolean;
   /**
    * A staff-added item with no parsed account behind it: its baseline is the item's own values,
    * so a charge for it always needs review.
@@ -348,6 +350,7 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
       creditAccountId: negativeItems.creditAccountId,
       sentAt: disputes.sentAt,
       responseReceivedAt: disputes.responseReceivedAt,
+      outcome: disputes.outcome,
       baselineReportId: negativeItems.creditReportId,
       baselineVersion: reportVersion,
       baselineReportDate: creditReports.reportDate,
@@ -477,6 +480,7 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
         disputeSentAt: row.sentAt,
         disputeResponseReceivedAt: row.responseReceivedAt ?? null,
         siblingItemIds,
+        ...(row.outcome === 'deleted' && row.responseReceivedAt ? { answeredDeleted: true } : {}),
         ...(manual ? { manual: true } : {}),
         ...(notNegativeAtBureau ? { notNegativeAtBureau: true } : {}),
         ...(itemTypesDisagree ? { itemTypesDisagree: true } : {}),

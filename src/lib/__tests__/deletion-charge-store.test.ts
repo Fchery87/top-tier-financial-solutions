@@ -351,6 +351,21 @@ describe('recordLetterProof', () => {
       expect(dbMock.insert).not.toHaveBeenCalled();
     });
 
+    it('keeps its charge when the later letter went out after the bureau had already removed the account', async () => {
+      const removed = early({ disputeResponseReceivedAt: new Date('2024-01-15'), answeredDeleted: true });
+      dbMock.select.mockReturnValueOnce(queryChain([]));
+      detectionMock.loadEngagementCandidates.mockResolvedValue({ candidates: [removed, later()], skipped: [] });
+      detectionMock.loadDisputeCandidates.mockResolvedValue([removed]);
+      dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
+      const { listLetterTargets, recordLetterProof } = await import('@/lib/deletion-charge-store');
+      await expect(listLetterTargets({ clientId: 'c1', engagementId: 'e1' })).resolves.toMatchObject({ items: [{ disputeId: 'early' }] });
+      await expect(recordLetterProof(base())).resolves.toMatchObject({ result: 'created', created: 1 });
+      // Answered before the fee terms: the earlier removal is not billable work, so the later letter stands.
+      dbMock.select.mockReturnValueOnce(queryChain([]));
+      detectionMock.loadEngagementCandidates.mockResolvedValue({ candidates: [early({ disputeResponseReceivedAt: new Date('2023-12-28'), answeredDeleted: true }), later()], skipped: [] });
+      await expect(listLetterTargets({ clientId: 'c1', engagementId: 'e1' })).resolves.toMatchObject({ items: [{ disputeId: 'later' }] });
+    });
+
     it('still counts when it is the only letter, or the later one covers another bureau', async () => {
       detectionMock.loadDisputeCandidates.mockResolvedValue([early()]);
       detectionMock.loadEngagementCandidates.mockResolvedValue({ candidates: [early(), later({ bureau: 'equifax' })], skipped: [] });
