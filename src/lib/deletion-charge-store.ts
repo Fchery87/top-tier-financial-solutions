@@ -24,6 +24,7 @@ import { validateProofFile } from '@/lib/deletion-proof-file';
 import { deletionPriceFor } from '@/lib/fee-terms';
 import { deleteFromR2, uploadToR2 } from '@/lib/r2-storage';
 import { decideRoundReady } from '@/lib/round-invoice';
+import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { loadLiveInvoicedRounds } from '@/lib/round-invoice-rounds';
 import type { SpecificBureau } from '@/lib/tradeline-matching';
 import { Refused } from '@/lib/refused';
@@ -88,10 +89,11 @@ async function isRoundReady(engagementId: string, round: number): Promise<boolea
   const liveInvoicedRounds = await loadLiveInvoicedRounds(db, engagementId);
   if (!decideRoundReady({ round, charges, liveInvoicedRounds, allDisputesAnswered: true })) return false;
   const roundDisputes = await db
-    .select({ responseReceivedAt: disputes.responseReceivedAt })
+    .select({ responseReceivedAt: disputes.responseReceivedAt, escalationPath: disputes.escalationPath, disputeType: disputes.disputeType, methodology: disputes.methodology })
     .from(disputes)
     .where(and(eq(disputes.serviceEngagementId, engagementId), round === 1 ? or(eq(disputes.round, 1), isNull(disputes.round)) : eq(disputes.round, round)));
-  return roundDisputes.every((dispute) => dispute.responseReceivedAt !== null);
+  // Only a bureau owes an answer on the clock; a creditor or collector letter never holds the draft back.
+  return roundDisputes.every((dispute) => isCompanyDispute(dispute) || dispute.responseReceivedAt !== null);
 }
 
 export async function reviewCharge(input: {

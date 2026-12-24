@@ -1,13 +1,14 @@
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, max, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clientIdentityDocuments, clients, creditReports, disputeCycles, disputes, inquiryDisputes, negativeItems, personalInfoDisputes, serviceEngagements } from '@/db/schema';
+import { clientIdentityDocuments, clients, creditReports, deletionCharges, disputeCycles, disputes, inquiryDisputes, negativeItems, personalInfoDisputes, serviceEngagements } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { selectPrimaryEngagement } from '@/lib/client-workspace/stage-steps';
 import { decideAddToRound, parseSelection, removeFromRound, trayCounts, type RoundRefusal, type SelectionEntry } from '@/lib/next-round';
 import { readableCreditorName } from '@/lib/db-encryption';
 import { isCompanyDispute } from '@/lib/dispute-policy-decision';
+import { loadLiveInvoicedRounds } from '@/lib/round-invoice-rounds';
 import { PERSONAL_INFORMATION_NAME } from '@/lib/disputes/typed-subject';
 import { getSecondaryBureau } from '@/lib/secondary-bureaus';
 import { loadEffectiveNegativeItems } from '@/lib/report-view/effective-items';
@@ -109,7 +110,11 @@ export async function roundEngagementFor(
   return resolveRoundEngagement(engagements, reportEngagementId);
 }
 
-/** Next round number: one past the highest bureau round or cycle number used. A company letter is no bureau round. */
+/**
+ * Next round number: one past the highest bureau round or cycle number used, and past every round already billed. A
+ * company letter is no bureau round, but a removal it won is billed under its round number, and a later bureau round
+ * with that number could not be invoiced.
+ */
 async function nextCycleNumber(tx: Tx, engagementId: string): Promise<number> {
   const rows = await tx
     .select({ round: disputes.round, escalationPath: disputes.escalationPath, disputeType: disputes.disputeType, methodology: disputes.methodology })
@@ -117,7 +122,9 @@ async function nextCycleNumber(tx: Tx, engagementId: string): Promise<number> {
     .where(eq(disputes.serviceEngagementId, engagementId));
   const highestRound = Math.max(0, ...rows.filter(row => !isCompanyDispute(row)).map(row => row.round ?? 0));
   const [cycles] = await tx.select({ value: max(disputeCycles.cycleNumber) }).from(disputeCycles).where(eq(disputeCycles.serviceEngagementId, engagementId));
-  return Math.max(highestRound, cycles?.value ?? 0) + 1;
+  const [charged] = await tx.select({ value: max(deletionCharges.disputeRound) }).from(deletionCharges).where(eq(deletionCharges.serviceEngagementId, engagementId));
+  const invoiced = await loadLiveInvoicedRounds(tx, engagementId);
+  return Math.max(highestRound, cycles?.value ?? 0, charged?.value ?? 0, ...invoiced) + 1;
 }
 
 /**

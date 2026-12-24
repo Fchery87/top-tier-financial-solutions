@@ -91,6 +91,31 @@ describe('reviewCharge', () => {
     await expect(reviewCharge(input())).resolves.toMatchObject({ status: 409, code: 'INVALID_TRANSITION' });
   });
 
+  it('does not wait for a company letter’s answer before drafting the round invoice', async () => {
+    arrange(charge());
+    const verified = { disputeRound: 1, status: 'verified', invoiceLineItemId: null, reinsertionFlaggedAt: null };
+    dbMock.select
+      .mockReturnValueOnce(queryChain([verified]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([
+        { responseReceivedAt: now, escalationPath: 'bureau' },
+        { responseReceivedAt: null, escalationPath: 'collector' },
+      ]));
+    const { reviewCharge } = await import('@/lib/deletion-charge-store');
+    await expect(reviewCharge(input())).resolves.toMatchObject({ status: 'verified', roundReady: true });
+  });
+
+  it('still waits for a bureau dispute without an answer', async () => {
+    arrange(charge());
+    const verified = { disputeRound: 1, status: 'verified', invoiceLineItemId: null, reinsertionFlaggedAt: null };
+    dbMock.select
+      .mockReturnValueOnce(queryChain([verified]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([{ responseReceivedAt: null, escalationPath: 'bureau' }]));
+    const { reviewCharge } = await import('@/lib/deletion-charge-store');
+    await expect(reviewCharge(input())).resolves.toMatchObject({ roundReady: false });
+  });
+
   it('omits roundReady when rejecting', async () => {
     arrange(charge(), [{ id: 'dc1' }], false);
     const { reviewCharge } = await import('@/lib/deletion-charge-store');
