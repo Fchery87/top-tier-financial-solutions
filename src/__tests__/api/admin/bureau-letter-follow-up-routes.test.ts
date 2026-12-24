@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
-import { clients, disputes, evidencePackets } from '@/db/schema';
+import { clients, creditAccounts, disputes, evidencePackets, negativeItems } from '@/db/schema';
 
 // Ticket 21 review: the quick form and the escalation runner, with the real history loader and letter generator.
 const state = vi.hoisted(() => ({ disputeAnswers: [] as unknown[][], rows: new Map<unknown, unknown[]>() }));
@@ -166,6 +166,21 @@ describe('the escalation runner', () => {
     expect(saved.letterContent).toContain('The response deadline was 2/4/2026');
     expect(draftMock).not.toHaveBeenCalled();
     expect(insertMock.mock.calls[0][0].description).not.toMatch(/instead of AI/);
+  });
+
+  it('puts a possible earlier dispute in the review task, without naming the account', async () => {
+    const due = past();
+    const possible = past({ id: 'd0', negativeItemId: 'old-9', itemId: 'old-9', sentAt: new Date('2025-10-05T12:00:00.000Z'), responseDeadline: new Date('2025-11-04T12:00:00.000Z'),
+      letterContextSnapshot: JSON.stringify({ items: [{ id: 'old-9', kind: 'tradeline', creditorName: 'Alpha Collections' }] }) });
+    state.rows.set(negativeItems, [{ ...item, creditReportId: 'r2', creditAccountId: 'a2' }]);
+    state.rows.set(creditAccounts, [{ id: 'a2', clientId: 'client-1', creditReportId: 'r2', bureau: 'experian', creditorName: 'Alpha Collections', originalCreditor: null, accountNumber: 'XXXX4321', tradelineKey: null, dateOpened: null, balance: 50000 }]);
+    state.disputeAnswers = [[due], [], [possible, due], [due], []];
+
+    expect(await run()).toMatchObject({ escalated: 1 });
+
+    const { description } = insertMock.mock.calls[0][0];
+    expect(description).toContain('A dispute sent on 10/5/2025 may be about this account.');
+    expect(description).not.toContain('Alpha');
   });
 
   it('drafts nothing when a newer dispute of the item was verified', async () => {

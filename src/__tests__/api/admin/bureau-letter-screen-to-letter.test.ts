@@ -167,6 +167,27 @@ describe('wizard to printed bureau letter', () => {
     expect(generateLetterDraftMock).not.toHaveBeenCalled();
   });
 
+  it.each(['disputeId', 'dispute_id'])('does not let the request leave a sent dispute out of the history (%s)', async (key) => {
+    rowsByTable.set(disputes, [past('d1', 'neg-1', '2026-09-01', { responseDeadline: new Date('2099-01-05T12:00:00.000Z') })]);
+    const { status, json } = await generate({ ...wizardBody(), [key]: 'd1' });
+    expect(status).toBe(422);
+    expect(json).toMatchObject({ missing_fact: 'passed deadline' });
+  });
+
+  it('refuses an item as obsolete only when that item was disputed as obsolete', async () => {
+    const codes = (byItem: Record<string, string>) => ({ getItemReasonCode: (id: string) => byItem[id] });
+    expect((await generate(wizardBody(codes({ 'neg-1': 'obsolete', 'neg-2': 'verification_required' })))).json).toMatchObject({ missing_fact: 'reporting-period end', error: expect.stringContaining('Bank One') });
+    const swapped = await generate(wizardBody(codes({ 'neg-1': 'verification_required', 'neg-2': 'obsolete' })));
+    expect(swapped.json.error).toContain('Bank Two');
+    expect(swapped.json.error).not.toContain('Bank One');
+  });
+
+  it('asks for a reason for an account left out of the per-item list, rather than applying another\u2019s', async () => {
+    const body = wizardBody({ getItemReasonCode: (id: string) => id === 'neg-1' ? 'obsolete' : 'verification_required' });
+    const { json } = await generate({ ...body, reasonCodesByItem: { 'neg-2': ['verification_required'] } });
+    expect(json).toMatchObject({ code: 'REASON_REQUIRED', error: expect.stringContaining('Bank One') });
+  });
+
   it('masks a full account number typed as a fact', async () => {
     const { json } = await generate(wizardBody({
       staffFacts: { 'neg-1:experian': { field: 'account number', reported: '4111 1111 1111 1234', accurate: 'none', frivolousReason: '' } },

@@ -109,7 +109,11 @@ export function useGenerateDisputeLetters({
   setCurrentStep,
   reviewStepId,
 }: UseGenerateDisputeLettersOptions) {
-  const [generationFailure, setGenerationFailure] = React.useState<string | null>(null);
+  // Kept with its client: the message can name a creditor, so it never shows under another client.
+  const clientId = selectedClient?.id ?? null;
+  const [failure, setFailure] = React.useState<{ clientId: string | null; message: string } | null>(null);
+  const generationFailure = failure && failure.clientId === clientId ? failure.message : null;
+  const setGenerationFailure = React.useCallback((message: string | null) => setFailure(message === null ? null : { clientId, message }), [clientId]);
 
   const builderInput: LetterGenerationBuilderInput | null = React.useMemo(() => {
     if (!selectedClient) return null;
@@ -207,9 +211,13 @@ export function useGenerateDisputeLetters({
       effectiveSummary: analysisData?.summary || builderInput.effectiveSummary,
     };
 
-    // A half-filled wrong field is never dropped silently.
+    // AI analysis can add a high-risk code, so the claims are re-derived here.
+    const blocked = highRiskClaimTargets(input).map(confirmationFor).filter(isClaimBlocked);
+    const leftOut = new Set(options.readyOnly ? blocked.map(claim => claim.itemId) : []);
+
+    // A half-filled wrong field is never dropped silently. An item left out of this run is checked when it is generated.
     const partial = input.generationMethod === 'template'
-      ? staffFactTargets(input).find(target => isPartialWrongField(input.staffFacts?.[target.key]))
+      ? staffFactTargets(input).find(target => !leftOut.has(target.itemId) && isPartialWrongField(input.staffFacts?.[target.key]))
       : undefined;
     if (partial) {
       const message = `Fill in the field, the reported value and the accurate value for ${partial.label} (${partial.bureau}), or clear all three.`;
@@ -218,8 +226,6 @@ export function useGenerateDisputeLetters({
       return;
     }
 
-    // AI analysis can add a high-risk code, so the claims are re-derived here.
-    const blocked = highRiskClaimTargets(input).map(confirmationFor).filter(isClaimBlocked);
     if (blocked.length > 0 && !options.readyOnly) {
       toast.error(`Client confirmation is needed before these letters can be generated. ${blocked.map(claimBlockerText).join('; ')}.`);
       return;
@@ -247,7 +253,8 @@ export function useGenerateDisputeLetters({
         console.error(request.combined ? 'Error generating combined letter:' : 'Error generating letter:', error);
         // A creditor or collector letter has no bureau, so it is named by its creditor.
         const company = request.body.targetRecipient === 'creditor' || request.body.targetRecipient === 'collector';
-        const message = `Could not generate the ${(company && request.items[0]?.creditorName) || request.bureau} letter: ${error instanceof Error ? error.message : 'Unknown error'}`;
+        const accountName = !company && !request.combined && request.items[0]?.creditorName ? ` for ${request.items[0].creditorName}` : '';
+        const message = `Could not generate the ${(company && request.items[0]?.creditorName) || request.bureau} letter${accountName}: ${error instanceof Error ? error.message : 'Unknown error'}`;
         toast.error(message);
         failures.push(message);
       },
@@ -261,7 +268,7 @@ export function useGenerateDisputeLetters({
       return;
     }
     setCurrentStep(reviewStepId);
-  }, [builderInput, confirmationFor, generateLettersFromPlan, refreshClientConfirmation, setCurrentStep, reviewStepId]);
+  }, [builderInput, confirmationFor, generateLettersFromPlan, refreshClientConfirmation, setCurrentStep, setGenerationFailure, reviewStepId]);
 
   const factTargets = React.useMemo(() => (builderInput ? staffFactTargets(builderInput) : []), [builderInput]);
 

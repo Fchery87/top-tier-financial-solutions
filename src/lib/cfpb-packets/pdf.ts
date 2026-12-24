@@ -6,19 +6,18 @@ import {
   PDFDocument,
   PDFInvalidObjectParsingError,
   PDFParsingError,
-  StandardFonts,
   UnexpectedObjectTypeError,
   type PDFFont,
 } from 'pdf-lib';
 
 import { appendPdfEnclosure } from '@/lib/mail-dispatch/pdf';
-import { winAnsiSafe } from '@/lib/pdf-text';
+import { embedPacketFont, winAnsiSafe } from '@/lib/pdf-text';
 import type { Enclosure } from '@/lib/mail-dispatch';
 
 const LETTER: [number, number] = [612, 792];
 
 function addTextPage(pdf: PDFDocument, font: PDFFont, rawHeading: string, rawText: string) {
-  // Helvetica throws on a character outside WinAnsi (a creditor name such as "Łódź"); the packet JSON keeps the exact text.
+  // Only a character the font lacks is replaced; the packet JSON keeps the exact text.
   const heading = winAnsiSafe(font, rawHeading);
   const text = winAnsiSafe(font, rawText);
   const page = pdf.addPage(LETTER);
@@ -83,7 +82,7 @@ export async function renderCfpbEvidenceBundle(input: {
   files: Enclosure[];
 }): Promise<Uint8Array> {
   const pdf = await PDFDocument.create();
-  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const font = await embedPacketFont(pdf);
   addTextPage(pdf, font, 'CFPB Regulator Complaint Packet', input.narrative);
   for (const letter of input.letters) addTextPage(pdf, font, `Prior Dispute Letter — ${letter.disputeId}`, letter.text);
   for (const file of input.files) {

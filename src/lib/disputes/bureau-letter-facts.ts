@@ -51,11 +51,12 @@ export interface LoadBureauLetterFactsInput {
   items: BureauFactsItem[];
   staffFacts?: Record<string, StaffItemFacts>;
   findingsByItem?: Record<string, string[]>;
-  excludeDisputeId?: string | null;
   requestedDisputeType?: string | null;
   round?: number;
   /** The codes staff or the automation chose, without those added from findings. */
   reasonCodes: string[];
+  /** The codes chosen for one item, in place of the letter's. */
+  reasonCodesByItem?: Record<string, string[]>;
   now: Date;
 }
 
@@ -211,7 +212,7 @@ export async function loadBureauLetterFacts(input: LoadBureauLetterFactsInput): 
   const sent = await db.select().from(disputes)
     .where(and(eq(disputes.clientId, input.clientId), isNotNull(disputes.sentAt)));
   const history = sent
-    .filter(row => row.clientId === input.clientId && row.sentAt && row.id !== input.excludeDisputeId
+    .filter(row => row.clientId === input.clientId && row.sentAt
       && row.bureau.toLowerCase() === bureau && isBureauDispute(row))
     .sort((a, b) => a.sentAt!.getTime() - b.sentAt!.getTime());
   const outcomes = history.length > 0
@@ -253,7 +254,7 @@ export async function loadBureauLetterFacts(input: LoadBureauLetterFactsInput): 
       newFacts,
       staff,
       reportingPeriod: periods.get(item.id),
-      obsoleteChosen: input.reasonCodes.includes('obsolete'),
+      obsoleteChosen: (input.reasonCodesByItem && Object.hasOwn(input.reasonCodesByItem, item.id) ? input.reasonCodesByItem[item.id] : input.reasonCodes).includes('obsolete'),
       findings: input.findingsByItem?.[item.id] ?? [],
     };
   }
