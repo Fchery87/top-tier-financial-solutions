@@ -179,6 +179,7 @@ describe('recordLetterProof', () => {
     detectionMock.assertPayPerDeleteEngagement.mockResolvedValue({ ok: true, clientId: 'c1' });
     detectionMock.loadBillingGuards.mockResolvedValue({ legacyCutoff: null, termsLockedAt: new Date('2024-01-01') });
     detectionMock.loadDisputeCandidates.mockResolvedValue([candidate()]);
+    detectionMock.loadEngagementCandidates.mockResolvedValue({ candidates: [], skipped: [] });
     detectionMock.loadNewestCoveringReport.mockResolvedValue(null);
     dbMock.select.mockReturnValue(queryChain([{ id: 'b1', version: '1' }, { id: 'r9', version: '2' }]));
   });
@@ -364,6 +365,15 @@ describe('recordLetterProof', () => {
       dbMock.select.mockReturnValueOnce(queryChain([]));
       detectionMock.loadEngagementCandidates.mockResolvedValue({ candidates: [early({ disputeResponseReceivedAt: new Date('2023-12-28'), answeredDeleted: true }), later()], skipped: [] });
       await expect(listLetterTargets({ clientId: 'c1', engagementId: 'e1' })).resolves.toMatchObject({ items: [{ disputeId: 'later' }] });
+    });
+
+    it('is refused, before any upload, when the picked letter went out after the removal', async () => {
+      const removed = early({ disputeResponseReceivedAt: new Date('2024-01-15'), answeredDeleted: true });
+      detectionMock.loadEngagementCandidates.mockResolvedValue({ candidates: [removed, later()], skipped: [] });
+      detectionMock.loadDisputeCandidates.mockResolvedValue([later()]);
+      const { recordLetterProof } = await import('@/lib/deletion-charge-store');
+      await expect(recordLetterProof(base())).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'EARLIER_LETTER_APPLIES' });
+      expect(uploadMock).not.toHaveBeenCalled();
     });
 
     it('still counts when it is the only letter, or the later one covers another bureau', async () => {

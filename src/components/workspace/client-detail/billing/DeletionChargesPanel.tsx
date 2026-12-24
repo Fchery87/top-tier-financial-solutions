@@ -39,6 +39,7 @@ const BACKFILL_SKIP_LABEL: Record<string, string> = {
   no_response_date: 'no response date recorded',
   covered_by_legacy_invoice: 'already billed on a legacy invoice',
   not_a_checkable_item: 'not a checkable disputed item',
+  removed_by_earlier_letter: 'an earlier letter had already removed the account',
   several_items_without_report: 'the letter covered several accounts or bureaus; needs a newer report or a bureau letter',
   fee_terms_not_locked: 'fee terms not locked',
   still_present: 'still on the newer report',

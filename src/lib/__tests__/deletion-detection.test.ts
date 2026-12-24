@@ -454,6 +454,43 @@ describe('every account and bureau a sent letter covers', () => {
     });
   });
 
+  describe('a letter sent after an earlier one was answered deleted', () => {
+    const bureauLetter = { bureau: 'experian', escalationPath: 'bureau', disputeType: 'standard', methodology: 'factual' };
+    const removed = (o: object = {}) => row({ ...bureauLetter, outcome: 'deleted', responseReceivedAt: new Date('2024-02-20'), ...o });
+    const after = (o: object = {}) => row({ ...bureauLetter, disputeId: 'd-9', round: 2, sentAt: new Date('2024-03-10'), ...o });
+    const guards = { legacyCutoff: null, termsLockedAt: new Date('2024-02-01') };
+    const ex = [reported('a-ex', 'experian')];
+
+    it('leaves the charge with the earlier letter, even one sent before the terms', async () => {
+      const { candidates } = await load([removed(), after()], ex);
+      expect(charged(candidates, { guards })).toEqual([['d-1', 'n-1', 'experian', 'needs_review']]);
+    });
+
+    it('can still earn it when its own report, newer than the answer, listed the account', async () => {
+      const { candidates } = await load([removed(), after()], ex);
+      const relisted = candidates.map((entry) => (entry.disputeId === 'd-9' ? { ...entry, baselineReportDate: new Date('2024-03-01') } : entry));
+      expect(charged(relisted, { guards })).toEqual([['d-9', 'n-1', 'experian', 'detected']]);
+    });
+
+    const inquiry = JSON.stringify({ items: [{ id: 'n-1' }, { id: 'inquiry-1' }] });
+    it.each([
+      ['a second account', [removed(), removed({ negativeItemId: 'n-2', creditAccountId: 'b-ex' })], [...ex, reported('b-ex', 'experian', 'k2')]],
+      ['an account that could not be checked', [removed(), removed({ negativeItemId: 'n-2', creditAccountId: 'gone' })], ex],
+      ['an inquiry', [removed({ letterContextSnapshot: inquiry })], ex],
+      ['a second bureau', [row({ outcome: 'deleted', responseReceivedAt: new Date('2024-02-20') })], [...ex, reported('a-tu', 'transunion')]],
+    ])('does not trust the answer when the earlier letter also covered %s', async (_name, letters, accounts) => {
+      const { candidates } = await load([...letters, after()], accounts);
+      expect(candidates.some((entry) => entry.answeredDeleted)).toBe(false);
+      expect(charged(candidates, { guards })).toContainEqual(['d-9', 'n-1', 'experian', 'detected']);
+    });
+
+    it('trusts it when the snapshot lists two items stored for one account', async () => {
+      const snapshot = JSON.stringify({ items: [{ id: 'n-1' }, { id: 'n-3' }] });
+      const { candidates } = await load([removed({ letterContextSnapshot: snapshot })], ex, [item('n-1', 'a-ex'), item('n-3', 'a-ex')]);
+      expect(candidates).toMatchObject([{ answeredDeleted: true }]);
+    });
+  });
+
   it('names a missing send date only for bureaus no dated letter covers', async () => {
     const dated = row({ disputeId: 'd-0', bureau: 'experian', escalationPath: 'bureau', disputeType: 'standard', methodology: 'factual' });
     const { skipped } = await load([dated, row({ sentAt: null })], [reported('a-ex', 'experian'), reported('a-tu', 'transunion')]);

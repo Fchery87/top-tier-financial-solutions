@@ -239,3 +239,35 @@ export function compareLetters(
   const sent = (at: Date | null | undefined) => at?.getTime() ?? Number.MAX_SAFE_INTEGER;
   return letterStanding(a, guards) - letterStanding(b, guards) || sent(a.sentAt) - sent(b.sentAt) || (a.round ?? Number.MAX_SAFE_INTEGER) - (b.round ?? Number.MAX_SAFE_INTEGER);
 }
+
+type LetterCandidate = {
+  disputeId: string;
+  bureau: SpecificBureau;
+  baseline: MatchRow;
+  negativeItemId: string;
+  siblingItemIds?: string[];
+  baselineReportDate: Date | null;
+  disputeSentAt: Date | null;
+  disputeResponseReceivedAt: Date | null;
+  disputeRound: number;
+  answeredDeleted?: boolean;
+};
+
+export const letterOf = (entry: LetterCandidate) => ({ sentAt: entry.disputeSentAt, responseReceivedAt: entry.disputeResponseReceivedAt, round: entry.disputeRound });
+
+/**
+ * A letter sent after an earlier one was answered "deleted" did not cause that removal, so it never takes its charge
+ * (ADR 0006). When the later letter's own report is newer than that answer, the account was still listed: any removal
+ * after it is a new one, which the later letter can have caused.
+ */
+export function sentAfterRemoval(letter: LetterCandidate, all: LetterCandidate[], guards: Parameters<typeof letterStanding>[1]): boolean {
+  const sentAt = letter.disputeSentAt;
+  if (!sentAt) return false;
+  const { identity } = candidateIdentity(letter);
+  return all.some((other) => {
+    const removedAt = other.disputeResponseReceivedAt;
+    return Boolean(other.answeredDeleted && removedAt && other.disputeId !== letter.disputeId && sentAt > removedAt
+      && !(letter.baselineReportDate && letter.baselineReportDate > removedAt)
+      && letterStanding(letterOf(other), guards) < 2 && candidateIdentity(other).identity === identity);
+  });
+}
