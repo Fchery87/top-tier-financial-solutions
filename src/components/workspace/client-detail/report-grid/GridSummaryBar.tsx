@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { GridSummary } from '@/lib/report-view/bureau-grid-model';
 import type { GridComparison } from '@/lib/report-comparison';
+import { comparisonGaps } from '@/lib/report-comparison-notes';
 import { BUREAU_COLUMNS } from './types';
 
 function Stat({ label, value }: { label: string; value: number }) {
@@ -20,10 +21,13 @@ function ComparisonLine({ comparison }: { comparison: GridComparison }) {
     return <p className="text-sm text-muted-foreground">No earlier completed report to compare with</p>;
   }
   return (
-    <p className="text-sm">
-      <span className="text-muted-foreground">Compared with the previous report: </span>
-      {comparison.newCount} new · {comparison.removedCount} removed · {comparison.changedCount} changed
-    </p>
+    <>
+      <p className="text-sm">
+        <span className="text-muted-foreground">Compared with the previous report: </span>
+        {comparison.newCount} new · {comparison.removedCount} removed · {comparison.changedCount} changed
+      </p>
+      {comparisonGaps(comparison).map((note) => <p key={note} className="text-sm text-warning">{note}</p>)}
+    </>
   );
 }
 
