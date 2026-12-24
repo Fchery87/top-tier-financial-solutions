@@ -109,8 +109,19 @@ export function WizardModals() {
                       if (gone > 0) toast.info(`${gone} saved account${gone === 1 ? ' is' : 's are'} no longer on this client's file and ${gone === 1 ? 'was' : 'were'} left out.`);
                       setSelectedItems(kept);
                     }
-                    if (draft.selectedPersonalItems) setSelectedPersonalItems(draft.selectedPersonalItems);
-                    if (draft.selectedInquiryItems) setSelectedInquiryItems(draft.selectedInquiryItems);
+                    // A draft keeps ids only, so what left the file is told by kind and count.
+                    if (draft.selectedPersonalItems) {
+                      const kept = keepLoadedItems(draft.selectedPersonalItems, 'personal');
+                      const gone = draft.selectedPersonalItems.length - kept.length;
+                      if (gone > 0) toast.info(`${gone} saved personal information item${gone === 1 ? ' is' : 's are'} no longer on this client's file and ${gone === 1 ? 'was' : 'were'} left out.`);
+                      setSelectedPersonalItems(kept);
+                    }
+                    if (draft.selectedInquiryItems) {
+                      const kept = keepLoadedItems(draft.selectedInquiryItems, 'inquiry');
+                      const gone = draft.selectedInquiryItems.length - kept.length;
+                      if (gone > 0) toast.info(`${gone} saved inquir${gone === 1 ? 'y is' : 'ies are'} no longer on this client's file and ${gone === 1 ? 'was' : 'were'} left out.`);
+                      setSelectedInquiryItems(kept);
+                    }
                     if (draft.activeTab) setActiveTab(draft.activeTab);
                     if (draft.itemDisputeInstructions) {
                       if (Array.isArray(draft.itemDisputeInstructions)) setItemDisputeInstructions(new Map(draft.itemDisputeInstructions));

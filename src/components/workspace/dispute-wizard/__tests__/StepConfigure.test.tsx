@@ -147,3 +147,26 @@ describe('StepConfigure settings with no policy effect', () => {
     expect(screen.queryByRole('combobox', { name: /recipient/i })).not.toBeInTheDocument();
   });
 });
+
+describe('StepConfigure a creditor name close to a saved one', () => {
+  const addresses = [{ normalizedName: 'portfolio recovery associates llc', entityType: 'collector', street: '1 Sample Road', city: 'Dallas', state: 'TX', zip: '75201' }];
+  const show = async (creditorName: string) => {
+    global.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ addresses }), { status: 200 })) as typeof fetch;
+    useWizardContextMock.mockReturnValue({ ...buildContext('collector'), selectedItems: ['item-1'], negativeItems: [{ id: 'item-1', creditor_name: creditorName, item_type: 'collection' }] });
+    render(<StepConfigure />);
+    await waitFor(() => expect(screen.getByText(/Dallas, TX/)).toBeInTheDocument());
+  };
+
+  it('warns that it may be the same company, and uses neither address for it', async () => {
+    await show('Portfolio Recovery');
+
+    expect(screen.getByTestId('similar-creditor-warning')).toHaveTextContent('“Portfolio Recovery” may be the same company as the saved “portfolio recovery associates llc”');
+    expect(screen.getByTestId('similar-creditor-warning')).toHaveTextContent('not used for it');
+  });
+
+  it('says nothing when the name is saved as written', async () => {
+    await show('Portfolio Recovery Associates LLC');
+
+    expect(screen.queryByTestId('similar-creditor-warning')).not.toBeInTheDocument();
+  });
+});

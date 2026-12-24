@@ -37,6 +37,8 @@ export function CfpbComplaintPacket({ disputeId }: { disputeId: string }) {
     <textarea id="cfpb-narrative" readOnly value={packet.narrative} className="min-h-48 w-full rounded-md border border-border bg-background p-3 text-sm" />
     <h4 className="text-sm font-semibold">Prior CRA chronology</h4>
     <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr><th className="p-2">Bureau</th><th className="p-2">Round</th><th className="p-2">Sent</th><th className="p-2">Tracking</th><th className="p-2">Outcome</th></tr></thead><tbody>{packet.timeline.map(entry => <tr key={`${entry.bureau}-${entry.sent_at}-${entry.tracking_number}`} className="border-t border-border"><td className="p-2">{entry.bureau}</td><td className="p-2">{entry.round ?? '—'}</td><td className="p-2">{entry.sent_at?.slice(0, 10) ?? '—'}</td><td className="p-2">{entry.tracking_number ?? '—'}</td><td className="p-2">{entry.outcome ?? '—'}</td></tr>)}</tbody></table></div>
-    <h4 className="text-sm font-semibold">Unresolved Objective Findings</h4><ul className="list-disc space-y-1 pl-5 text-sm">{packet.findings.length ? packet.findings.map(finding => <li key={`${finding.bureau}-${finding.text}`}>{finding.bureau}: “{finding.text}”</li>) : <li>No unresolved Objective Findings were recorded.</li>}</ul>
+    <h4 className="text-sm font-semibold">For staff only: findings quoted in the narrative</h4>
+    <p className="text-xs text-muted-foreground">For your review. The narrative above already quotes these. Do not copy this list or this heading into the complaint.</p>
+    <ul className="list-disc space-y-1 pl-5 text-sm">{packet.findings.length ? packet.findings.map(finding => <li key={`${finding.bureau}-${finding.text}`}>{finding.bureau}: “{finding.text}”</li>) : <li>No findings are on record for this item, so the narrative points to the earlier disputes.</li>}</ul>
   </section>;
 }

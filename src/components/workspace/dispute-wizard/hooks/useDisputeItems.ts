@@ -28,6 +28,7 @@ export function useDisputeItems({ getGenerationMethod, setSelectedClient, setIte
   const [selectedReportId, setSelectedReportId] = React.useState<string | null>(null);
   const loadedClientIdRef = React.useRef<string | null>(null);
   const loadedItemIdsRef = React.useRef<ReadonlySet<string> | null>(null);
+  const loadedNamedIdsRef = React.useRef<{ personal: ReadonlySet<string>; inquiry: ReadonlySet<string> } | null>(null);
   const selectedItemsRef = React.useRef(selectedItems);
   React.useEffect(() => { selectedItemsRef.current = selectedItems; }, [selectedItems]);
 
@@ -43,6 +44,8 @@ export function useDisputeItems({ getGenerationMethod, setSelectedClient, setIte
         loadedItemIdsRef.current = loadedIds;
         setPersonalInfoItems(data.personal_info_disputes || []);
         setInquiryItems(data.inquiry_disputes || []);
+        const ids = (rows: Array<{ id: string }> | undefined) => new Set((rows ?? []).map(row => row.id));
+        loadedNamedIdsRef.current = { personal: ids(data.personal_info_disputes), inquiry: ids(data.inquiry_disputes) };
         if (loadedClientIdRef.current !== clientId) {
           setSelectedItems([]);
           setSelectedPersonalItems([]);
@@ -70,13 +73,17 @@ export function useDisputeItems({ getGenerationMethod, setSelectedClient, setIte
 
   /** The saved ids that are still on the loaded client's file; all of them when nothing has loaded to check against. */
   const keepLoadedItems = React.useCallback(
-    (ids: string[]) => ids.filter(id => loadedItemIdsRef.current?.has(id) ?? true),
+    (ids: string[], kind: 'account' | 'personal' | 'inquiry' = 'account') => {
+      const loaded = kind === 'account' ? loadedItemIdsRef.current : loadedNamedIdsRef.current?.[kind];
+      return ids.filter(id => loaded?.has(id) ?? true);
+    },
     [],
   );
 
   const handleSelectClient = React.useCallback((client: Client) => {
     loadedClientIdRef.current = null;
     loadedItemIdsRef.current = null;
+    loadedNamedIdsRef.current = null;
     setSelectedClient(client);
     setSelectedItems([]);
     setSelectedPersonalItems([]);

@@ -12,7 +12,7 @@ import { HighRiskConfirmationPanel } from './HighRiskConfirmationPanel';
 import { StaffFactsFields } from './StaffFactsFields';
 import { businessDate } from '@/lib/letter-rendering/letter-dates';
 import { dunningWindowNotice, isCompleteRecipientAddress } from '@/lib/non-bureau-dispute';
-import { normalizeCreditorName } from '@/lib/creditor-name';
+import { maySameCompany, normalizeCreditorName } from '@/lib/creditor-name';
 import { companyRecipientForItem, isCompanyRecipient, selectedForStrategy, strategyFits, unsuitedItems } from './services/strategyFit';
 import { BUREAUS, PRESET_DISPUTE_INSTRUCTIONS, SECONDARY_BUREAUS, type RecipientAddress } from './types';
 import { needsStaffReason } from './services/buildLetterGenerationPayload';
@@ -119,6 +119,12 @@ export function StepConfigure() {
   });
   const listedEntityTypes: string[] = addressees.length > 0 ? addressees.map(entry => entry.entityType) : [recipientEntityType];
   const listedAddresses = recipientAddresses.filter(address => listedEntityTypes.includes(address.entityType));
+  // A creditor with no address under its own name, but one under a name that looks like it. Staff decide; nothing is matched.
+  const savedNames = [...new Set(recipientAddresses.map(address => normalizeCreditorName(address.normalizedName)))];
+  const similarNames = [...new Set(selected.filter(item => item.kind === 'tradeline').map(item => item.name))].flatMap(creditor => {
+    if (!creditor || savedNames.includes(normalizeCreditorName(creditor))) return [];
+    return savedNames.filter(saved => maySameCompany(creditor, saved)).map(saved => ({ creditor, saved }));
+  });
 
   async function createInlineRecipient(event: React.FormEvent) {
     event.preventDefault();
@@ -303,6 +309,11 @@ export function StepConfigure() {
               {listedAddresses.length > 0 && (
                 <ul className="space-y-1 text-xs text-muted-foreground">
                   {listedAddresses.map(address => <li key={`${address.normalizedName}-${address.street}`}>{address.normalizedName} — {address.city}, {address.state}</li>)}
+                </ul>
+              )}
+              {similarNames.length > 0 && (
+                <ul data-testid="similar-creditor-warning" role="status" className="space-y-1 text-xs text-warning">
+                  {similarNames.map(({ creditor, saved }) => <li key={`${creditor}-${saved}`}>“{creditor}” may be the same company as the saved “{saved}”. The saved address is not used for it. Check before you add another.</li>)}
                 </ul>
               )}
               <p className="text-xs text-muted-foreground">Each letter is sent to the address saved for its own creditor. A creditor with no saved address is refused until you add one here.</p>
