@@ -336,6 +336,8 @@ export function encryptDisputeData(data: Record<string, unknown>) {
 
 /** `disputes.letter_content` and `dispute_letter_revisions.content` for a write: encrypted once, byte-exact. */
 export function encryptLetterContent(content: string): string {
+  // Text already in envelope form is kept only when it opens; otherwise it would be stored and never be readable.
+  if (classifyCiphertextValue(content) === 'ciphertext') readableLetterContent(content);
   const ciphertext = encryptOnce(content);
   if (!ciphertext) throw new Error('Refusing to store an empty letter');
   return ciphertext;

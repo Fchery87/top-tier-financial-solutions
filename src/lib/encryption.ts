@@ -121,7 +121,7 @@ export function classifyCiphertextValue(value: unknown): CiphertextClassificatio
   const trimmed = value.trim();
   if (WHITESPACE_PATTERN.test(value)) {
     const compact = value.replace(/\s+/g, '');
-    if (isStrictCiphertextString(compact) || ENVELOPE_OPENING_PATTERN.test(compact)) return 'damaged';
+    if (isStrictCiphertextString(compact) || ENVELOPE_OPENING_PATTERN.test(compact) || endsAsV3Envelope(compact.split(':'))) return 'damaged';
   }
   if (trimmed.length === 0 || WHITESPACE_PATTERN.test(trimmed)) return 'plain';
 
@@ -388,15 +388,18 @@ function isValidLegacyCbcShape(value: string): boolean {
   return unexpectedPart === undefined && isExactHex(ivHex, 16) && isNonEmptyHex(encryptedHex);
 }
 
+function endsAsV3Envelope(parts: string[]): boolean {
+  const [iv, tag, payload] = parts.slice(-3);
+  return parts[0] === 'v3' && parts.length >= 5
+    && isExactHex(iv, GCM_IV_BYTES) && isExactHex(tag, GCM_TAG_BYTES) && isHexOrEmpty(payload);
+}
+
 function isDamagedV3Envelope(parts: string[]): boolean {
   if (parts.length < 3) return false;
   const keyId = parts[1];
   // A key id that is missing, invalid or split by a stray colon: the last three fields still show a whole envelope.
   // Prose never does.
-  const [iv, tag, payload] = parts.slice(-3);
-  if (parts.length >= 5 && isExactHex(iv, GCM_IV_BYTES) && isExactHex(tag, GCM_TAG_BYTES) && isHexOrEmpty(payload)) {
-    return true;
-  }
+  if (endsAsV3Envelope(parts)) return true;
   if (!KEY_ID_PATTERN.test(keyId)) return false;
   if (parts.length >= 4 && isExactHex(parts[2], GCM_IV_BYTES)) {
     return true;

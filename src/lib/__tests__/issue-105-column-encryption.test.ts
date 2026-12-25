@@ -327,6 +327,8 @@ describe('Issue #105 column encryption (a)-(h)', () => {
         amount: undefined,
       });
       expect(() => encryptLetterContent(truncatedV3)).toThrow();
+      // Envelope-shaped, but not sealed with a key we hold.
+      expect(() => encryptLetterContent(UNREADABLE_V3)).toThrow();
     });
 
     it('isolates an unreadable letter on GET /api/portal/letters so healthy letters still load and refuses approving the bad one', async () => {
