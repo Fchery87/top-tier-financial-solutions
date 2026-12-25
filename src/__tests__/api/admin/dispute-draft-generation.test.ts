@@ -91,6 +91,7 @@ describe('POST /api/workspace/disputes/drafts/generate', () => {
           itemType: 'collection',
         }],
         reasonCodes: ['verification_required'],
+        generationMethod: 'ai',
       }),
     }));
 

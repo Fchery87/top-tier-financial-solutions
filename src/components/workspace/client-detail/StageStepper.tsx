@@ -81,7 +81,7 @@ export function StageStepper({ stage, round, clientId, engagementId = null, acti
                 {done && <span className="sr-only">Done</span>}
               </span>
               {current && (
-                <span className="text-xs text-muted-foreground">
+                <span className="text-xs text-foreground">
                   {stageCaption(stage)}
                   {group === 'active' && round != null ? ` · Round ${round}` : ''}
                 </span>

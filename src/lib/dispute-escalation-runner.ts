@@ -4,7 +4,6 @@ import { db } from '@/db/client';
 import { clients, disputes, negativeItems, creditAccounts, systemSettings, tasks } from '@/db/schema';
 import { lockRestorationEngagementShared, soleActiveRestorationEngagementId } from '@/lib/engagement-active';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
-import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { upsertJsonSetting } from '@/lib/settings-service';
 import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { buildEscalationPlan, type EscalationPlan } from '@/lib/dispute-automation';
@@ -17,7 +16,6 @@ import { bureauLetterReasons } from '@/lib/disputes/bureau-letter-reasons';
 import { lockRoundItem } from '@/lib/next-round-store';
 import { BureauTemplateRefusedError, bureauItemLabel, type BureauRefusalFact } from '@/lib/bureau-letter-templates';
 import { loadBureauLetterFacts, prepareBureauLetter, type PreparedBureauLetter } from '@/lib/disputes/bureau-letter-facts';
-import { TEMPLATE_USED_NOTICE } from '@/lib/letter-generation-notice';
 import { loadEffectiveNegativeItemsWithAccounts } from '@/lib/report-view/effective-items';
 
 export const ESCALATION_LAST_RUN_SETTING_KEY = 'automation.dispute_escalations.last_run';
@@ -216,7 +214,8 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
   }
 
   // Staff read these in the review task, which is stored as plain text: the account is not named there.
-  const letterWarnings = (prepared?.warnings ?? []).map(warning => ` ${warning.replaceAll(bureauItemLabel(negativeItem), 'this account')}`).join('');
+  const accountLabel = bureauItemLabel(negativeItem);
+  const letterWarnings = (prepared?.warnings ?? []).map(warning => ` ${accountLabel ? warning.replaceAll(accountLabel, 'this account') : warning}`).join('');
 
   if (dryRun) return { kind: 'would_escalate' };
 
@@ -230,16 +229,6 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
   const letterReasons = plan.targetRecipient === 'bureau'
     ? await bureauLetterReasons({ clientId: dispute.clientId, itemIds: [negativeItem.id], bureau: dispute.bureau, round: letterParams.round, reasonCodes: letterParams.reasonCodes })
     : { reasonCodes: letterParams.reasonCodes, metro2Violations: undefined, findingsByItem: {} as Record<string, string[]> };
-  // The template writes a follow-up and a complaint, so no library letter is credited.
-  const librarySelection = prepared?.followUp || plan.targetRecipient === 'cfpb' ? undefined : await selectLibraryForGeneration({
-    round: letterParams.round,
-    targetRecipient: letterParams.targetRecipient,
-    bureau: letterParams.itemData.bureau,
-    itemType: letterParams.itemData.itemType,
-    reasonCodes: letterReasons.reasonCodes,
-    methodology: letterParams.methodology,
-  });
-
   let generation;
   try {
     // A CFPB complaint states the recorded history; it is never refused for it.
@@ -262,7 +251,8 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
       },
       reasonCodes: letterReasons.reasonCodes,
       metro2Violations: letterReasons.metro2Violations,
-      librarySelection,
+      // Automatic and one-click drafts are written from the template; no AI provider is called.
+      templateOnly: true,
     });
   } catch (error) {
     if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'LETTER_LINT_BLOCKED') {
@@ -326,7 +316,6 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
         amount: negativeItem.amount,
         dateReported: negativeItem.dateReported?.toISOString(),
       }],
-      selection: librarySelection,
     }, tx);
 
     await tx
@@ -343,7 +332,7 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
       id: randomUUID(),
       clientId: dispute.clientId,
       title: `Review auto-escalated dispute R${plan.nextRound}`,
-      description: `${getTaskMarker(dispute.id)} Verify and send drafted escalation ${draft.disputeId} for ${dispute.bureau}.${generation.source === 'template' ? ` ${TEMPLATE_USED_NOTICE}` : ''}${letterWarnings}`,
+      description: `${getTaskMarker(dispute.id)} Verify and send drafted escalation ${draft.disputeId} for ${dispute.bureau}.${letterWarnings}`,
       status: 'todo',
       priority: 'high',
       dueDate: createdAt,

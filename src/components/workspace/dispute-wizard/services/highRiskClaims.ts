@@ -9,7 +9,7 @@ import {
 } from '@/lib/high-risk-claim-registry';
 import { BUREAUS, SECONDARY_BUREAUS, type DisputeItemKind, type DisputeItemPayload, type HighRiskItemClaim, type NegativeItem } from '../types';
 import type { LetterGenerationBuilderInput, SelectedDisputeItemEntry } from '../types/letter-generation';
-import { buildSelectedDisputeItems, disputeItemKey, entryReasonCodes } from './buildLetterGenerationPayload';
+import { buildSelectedDisputeItems, disputeItemKey, entryReasonCodes, itemGetsLetter } from './buildLetterGenerationPayload';
 
 /** One (item, claim type) that needs the client's confirmation, before its state is known. */
 export type HighRiskClaimTarget = Omit<HighRiskItemClaim, 'confirmation' | 'loading'>;
@@ -30,9 +30,9 @@ function entryLabel(entry: SelectedDisputeItemEntry): string {
   return entry.payload.creditorName || 'Unnamed item';
 }
 
-/** Every high-risk claim on the selected items, one per (item, claim type). */
+/** Every high-risk claim on the items that will get a letter, one per (item, claim type). */
 export function highRiskClaimTargets(input: LetterGenerationBuilderInput): HighRiskClaimTarget[] {
-  return buildSelectedDisputeItems(input).flatMap(entry => {
+  return buildSelectedDisputeItems(input).filter(entry => itemGetsLetter(input, entry)).flatMap(entry => {
     const claimTypes = Array.from(new Set(entryReasonCodes(input, entry).filter(isHighRiskClaimType)));
     return claimTypes.map(claimType => ({
       key: `${disputeItemKey(entry.kind, entry.payload.id)}:${claimType}`,

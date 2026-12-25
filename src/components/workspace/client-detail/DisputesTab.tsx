@@ -19,11 +19,13 @@ import {
   buildCreateDisputeRequestBody,
   CREATE_DISPUTE_REASON_OPTIONS,
   CREATE_DISPUTE_RECIPIENT_OPTIONS,
-  CREATE_DISPUTE_TYPE_OPTIONS,
+  disputeTypeNeedsReasonCode,
+  disputeTypesForItem,
   recipientsForDisputeType,
   type CreateDisputeRecipient,
 } from './buildCreateDisputeRequestBody';
 import { HeldFindingsPanel } from './HeldFindingsPanel';
+import { companyRecipientLabel } from '@/lib/dispute-recipient-label';
 
 interface DisputesTabProps {
   clientId: string;
@@ -53,6 +55,8 @@ export function DisputesTab({
     ? ''
     : item.dispute_reason || `This ${formatItemType(item.item_type).toLowerCase()} is inaccurate and should be removed.`;
 
+  const needsReasonCode = disputeTypeNeedsReasonCode(disputeType);
+
   const handleTypeChange = (type: string) => {
     setDisputeType(type);
     setTargetRecipient(recipientsForDisputeType(type)[0]);
@@ -71,7 +75,7 @@ export function DisputesTab({
   };
 
   const handleSubmitDispute = async () => {
-    if (!selectedNegativeItem || !disputeReasonCode) return;
+    if (!selectedNegativeItem || (needsReasonCode && !disputeReasonCode)) return;
     setCreatingDispute(true);
     try {
       const response = await fetch('/api/workspace/disputes', {
@@ -178,7 +182,7 @@ export function DisputesTab({
                     <div>
                       <p className="text-sm font-medium">{dispute.dispute_reason}</p>
                       <p className="text-xs text-muted-foreground">
-                        {dispute.bureau.toUpperCase()} • Round {dispute.round === 0 ? '0 (initial)' : dispute.round} • {dispute.dispute_type}
+                        {companyRecipientLabel(dispute) ?? dispute.bureau.toUpperCase()} • Round {dispute.round === 0 ? '0 (initial)' : dispute.round} • {dispute.dispute_type}
                         {dispute.item_kind && ` • ${dispute.item_kind.replace('_', ' ')}`}
                       </p>
                     </div>
@@ -211,7 +215,7 @@ export function DisputesTab({
                 <div>
                   <label htmlFor="dispute-type" className="text-sm font-medium">Dispute Type</label>
                   <select id="dispute-type" value={disputeType} onChange={(e) => handleTypeChange(e.target.value)} className="w-full h-10 px-3 rounded-md border border-input bg-background text-sm">
-                    {CREATE_DISPUTE_TYPE_OPTIONS.map(option => (
+                    {disputeTypesForItem(selectedNegativeItem?.item_type ?? '').map(option => (
                       <option key={option.value} value={option.value}>{option.label}</option>
                     ))}
                   </select>
@@ -224,7 +228,7 @@ export function DisputesTab({
                     ))}
                   </select>
                 </div>
-                <div>
+                {needsReasonCode && <div>
                   <label htmlFor="dispute-reason-code" className="text-sm font-medium">Reason Code</label>
                   <select id="dispute-reason-code" value={disputeReasonCode} onChange={(e) => setDisputeReasonCode(e.target.value)} className="w-full h-10 px-3 rounded-md border border-input bg-background text-sm">
                     <option value="">Choose a reason code…</option>
@@ -232,14 +236,14 @@ export function DisputesTab({
                       <option key={option.code} value={option.code}>{option.label}</option>
                     ))}
                   </select>
-                </div>
+                </div>}
                 <div>
                   <label htmlFor="dispute-reason" className="text-sm font-medium">Dispute Reason</label>
                   <textarea id="dispute-reason" value={disputeReason} onChange={(e) => { setDisputeReason(e.target.value); setReasonTyped(e.target.value !== ''); }} placeholder={disputeType === 'goodwill' ? "What happened, in the client's words, and the courtesy adjustment requested..." : 'Reason for dispute...'} className="w-full min-h-[100px] px-3 py-2 text-sm rounded-md border border-input bg-background" />
                 </div>
                 <div className="flex gap-2 pt-4">
                   <Button variant="outline" className="flex-1" onClick={() => { setShowDisputeModal(false); setSelectedNegativeItem(null); }}>Cancel</Button>
-                  <Button className="flex-1" onClick={handleSubmitDispute} disabled={creatingDispute || !disputeReason.trim() || !disputeReasonCode}>
+                  <Button className="flex-1" onClick={handleSubmitDispute} disabled={creatingDispute || !disputeReason.trim() || (needsReasonCode && !disputeReasonCode)}>
                     {creatingDispute && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
                     Create Dispute
                   </Button>

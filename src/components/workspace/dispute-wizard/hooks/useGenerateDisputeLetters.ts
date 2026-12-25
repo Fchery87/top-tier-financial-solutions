@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { toast } from 'sonner';
-import { buildLetterGenerationPayload, buildSelectedDisputeItems, disputeItemKey, isPartialWrongField, staffFactTargets } from '../services/buildLetterGenerationPayload';
+import { buildLetterGenerationPayload, buildSelectedDisputeItems, disputeItemKey, isPartialWrongField, itemGetsLetter, staffFactTargets } from '../services/buildLetterGenerationPayload';
 import {
   claimBlockerText,
   HighRiskConfirmationRequiredError,
@@ -109,7 +109,11 @@ export function useGenerateDisputeLetters({
   setCurrentStep,
   reviewStepId,
 }: UseGenerateDisputeLettersOptions) {
-  const [generationFailure, setGenerationFailure] = React.useState<string | null>(null);
+  // Kept with its client: the message can name a creditor, so it never shows under another client.
+  const clientId = selectedClient?.id ?? null;
+  const [failure, setFailure] = React.useState<{ clientId: string | null; message: string } | null>(null);
+  const generationFailure = failure && failure.clientId === clientId ? failure.message : null;
+  const setGenerationFailure = React.useCallback((message: string | null) => setFailure(message === null ? null : { clientId, message }), [clientId]);
 
   const builderInput: LetterGenerationBuilderInput | null = React.useMemo(() => {
     if (!selectedClient) return null;
@@ -193,7 +197,7 @@ export function useGenerateDisputeLetters({
     if (!builderInput) return 0;
     const blocked = new Set(highRiskClaims.filter(isClaimBlocked).map(itemKeyOfClaim));
     return buildSelectedDisputeItems(builderInput)
-      .filter(entry => !blocked.has(disputeItemKey(entry.kind, entry.payload.id)))
+      .filter(entry => itemGetsLetter(builderInput, entry) && !blocked.has(disputeItemKey(entry.kind, entry.payload.id)))
       .length;
   }, [builderInput, highRiskClaims]);
 
@@ -236,32 +240,35 @@ export function useGenerateDisputeLetters({
       return;
     }
 
-    let firstFailure: string | null = null;
+    const failures: string[] = [];
     const { letters } = await generateLettersFromPlan(generationPlan.requests, {
       onError: (error, request) => {
         if (error instanceof HighRiskConfirmationRequiredError) {
           const message = `Could not generate the ${request.bureau} letter. ${error.message}`;
           toast.error(message);
-          firstFailure ??= message;
+          failures.push(message);
           for (const item of request.items) refreshClientConfirmation({ itemKind: item.kind, itemId: item.id });
           return;
         }
         console.error(request.combined ? 'Error generating combined letter:' : 'Error generating letter:', error);
         // A creditor or collector letter has no bureau, so it is named by its creditor.
         const company = request.body.targetRecipient === 'creditor' || request.body.targetRecipient === 'collector';
-        const message = `Could not generate the ${(company && request.items[0]?.creditorName) || request.bureau} letter: ${error instanceof Error ? error.message : 'Unknown error'}`;
+        const accountName = !company && !request.combined && request.items[0]?.creditorName ? ` for ${request.items[0].creditorName}` : '';
+        const message = `Could not generate the ${(company && request.items[0]?.creditorName) || request.bureau} letter${accountName}: ${error instanceof Error ? error.message : 'Unknown error'}`;
         toast.error(message);
-        firstFailure ??= message;
+        failures.push(message);
       },
     });
 
+    // Kept on screen after the toasts fade: a refused letter must not look like one that was never needed.
+    if (failures.length > 0) setGenerationFailure([...new Set(failures)].join('\n'));
     // Nothing to review, so stay on the configure step where the failure is shown.
     if (letters.length === 0) {
-      setGenerationFailure(firstFailure ?? 'No letters were generated. Check the selected items and try again.');
+      if (failures.length === 0) setGenerationFailure('No letters were generated. Check the selected items and try again.');
       return;
     }
     setCurrentStep(reviewStepId);
-  }, [builderInput, confirmationFor, generateLettersFromPlan, refreshClientConfirmation, setCurrentStep, reviewStepId]);
+  }, [builderInput, confirmationFor, generateLettersFromPlan, refreshClientConfirmation, setCurrentStep, setGenerationFailure, reviewStepId]);
 
   const factTargets = React.useMemo(() => (builderInput ? staffFactTargets(builderInput) : []), [builderInput]);
 
