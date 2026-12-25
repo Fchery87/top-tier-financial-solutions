@@ -57,6 +57,17 @@ describe('an inaccuracy claim in a goodwill letter', () => {
     'I challenge the accuracy of this entry.',
     'The address and balance are reported incorrectly.',
     'This information is not only wrong but old.',
+    'I dispute the late payment on my bank account.',
+    'I am disputing the late payment on my bank account.',
+    'I challenge the late payment on my bank account.',
+    'I do not dispute the balance, but the late payment is inaccurate.',
+    'I do not dispute the balance; the late payment is inaccurate.',
+    'I do not dispute the balance, and the late payment is inaccurate.',
+    'My bank had an outage, and the balance is not correct.',
+    'The date reported is wrong.',
+    'The date shown on my report is inaccurate.',
+    'The date listed on this entry is incorrect.',
+    'This account has an incorrect date.',
   ];
   const ALLOWED = [
     'I made a mistake and paid late.',
@@ -70,6 +81,7 @@ describe('an inaccuracy claim in a goodwill letter', () => {
     'Your representative gave me incorrect information about the due date.',
     'I agree the late payment was not reported in error.',
     'The autopay date was wrong, so my payment went out two days late.',
+    'My paycheck date was wrong, so I paid late.',
     'The late payment was a mistake on my part.',
   ];
 
@@ -139,6 +151,9 @@ describe('a softly worded bureau demand to a company', () => {
     'I want you to look again and investigate.',
     'I would like your office to open an investigation.',
     'I request an investigation.',
+    'Could you please consider opening an investigation?',
+    'Could you consider opening an investigation?',
+    'Please consider investigating this account.',
   ])('is refused: %s', (text) => {
     expect(lintLetterText(text, { nonBureau: true }).map(finding => finding.code)).toEqual(['bureau_demand_to_non_bureau']);
     expect(lintLetterText(text, { nonBureau: false })).toEqual([]);
@@ -190,10 +205,25 @@ describe('text after an Enclosures heading', () => {
     ['- Receipt\n\nPlease reinvestigate this account.'],
     ['- Receipt\nPlease reinvestigate this account.'],
     ['- Please reinvestigate this account.'],
+    ['- Please reinvestigate this account'],
+    ['- Kindly open an investigation'],
+    ['- I demand an investigation'],
+    ['- You must investigate this account'],
+    ['- Must investigate this account'],
+    ['- Demand immediate investigation'],
+    ['- Reinvestigate this account'],
+    ['- Investigate this account'],
+    ['- Delete this account under FCRA 611'],
+    ['- Remove this entry under FCRA 611'],
+    ['- Verify this balance under FCRA 611'],
     ['Please reinvestigate this account.'],
     ['Reinvestigate this account'],
   ])('is still checked: %j', (rest) => {
     expect(after(rest)).toEqual(['bureau_demand_to_non_bureau']);
+  });
+
+  it('checks a bulleted company-voice statement with no full stop', () => {
+    expect(after('- We represent Jane Sample')).toEqual(['company_voice']);
   });
 
   it.each(['Enclosures (2):', 'Attachments', 'Enclosures:'])('leaves names ending in a full stop, and bare file names, alone under %s', (heading) => {
@@ -239,6 +269,12 @@ describe('closings and headings written other ways', () => {
     const rewritten = 'Body again.\n\nSincerely,\n\nJane Sample\n\n**Enclosures:**\n- Invented affidavit';
     expect(keepEnclosureList(rewritten, stored)).toBe('Body again.\n\nSincerely,\n\nJane Sample\n\nEnclosures:\n- Receipt');
   });
+
+  it('keeps a bulleted sentence after an enclosure bullet under a bold heading when the stored letter had no attachments', () => {
+    const stored = 'Body.\n\nSincerely,\n\nJane Sample';
+    const rewritten = 'Body.\n\nSincerely,\n\nJane Sample\n\n**Enclosures:**\n- Receipt\n- Please call me after reviewing it.';
+    expect(keepEnclosureList(rewritten, stored)).toBe('Body.\n\nSincerely,\n\nJane Sample\n\n- Please call me after reviewing it.');
+  });
 });
 
 describe('a client whose surname is part of another name', () => {
@@ -258,12 +294,20 @@ describe('a client whose surname is part of another name', () => {
     ['I write on behalf of Ms. Sample.', 'Jane Sample'],
     ['I write on behalf of Ms. Jane Sample.', 'Jane Sample'],
     ['I write on behalf of Mrs. J. Sample.', 'Jane Sample'],
+    ['I write on behalf of J. Sample.', 'Jane Sample'],
     ['I am the authorized representative of Jane Sample.', 'Jane Sample'],
     ['We represent Mr. Cooper.', 'John Cooper'],
+    ['We represent Mr. J Jones.', 'J Jones'],
     ['Top Tier Financial Solutions, on behalf of the client.', 'Jane Cooper'],
     ['My client, Jane Cooper, disputes this.', 'Jane Cooper'],
   ])('is still refused: %s', (text, consumerName) => {
     expect(codes(text, consumerName)).toEqual(['company_voice']);
+  });
+
+  it.each([30, 5_000])('does not backtrack exponentially on a single-initial given name (%i repetitions)', (count) => {
+    const started = performance.now();
+    expect(codes(`We represent Mr. ${'J '.repeat(count)}Smith.`, 'J Jones')).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });
 

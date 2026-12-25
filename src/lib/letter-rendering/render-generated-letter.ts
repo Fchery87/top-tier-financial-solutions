@@ -141,17 +141,37 @@ export function hasSignOff(text: string): boolean {
   return text.split('\n').some(isSignOff);
 }
 
+const FILE_NAME = /\.(?:pdf|png|jpe?g|docx?|txt)$/i;
+/** A bullet item that reads as a request or statement rather than the name of an enclosed document. */
+const BULLET_REQUEST = /^(?:please|kindly|must|shall|investigate|re-?investigate|delete|remove|verify|conduct|perform|demand(?!\s+(?:letter|notice)\b))\b|^(?:i|you|we)(?:'[a-z]+)?\s|^(?:can|could|would|will)\s+you\b|^(?:my|our)\s+(?:client|firm|office|agency)\b|^warning\s*:|^note\s+(?:to|for)\s+staff\b/i;
+
+/** Whether a line is a bare file name (e.g. "Receipt.pdf"). */
+export const isEnclosureFileName = (line: string) => FILE_NAME.test(unbold(line));
+
+/** Whether a line is a bulleted enclosure entry (not a sentence, request or statement written as a bullet). */
+export function isEnclosureBullet(line: string): boolean {
+  const text = unbold(line);
+  if (!BULLET.test(text)) return false;
+  const item = text.replace(BULLET, '').trim();
+  if (!item) return false;
+  if (FILE_NAME.test(item)) return true;
+  if (/[.!?]$/.test(item) && !ABBREVIATION.test(item)) return false;
+  return !BULLET_REQUEST.test(item);
+}
+
 /** The line after the last of an enclosure list's own lines. */
 function enclosureListEnd(lines: string[], heading: number): number {
   let end = heading + 1;
   let gap = false;
   for (let index = heading + 1; index < lines.length; index += 1) {
-    const trimmed = lines[index].trim();
-    if (!trimmed) {
+    const text = unbold(lines[index]);
+    if (!text) {
       gap = end > heading + 1;
       continue;
     }
-    const listed = BULLET.test(trimmed) || (!gap && !AFTER_SIGNATURE.test(unbold(trimmed)) && !isProse(trimmed));
+    const listed = BULLET.test(text)
+      ? isEnclosureBullet(text)
+      : (!gap && !AFTER_SIGNATURE.test(text) && !isProse(text));
     if (!listed) break;
     end = index + 1;
   }

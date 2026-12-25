@@ -1,6 +1,6 @@
 import { COMPANY_NAME } from '@/lib/company';
 import { OWNERSHIP_CLAIM_TYPES } from '@/lib/high-risk-claim-registry';
-import { ABBREVIATION, isBareEnclosureHeading, PERSONAL_IDENTIFIER_LINE } from '@/lib/letter-rendering/render-generated-letter';
+import { isBareEnclosureHeading, isEnclosureBullet, isEnclosureFileName, PERSONAL_IDENTIFIER_LINE } from '@/lib/letter-rendering/render-generated-letter';
 
 export interface LetterLintItemContext {
   creditorName?: string;
@@ -61,8 +61,10 @@ const STAFF_GUIDANCE_PATTERNS = [
   /\bnote\s+(?:to|for)\s+staff\b/i,
   /\bfor\s+(?:staff|internal)\s+(?:use\s+)?only\b/i,
 ];
-/** Something the recipient would do: "investigate", or "open an investigation". */
-const INVESTIGATE = '(?:investigate\\b|(?:conduct|open|perform|complete|begin|start|make|do)\\s+(?:an?\\s+|the\\s+|your\\s+)?(?:\\w+\\s+)?investigation\\b)';
+/** Something the recipient would do: "investigate", "investigating", or "open/opening an investigation". */
+const INVESTIGATE = '(?:investigat(?:e|ing)\\b|(?:conduct(?:ing)?|open(?:ing)?|perform(?:ing)?|complet(?:e|ing)|begin(?:ning)?|start(?:ing)?|mak(?:e|ing)|do(?:ing)?)\\s+(?:an?\\s+|the\\s+|your\\s+)?(?:\\w+\\s+)?investigation\\b)';
+/** Words that introduce a fact or subordinate question rather than a request to act. */
+const NOT_A_REQUEST_WORD = 'not\\b|note\\b|that\\b|if\\b|whether\\b|why\\b|who\\b';
 /** Requests and claims that belong to a bureau dispute under FCRA 611 or 623. */
 const BUREAU_DEMAND_PATTERNS = [
   /(?:\bsection|§)\s*(?:611|623)\b/i,
@@ -75,11 +77,11 @@ const BUREAU_DEMAND_PATTERNS = [
   /\b(?:must|shall|required to|obligated to|demand(?:s|ing)?(?: that)?(?: you)?)\s+(?:\w+\s+){0,2}(?:investigate|verify|delete|remove)\b/i,
   // The same requests, worded softly. "Please review", "verify" or "remove" stay allowed: company letters ask those.
   // An investigation someone else made ("an insurance investigation delayed my pay") is not a request for one.
-  new RegExp(`\\b(?:please|kindly)\\s+(?:(?!not\\b|note\\b)[\\w']+\\s+){0,5}?${INVESTIGATE}`, 'i'),
-  new RegExp(`\\b(?:can|could|would|will)\\s+you\\s+(?:(?!not\\b|consider\\b)[\\w']+\\s+){0,4}?${INVESTIGATE}`, 'i'),
+  new RegExp(`\\b(?:please|kindly)\\s+(?:(?!${NOT_A_REQUEST_WORD})[\\w']+\\s+){0,5}?${INVESTIGATE}`, 'i'),
+  new RegExp(`\\b(?:can|could|would|will)\\s+you\\s+(?:(?!${NOT_A_REQUEST_WORD})[\\w']+\\s+){0,4}?${INVESTIGATE}`, 'i'),
   new RegExp(`\\bI(?:\\s+am|\\s+would)?\\s+(?:ask(?:ing)?|request(?:ing)?|want|need|like|appreciate)\\b[^.?!\\n]{0,30}\\b(?:you|your\\s+\\w+)\\s+(?:to\\s+)?(?:[\\w']+\\s+){0,3}?${INVESTIGATE}`, 'i'),
   /\bI(?:\s+am|\s+would)?\s+(?:ask(?:ing)?(?:\s+for)?|request(?:ing)?|want|need|like|appreciate)\s+(?:an?|your)\s+(?:(?:full|new|prompt|proper|thorough|complete|formal)\s+)?investigation\b/i,
-  /(?:^|[.!?]\s+)(?:conduct|open|perform|complete|begin|start)\s+(?:an?\s+)?(?:\w+\s+)?investigation\b/im,
+  /(?:^|[.!?]\s+)(?:[-*\u2022\u2013]\s+|\d+[.)]\s+)?(?:investigate\b|(?:conduct|open|perform|complete|begin|start)\s+(?:an?\s+)?(?:\w+\s+)?investigation\b)/im,
 ];
 /** How a bureau verified an item. A collector asked to validate a debt may fairly be asked the same. */
 const VERIFICATION_METHOD_PATTERNS = [
@@ -88,29 +90,49 @@ const VERIFICATION_METHOD_PATTERNS = [
 ];
 
 /** Claims that the reporting is wrong, which a goodwill request, conceding it is accurate, may not make. */
-const CLAIM_SUBJECT = '(?:account|information|entry|item|record|reporting|report|payment|lates?|balance|status|date|mark|notation|history)s?';
+const DIRECT_SUBJECT = '(?:account|information|entry|item|record|reporting|report|payment|lates?|balance|mark|notation|history)s?';
+const AMBIGUOUS_SUBJECT = '(?:dates?|status(?:es)?)';
+const INACCURACY_PREDICATE = '(?:\\s+(?:shown|listed|reported))?\\s+(?:is|are|was|were|has been|have been)\\s+(?:not only\\s+)?(?:being\\s+)?(?:reported\\s+)?'
+  + '(?:inaccurate(?:ly)?|incorrect(?:ly)?|erroneous(?:ly)?|false(?:ly)?|wrong(?:ly)?|in error|not\\s+(?:accurate|correct))\\b(?!\\s+of\\b)';
+/** An explicit dispute or challenge is never excused by a hardship word in the same clause. */
+const EXPLICIT_DISPUTE_PATTERNS = [
+  /\bI\s+(?:(?:am|formally|hereby)\s+){0,3}(?:disput(?:e|ing)|challeng(?:e|ing)(?!\s+myself\b))\b/i,
+  /\bchalleng(?:e|ing)\s+(?:the\s+)?(?:accuracy|validity|reporting)\b/i,
+];
 const INACCURACY_PATTERNS = [
-  new RegExp(`\\b${CLAIM_SUBJECT}\\b(?:\\s+(?:shown|listed|reported))?\\s+(?:is|are|was|were|has been|have been)\\s+(?:not only\\s+)?(?:being\\s+)?(?:reported\\s+)?`
-    + '(?:inaccurate(?:ly)?|incorrect(?:ly)?|erroneous(?:ly)?|false(?:ly)?|wrong(?:ly)?|in error|not\\s+(?:accurate|correct))\\b(?!\\s+of\\b)', 'i'),
+  new RegExp(`\\b${DIRECT_SUBJECT}\\b${INACCURACY_PREDICATE}`, 'i'),
   /\breport(?:ed|ing|s)?\b[^.\n]{0,30}\b(?:inaccurately|incorrectly|wrongly|erroneously|in error)\b/i,
-  /\b(?:inaccurate|incorrect|erroneous|false)\s+(?:\w+\s+)?(?:information|entry|item|record|reporting|payment|balance|status|date|data)\b/i,
-  /\bI\s+(?:(?:am|formally|hereby)\s+)*disput(?:e|ing)\b/i,
+  /\b(?:inaccurate|incorrect|erroneous|false)\s+(?:\w+\s+)?(?:information|entry|item|record|reporting|payment|balance|data)\b/i,
   /\breport(?:ing)?\s+(?:error|inaccuracy)\b/i,
   // "The late payment was a mistake" admits one, so only the reporting itself counts here.
   /\b(?:mark|entry|notation|reporting|record|item)\s+(?:is|was)\s+an?\s+(?:mistake|error)\b/i,
   /\bshould\s+(?:never|not)\s+have\s+been\s+report/i,
-  /\bchalleng(?:e|ing)\s+(?:the\s+)?(?:accuracy|validity|reporting)\b/i,
+];
+/** Ambiguous subjects such as a date count only when the clause is about the reporting itself. */
+const AMBIGUOUS_INACCURACY_PATTERNS = [
+  new RegExp(`\\b${AMBIGUOUS_SUBJECT}\\b${INACCURACY_PREDICATE}`, 'i'),
+  /\b(?:inaccurate|incorrect|erroneous|false)\s+(?:\w+\s+)?(?:dates?|status(?:es)?)\b/i,
 ];
 /** "I am not claiming this is inaccurate" is the opposite of a claim. */
 const NOT_A_CLAIM_PATTERN = /\b(?:not|never)\s+(?:\w+\s+){0,2}?(?:disput|claim|suggest|say|contend|challeng)\w*|\bno\s+(?:claim|dispute)\b|\bnot\s+(?!only\b)(?:\w+\s+){0,2}?(?:in error|inaccurate|incorrect|erroneous|wrong|false)(?:ly)?\b/i;
 /** Why a payment was late, such as an old address or what a representative said, says nothing about the reporting. */
 const HARDSHIP_PATTERN = /\b(?:address|phone|e-?mail|auto-?pay|bank|paperwork|routing|due\s+date|statements?|representative|agent|told|gave\s+me|sent\s+me)\b/i;
 const REPORTING_PATTERN = /\breport(?:ed|ing|s)?\b/i;
+const REPORTING_CONTEXT_PATTERN = /\b(?:account|report(?:ed|ing|s)?|entry|item|record|tradeline|bureau|credit|shown|listed)\b/i;
 
 const sentences = (text: string) => text.split(/(?<=[.!?])\s+|\n+/);
+const clauses = (sentence: string) => sentence.split(
+  /\s*;\s*|,\s*(?:but|and|yet|so|however|although|though|while|whereas)\b|\s+(?:but|however|although|though|whereas)\b/i,
+);
+function clauseClaimsInaccuracy(clause: string): boolean {
+  if (NOT_A_CLAIM_PATTERN.test(clause)) return false;
+  if (EXPLICIT_DISPUTE_PATTERNS.some(pattern => pattern.test(clause))) return true;
+  if (HARDSHIP_PATTERN.test(clause) && !REPORTING_PATTERN.test(clause)) return false;
+  if (INACCURACY_PATTERNS.some(pattern => pattern.test(clause))) return true;
+  return REPORTING_CONTEXT_PATTERN.test(clause) && AMBIGUOUS_INACCURACY_PATTERNS.some(pattern => pattern.test(clause));
+}
 const claimsInaccuracy = (text: string) => sentences(text)
-  .some(sentence => !NOT_A_CLAIM_PATTERN.test(sentence) && !(HARDSHIP_PATTERN.test(sentence) && !REPORTING_PATTERN.test(sentence))
-    && INACCURACY_PATTERNS.some(pattern => pattern.test(sentence)));
+  .some(sentence => clauses(sentence).some(clauseClaimsInaccuracy));
 
 /**
  * Claims about the FDCPA validation window in a debt-validation letter: whether it is open depends on when the client
@@ -180,12 +202,18 @@ const COMPANY_WORDS = '(?:financial|finance|bank|home|loans?|lending|mortgage|cr
  */
 function speaksFor(text: string, consumerName: string): boolean {
   const name = collapse(consumerName).trim();
+  if (!name) return false;
   const parts = name.split(' ').filter(part => !/^(?:jr|sr|ii|iii|iv)\.?$/.test(part));
   const surname = parts.pop() ?? name;
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const given = parts.flatMap(part => [escape(part), `${escape(part[0])}\\.?`]);
-  const before = given.length > 0 ? `(?:(?:${given.join('|')})\\s+)*` : '';
-  const person = `(?:${escape(name)}|(?:mr|ms|mrs|mx|miss)\\.?\\s+${before}${escape(surname)})(?![\\w'-])(?!\\s+${COMPANY_WORDS}\\b)`;
+  const given = [...new Set(parts.flatMap(part => {
+    const initial = `${escape(part[0])}\\.?`;
+    return part.replace(/\.+$/, '').length > 1 ? [escape(part), initial] : [initial];
+  }))];
+  const before = given.length > 0 ? `(?:(?:${given.join('|')})\\s+){0,${parts.length}}` : '';
+  const named = given.length > 0 ? `(?:(?:${given.join('|')})\\s+){1,${parts.length}}${escape(surname)}` : escape(name);
+  const titled = `(?:mr|ms|mrs|mx|miss)\\.?\\s+${before}${escape(surname)}`;
+  const person = `(?:${escape(name)}|${named}|${titled})(?![\\w'-])(?!\\s+${COMPANY_WORDS}\\b)`;
   return new RegExp(`\\b(?:on behalf of|(?:authori[sz]ed )?representative (?:of|for)|we represent) ${person}`).test(text);
 }
 
@@ -251,8 +279,7 @@ function withoutEnclosureList(letter: string): string {
       return false;
     }
     if (!listing || !text) return true;
-    listing = /\.(?:pdf|png|jpe?g|docx?|txt)$/i.test(text)
-      || (/^(?:[-*\u2022\u2013]|\d+[.)])\s/.test(text) && (!/[.!?]$/.test(text) || ABBREVIATION.test(text)));
+    listing = isEnclosureFileName(text) || isEnclosureBullet(text);
     return !listing;
   }).join('\n');
 }
