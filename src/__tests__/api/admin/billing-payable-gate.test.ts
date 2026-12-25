@@ -128,7 +128,7 @@ describe('POST /api/workspace/billing invoice creation', () => {
     expect(body).toEqual({
       code: 'INVOICE_NOT_PAYABLE',
       error: 'This engagement cannot be invoiced yet',
-      blockers: [{ kind: 'compliance_gate', message: 'The compliance gate has open checks: fee_terms_disclosed.' }],
+      blockers: [{ kind: 'compliance_gate', message: 'The compliance gate has open checks: Fee terms disclosed.' }],
     });
     expect(dbMock.transaction).not.toHaveBeenCalled();
   });

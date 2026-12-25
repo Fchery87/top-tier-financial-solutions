@@ -1,15 +1,16 @@
 'use client';
 
 import * as React from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { FileText } from 'lucide-react';
 import { toast } from 'sonner';
 import PortalLetterConsent from '@/components/portal/PortalLetterConsent';
 import PortalLetterPreview from '@/components/portal/PortalLetterPreview';
 import type { LetterForApproval } from '@/components/portal/types';
 
 /**
- * Dispute letters waiting for the client's approval. It fetches on its own because GET /api/portal/letters opens
- * the approval records it lists (a write), which a server render must not do.
+ * The latest round's dispute letters. Approval is optional and only offered before a letter is sent; nothing waits
+ * for it. It fetches on its own because GET /api/portal/letters opens the approval records it lists (a write), which
+ * a server render must not do.
  */
 export default function PortalLetterApprovals() {
   const [letters, setLetters] = React.useState<LetterForApproval[]>([]);
@@ -17,7 +18,8 @@ export default function PortalLetterApprovals() {
   const [approving, setApproving] = React.useState(false);
   const [selected, setSelected] = React.useState<LetterForApproval | null>(null);
 
-  const pending = React.useMemo(() => letters.filter((letter) => letter.status === 'pending'), [letters]);
+  const unsent = React.useMemo(() => letters.filter((letter) => !letter.sent), [letters]);
+  const pending = React.useMemo(() => unsent.filter((letter) => letter.status === 'pending'), [unsent]);
 
   const load = React.useCallback(async () => {
     try {
@@ -41,6 +43,11 @@ export default function PortalLetterApprovals() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ approval_id: letter.approval_id, dispute_id: letter.dispute_id, signature_text: signature.trim() }),
         });
+        // Sent since the page loaded: say so and show the letters as they are now.
+        if (response.status === 409) {
+          toast.error((await response.json()).error);
+          continue;
+        }
         if (!response.ok) {
           toast.error('We were unable to record your approval for all letters. Please try again or contact support.');
           return;
@@ -56,16 +63,16 @@ export default function PortalLetterApprovals() {
 
   return (
     <>
-      {pending.length > 0 && (
+      {unsent.length > 0 && (
         <button
           type="button"
-          onClick={() => setSelected(pending[0] || null)}
-          className="flex w-full items-start gap-3 border border-warning/40 bg-warning/10 p-4 text-left transition-colors hover:bg-warning/15"
+          onClick={() => setSelected(unsent[0] || null)}
+          className="flex w-full items-start gap-3 border border-border bg-card p-4 text-left transition-colors hover:bg-muted/60"
         >
-          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warning" aria-hidden="true" />
+          <FileText className="mt-0.5 h-5 w-5 shrink-0 text-secondary" aria-hidden="true" />
           <span>
-            <span className="block text-sm font-semibold text-foreground">{pending.length} letter{pending.length === 1 ? '' : 's'} need your approval</span>
-            <span className="mt-1 block text-sm text-muted-foreground">Review the proposed dispute letters before they are submitted.</span>
+            <span className="block text-sm font-semibold text-foreground">{unsent.length} letter{unsent.length === 1 ? '' : 's'} not sent yet</span>
+            <span className="mt-1 block text-sm text-muted-foreground">You can read {unsent.length === 1 ? 'it' : 'them'} now. You do not need to do anything.</span>
           </span>
         </button>
       )}

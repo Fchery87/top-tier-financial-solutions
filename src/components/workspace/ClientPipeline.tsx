@@ -13,6 +13,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { toast } from 'sonner';
+import { complianceCheckLabel } from '@/lib/compliance-gate';
 
 interface PipelineClient {
   id: string;
@@ -245,7 +246,7 @@ export function ClientPipeline() {
       });
       if (!response.ok) {
         const body = await response.json().catch(() => ({})) as { error?: string; blocking_checks?: string[] };
-        const blockers = body.blocking_checks?.length ? `: ${body.blocking_checks.join(', ')}` : '';
+        const blockers = body.blocking_checks?.length ? `: ${body.blocking_checks.map(complianceCheckLabel).join(', ')}` : '';
         toast.error(`${body.error || 'Failed to move the client'}${blockers}`);
         fetchPipeline();
       }

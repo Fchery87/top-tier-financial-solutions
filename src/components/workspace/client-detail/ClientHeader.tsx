@@ -21,6 +21,9 @@ const ALLOWED_TYPES = ['application/pdf', 'text/html', 'text/plain'];
 /** Name plus the case-wide actions: refresh, audit report and credit report upload. Contact data lives in the sidebar. */
 export interface HeaderScores { transunion: number | null; experian: number | null; equifax: number | null }
 
+/** Long enough for a large PDF; the pop-up cannot be closed while an upload is pending. */
+const UPLOAD_TIMEOUT_MS = 180_000;
+
 export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
   clientId: string;
   name: string;
@@ -65,7 +68,7 @@ export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
       formData.append('bureau', bureau);
       if (reportDate) formData.append('report_date', reportDate);
       if (annualDisclosure) formData.append('is_annual_disclosure', 'true');
-      const response = await fetch('/api/workspace/credit-reports/upload', { method: 'POST', body: formData });
+      const response = await fetch('/api/workspace/credit-reports/upload', { method: 'POST', body: formData, signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
       if (response.ok) {
         setShowUpload(false);
         setFile(null);
@@ -77,8 +80,10 @@ export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
         const body = await response.json().catch(() => ({}));
         toast.error(body.error || 'Upload failed');
       }
-    } catch {
-      toast.error('Upload failed');
+    } catch (error) {
+      // The server may still finish a report the browser stopped waiting for.
+      const timedOut = error instanceof DOMException && error.name === 'TimeoutError';
+      toast.error(timedOut ? 'The upload took too long. Check the Reports tab before trying again.' : 'Upload failed');
     } finally {
       setUploading(false);
     }
@@ -119,12 +124,12 @@ export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
 
       <Dialog
         open={showUpload}
-        onClose={() => setShowUpload(false)}
+        onClose={() => { if (!uploading) setShowUpload(false); }}
         title="Upload Credit Report"
         description="Upload a PDF or HTML credit report file."
         footer={
           <>
-            <Button variant="outline" onClick={() => setShowUpload(false)}>Cancel</Button>
+            <Button variant="outline" disabled={uploading} onClick={() => setShowUpload(false)}>Cancel</Button>
             <Button onClick={handleUpload} disabled={!file || uploading}>
               {uploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}
               Upload
@@ -140,7 +145,12 @@ export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
         </div>
         <div>
           <label htmlFor="upload-report-date" className="text-sm font-medium">Report Date (Optional)</label>
-          <Input id="upload-report-date" type="date" value={reportDate} onChange={(e) => setReportDate(e.target.value)} />
+          <Input id="upload-report-date" type="date" value={reportDate} onChange={(e) => setReportDate(e.target.value)} aria-describedby={reportDate ? undefined : 'upload-report-date-help'} />
+          {!reportDate && (
+            <p id="upload-report-date-help" className="mt-1 text-xs text-warning">
+              Without a date, this report may not be checked for deletions. We use the date in the file if it has one.
+            </p>
+          )}
         </div>
         <label className="flex items-start gap-2 text-sm">
           <input type="checkbox" className="mt-0.5 h-4 w-4 accent-secondary" checked={annualDisclosure} onChange={(e) => setAnnualDisclosure(e.target.checked)} />
