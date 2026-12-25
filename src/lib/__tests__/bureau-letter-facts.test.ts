@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { disputeOutcomes, disputes } from '@/db/schema';
+import { creditAccounts, disputeOutcomes, disputes, negativeItems } from '@/db/schema';
 
-const rows = vi.hoisted(() => ({ disputes: [] as Record<string, unknown>[], outcomes: [] as Record<string, unknown>[], queries: 0 }));
+const rows = vi.hoisted(() => ({
+  disputes: [] as Record<string, unknown>[],
+  outcomes: [] as Record<string, unknown>[],
+  negativeItems: [] as Record<string, unknown>[],
+  creditAccounts: [] as Record<string, unknown>[],
+  queries: 0,
+}));
 const itemsMock = vi.hoisted(() => vi.fn());
 const newFactsMock = vi.hoisted(() => vi.fn());
 const documentsMock = vi.hoisted(() => vi.fn());
@@ -12,7 +18,11 @@ vi.mock('@/db/client', () => ({
       from: (table: unknown) => ({
         where: async () => {
           rows.queries += 1;
-          return table === disputes ? rows.disputes : table === disputeOutcomes ? rows.outcomes : [];
+          if (table === disputes) return rows.disputes;
+          if (table === disputeOutcomes) return rows.outcomes;
+          if (table === negativeItems) return rows.negativeItems;
+          if (table === creditAccounts) return rows.creditAccounts;
+          return [];
         },
       }),
     }),
@@ -41,6 +51,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   rows.disputes = [];
   rows.outcomes = [];
+  rows.negativeItems = [];
+  rows.creditAccounts = [];
   rows.queries = 0;
   itemsMock.mockResolvedValue([]);
   newFactsMock.mockResolvedValue([]);
@@ -157,5 +169,155 @@ describe('loadBureauLetterFacts', () => {
   it('compares dates on the business calendar', async () => {
     const result = await load({ now: new Date('2026-12-24T02:00:00.000Z') });
     expect(result.facts['item-1'].today).toBe('2026-12-23');
+  });
+});
+
+describe('staff history answers tied to dispute ids', () => {
+  const combinedDispute = (id: string, sent: string, extra: Record<string, unknown> = {}) => dispute({
+    id,
+    negativeItemId: null,
+    itemId: null,
+    sentAt: new Date(`${sent}T12:00:00.000Z`),
+    responseReceivedAt: new Date(`${sent}T12:00:00.000Z`),
+    outcome: 'updated',
+    letterContextSnapshot: JSON.stringify({ items: [{ id: 'item-1', kind: 'tradeline' }, { id: 'item-2', kind: 'tradeline' }] }),
+    ...extra,
+  });
+
+  const setupUncertainMatches = () => {
+    rows.negativeItems = [
+      { id: 'old-1', clientId: 'client-1', creditReportId: 'r1', creditAccountId: 'a1', creditorName: 'Alpha', originalCreditor: null, amount: 50000 },
+      { id: 'item-1', clientId: 'client-1', creditReportId: 'r2', creditAccountId: 'a2', creditorName: 'Alpha', originalCreditor: null, amount: 50000 },
+    ];
+    rows.creditAccounts = [
+      { id: 'a1', clientId: 'client-1', creditReportId: 'r1', bureau: 'experian', creditorName: 'Alpha', originalCreditor: null, accountNumber: 'XXXX4321', tradelineKey: null, dateOpened: new Date('2024-03-10'), balance: 50000 },
+      { id: 'a2', clientId: 'client-1', creditReportId: 'r2', bureau: 'experian', creditorName: 'Alpha', originalCreditor: null, accountNumber: null, tradelineKey: null, dateOpened: null, balance: 50000 },
+    ];
+  };
+
+  it('applies earlierResult only when its disputeId matches the last combined dispute', async () => {
+    rows.disputes = [combinedDispute('d-comb-1', '2026-10-01')];
+    const result = await load({
+      staffFacts: { 'item-1': { earlierResult: { disputeId: 'd-comb-1', result: 'verified' } } },
+    });
+    expect(result.facts['item-1'].earlier[0].outcome).toBe('verified');
+  });
+
+  it('refuses earlierResult when a newer combined dispute was sent in between and returns the new dispute ref', async () => {
+    rows.disputes = [
+      combinedDispute('d-comb-1', '2026-10-01'),
+      combinedDispute('d-comb-2', '2026-11-05'),
+    ];
+    await expect(load({
+      staffFacts: { 'item-1': { earlierResult: { disputeId: 'd-comb-1', result: 'verified' } } },
+    })).rejects.toMatchObject({
+      code: 'BUREAU_TEMPLATE_REFUSED',
+      missingFact: 'response result',
+      message: expect.stringMatching(/history changed.*11\/5\/2026/i),
+      questions: [{
+        itemId: 'item-1',
+        bureau: 'experian',
+        kind: 'earlier_result',
+        disputes: [{ id: 'd-comb-2', sentDate: '2026-11-05' }],
+        historyChanged: true,
+      }],
+    });
+  });
+
+  it('refuses earlierResult when a newer single-item dispute was sent in between', async () => {
+    rows.disputes = [
+      combinedDispute('d-comb-1', '2026-10-01'),
+      dispute({ id: 'd-single-2', sentAt: new Date('2026-11-05T12:00:00.000Z'), outcome: 'verified' }),
+    ];
+    await expect(load({
+      staffFacts: { 'item-1': { earlierResult: { disputeId: 'd-comb-1', result: 'deleted' } } },
+    })).rejects.toMatchObject({
+      code: 'BUREAU_TEMPLATE_REFUSED',
+      missingFact: 'response result',
+      message: expect.stringMatching(/history changed.*11\/5\/2026/i),
+      questions: [{
+        itemId: 'item-1',
+        bureau: 'experian',
+        kind: 'earlier_result',
+        disputes: [],
+        historyChanged: true,
+      }],
+    });
+  });
+
+  it('applies differentItem only when disputeIds match every uncertain match exactly', async () => {
+    setupUncertainMatches();
+    rows.disputes = [
+      dispute({ id: 'u1', negativeItemId: 'old-1', itemId: 'old-1', sentAt: new Date('2026-12-10T12:00:00.000Z'), responseDeadline: new Date('2027-01-09T12:00:00.000Z') }),
+      dispute({ id: 'u2', negativeItemId: 'old-1', itemId: 'old-1', sentAt: new Date('2026-12-15T12:00:00.000Z'), responseDeadline: new Date('2027-01-14T12:00:00.000Z') }),
+    ];
+    const result = await load({
+      staffFacts: { 'item-1': { differentItem: { disputeIds: ['u1', 'u2'] } } },
+    });
+    expect(result.facts['item-1'].possibleEarlier).toEqual([]);
+  });
+
+  it('refuses differentItem when a newer uncertain match is uncovered and asks about all uncertain matches again', async () => {
+    setupUncertainMatches();
+    rows.disputes = [
+      dispute({ id: 'u1', negativeItemId: 'old-1', itemId: 'old-1', sentAt: new Date('2026-12-10T12:00:00.000Z'), responseDeadline: new Date('2027-01-09T12:00:00.000Z') }),
+      dispute({ id: 'u2', negativeItemId: 'old-1', itemId: 'old-1', sentAt: new Date('2026-12-15T12:00:00.000Z'), responseDeadline: new Date('2027-01-14T12:00:00.000Z') }),
+    ];
+    await expect(load({
+      staffFacts: { 'item-1': { differentItem: { disputeIds: ['u1'] } } },
+    })).rejects.toMatchObject({
+      code: 'BUREAU_TEMPLATE_REFUSED',
+      message: expect.stringMatching(/history changed.*12\/15\/2026/i),
+      questions: [{
+        itemId: 'item-1',
+        bureau: 'experian',
+        kind: 'different_item',
+        disputes: [
+          { id: 'u1', sentDate: '2026-12-10' },
+          { id: 'u2', sentDate: '2026-12-15' },
+        ],
+        historyChanged: true,
+      }],
+    });
+  });
+
+  it('refuses ids from another client without leaking the other client dispute date', async () => {
+    rows.disputes = [
+      combinedDispute('foreign-1', '2026-07-04', { clientId: 'client-2' }),
+    ];
+    let caught: unknown;
+    try {
+      await load({ staffFacts: { 'item-1': { earlierResult: { disputeId: 'foreign-1', result: 'verified' } } } });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({ code: 'BUREAU_TEMPLATE_REFUSED', missingFact: 'response result' });
+    expect((caught as Error).message).not.toContain('7/4/2026');
+    expect((caught as Error).message).not.toContain('foreign-1');
+
+    let caughtDiff: unknown;
+    try {
+      await load({ staffFacts: { 'item-1': { differentItem: { disputeIds: ['foreign-1'] } } } });
+    } catch (error) {
+      caughtDiff = error;
+    }
+    expect(caughtDiff).toMatchObject({ code: 'BUREAU_TEMPLATE_REFUSED' });
+    expect((caughtDiff as Error).message).not.toContain('7/4/2026');
+    expect((caughtDiff as Error).message).not.toContain('foreign-1');
+  });
+
+  it('refuses answers without dispute ids', async () => {
+    rows.disputes = [combinedDispute('d-comb-1', '2026-10-01')];
+    await expect(load({
+      staffFacts: { 'item-1': { earlierResult: { disputeId: '', result: 'verified' } } },
+    })).rejects.toMatchObject({ code: 'BUREAU_TEMPLATE_REFUSED', missingFact: 'response result' });
+
+    setupUncertainMatches();
+    rows.disputes = [
+      dispute({ id: 'u1', negativeItemId: 'old-1', itemId: 'old-1', sentAt: new Date('2026-12-10T12:00:00.000Z'), responseDeadline: new Date('2027-01-09T12:00:00.000Z') }),
+    ];
+    await expect(load({
+      staffFacts: { 'item-1': { differentItem: { disputeIds: [] } } },
+    })).rejects.toMatchObject({ code: 'BUREAU_TEMPLATE_REFUSED' });
   });
 });

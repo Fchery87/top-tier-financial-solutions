@@ -70,11 +70,24 @@ const wrongFieldSchema = z.strictObject({ field: typedText(200), reported: typed
   .transform(({ field, reported, accurate }) => ({
     field: maskLongNumbers(field), reported: maskLongNumbers(reported, field), accurate: maskLongNumbers(accurate, field),
   }));
+const earlierResultSchema = z.union([
+  z.enum(EARLIER_ITEM_RESULTS).transform(result => ({ disputeId: '', result })),
+  z.strictObject({
+    disputeId: z.string().trim().max(200).optional(),
+    result: z.enum(EARLIER_ITEM_RESULTS),
+  }).transform(({ disputeId, result }) => ({ disputeId: disputeId ?? '', result })),
+]);
+const differentItemSchema = z.union([
+  z.literal(true).transform(() => ({ disputeIds: [] as string[] })),
+  z.strictObject({
+    disputeIds: z.array(z.string().trim().max(200)).max(100).optional(),
+  }).transform(({ disputeIds }) => ({ disputeIds: disputeIds ?? [] })),
+]);
 const staffFactsSchema = z.record(z.string().min(1), z.strictObject({
   wrongField: wrongFieldSchema.optional(),
   frivolousReason: typedText(2000).transform(text => maskLongNumbers(text)).optional(),
-  earlierResult: z.enum(EARLIER_ITEM_RESULTS).optional(),
-  differentItem: z.literal(true).optional(),
+  earlierResult: earlierResultSchema.optional(),
+  differentItem: differentItemSchema.optional(),
 }));
 
 /** Fact fields this route no longer takes. */
@@ -932,7 +945,20 @@ async function postHandler(request: NextRequest) {
     });
   } catch (error) {
     if (error instanceof BureauTemplateRefusedError) {
-      return NextResponse.json({ error: error.message, code: error.code, missing_fact: error.missingFact }, { status: 422 });
+      return NextResponse.json({
+        error: error.message,
+        code: error.code,
+        missing_fact: error.missingFact,
+        ...(error.questions.length > 0 ? {
+          history_questions: error.questions.map(question => ({
+            item_id: question.itemId,
+            bureau: question.bureau,
+            question: question.kind,
+            disputes: question.disputes.map(dispute => ({ id: dispute.id, sent_date: dispute.sentDate })),
+            ...(question.historyChanged ? { history_changed: true } : {}),
+          })),
+        } : {}),
+      }, { status: 422 });
     }
     if (isLetterLintBlockedError(error)) {
       return NextResponse.json(lintRefusalBody(error), { status: 422 });

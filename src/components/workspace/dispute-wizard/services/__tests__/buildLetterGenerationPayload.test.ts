@@ -316,12 +316,56 @@ describe('buildLetterGenerationPayload', () => {
     field: 'payment status', reported: 'Late', accurate: 'Paid', frivolousReason: '', ...extra,
   });
 
-  it('sends an item result and a different-item confirmation on their own, in AI mode too', () => {
+  it('sends an item result and a different-item confirmation with their dispute ids, in AI mode too', () => {
+    const plan = buildLetterGenerationPayload(baseInput({
+      generationMethod: 'ai', selectedBureaus: ['transunion'],
+      staffFacts: { 'neg-1:transunion': { field: '', reported: '', accurate: '', frivolousReason: '', earlierResult: 'verified', differentItem: true } },
+      historyQuestions: {
+        'neg-1:transunion': {
+          earlierResult: { disputes: [{ id: 'd1', sentDate: '2026-10-01' }] },
+          differentItem: { disputes: [{ id: 'u1', sentDate: '2026-09-01' }, { id: 'u2', sentDate: '2026-09-15' }] },
+        },
+      },
+    }));
+    expect(plan.requests[0].body.staffFactsByItem).toEqual({
+      'neg-1': {
+        earlierResult: { disputeId: 'd1', result: 'verified' },
+        differentItem: { disputeIds: ['u1', 'u2'] },
+      },
+    });
+  });
+
+  it('omits earlierResult and differentItem when no open question with dispute ids is present', () => {
     const plan = buildLetterGenerationPayload(baseInput({
       generationMethod: 'ai', selectedBureaus: ['transunion'],
       staffFacts: { 'neg-1:transunion': { field: '', reported: '', accurate: '', frivolousReason: '', earlierResult: 'verified', differentItem: true } },
     }));
-    expect(plan.requests[0].body.staffFactsByItem).toEqual({ 'neg-1': { earlierResult: 'verified', differentItem: true } });
+    expect(plan.requests[0].body.staffFactsByItem).toBeUndefined();
+  });
+
+  it('sends separate dispute ids per item and per bureau', () => {
+    const second: NegativeItem = { ...tradeline, id: 'neg-2', creditor_name: 'Bank Two', account_number: '5678' };
+    const plan = buildLetterGenerationPayload(baseInput({
+      generationMethod: 'template',
+      combineItemsPerBureau: true,
+      negativeItems: [tradeline, second],
+      selectedItems: ['neg-1', 'neg-2'],
+      selectedBureaus: ['transunion', 'experian'],
+      staffFacts: {
+        'neg-1:transunion': { field: '', reported: '', accurate: '', frivolousReason: '', earlierResult: 'verified' },
+        'neg-2:experian': { field: '', reported: '', accurate: '', frivolousReason: '', differentItem: true },
+      },
+      historyQuestions: {
+        'neg-1:transunion': { earlierResult: { disputes: [{ id: 'd-tu', sentDate: '2026-10-01' }] } },
+        'neg-2:experian': { differentItem: { disputes: [{ id: 'd-ex', sentDate: '2026-10-05' }] } },
+      },
+    }));
+
+    const byBureau = Object.fromEntries(plan.requests.map(request => [request.bureau, request.body.staffFactsByItem]));
+    expect(byBureau).toEqual({
+      transunion: { 'neg-1': { earlierResult: { disputeId: 'd-tu', result: 'verified' } } },
+      experian: { 'neg-2': { differentItem: { disputeIds: ['d-ex'] } } },
+    });
   });
 
   it.each([true, false])('keys staff facts by item and bureau (combined: %s)', (combineItemsPerBureau) => {

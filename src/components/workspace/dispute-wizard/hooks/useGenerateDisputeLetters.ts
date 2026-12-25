@@ -8,7 +8,9 @@ import {
   isClaimBlocked,
   itemKeyOfClaim,
 } from '../services/highRiskClaims';
+import { BureauHistoryRefusalError } from '../services/historyQuestions';
 import { useHighRiskConfirmations } from './useHighRiskConfirmations';
+import type { HistoryQuestion } from '@/lib/bureau-letter-templates';
 import type {
   AIAnalysisResult,
   AIAnalysisSummary,
@@ -21,7 +23,7 @@ import type {
   TargetRecipient,
   RecipientAddress,
 } from '../types';
-import type { LetterGenerationBuilderInput, LetterGenerationRequestPlan, StaffFactDraft } from '../types/letter-generation';
+import type { LetterGenerationBuilderInput, LetterGenerationRequestPlan, StaffFactDraft, StaffFactQuestions } from '../types/letter-generation';
 
 interface UseGenerateDisputeLettersOptions {
   selectedClient: Client | null;
@@ -58,6 +60,8 @@ interface UseGenerateDisputeLettersOptions {
   recipientAddress?: RecipientAddress | null;
   dunningNoticeDate?: string;
   staffFacts?: Record<string, StaffFactDraft>;
+  historyQuestions?: Record<string, StaffFactQuestions>;
+  onHistoryRefusal?: (questions: HistoryQuestion[]) => void;
   generateLettersFromPlan: (
     requests: LetterGenerationRequestPlan[],
     options?: { onError?: (error: unknown, request: LetterGenerationRequestPlan) => void },
@@ -105,6 +109,8 @@ export function useGenerateDisputeLetters({
   recipientAddress,
   dunningNoticeDate,
   staffFacts,
+  historyQuestions,
+  onHistoryRefusal,
   generateLettersFromPlan,
   setCurrentStep,
   reviewStepId,
@@ -149,6 +155,7 @@ export function useGenerateDisputeLetters({
       recipientAddress,
       dunningNoticeDate,
       staffFacts,
+      historyQuestions,
     };
   }, [
     selectedClient,
@@ -182,6 +189,7 @@ export function useGenerateDisputeLetters({
     recipientAddress,
     dunningNoticeDate,
     staffFacts,
+    historyQuestions,
   ]);
 
   const highRiskTargets = React.useMemo(() => (builderInput ? highRiskClaimTargets(builderInput) : []), [builderInput]);
@@ -250,6 +258,14 @@ export function useGenerateDisputeLetters({
           for (const item of request.items) refreshClientConfirmation({ itemKind: item.kind, itemId: item.id });
           return;
         }
+        if (error instanceof BureauHistoryRefusalError) {
+          onHistoryRefusal?.(error.questions);
+          const accountName = !request.combined && request.items[0]?.creditorName ? ` for ${request.items[0].creditorName}` : '';
+          const message = `Could not generate the ${request.bureau} letter${accountName}: ${error.message}`;
+          toast.error(message);
+          failures.push(message);
+          return;
+        }
         console.error(request.combined ? 'Error generating combined letter:' : 'Error generating letter:', error);
         // A creditor or collector letter has no bureau, so it is named by its creditor.
         const company = request.body.targetRecipient === 'creditor' || request.body.targetRecipient === 'collector';
@@ -268,7 +284,7 @@ export function useGenerateDisputeLetters({
       return;
     }
     setCurrentStep(reviewStepId);
-  }, [builderInput, confirmationFor, generateLettersFromPlan, refreshClientConfirmation, setCurrentStep, setGenerationFailure, reviewStepId]);
+  }, [builderInput, confirmationFor, generateLettersFromPlan, onHistoryRefusal, refreshClientConfirmation, setCurrentStep, setGenerationFailure, reviewStepId]);
 
   const factTargets = React.useMemo(() => (builderInput ? staffFactTargets(builderInput) : []), [builderInput]);
 

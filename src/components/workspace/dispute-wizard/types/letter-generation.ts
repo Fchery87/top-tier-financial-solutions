@@ -12,6 +12,18 @@ import type {
   RecipientAddress,
 } from '../types';
 
+/** An open history question from a bureau-letter refusal, for one item at one bureau. */
+export interface OpenHistoryQuestion {
+  disputes: Array<{ id: string; sentDate: string }>;
+  historyChanged?: boolean;
+}
+
+/** Open history questions for one item at one bureau, keyed by `staffFactKey`. */
+export interface StaffFactQuestions {
+  earlierResult?: OpenHistoryQuestion;
+  differentItem?: OpenHistoryQuestion;
+}
+
 /** What staff are typing for one item at one bureau. Keyed by `staffFactKey`. */
 export interface StaffFactDraft {
   field: string;
@@ -71,6 +83,8 @@ export interface LetterGenerationBuilderInput {
   /** The collection notice date as typed (YYYY-MM-DD), for debt-validation letters only. */
   dunningNoticeDate?: string;
   staffFacts?: Record<string, StaffFactDraft>;
+  /** Open history questions returned by bureau-letter refusals, carrying the dispute id(s) to tie answers to. */
+  historyQuestions?: Record<string, StaffFactQuestions>;
 }
 
 export interface LetterGenerationRequestBody {

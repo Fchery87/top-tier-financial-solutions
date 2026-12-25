@@ -3,6 +3,7 @@ import type { GeneratedLetter } from '../types';
 import { letterGenerationNotice } from '@/lib/letter-generation-notice';
 import type { LetterGenerationRequestPlan } from '../types/letter-generation';
 import { HighRiskConfirmationRequiredError } from '../services/highRiskClaims';
+import { BureauHistoryRefusalError } from '../services/historyQuestions';
 
 interface GenerateLettersFromPlanOptions {
   onError?: (error: unknown, request: LetterGenerationRequestPlan) => void;
@@ -54,6 +55,8 @@ export function useLetterGeneration() {
         if (!response.ok) {
           const confirmationError = HighRiskConfirmationRequiredError.fromResponse(response.status, data, request.items);
           if (confirmationError) throw confirmationError;
+          const historyError = BureauHistoryRefusalError.fromResponse(response.status, data);
+          if (historyError) throw historyError;
           const violations: string[] = Array.isArray(data.violations) ? data.violations : [];
           const message = typeof data.error === 'string' ? data.error : 'Failed to generate dispute draft';
           throw new Error([message, ...violations].join(' '));

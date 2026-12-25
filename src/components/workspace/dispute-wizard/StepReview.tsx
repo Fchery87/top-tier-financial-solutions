@@ -64,6 +64,11 @@ export function StepReview() {
           <div className="min-w-0 space-y-1">
             <p className="font-medium text-foreground">Some letters were not generated</p>
             <p className="whitespace-pre-line break-words text-muted-foreground">{generationFailure}</p>
+            {Object.keys(ctx.historyQuestions ?? {}).length > 0 && (
+              <Button variant="outline" size="sm" className="mt-2" onClick={() => ctx.setCurrentStep(3)}>
+                Answer in configuration
+              </Button>
+            )}
           </div>
         </div>
       )}
