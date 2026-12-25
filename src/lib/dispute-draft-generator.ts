@@ -75,6 +75,8 @@ export interface PersistGeneratedDisputeDraftInput {
   accountNumber?: string | null;
   items: DraftItemSnapshotInput[];
   lintFindings?: LetterLintFinding[];
+  /** Staff accepted the lint warnings of a letter they supplied. */
+  warningsAcknowledged?: boolean;
   selection?: Selection | null;
   actorUserId?: string | null;
   priorDisputeId?: string | null;
@@ -275,8 +277,8 @@ export async function persistGeneratedDisputeDraft(
       source: input.revisionSource || 'generated',
       lintFindings,
       generationMetadata,
-      warningsAcknowledged: false,
-      acknowledgedBy: null,
+      warningsAcknowledged: Boolean(input.warningsAcknowledged),
+      acknowledgedBy: input.warningsAcknowledged ? input.actorUserId || null : null,
       createdBy: input.actorUserId || null,
       createdAt: now,
     });

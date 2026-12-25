@@ -78,7 +78,9 @@ export function sameCreditorName(a: string, b: string): boolean {
 }
 
 /** Loosely the same creditor: the same name, or the same leading word ("Midland Funding" and "Midland Credit Management"). */
-function relatedCreditorName(a: string, b: string): boolean {
+function relatedCreditorName(a: string | null, b: string | null): boolean {
+  // An unreadable name can't rule the account out, so staff are asked.
+  if (a === null || b === null) return true;
   const lead = (name: string) => matchName(name).split(' ')[0];
   return sameCreditorName(a, b) || (lead(a).length >= 4 && lead(a) === lead(b));
 }
@@ -102,7 +104,8 @@ export interface DuplicateChargeCandidate {
   bureau: SpecificBureau;
   status: DeletionChargeStatus;
   disputeRound: number;
-  creditorName: string;
+  /** Null when the stored name can't be decrypted. */
+  creditorName: string | null;
   accountNumberMasked: string | null;
   detectedAt: Date;
 }
@@ -111,7 +114,7 @@ export interface DuplicateChargeMatch {
   id: string;
   round: number;
   status: DeletionChargeStatus;
-  creditorName: string;
+  creditorName: string | null;
   accountNumberMasked: string | null;
   detectedAt: Date;
   digits: 'agree' | 'unavailable';

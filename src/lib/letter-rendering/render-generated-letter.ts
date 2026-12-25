@@ -24,9 +24,10 @@ const BODY_START = /^(re|subject)\s*:|^(to whom it may concern|dear\b)/i;
 const SIGN_OFFS = 'sincerely|sincerely yours|yours sincerely|yours truly|truly yours|very truly yours|yours faithfully|faithfully yours|faithfully|very sincerely'
   + '|respectfully|respectfully yours|yours respectfully|very respectfully|respectfully submitted|cordially|warmly|best|best wishes|all the best'
   + '|regards|best regards|kind regards|warm regards|warmest regards|with regards|with respect';
-const CLOSING = new RegExp(`^(${SIGN_OFFS}),?$`, 'i');
+// "Yours" and "thanks again" are also ordinary words, so they close a letter only with their comma.
+const CLOSING = new RegExp(`^(?:(?:${SIGN_OFFS}),?|yours,)$`, 'i');
 /** Thanks also close a letter, but only when nothing above does: a "Thank you" under a signature is not a second one. */
-const THANKS = /^(thank you|thanks|many thanks|thank you for your (?:time|attention)(?: to this matter)?),?$/i;
+const THANKS = /^(?:(?:thank you|thanks|thank you again|many thanks|thank you for your (?:time|attention)(?: to this matter)?),?|thanks again,)$/i;
 const PLACEHOLDER = /^\[[^\]\n]{1,60}\]$/;
 /** "Sincerely, Jane Client" on one line. */
 const CLOSING_WITH_NAME = new RegExp(`^(${SIGN_OFFS}),\\s+[^.!?]{1,80}$`, 'i');
@@ -36,6 +37,8 @@ const AFTER_SIGNATURE = /^(enclosures?\b|enclosed documents\b|encl\b|attachments
 const LABELLED = /^[^:\n]{1,40}:\s*\S/;
 /** The heading of a list of enclosures. */
 const ENCLOSURE_HEADING = /^(?:enclosures?|enclosed documents|encl\.?|attachments?)\s*(?:\(\d+\))?\s*(?::.*)?$/i;
+/** An enclosure heading with nothing else on its line, so nothing the letter says goes unchecked. */
+export const isBareEnclosureHeading = (line: string) => /^[a-z. ]+(?:\(\d+\)\s*)?:?$/i.test(line) && ENCLOSURE_HEADING.test(line);
 /** A bare internal label line, which no letter prints. A sentence that starts with the same words stays. */
 const ROUND_LABEL = /^\W*dispute round\b\s*[:#-]?\s*\d+(?:\s*of\s*\d+)?\W*$/i;
 const BULLET = /^\s*(?:[-*•–]|\d+[.)])\s+/;
@@ -70,7 +73,7 @@ function isHeaderLine(line: string): boolean {
 }
 
 /** "Inc.", "L.L.C." or an initial: the full stop does not end a sentence. */
-const ABBREVIATION = /(?:^|\s)(?:[a-z]|l\.l\.[cp]|p\.[ac]|n\.a|inc|co|corp|ltd|llc|llp|esq|jr|sr|st|ave|rd|blvd|dept|ph\.?d|m\.?d|j\.?d)\.$/i;
+export const ABBREVIATION = /(?:^|\s)(?:[a-z]|l\.l\.[cp]|p\.[ac]|n\.a|inc|co|corp|ltd|llc|llp|esq|jr|sr|st|ave|rd|blvd|dept|ph\.?d|m\.?d|j\.?d)\.$/i;
 
 /** A signer's title on its own line, such as "Authorized Representative." */
 const TITLE = /^(?:(?:authorized|senior|credit|client|consumer|dispute|case|legal)\s+)*(?:representative|specialist|consultant|manager|agent|advocate|advisor)\.$/i;
@@ -117,7 +120,10 @@ function stripLeadingHeader(lines: string[], knownHeaderLines: Set<string>): str
   return lines.slice(start);
 }
 
-const isSignOff = (line: string) => CLOSING.test(line.trim()) || CLOSING_WITH_NAME.test(line.trim());
+/** A closing or heading as written without Markdown bold: "**Sincerely,**". */
+const unbold = (line: string) => line.replace(/\*\*/g, '').trim();
+
+const isSignOff = (line: string) => CLOSING.test(unbold(line)) || CLOSING_WITH_NAME.test(unbold(line));
 
 /** The line that closes the letter: the last sign-off, or failing that the last thanks. */
 function findClosing(lines: string[]): number {
@@ -125,7 +131,7 @@ function findClosing(lines: string[]): number {
   let thanks = -1;
   lines.forEach((line, index) => {
     if (isSignOff(line)) signOff = index;
-    else if (THANKS.test(line.trim())) thanks = index;
+    else if (THANKS.test(unbold(line))) thanks = index;
   });
   return signOff === -1 ? thanks : signOff;
 }
@@ -135,17 +141,37 @@ export function hasSignOff(text: string): boolean {
   return text.split('\n').some(isSignOff);
 }
 
+const FILE_NAME = /\.(?:pdf|png|jpe?g|docx?|txt)$/i;
+/** A bullet item that reads as a request or statement rather than the name of an enclosed document. */
+const BULLET_REQUEST = /^(?:please|kindly|must|shall|investigate|re-?investigate|delete|remove|verify|conduct|perform|provide|send|explain|respond|demand(?!\s+(?:letter|notice)\b))\b|^(?:open|begin|start|call|contact|correct|update|reply|complete|stop|cease|review)\s+(?:to\s+)?(?:an?|the|this|that|these|my|your|me|us|it)\b|^(?:i|you|we)(?:'[a-z]+)?\s|^(?:can|could|would|will)\s+you\b|^(?:my|our)\s+(?:firm|office|agency)\b|\b(?:my|our)\s+client\b|^warning\s*:|^note\s+(?:to|for)\s+staff\b/i;
+
+/** Whether a line is a bare file name (e.g. "Receipt.pdf"). */
+export const isEnclosureFileName = (line: string) => FILE_NAME.test(unbold(line));
+
+/** Whether a line is a bulleted enclosure entry (not a sentence, request or statement written as a bullet). */
+export function isEnclosureBullet(line: string): boolean {
+  const text = unbold(line);
+  if (!BULLET.test(text)) return false;
+  const item = text.replace(BULLET, '').trim();
+  if (!item) return false;
+  if (FILE_NAME.test(item)) return true;
+  if (/[.!?]$/.test(item) && !ABBREVIATION.test(item)) return false;
+  return !BULLET_REQUEST.test(item);
+}
+
 /** The line after the last of an enclosure list's own lines. */
 function enclosureListEnd(lines: string[], heading: number): number {
   let end = heading + 1;
   let gap = false;
   for (let index = heading + 1; index < lines.length; index += 1) {
-    const trimmed = lines[index].trim();
-    if (!trimmed) {
+    const text = unbold(lines[index]);
+    if (!text) {
       gap = end > heading + 1;
       continue;
     }
-    const listed = BULLET.test(trimmed) || (!gap && !AFTER_SIGNATURE.test(trimmed) && !isProse(trimmed));
+    const listed = BULLET.test(text)
+      ? isEnclosureBullet(text)
+      : (!gap && !AFTER_SIGNATURE.test(text) && !isProse(text));
     if (!listed) break;
     end = index + 1;
   }
@@ -162,7 +188,7 @@ function takeEnclosureList(lines: string[]): { rest: string[]; list: string[] } 
   const rest: string[] = [];
   const list: string[] = [];
   for (let index = 0; index < lines.length; index += 1) {
-    if (index > closing && ENCLOSURE_HEADING.test(lines[index].trim())) {
+    if (index > closing && ENCLOSURE_HEADING.test(unbold(lines[index]))) {
       const end = enclosureListEnd(lines, index);
       if (closing !== -1 || lines.slice(end).every(line => !line.trim())) {
         list.push(...lines.slice(index, end));
@@ -183,17 +209,19 @@ function signWithConsumerName(lines: string[], fullName: string): string[] {
   const closing = findClosing(lines);
   if (closing === -1) return [...lines, '', 'Sincerely,', '', fullName];
 
-  const word = CLOSING_WITH_NAME.exec(lines[closing].trim());
+  // A letter is plain text, so a bold closing is written without its asterisks.
+  const closingLine = unbold(lines[closing]);
+  const word = CLOSING_WITH_NAME.exec(closingLine);
   const nameLine = lines.findIndex((line, index) => index > closing && line.trim() !== '');
   // The draft's own name (or placeholder) line keeps its place, so the spacing it chose is kept.
   const named = !word && nameLine !== -1
     && (normalize(lines[nameLine]).replace(/\.$/, '') === normalize(fullName).replace(/\.$/, '') || PLACEHOLDER.test(lines[nameLine].trim()));
   const signature = named
-    ? [...lines.slice(0, nameLine), fullName]
-    : [...lines.slice(0, closing), word ? `${word[1]},` : lines[closing], '', fullName];
+    ? [...lines.slice(0, closing), closingLine, ...lines.slice(closing + 1, nameLine), fullName]
+    : [...lines.slice(0, closing), word ? `${word[1]},` : closingLine, '', fullName];
 
   const found = lines.findIndex((line, index) => index > (named ? nameLine : closing)
-    && (AFTER_SIGNATURE.test(line.trim()) || LABELLED.test(line)
+    && (AFTER_SIGNATURE.test(unbold(line)) || LABELLED.test(line)
       || (isProse(line) && !isConsumerName(line, fullName))));
   return found === -1 ? signature : [...signature, '', ...lines.slice(found)];
 }

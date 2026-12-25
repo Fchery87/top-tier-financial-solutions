@@ -380,6 +380,7 @@ function buildLetterLintContext(params: GenerateLetterParams) {
     identityTheftFlag: params.reasonCodes.includes('identity_theft'),
     nonBureau: isNonBureauRecipient(params.targetRecipient),
     debtValidation: isDebtValidation(params),
+    goodwill: isGoodwill(params),
     quoted: quotedWords([params.itemData]),
   };
 }
@@ -394,6 +395,8 @@ function isNonBureauRecipient(targetRecipient: string): boolean {
  */
 const isDebtValidation = (params: { targetRecipient: string; methodology?: string }) =>
   nonBureauMethodologyFor(params.targetRecipient, params.methodology) === 'debt_validation';
+const isGoodwill = (params: { targetRecipient: string; methodology?: string }) =>
+  nonBureauMethodologyFor(params.targetRecipient, params.methodology) === 'goodwill';
 
 function assertStaffText(
   params: { targetRecipient: string; methodology?: string; clientData: ClientInfo },
@@ -401,6 +404,7 @@ function assertStaffText(
   texts: Array<string | undefined>,
 ): void {
   const findings = lintLetterText(texts.filter(Boolean).join('\n'), { nonBureau: isNonBureauRecipient(params.targetRecipient), debtValidation: isDebtValidation(params),
+    goodwill: isGoodwill(params),
     creditorNames: items.flatMap(item => [item.creditorName, item.originalCreditor]),
     consumerName: params.clientData.fullName,
   });
@@ -422,6 +426,7 @@ function buildMultiItemLetterLintContext(params: GenerateMultiItemLetterParams) 
     identityTheftFlag: params.reasonCodes.includes('identity_theft'),
     nonBureau: isNonBureauRecipient(params.targetRecipient),
     debtValidation: isDebtValidation(params),
+    goodwill: isGoodwill(params),
     quoted: quotedWords(params.items),
   };
 }

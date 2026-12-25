@@ -225,7 +225,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
       clientId,
       action: 'verify',
       acknowledgedFlag: acknowledged,
-      ...(confirmedDifferentAccount ? { confirmedDifferentAccount: true } : {}),
+      ...(confirmedDifferentAccount && possibleDuplicates ? { confirmedDifferentFrom: possibleDuplicates.map((dup) => dup.id) } : {}),
     });
     if (!result.ok) {
       return {

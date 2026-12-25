@@ -106,7 +106,7 @@ export const reviewCharge = (
     action: 'verify' | 'reject';
     reason?: string;
     acknowledgedFlag?: boolean;
-    confirmedDifferentAccount?: boolean;
+    confirmedDifferentFrom?: string[];
   },
 ) =>
   call<{ status: string; draft_invoice_id: string | null; draft_error?: string }>(`/api/workspace/deletion-charges/${chargeId}`, json('PATCH', body));
