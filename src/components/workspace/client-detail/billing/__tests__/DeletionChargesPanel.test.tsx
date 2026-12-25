@@ -230,7 +230,7 @@ describe('DeletionChargesPanel', () => {
       clientId: 'client-1',
       action: 'verify',
       acknowledgedFlag: true,
-      confirmedDifferentAccount: true,
+      confirmedDifferentFrom: ['c-old'],
     });
   });
 

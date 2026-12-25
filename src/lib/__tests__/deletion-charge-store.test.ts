@@ -291,10 +291,10 @@ describe('reviewCharge', () => {
       await expect(reviewCharge(input())).resolves.toMatchObject({ result: 'updated', status: 'verified' });
     });
 
-    it('verifies with confirmedDifferentAccount and records only ids in audit details, never names or digits', async () => {
+    it('verifies once the shown charge is confirmed as another account, and records only ids in audit details, never names or digits', async () => {
       const { ins } = arrange(charge({ creditorName: encryptChargeCreditor('MIDLAND CREDIT') }), [{ id: 'dc1' }], true, [existing()]);
       const { reviewCharge } = await import('@/lib/deletion-charge-store');
-      await expect(reviewCharge(input({ confirmedDifferentAccount: true }))).resolves.toMatchObject({ result: 'updated', status: 'verified' });
+      await expect(reviewCharge(input({ confirmedDifferentFrom: ['dc-prev'] }))).resolves.toMatchObject({ result: 'updated', status: 'verified' });
       const audit = ins.values.mock.calls[0][0];
       expect(audit.action).toBe('deletion_charge_verified');
       const details = JSON.parse(audit.details);
@@ -306,10 +306,35 @@ describe('reviewCharge', () => {
       expect(audit.details).not.toMatch(/midland|1234|5555/i);
     });
 
+    it('asks again when a matching charge appeared after the one staff confirmed', async () => {
+      arrange(charge(), [{ id: 'dc1' }], true, [existing(), existing({ id: 'dc-later' })]);
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      await expect(reviewCharge(input({ confirmedDifferentFrom: ['dc-prev'] }))).resolves.toMatchObject({
+        code: 'POSSIBLE_DUPLICATE_CHARGE', possibleDuplicates: [{ id: 'dc-prev' }, { id: 'dc-later' }],
+      });
+      expect(dbMock.update).not.toHaveBeenCalled();
+    });
+
+    it('is not blocked by another account whose stored name cannot be decrypted', async () => {
+      const damaged = `${encryptChargeCreditor('Damaged').slice(0, -6)}AAAAAA`;
+      arrange(charge(), [{ id: 'dc1' }], true, [existing({ creditorName: damaged, accountNumberMasked: 'XXXX9999' })]);
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      await expect(reviewCharge(input())).resolves.toMatchObject({ result: 'updated', status: 'verified' });
+    });
+
+    it('asks staff when a possible duplicate has a name that cannot be decrypted', async () => {
+      const damaged = `${encryptChargeCreditor('Damaged').slice(0, -6)}AAAAAA`;
+      arrange(charge({ accountNumberMasked: null }), [{ id: 'dc1' }], true, [existing({ creditorName: damaged })]);
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      const result = await reviewCharge(input());
+      expect(result).toMatchObject({ code: 'POSSIBLE_DUPLICATE_CHARGE', possibleDuplicates: [{ creditorName: 'Name could not be read' }] });
+      expect(JSON.stringify(result)).not.toContain(damaged);
+    });
+
     it('does not record confirmed_different_account in audit details when no duplicate exists', async () => {
       const { ins } = arrange(charge(), [{ id: 'dc1' }], true, []);
       const { reviewCharge } = await import('@/lib/deletion-charge-store');
-      await expect(reviewCharge(input({ confirmedDifferentAccount: true }))).resolves.toMatchObject({ result: 'updated', status: 'verified' });
+      await expect(reviewCharge(input({ confirmedDifferentFrom: ['dc-prev'] }))).resolves.toMatchObject({ result: 'updated', status: 'verified' });
       const details = JSON.parse(ins.values.mock.calls[0][0].details);
       expect(details).not.toHaveProperty('confirmed_different_account');
       expect(details).not.toHaveProperty('possible_duplicate_charge_ids');
@@ -473,7 +498,7 @@ describe('reviewCharge', () => {
       });
 
       // 3. Second charge verifies only after confirming it is a different account, and logs the confirmation + id.
-      await expect(reviewCharge(input({ chargeId: 'dc-2', acknowledgedFlag: true, confirmedDifferentAccount: true }))).resolves.toMatchObject({
+      await expect(reviewCharge(input({ chargeId: 'dc-2', acknowledgedFlag: true, confirmedDifferentFrom: ['dc-1'] }))).resolves.toMatchObject({
         result: 'updated',
         status: 'verified',
       });

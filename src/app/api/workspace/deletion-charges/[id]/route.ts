@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { db } from '@/db/client';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { reviewCharge } from '@/lib/deletion-charge-store';
 import { createRoundDraft } from '@/lib/round-invoice-store';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { logServerEvent } from '@/lib/server-logger';
 import { requestIp } from '@/app/api/workspace/billing/invoices/ledger-response';
 
@@ -14,7 +16,8 @@ const bodySchema = z.object({
   action: z.enum(['verify', 'reject']),
   reason: z.string().max(2000).nullish(),
   acknowledgedFlag: z.boolean().optional(),
-  confirmedDifferentAccount: z.boolean().optional(),
+  /** The charges staff were shown and confirmed are other accounts. */
+  confirmedDifferentFrom: z.array(z.string().min(1)).max(200).optional(),
 });
 
 /** Refusals that just mean someone else already billed the round, or nothing is left to bill. */
@@ -36,12 +39,21 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     action: parsed.data.action,
     reason: parsed.data.reason ?? null,
     acknowledgedFlag: parsed.data.acknowledgedFlag === true,
-    confirmedDifferentAccount: parsed.data.confirmedDifferentAccount === true,
+    confirmedDifferentFrom: parsed.data.confirmedDifferentFrom ?? [],
     actorUserId: user.id,
     ipAddress,
     now,
   });
   if (outcome.result === 'rejected') {
+    if (outcome.possibleDuplicates) {
+      // Decrypted creditor names and masked account numbers: audited like the client record they come from.
+      try {
+        await recordSensitiveRead(db, { kind: 'client_record', actorUserId: user.id, clientId: parsed.data.clientId, requestId: request.headers.get('x-request-id') ?? 'unavailable', route: request.nextUrl.pathname });
+      } catch (error) {
+        logServerEvent({ level: 'error', event: 'server.app.api.workspace.deletion_charges.read_audit_failed', error });
+        return NextResponse.json({ error: 'The charge could not be reviewed. Try again' }, { status: 500 });
+      }
+    }
     return NextResponse.json(
       {
         code: outcome.code,

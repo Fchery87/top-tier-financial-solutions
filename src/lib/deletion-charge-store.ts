@@ -37,6 +37,7 @@ import { decideRoundReady } from '@/lib/round-invoice';
 import { isBureauDispute } from '@/lib/dispute-policy-decision';
 import { loadLiveInvoicedRounds } from '@/lib/round-invoice-rounds';
 import type { SpecificBureau } from '@/lib/tradeline-matching';
+import { logServerEvent } from '@/lib/server-logger';
 import { Refused } from '@/lib/refused';
 
 export interface PossibleDuplicateCharge {
@@ -128,13 +129,24 @@ async function isRoundReady(engagementId: string, round: number): Promise<boolea
   return roundDisputes.every((dispute) => !isBureauDispute(dispute) || dispute.responseReceivedAt !== null);
 }
 
+/** For comparing charges only: a name that can't be decrypted becomes null, so one bad row can't stop every verification. */
+function withReadableName<T extends { id: string; creditorName: string }>(charge: T): Omit<T, 'creditorName'> & { creditorName: string | null } {
+  try {
+    return readableCharge(charge);
+  } catch {
+    logServerEvent({ level: 'warn', event: 'deletion_charge.creditor_name_unreadable', resourceType: 'deletion_charge', resourceId: charge.id });
+    return { ...charge, creditorName: null };
+  }
+}
+
 export async function reviewCharge(input: {
   chargeId: string;
   clientId: string;
   action: 'verify' | 'reject';
   reason: string | null;
   acknowledgedFlag: boolean;
-  confirmedDifferentAccount?: boolean;
+  /** Ids of the possible duplicates staff were shown and confirmed are other accounts. */
+  confirmedDifferentFrom?: readonly string[];
   actorUserId: string;
   ipAddress: string | null;
   now: Date;
@@ -223,10 +235,11 @@ export async function reviewCharge(input: {
             inArray(deletionCharges.status, DUPLICATE_GUARD_STATUSES),
           ))
           .orderBy(asc(deletionCharges.disputeRound), asc(deletionCharges.detectedAt), asc(deletionCharges.id));
-        const readableTarget = readableCharge(charge);
-        const matches = findPossibleDuplicateCharges(readableTarget, otherRows.map(readableCharge));
+        const matches = findPossibleDuplicateCharges(withReadableName(charge), otherRows.map(withReadableName));
+        const confirmed = new Set(input.confirmedDifferentFrom ?? []);
         if (matches.length > 0) {
-          if (!input.confirmedDifferentAccount) {
+          // A confirmation covers only the charges staff were shown: one that appeared since is asked about again.
+          if (!matches.every((match) => confirmed.has(match.id))) {
             throw new Refused(refuse(
               409,
               'POSSIBLE_DUPLICATE_CHARGE',
@@ -235,7 +248,7 @@ export async function reviewCharge(input: {
                 id: match.id,
                 round: match.round,
                 status: match.status,
-                creditorName: match.creditorName,
+                creditorName: match.creditorName ?? 'Name could not be read',
                 accountNumberMasked: maskAccountNumber(match.accountNumberMasked),
                 detectedAt: match.detectedAt,
               })),
