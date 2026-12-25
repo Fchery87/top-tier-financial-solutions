@@ -5,6 +5,13 @@ import { db } from '@/db/client';
 import { clients, clientIdentityDocuments, disputes, disputeCycles, evidencePackets } from '@/db/schema';
 import { decryptClientData, decryptDisputeData, DECRYPTION_FAILED } from '@/lib/db-encryption';
 import { assertSubmissionAllowed, disputeRefusalResponse, refuseUnlessGateCleared } from '@/lib/disputes/create-and-submit';
+import {
+  checkDraftHistoryAnswers,
+  STALE_HISTORY_ANSWER_CODE,
+  STALE_HISTORY_ANSWER_MESSAGE,
+  UNREADABLE_LETTER_SNAPSHOT_CODE,
+  type DraftHistoryIssue,
+} from '@/lib/disputes/draft-history-freshness';
 import { lockRestorationEngagementShared } from '@/lib/engagement-active';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { deriveTargetRecipient, isCompanyDispute } from '@/lib/dispute-policy-decision';
@@ -96,13 +103,27 @@ async function collect(rows: Dispute[], audit: Audit) {
   return { packets, issues };
 }
 
+function historyIssuesResponse(historyIssues: DraftHistoryIssue[]): Response | null {
+  if (historyIssues.length === 0) return null;
+  const issues: Issue[] = historyIssues.map((issue) => issue.kind === 'stale'
+    ? { dispute_id: issue.disputeId, code: STALE_HISTORY_ANSWER_CODE, message: STALE_HISTORY_ANSWER_MESSAGE }
+    : { dispute_id: issue.disputeId, code: UNREADABLE_LETTER_SNAPSHOT_CODE });
+  const first = issues[0];
+  const error = issues.every((issue) => issue.code === STALE_HISTORY_ANSWER_CODE)
+    ? STALE_HISTORY_ANSWER_MESSAGE
+    : 'Review the dispute packet before downloading.';
+  return Response.json({ ...first, error, issues }, { status: 409 });
+}
+
 async function recordReady(rows: Dispute[], engagementId: string, connectorId: string) {
   await db.transaction(async tx => {
     const refusal = await lockRestorationEngagementShared(tx, engagementId, rows[0].clientId);
     if (refusal) throw refusal;
     await refuseUnlessGateCleared(engagementId, tx);
-    for (const d of rows) {
-      if (d.sentAt || !['draft','ready'].includes(d.status ?? '') || d.deliveryStatus || d.externalMailId) continue;
+    const transitioning = rows.filter(d => !d.sentAt && ['draft','ready'].includes(d.status ?? '') && !d.deliveryStatus && !d.externalMailId);
+    const historyRefusal = historyIssuesResponse(await checkDraftHistoryAnswers(tx, transitioning));
+    if (historyRefusal) throw historyRefusal;
+    for (const d of transitioning) {
       const [saved] = await tx.update(disputes).set({ mailConnectorId: connectorId, deliveryStatus: 'ready_to_mail' }).where(and(
         eq(disputes.id, d.id), eq(disputes.clientId, d.clientId), isNull(disputes.sentAt), isNull(disputes.deliveryStatus),
         eq(disputes.letterContent, d.letterContent!), isNull(disputes.externalMailId), inArray(disputes.status, ['draft','ready']),
@@ -129,6 +150,11 @@ export async function downloadPackets(selection: Selection, connector: MailDispa
   for (const d of rows) {
     await recordSensitiveRead(db, { ...audit, kind: 'dispute_letter', disputeId: d.id });
     if (!draft && await findAwaitingClientConfirmation(d.id)) return conflict('Client confirmation required');
+  }
+  if (!draft) {
+    const unsent = rows.filter(d => !d.sentAt && (!d.status || d.status === 'draft' || d.status === 'ready'));
+    const historyRefusal = historyIssuesResponse(await checkDraftHistoryAnswers(db, unsent));
+    if (historyRefusal) return historyRefusal;
   }
   const collected = await collect(rows, audit);
   if (collected instanceof Response) return collected;

@@ -95,7 +95,17 @@ function factKey(itemId: string, bureau: string): string {
   return `${itemId}:${bureau.toLowerCase()}`;
 }
 
-/** Merges refusal questions into wizard state and clears any stale answer flagged as historyChanged. */
+function sameDisputeIds(
+  previous: ReadonlyArray<{ id: string }> | undefined,
+  incoming: ReadonlyArray<{ id: string }>,
+): boolean {
+  if (!previous || previous.length !== incoming.length) return false;
+  const prevSet = new Set(previous.map(entry => entry.id));
+  const nextSet = new Set(incoming.map(entry => entry.id));
+  return prevSet.size === nextSet.size && [...prevSet].every(id => nextSet.has(id));
+}
+
+/** Merges refusal questions into wizard state and clears any answer whose target dispute ids changed. */
 export function applyHistoryQuestions(
   currentQuestions: Record<string, StaffFactQuestions>,
   currentDrafts: Record<string, StaffFactDraft>,
@@ -110,7 +120,8 @@ export function applyHistoryQuestions(
     const existingDraft = drafts[key];
 
     if (entry.kind === 'earlier_result') {
-      if (entry.historyChanged && existingDraft?.earlierResult) {
+      const idsChanged = !sameDisputeIds(existingQuestions.earlierResult?.disputes, entry.disputes);
+      if ((entry.historyChanged || idsChanged) && existingDraft?.earlierResult) {
         drafts[key] = { ...existingDraft, earlierResult: '' };
       }
       if (entry.disputes.length > 0) {
@@ -122,7 +133,8 @@ export function applyHistoryQuestions(
         delete existingQuestions.earlierResult;
       }
     } else {
-      if (entry.historyChanged && existingDraft?.differentItem) {
+      const idsChanged = !sameDisputeIds(existingQuestions.differentItem?.disputes, entry.disputes);
+      if ((entry.historyChanged || idsChanged) && existingDraft?.differentItem) {
         drafts[key] = { ...existingDraft, differentItem: false };
       }
       if (entry.disputes.length > 0) {
@@ -190,5 +202,7 @@ export function historyQuestionsAnnouncement(
       parts.push(`${target.label} at ${bureau}: ${prefix}${differentItemQuestionText(open.differentItem.disputes)}`);
     }
   }
-  return parts.join(' ');
+  return parts.length > 0
+    ? `Required dispute history answers before generating. ${parts.join(' ')}`
+    : '';
 }

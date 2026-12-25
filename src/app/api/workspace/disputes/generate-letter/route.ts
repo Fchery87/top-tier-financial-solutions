@@ -9,7 +9,7 @@ import { clients, inquiryDisputes, personalInfoDisputes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { and, eq } from 'drizzle-orm';
 import { generateUniqueDisputeLetter, generateMultiItemDisputeLetter, DISPUTE_REASON_CODES } from '@/lib/ai-letter-generator';
-import { BureauTemplateRefusedError, bureauItemLabel, maskLongNumbers } from '@/lib/bureau-letter-templates';
+import { BureauTemplateRefusedError, MAX_HISTORY_QUESTION_DISPUTE_IDS, bureauItemLabel, maskLongNumbers } from '@/lib/bureau-letter-templates';
 import { EARLIER_ITEM_RESULTS } from '@/lib/earlier-item-results';
 import { prepareBureauLetter, type PreparedBureauLetter } from '@/lib/disputes/bureau-letter-facts';
 import { TEMPLATE_USED_NOTICE } from '@/lib/letter-generation-notice';
@@ -80,7 +80,7 @@ const earlierResultSchema = z.union([
 const differentItemSchema = z.union([
   z.literal(true).transform(() => ({ disputeIds: [] as string[] })),
   z.strictObject({
-    disputeIds: z.array(z.string().trim().max(200)).max(100).optional(),
+    disputeIds: z.array(z.string().trim().max(200)).max(MAX_HISTORY_QUESTION_DISPUTE_IDS).optional(),
   }).transform(({ disputeIds }) => ({ disputeIds: disputeIds ?? [] })),
 ]);
 const staffFactsSchema = z.record(z.string().min(1), z.strictObject({

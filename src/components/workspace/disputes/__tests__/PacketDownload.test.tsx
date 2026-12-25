@@ -22,3 +22,21 @@ it.each([
 
   expect(await screen.findByRole('status')).toHaveTextContent(notice);
 });
+
+it('shows the stale history answer message instead of generic letter fallback', async () => {
+  const staleMessage = 'A newer dispute was sent after this letter was written. Generate the letter again before sending it.';
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+    dispute_id: 'd1',
+    code: 'STALE_HISTORY_ANSWER',
+    message: staleMessage,
+    error: staleMessage,
+    issues: [{ dispute_id: 'd1', code: 'STALE_HISTORY_ANSWER', message: staleMessage }],
+  }), { status: 409, headers: { 'content-type': 'application/json' } })));
+  render(<PacketDownload target={{ disputeId: 'd1' }} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Download PDF Packet' }));
+
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(staleMessage);
+  expect(alert).not.toHaveTextContent('Check the saved letter and mailing address.');
+});

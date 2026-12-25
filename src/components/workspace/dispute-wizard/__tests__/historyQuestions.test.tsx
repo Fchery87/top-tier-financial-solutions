@@ -51,6 +51,7 @@ function Harness() {
       <button type="button" onClick={() => ctx.handleSelectClient(clientB)}>Change Client</button>
       <div data-testid="loaded-items">{ctx.negativeItems.length}</div>
       <div data-testid="letters-count">{ctx.generatedLetters.length}</div>
+      <div data-testid="history-questions-count">{Object.keys(ctx.historyQuestions).length}</div>
       <div data-testid="failure">{ctx.generationFailure ?? ''}</div>
       <StaffFactsFields
         targets={ctx.staffFactTargets}
@@ -256,5 +257,122 @@ describe('wizard history questions end-to-end', () => {
 
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Change Client' })); });
     expect(screen.queryByLabelText(/Oct 1, 2026/)).not.toBeInTheDocument();
+  });
+
+  it('clears a result chosen while an unanswered retry is in flight when the delayed response names a newer dispute without history_changed', async () => {
+    let resolveDelayed!: (value: Response) => void;
+    let callCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/workspace/disputes/drafts/generate')) {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Response(JSON.stringify({
+            error: 'Dispute A covered several items.',
+            code: 'BUREAU_TEMPLATE_REFUSED',
+            missing_fact: 'response result',
+            history_questions: [{
+              item_id: 'neg-1',
+              bureau: 'experian',
+              question: 'earlier_result',
+              disputes: [{ id: 'd-A', sent_date: '2026-10-01' }],
+            }],
+          }), { status: 422 });
+        }
+        return new Promise<Response>((resolve) => { resolveDelayed = resolve; });
+      }
+      if (url.includes('/api/workspace/clients/')) {
+        return new Response(JSON.stringify({ negative_items: [item1, item2], personal_info_disputes: [], inquiry_disputes: [], documents: [], credit_reports: [], discrepancies: { total: 0, highSeverity: 0 }, quickActions: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ clients: [clientA, clientB], strategies: [], reason_codes: [] }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<WizardProvider><Harness /></WizardProvider>);
+    await setupClientAndItems();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Drop Equifax' })); });
+
+    // Run 1 shows question for dispute A (Oct 1, 2026)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Generate' })); });
+    await waitFor(() => expect(screen.getByLabelText(/Oct 1, 2026/)).toBeInTheDocument());
+
+    // Run 2 starts while question A is still unanswered
+    act(() => { fireEvent.click(screen.getByRole('button', { name: 'Generate' })); });
+    await waitFor(() => expect(resolveDelayed).toBeTypeOf('function'));
+
+    // While Run 2 is in flight, staff chooses 'verified' for question A
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText(/Oct 1, 2026/), { target: { value: 'verified' } });
+    });
+    expect(screen.getByLabelText(/Oct 1, 2026/)).toHaveValue('verified');
+
+    // Delayed response arrives asking about newer dispute B (Nov 5, 2026), with NO history_changed flag
+    await act(async () => {
+      resolveDelayed(new Response(JSON.stringify({
+        error: 'Dispute B covered several items.',
+        code: 'BUREAU_TEMPLATE_REFUSED',
+        missing_fact: 'response result',
+        history_questions: [{
+          item_id: 'neg-1',
+          bureau: 'experian',
+          question: 'earlier_result',
+          disputes: [{ id: 'd-B', sent_date: '2026-11-05' }],
+        }],
+      }), { status: 422 }));
+    });
+
+    // Question updates to Nov 5, 2026 AND the answer chosen for A must be cleared (never attached to B)
+    await waitFor(() => expect(screen.getByLabelText(/Nov 5, 2026/)).toBeInTheDocument());
+    expect(screen.getByLabelText(/Nov 5, 2026/)).toHaveValue('');
+  });
+
+  it.each([
+    ['client', 'Change Client'],
+    ['recipient', 'Change Recipient'],
+    ['round', 'Change Round'],
+    ['items', 'Drop Item 2'],
+    ['bureaus', 'Drop Equifax'],
+  ])('ignores late history questions from a generation run started before %s changed', async (_label, buttonName) => {
+    let resolveDelayed!: (value: Response) => void;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/workspace/disputes/drafts/generate')) {
+        return new Promise<Response>((resolve) => { resolveDelayed = resolve; });
+      }
+      if (url.includes('/api/workspace/clients/')) {
+        return new Response(JSON.stringify({ negative_items: [item1, item2], personal_info_disputes: [], inquiry_disputes: [], documents: [], credit_reports: [], discrepancies: { total: 0, highSeverity: 0 }, quickActions: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ clients: [clientA, clientB], strategies: [], reason_codes: [] }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<WizardProvider><Harness /></WizardProvider>);
+    await setupClientAndItems();
+
+    // Start generation (stays pending)
+    act(() => { fireEvent.click(screen.getByRole('button', { name: 'Generate' })); });
+    await waitFor(() => expect(resolveDelayed).toBeTypeOf('function'));
+
+    // Change wizard context before the delayed response resolves
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: buttonName })); });
+
+    // Late refusal arrives for the previous context
+    await act(async () => {
+      resolveDelayed(new Response(JSON.stringify({
+        error: 'Late refusal.',
+        code: 'BUREAU_TEMPLATE_REFUSED',
+        missing_fact: 'response result',
+        history_questions: [{
+          item_id: 'neg-1',
+          bureau: 'experian',
+          question: 'earlier_result',
+          disputes: [{ id: 'd-late', sent_date: '2026-10-01' }],
+        }],
+      }), { status: 422 }));
+    });
+
+    // Late history question must be ignored both in rendered UI and wizard state
+    expect(screen.queryByLabelText(/Oct 1, 2026/)).not.toBeInTheDocument();
+    expect(screen.getByTestId('history-questions-count')).toHaveTextContent('0');
   });
 });

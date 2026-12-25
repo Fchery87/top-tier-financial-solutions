@@ -119,4 +119,59 @@ describe('StaffFactsFields', () => {
     expect(afterRound['a:experian']).toMatchObject({ field: 'balance', reported: '$500', accurate: '$0', earlierResult: '', differentItem: false });
     expect(afterRound['a:equifax']).toBeUndefined();
   });
+
+  it('clears earlierResult and differentItem when incoming dispute ids differ even if historyChanged is false', () => {
+    const initialQuestions = {
+      'a:experian': {
+        earlierResult: { disputes: [{ id: 'd-A', sentDate: '2026-10-01' }] },
+        differentItem: { disputes: [{ id: 'u-A', sentDate: '2026-10-02' }] },
+      },
+    };
+    const initialDrafts = {
+      'a:experian': {
+        field: '', reported: '', accurate: '', frivolousReason: '',
+        earlierResult: 'verified' as const,
+        differentItem: true,
+      },
+    };
+
+    const updated = applyHistoryQuestions(initialQuestions, initialDrafts, [
+      { itemId: 'a', bureau: 'experian', kind: 'earlier_result', disputes: [{ id: 'd-B', sentDate: '2026-11-05' }] },
+      { itemId: 'a', bureau: 'experian', kind: 'different_item', disputes: [{ id: 'u-A', sentDate: '2026-10-02' }, { id: 'u-B', sentDate: '2026-11-06' }] },
+    ]);
+
+    expect(updated.drafts['a:experian'].earlierResult).toBe('');
+    expect(updated.drafts['a:experian'].differentItem).toBe(false);
+    expect(updated.questions['a:experian']?.earlierResult?.disputes).toEqual([{ id: 'd-B', sentDate: '2026-11-05' }]);
+    expect(updated.questions['a:experian']?.differentItem?.disputes).toEqual([
+      { id: 'u-A', sentDate: '2026-10-02' },
+      { id: 'u-B', sentDate: '2026-11-06' },
+    ]);
+  });
+
+  it('marks history questions as required and other fields as optional in the heading, controls, and screen-reader announcement', () => {
+    const { rerender } = render(<StaffFactsFields targets={[targets[0]]} withWrongField setDrafts={vi.fn()} drafts={{}} />);
+    expect(screen.getByText(/Facts for each item and bureau \(optional\)/i)).toBeInTheDocument();
+
+    rerender(
+      <StaffFactsFields
+        targets={[targets[0]]}
+        withWrongField
+        setDrafts={vi.fn()}
+        drafts={{}}
+        historyQuestions={{
+          'a:experian': {
+            earlierResult: { disputes: [{ id: 'd1', sentDate: '2026-10-01' }] },
+            differentItem: { disputes: [{ id: 'u1', sentDate: '2026-09-12' }] },
+          },
+        }}
+      />,
+    );
+
+    expect(screen.queryByText(/Facts for each item and bureau \(optional\)/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/history answers required/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Oct 1, 2026/)).toBeRequired();
+    expect(screen.getByRole('checkbox', { name: /Sep 12, 2026/ })).toBeRequired();
+    expect(screen.getByRole('status')).toHaveTextContent(/required/i);
+  });
 });

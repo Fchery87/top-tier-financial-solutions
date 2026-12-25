@@ -1,6 +1,7 @@
 import { isBureauDispute, isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { NextRequest, NextResponse } from 'next/server';
 import { assertSubmissionAllowed, disputeRefusalResponse, submitDispute, type SubmissionPreflight } from '@/lib/disputes/create-and-submit';
+import { assertDraftHistoryAnswersCurrent } from '@/lib/disputes/draft-history-freshness';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
@@ -318,6 +319,10 @@ export async function PUT(
     // a refused send leaves no letter revision behind.
     let preflight: SubmissionPreflight | undefined;
     if (sendingNow) preflight = await assertSubmissionAllowed(currentDispute);
+    const markingReady = !markingSent && isUnsent && status === 'ready';
+    if (markingReady && letterContent !== undefined) {
+      await assertDraftHistoryAnswersCurrent(db, [currentDispute]);
+    }
 
     if (letterContent !== undefined && !sendingNow) {
       const letterResult = await saveDisputeLetter({
@@ -507,6 +512,7 @@ export async function PUT(
           reasonCodes: disputes.reasonCodes,
           submissionMethod: disputes.submissionMethod,
           trackingNumber: disputes.trackingNumber,
+          letterContextSnapshot: disputes.letterContextSnapshot,
         })
         .from(disputes)
         .where(eq(disputes.id, id))
@@ -526,7 +532,18 @@ export async function PUT(
           || (locked.trackingNumber !== undefined && trackingNumber !== undefined && (trackingNumber || null) !== (locked.trackingNumber || null));
         if (differs) throw new DisputeChangedError();
       }
-      const latest = { ...currentDispute, ...locked };
+      const latest = {
+        ...currentDispute,
+        ...locked,
+        letterContextSnapshot: locked && locked.letterContextSnapshot !== undefined
+          ? locked.letterContextSnapshot
+          : currentDispute.letterContextSnapshot,
+      };
+      if (sendingNow && latest.letterContextSnapshot !== currentDispute.letterContextSnapshot) {
+        await assertDraftHistoryAnswersCurrent(tx, [latest]);
+      } else if (markingReady && !locked?.sentAt) {
+        await assertDraftHistoryAnswersCurrent(tx, [latest]);
+      }
       // The same checks as above, on the locked row: a response may have been recorded, or the deadline extended,
       // since. An annual-disclosure date computed above still counts when it is the later one.
       if (outcome === 'no_response') {
@@ -591,10 +608,8 @@ export async function PUT(
     if (markingSent) {
       await submitDispute({
         dispute: {
+          ...currentDispute,
           id,
-          clientId: currentDispute.clientId,
-          serviceEngagementId: currentDispute.serviceEngagementId,
-          sentAt: currentDispute.sentAt,
           alreadySent: !isUnsent,
         },
         updateData,

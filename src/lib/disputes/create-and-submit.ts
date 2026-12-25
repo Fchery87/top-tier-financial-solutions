@@ -18,6 +18,12 @@ import {
   resolveSubmissionEngagement,
 } from '@/lib/engagement-active';
 import { recordFirstDisputePackage, type FirstPackageResult } from '@/lib/disputes/first-dispute-package';
+import {
+  assertDraftHistoryAnswersCurrent,
+  StaleHistoryAnswerError,
+  UnreadableLetterSnapshotError,
+  type DraftHistoryRow,
+} from '@/lib/disputes/draft-history-freshness';
 import { createDatabaseLetterTransaction, saveDisputeLetterInTransaction, type SaveLetterInput, type SaveLetterResult } from '@/lib/dispute-letter-workflow';
 
 /** Refusal of a submission: the Compliance Gate is not cleared or the Cancellation Window is still open (HTTP 409). */
@@ -47,6 +53,12 @@ export function disputeRefusalResponse(error: unknown): NextResponse | null {
       { error: error.message, code: error.code, blocking_checks: error.blockers },
       { status: 409 },
     );
+  }
+  if (error instanceof StaleHistoryAnswerError) {
+    return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
+  }
+  if (error instanceof UnreadableLetterSnapshotError) {
+    return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
   }
   if (error instanceof DisputeCreationRefusedError) {
     return NextResponse.json({ error: error.message }, { status: 400 });
@@ -91,9 +103,7 @@ export async function createDisputeDraft(
 }
 
 export interface SubmitDisputeInput {
-  dispute: {
-    id: string;
-    clientId: string;
+  dispute: DraftHistoryRow & {
     serviceEngagementId: string | null;
     sentAt: Date | null;
     /** True when the dispute is already past draft/ready, so this write only edits it (no gate, no event). */
@@ -215,6 +225,7 @@ export async function submitDispute(input: SubmitDisputeInput): Promise<SubmitDi
       afterLock: async (lockedTx) => {
         await refuseUnlessGateCleared(engagementId, lockedTx);
         await refuseUnlessGateCleared(engagementId, lockedTx, sentAt);
+        await assertDraftHistoryAnswersCurrent(lockedTx, [dispute]);
       },
     });
     if (outcome.kind === 'refused') throw new DisputeEngagementRefusedError(outcome.response);

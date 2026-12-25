@@ -194,6 +194,35 @@ describe('submitDispute', () => {
     expect(response.status).toBe(409);
     expect(mocks.update).not.toHaveBeenCalled();
   });
+
+  it('refuses 409 STALE_HISTORY_ANSWER inside afterLock before writing when a bureau draft history answer is stale', async () => {
+    const { STALE_HISTORY_ANSWER_CODE, STALE_HISTORY_ANSWER_MESSAGE } = await import('@/lib/disputes/draft-history-freshness');
+    const { submitDispute } = await import('@/lib/disputes/create-and-submit');
+    mocks.recordFirst.mockImplementation(async (tx: unknown, input: { afterLock: (t: unknown) => Promise<void> }) => {
+      await input.afterLock(tx);
+      return { kind: 'created', event: { id: 'event-1' } };
+    });
+    const staleSnapshot = JSON.stringify({
+      version: 1,
+      reasonCodes: ['wrong_balance'],
+      items: [{
+        id: 'item-1',
+        kind: 'tradeline',
+        bureau: 'experian',
+        creditorName: 'Alpha',
+        // Older stored answer without dispute id is always refused at send time.
+        bureauTemplateFacts: JSON.stringify({ earlierResult: 'verified' }),
+      }],
+    });
+    const response = await refusal(submitDispute({
+      dispute: { ...dispute, bureau: 'experian', letterContextSnapshot: staleSnapshot },
+      updateData: { status: 'sent', sentAt },
+      actorUserId: 'staff-1',
+    }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ code: STALE_HISTORY_ANSWER_CODE, error: STALE_HISTORY_ANSWER_MESSAGE });
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
 });
 
 describe('createDisputeDraft', () => {

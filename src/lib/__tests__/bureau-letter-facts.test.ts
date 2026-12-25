@@ -320,4 +320,36 @@ describe('staff history answers tied to dispute ids', () => {
       staffFacts: { 'item-1': { differentItem: { disputeIds: [] } } },
     })).rejects.toMatchObject({ code: 'BUREAU_TEMPLATE_REFUSED' });
   });
+
+  it('never emits a different_item question with more dispute ids than MAX_HISTORY_QUESTION_DISPUTE_IDS', async () => {
+    const { MAX_HISTORY_QUESTION_DISPUTE_IDS } = await import('@/lib/bureau-letter-templates');
+    const { prepareBureauLetter } = await import('@/lib/disputes/bureau-letter-facts');
+    setupUncertainMatches();
+    rows.disputes = Array.from({ length: MAX_HISTORY_QUESTION_DISPUTE_IDS + 5 }, (_, index) => dispute({
+      id: `u-${index + 1}`,
+      negativeItemId: 'old-1',
+      itemId: 'old-1',
+      sentAt: new Date(`2026-10-01T12:${String(Math.floor(index / 60)).padStart(2, '0')}:${String(index % 60).padStart(2, '0')}.000Z`),
+      responseDeadline: new Date('2027-01-09T12:00:00.000Z'),
+    }));
+
+    let caught: unknown;
+    try {
+      await prepareBureauLetter({
+        clientId: 'client-1',
+        bureau: 'experian',
+        items: [{ id: 'item-1', kind: 'tradeline', label: 'Alpha' }],
+        reasonCodes: [],
+        now: NOW,
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({ code: 'BUREAU_TEMPLATE_REFUSED' });
+    const questions = (caught as { questions: Array<{ disputes: unknown[] }> }).questions;
+    for (const question of questions) {
+      expect(question.disputes.length).toBeLessThanOrEqual(MAX_HISTORY_QUESTION_DISPUTE_IDS);
+    }
+    expect(questions.some(q => q.disputes.length > 0)).toBe(false);
+  });
 });

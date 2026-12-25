@@ -52,6 +52,9 @@ export interface HistoryDisputeRef {
   sentDate: string;
 }
 
+/** Upper bound shared between history-question responses and the request schema so every question is answerable. */
+export const MAX_HISTORY_QUESTION_DISPUTE_IDS = 100;
+
 export type HistoryQuestionKind = 'earlier_result' | 'different_item';
 
 /** An open history question (or cleared stale answer) returned when a bureau letter is refused. */

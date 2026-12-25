@@ -335,4 +335,42 @@ describe('wizard to printed bureau letter', () => {
     expect(JSON.stringify(json)).not.toContain('foreign-dispute');
     expect(persistMock).not.toHaveBeenCalled();
   });
+
+  it('allows answering a different_item question up to MAX_HISTORY_QUESTION_DISPUTE_IDS and never emits an unanswerable question above the cap', async () => {
+    const { MAX_HISTORY_QUESTION_DISPUTE_IDS } = await import('@/lib/bureau-letter-templates');
+    rowsByTable.set(negativeItems, [
+      { id: 'old-1', clientId: 'client-1', creditReportId: 'r1', creditAccountId: 'a1', creditorName: 'Bank One', originalCreditor: null, amount: 50000 },
+      { id: 'neg-1', clientId: 'client-1', creditReportId: 'r2', creditAccountId: 'a2', creditorName: 'Bank One', originalCreditor: null, amount: 50000 },
+    ]);
+    rowsByTable.set(creditAccounts, [
+      { id: 'a1', clientId: 'client-1', creditReportId: 'r1', bureau: 'experian', creditorName: 'Bank One', originalCreditor: null, accountNumber: 'XXXX1111', tradelineKey: null, dateOpened: new Date('2024-03-10'), balance: 50000 },
+      { id: 'a2', clientId: 'client-1', creditReportId: 'r2', bureau: 'experian', creditorName: 'Bank One', originalCreditor: null, accountNumber: null, tradelineKey: null, dateOpened: null, balance: 50000 },
+    ]);
+    const makeOpen = (count: number) => Array.from({ length: count }, (_, index) =>
+      past(`u-${index + 1}`, 'old-1', '2026-10-01', { responseDeadline: new Date('2099-01-05T12:00:00.000Z') }));
+
+    // Exactly at the cap: question is emitted with all ids and answering with all ids succeeds (never 400).
+    rowsByTable.set(disputes, makeOpen(MAX_HISTORY_QUESTION_DISPUTE_IDS));
+    const atCapRefusal = await generate(wizardBody({ selectedItems: ['neg-1'] }));
+    expect(atCapRefusal.status).toBe(422);
+    const capDisputes = (atCapRefusal.json.history_questions as Array<{ disputes: Array<{ id: string; sent_date: string }> }>)[0].disputes;
+    expect(capDisputes).toHaveLength(MAX_HISTORY_QUESTION_DISPUTE_IDS);
+
+    const questions = {
+      'neg-1:experian': {
+        differentItem: { disputes: capDisputes.map(d => ({ id: d.id, sentDate: d.sent_date })) },
+      },
+    };
+    const staffFacts = { 'neg-1:experian': { field: '', reported: '', accurate: '', frivolousReason: '', differentItem: true } };
+    const accepted = await generate(wizardBody({ selectedItems: ['neg-1'], staffFacts, historyQuestions: questions }));
+    expect(accepted.status).toBe(200);
+
+    // Above the cap: refusal never returns a question with > MAX_HISTORY_QUESTION_DISPUTE_IDS ids.
+    persistMock.mockClear();
+    rowsByTable.set(disputes, makeOpen(MAX_HISTORY_QUESTION_DISPUTE_IDS + 5));
+    const aboveCapRefusal = await generate(wizardBody({ selectedItems: ['neg-1'] }));
+    expect(aboveCapRefusal.status).toBe(422);
+    expect(aboveCapRefusal.json.history_questions).toBeUndefined();
+    expect(persistMock).not.toHaveBeenCalled();
+  });
 });

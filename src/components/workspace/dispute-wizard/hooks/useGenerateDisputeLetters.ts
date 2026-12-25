@@ -121,6 +121,26 @@ export function useGenerateDisputeLetters({
   const generationFailure = failure && failure.clientId === clientId ? failure.message : null;
   const setGenerationFailure = React.useCallback((message: string | null) => setFailure(message === null ? null : { clientId, message }), [clientId]);
 
+  // Monotonic token incremented whenever the generation context changes, so late responses from an
+  // earlier client, recipient, round, item selection, or bureau selection are ignored.
+  const generationContextKey = React.useMemo(() => JSON.stringify([
+    clientId ?? '',
+    targetRecipient,
+    disputeRound,
+    [...selectedItems].sort(),
+    [...selectedPersonalItems].sort(),
+    [...selectedInquiryItems].sort(),
+    [...selectedBureaus].sort(),
+  ]), [clientId, targetRecipient, disputeRound, selectedItems, selectedPersonalItems, selectedInquiryItems, selectedBureaus]);
+  const contextTokenRef = React.useRef(0);
+  const lastContextKeyRef = React.useRef(generationContextKey);
+  React.useEffect(() => {
+    if (lastContextKeyRef.current !== generationContextKey) {
+      lastContextKeyRef.current = generationContextKey;
+      contextTokenRef.current += 1;
+    }
+  }, [generationContextKey]);
+
   const builderInput: LetterGenerationBuilderInput | null = React.useMemo(() => {
     if (!selectedClient) return null;
     return {
@@ -248,9 +268,12 @@ export function useGenerateDisputeLetters({
       return;
     }
 
+    const runToken = contextTokenRef.current;
+    const isCurrentRun = () => contextTokenRef.current === runToken;
     const failures: string[] = [];
     const { letters } = await generateLettersFromPlan(generationPlan.requests, {
       onError: (error, request) => {
+        if (!isCurrentRun()) return;
         if (error instanceof HighRiskConfirmationRequiredError) {
           const message = `Could not generate the ${request.bureau} letter. ${error.message}`;
           toast.error(message);
@@ -276,6 +299,7 @@ export function useGenerateDisputeLetters({
       },
     });
 
+    if (!isCurrentRun()) return;
     // Kept on screen after the toasts fade: a refused letter must not look like one that was never needed.
     if (failures.length > 0) setGenerationFailure([...new Set(failures)].join('\n'));
     // Nothing to review, so stay on the configure step where the failure is shown.

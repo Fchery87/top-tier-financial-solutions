@@ -2,7 +2,7 @@ import { renderPackets } from './pdf';
 
 export type Enclosure = { id: string; fileName: string; bytes: Uint8Array };
 export type Packet = { id: string; sender: string; recipient: string; letter: string; files: Enclosure[] };
-export type Issue = { dispute_id: string; code: string; document_id?: string; filename?: string; missing?: string };
+export type Issue = { dispute_id: string; code: string; document_id?: string; filename?: string; missing?: string; message?: string };
 
 export interface MailDispatchConnector {
   id: string;
