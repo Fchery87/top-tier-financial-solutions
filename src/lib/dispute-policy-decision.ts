@@ -111,12 +111,33 @@ export function roundLetters<T extends Parameters<typeof isCompanyDispute>[0]>(r
   return bureau.length > 0 ? bureau : [...rows];
 }
 
+/** True when a stored dispute's letter went to a bureau: never a company letter or a CFPB complaint. */
+export function isBureauDispute(stored: {
+  escalationPath?: string | null;
+  disputeType?: string | null;
+  methodology?: string | null;
+  policyDecision?: string | null;
+}): boolean {
+  if (isCompanyDispute(stored) || stored.escalationPath === 'cfpb') return false;
+  try {
+    const decision: unknown = JSON.parse(stored.policyDecision ?? 'null');
+    return !(decision && typeof decision === 'object' && 'targetRecipient' in decision && decision.targetRecipient === 'cfpb');
+  } catch {
+    return true;
+  }
+}
+
 export interface DisputePolicyRequest {
   /** Who the letter is for; omitted means a bureau. */
   recipient?: DisputeRecipientHints;
   reasonCodes: string[];
   hasEvidencePacket: boolean;
   hasClientFactualConfirmation: boolean;
+}
+
+/** A goodwill letter to the creditor claims no inaccuracy, so it has no dispute reason to decide on. */
+export function isGoodwillRequest(recipient: DisputeRecipientHints = {}): boolean {
+  return recipient.methodology === 'goodwill' && deriveTargetRecipient(recipient) === 'furnisher';
 }
 
 export const MISSING_REASON_CODE_VIOLATION = 'At least one dispute reason code is required.';
@@ -133,7 +154,7 @@ export function decideDisputePolicy(request: DisputePolicyRequest): DisputePolic
     hasClientFactualConfirmation: request.hasClientFactualConfirmation,
   }));
   const violations = decisions.flatMap((decision) => decision.violations);
-  if (reasonCodes.length === 0) violations.push(MISSING_REASON_CODE_VIOLATION);
+  if (reasonCodes.length === 0 && !isGoodwillRequest(request.recipient)) violations.push(MISSING_REASON_CODE_VIOLATION);
 
   return {
     approved: violations.length === 0,

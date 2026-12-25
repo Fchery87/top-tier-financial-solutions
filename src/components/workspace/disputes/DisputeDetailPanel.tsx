@@ -12,6 +12,7 @@ import { EvidencePacketPanel } from '@/components/workspace/disputes/EvidencePac
 import { letterGenerationNotice } from '@/lib/letter-generation-notice';
 import { CfpbComplaintPacket } from '@/components/workspace/disputes/CfpbComplaintPacket';
 import { MarkAsSentDialog } from '@/components/workspace/disputes/MarkAsSentDialog';
+import { companyRecipientLabel } from '@/lib/dispute-recipient-label';
 
 interface Dispute {
   id: string;
@@ -35,6 +36,7 @@ interface Dispute {
   score_impact: number | null;
   creditor_name: string | null;
   target_recipient?: string | null;
+  company_letter?: boolean;
 }
 
 type RecommendationKind = 'close' | 'refresh_item' | 'no_further_action' | 'create_next_draft';
@@ -333,9 +335,10 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged, v
       }
 
       toast.success('Recommended draft created.');
-      const generation = data as { generation_source?: unknown; generation_failure_reason?: unknown } | null;
+      const generation = data as { generation_source?: unknown; generation_failure_reason?: unknown; warnings?: unknown } | null;
       const notice = letterGenerationNotice(generation?.generation_source, generation?.generation_failure_reason);
       if (notice) toast.warning(notice);
+      if (Array.isArray(generation?.warnings)) generation.warnings.forEach((warning: unknown) => toast.warning(String(warning)));
       onResponseLogged();
       onClose();
     } catch (error) {
@@ -367,7 +370,7 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged, v
               <CardHeader>
                 <CardTitle>{showForm ? 'Review bureau response' : 'Dispute details'}</CardTitle>
                 <CardDescription>
-                  {dispute.client_name} · {dispute.bureau.toUpperCase()} · Round {dispute.round}
+                  {dispute.client_name} · {companyRecipientLabel(dispute) ?? dispute.bureau.toUpperCase()} · Round {dispute.round}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">

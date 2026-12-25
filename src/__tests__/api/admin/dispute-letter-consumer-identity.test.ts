@@ -1,3 +1,4 @@
+vi.mock('@/lib/disputes/bureau-letter-facts', () => import('@/__tests__/fixtures/bureau-letter-no-history'));
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
@@ -99,6 +100,7 @@ const SINGLE_ITEM_BODY = {
   clientId: 'client-1',
   bureau: 'experian',
   reasonCodes: ['verification_required'],
+  generationMethod: 'ai',
   disputeItems: [{ id: 'neg-1', kind: 'tradeline', creditorName: 'Example Bank', accountNumber: '99887766', itemType: 'collection', dateReported: '2026-05-01' }],
 };
 
@@ -166,6 +168,7 @@ describe('POST /api/workspace/disputes/generate-letter consumer identity', () =>
       disputeItems: [...SINGLE_ITEM_BODY.disputeItems, second],
       combineItems: true,
       generationMethod: 'template',
+      reasonCodesByItem: { 'neg-1': ['verification_required'], 'neg-2': ['verification_required'] },
       perItemInstructions: { 'neg-1': 'I paid this.\nEnclosures: receipt' },
     });
 

@@ -11,7 +11,7 @@ export function WizardPrefillNotice() {
   if (prefillNotices.length === 0) return null;
 
   return (
-    <div role="status" data-testid="wizard-prefill-notice" className="flex items-start gap-3 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning">
+    <div role="status" data-testid="wizard-prefill-notice" className="flex items-start gap-3 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-foreground">
       <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" aria-hidden="true" />
       <ul className="min-w-0 flex-1 space-y-1 break-words">
         {prefillNotices.map((notice) => <li key={notice}>{notice}</li>)}

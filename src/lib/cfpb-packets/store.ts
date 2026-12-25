@@ -86,10 +86,9 @@ export async function buildCfpbPacket(disputeId: string, audit: Audit, options: 
   const findings = current.negativeItemId
     ? (await collectItemFindings(current.clientId, [current.negativeItemId])).filter(finding => finding.tier === 'objective' && isCitable(finding)).map(finding => ({ item_id: finding.itemId, bureau: finding.bureau, text: finding.text }))
     : [];
-  // "My earlier disputes" are the ones that went out. The complaint being filed is not one of them; the bureau dispute a
-  // complaint is prepared from is.
-  const complaintId = parseTarget(current) === 'cfpb' ? current.id : null;
-  const earlierRows = historyRows.filter(row => row.sentAt && row.id !== complaintId);
+  // "My earlier disputes" are the ones that went out. No complaint is one of them, the one being filed or an earlier
+  // one; the bureau dispute a complaint is prepared from is.
+  const earlierRows = historyRows.filter(row => row.sentAt && parseTarget(row) !== 'cfpb');
   const timeline: CfpbTimelineEntry[] = earlierRows.map(row => ({ dispute_id: row.id, bureau: row.bureau, round: row.round, sent_at: iso(row.sentAt), tracking_number: row.trackingNumber, outcome: row.outcome, response_received_at: iso(row.responseReceivedAt) }));
   const packet = assembleCfpbPacket({ client_name: clientName, item_label: itemLabel, current_dispute_id: current.id, timeline, findings: findings as CfpbFinding[], prior_dispute_count: earlierRows.length });
   const documentIds = new Set<string>();

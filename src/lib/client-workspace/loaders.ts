@@ -467,6 +467,8 @@ export async function loadClientCreditDataFor(clientId: string) {
         escalation_reason: d.escalationReason,
         creditor_name: readableCreditorName(d.creditorName),
         account_number: d.accountNumber,
+        target_recipient: d.escalationPath ?? null,
+        company_letter: isCompanyDispute(d),
         created_at: toISOStringSafe(d.createdAt),
       };
     }),

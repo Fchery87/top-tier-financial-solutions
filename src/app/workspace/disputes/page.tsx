@@ -22,6 +22,7 @@ import { findDisputeFromQuery } from '@/lib/workspace-dispute-navigation';
 import { toast } from 'sonner';
 import { letterGenerationNotice } from '@/lib/letter-generation-notice';
 import { SECONDARY_BUREAU_IDS, SECONDARY_BUREAU_LABELS } from '@/lib/typed-dispute-items';
+import { companyRecipientLabel } from '@/lib/dispute-recipient-label';
 
 interface Dispute {
   id: string; client_id: string; client_name: string; negative_item_id: string | null;
@@ -181,6 +182,7 @@ export default function DisputesPage() {
       if (data?.message) toast.success(data.message);
       const notice = letterGenerationNotice(data?.generation_source, data?.generation_failure_reason);
       if (notice) toast.warning(notice);
+      if (Array.isArray(data?.warnings)) data.warnings.forEach((warning: unknown) => toast.warning(String(warning)));
       fetchDisputes();
     } catch (error) {
       console.error('Error creating quick re-dispute:', error);
@@ -251,7 +253,7 @@ export default function DisputesPage() {
         disputes={responseReviewQueue.map((dispute) => ({
           id: dispute.id,
           clientName: dispute.client_name,
-          bureau: dispute.bureau,
+          bureau: companyRecipientLabel(dispute) ?? dispute.bureau,
           round: dispute.round,
           responseDeadline: dispute.response_deadline,
         }))}
@@ -306,7 +308,7 @@ export default function DisputesPage() {
                             <span className="font-medium">{dispute.client_name}</span>
                             <span className="text-xs px-2 py-0.5 rounded-full bg-secondary/10 text-secondary">R{dispute.round}</span>
                             <span className="text-xs px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
-                              {dispute.bureau.charAt(0).toUpperCase() + dispute.bureau.slice(1)}
+                              {companyRecipientLabel(dispute) ?? dispute.bureau.charAt(0).toUpperCase() + dispute.bureau.slice(1)}
                             </span>
                             {dispute.outcome && (
                               <span className="flex items-center gap-1">{getOutcomeIcon(dispute.outcome)}<span className="text-xs capitalize">{dispute.outcome.replace('_', ' ')}</span></span>

@@ -67,7 +67,7 @@ export function ClientSidebar({ summary }: { summary: ClientSummary }) {
       <details className="rounded-md border border-border p-3 lg:hidden">
         <summary className="cursor-pointer space-y-0.5">
           <span className="block font-medium">{summary.name}</span>
-          <span className="block text-xs text-muted-foreground">{stage}</span>
+          <span className="block text-xs text-foreground">{stage}</span>
           {summary.nextAction && <span className="block text-xs">Next: {summary.nextAction.label}</span>}
         </summary>
         <div className="mt-3">
@@ -77,7 +77,7 @@ export function ClientSidebar({ summary }: { summary: ClientSummary }) {
       <div className="hidden space-y-3 rounded-md border border-border p-4 lg:block">
         <div>
           <h2 className="font-display text-lg font-semibold">{summary.name}</h2>
-          <p className="text-xs text-muted-foreground">{stage}</p>
+          <p className="text-xs text-foreground">{stage}</p>
         </div>
         <SidebarBody summary={summary} />
       </div>

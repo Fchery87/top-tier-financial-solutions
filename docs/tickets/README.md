@@ -1,6 +1,6 @@
 # Shipwright Tickets Backlog
 
-Master ticket index covering all five agreed specs in [docs/specs/README.md](../specs/README.md). Every spec acceptance criterion maps to at least one vertical ticket below.
+Master ticket index covering all six agreed specs in [docs/specs/README.md](../specs/README.md). Every spec acceptance criterion maps to at least one vertical ticket below.
 
 ## Ready to start now (unblocked)
 
@@ -33,7 +33,10 @@ Five tickets have `Blocked by: none` and touch disjoint modules, so **up to 3 pa
 | [17](05-pdf-and-parity/17-build-cfpb-regulator-complaint-packets.md) | 05 Parity | Build structured CFPB Regulator Complaint narrative, chronology, and merged evidence PDF behind `cfpb-eligibility.ts` | small | 16 |
 | [18](05-pdf-and-parity/18-wire-round0-personal-info-inquiries-and-secondary-bureaus.md) | 05 Parity | Wire typed Round-0 personal info/inquiries and all 7 secondary bureaus (canonical YAML addresses + freeze tracking) into cycles and results | medium | 11, 12, 13 |
 | [19](05-pdf-and-parity/19-build-creditor-address-book-and-non-bureau-strategies.md) | 05 Parity | Build Creditor/Collector Address Book and dedicated FDCPA § 1692g, Goodwill, Pay-for-Delete, Cease-and-Desist, and courtesy direct-dispute strategies | medium | 13, 14 |
+| [20](06-letters/20-put-every-letter-in-the-clients-voice.md) | 06 Letters | Put every letter in the client's own voice and give each recipient only what it needs | small | none |
+| [21](06-letters/21-add-fact-based-bureau-templates.md) | 06 Letters | Replace the generic bureau letter with six templates chosen from recorded facts | medium | 20 |
+| [22](06-letters/22-make-templates-the-default.md) | 06 Letters | Make templates the default and AI a choice | small | 21 |
 
 ## Spec coverage check
 
-Every acceptance criterion across Specs `01` through `05` is mapped to at least one ticket (`01` through `19`). Zero criteria left uncovered.
+Every acceptance criterion across Specs `01` through `06` is mapped to at least one ticket (`01` through `22`). Zero criteria left uncovered.

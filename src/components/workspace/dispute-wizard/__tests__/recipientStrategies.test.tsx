@@ -101,7 +101,8 @@ function Harness({ items, selectedItems }: { items: NegativeItem[]; selectedItem
     loadingEvidence: false, setShowEvidenceUploadModal: vi.fn(), highRiskClaims: [], requestingConfirmationKey: null,
     requestClientConfirmation: vi.fn(), refreshClientConfirmation: vi.fn(), creditReports: [], selectedReportId: null,
     setSelectedReportId: vi.fn(), discrepancySummary: null, loadingDiscrepancies: false,
-    renderValidationMessages: () => null, getInstructionText: () => '',
+    renderValidationMessages: () => null, getInstructionText: () => '', itemDisputeInstructions: new Map(),
+    updateItemInstruction: vi.fn(), updateItemCustomReasonCode: vi.fn(),
   });
   return <StepConfigure />;
 }
@@ -115,8 +116,8 @@ const OTHER_STRATEGIES = ['Debt Validation (FDCPA)', 'Goodwill Request', 'Pay fo
 const BUREAU_ROW = 'Round 1 - Bureau Dispute';
 const COMPANY_ROW = 'Letter to a Creditor or Collector';
 const mixed = () => [tradeline('n-1'), tradeline('n-2', 'late_payment', 'Beta Bank')];
-const click = (text: string) => act(async () => { fireEvent.click(screen.getByText(text, { selector: 'p' })); });
-const shown = (names: string[]) => names.filter(name => screen.queryByText(name, { selector: 'p' }));
+const click = (text: string) => act(async () => { fireEvent.click(screen.getByText(text, { selector: 'span' })); });
+const shown = (names: string[]) => names.filter(name => screen.queryByText(name, { selector: 'span' }));
 const dateField = () => screen.queryByLabelText('Collection notice date (optional)');
 
 function payload(overrides: Partial<LetterGenerationBuilderInput> = {}, items = [tradeline('n-1')], selectedItems = ['n-1']) {

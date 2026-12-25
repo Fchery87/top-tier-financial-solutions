@@ -9,10 +9,14 @@ import { toast } from 'sonner';
 import { useWizardContext } from './WizardContext';
 import { EvidenceDocumentPicker } from './EvidenceDocumentPicker';
 import { HighRiskConfirmationPanel } from './HighRiskConfirmationPanel';
+import { StaffFactsFields } from './StaffFactsFields';
 import { businessDate } from '@/lib/letter-rendering/letter-dates';
-import { dunningWindowNotice } from '@/lib/non-bureau-dispute';
+import { dunningWindowNotice, isCompleteRecipientAddress } from '@/lib/non-bureau-dispute';
+import { normalizeCreditorName } from '@/lib/creditor-name';
 import { companyRecipientForItem, isCompanyRecipient, selectedForStrategy, strategyFits, unsuitedItems } from './services/strategyFit';
-import { BUREAUS, SECONDARY_BUREAUS, type RecipientAddress } from './types';
+import { BUREAUS, PRESET_DISPUTE_INSTRUCTIONS, SECONDARY_BUREAUS, type RecipientAddress } from './types';
+import { needsStaffReason } from './services/buildLetterGenerationPayload';
+import { getInstructionReasonCode } from './hooks/useItemDisputeInstructions';
 
 interface CfpbEligibilityPreview {
   eligible: boolean;
@@ -44,7 +48,7 @@ export function StepConfigure() {
     selectedClient,
     selectedBureaus, disputeRound, setDisputeRound, targetRecipient, setTargetRecipient, priorDisputeId, setPriorDisputeId,
     dunningNoticeDate, setDunningNoticeDate,
-    wrongField, setWrongField, frivolousReason, setFrivolousReason,
+    staffFacts, setStaffFacts, staffFactTargets,
     selectedMethodology, setSelectedMethodology, recommendedMethodology,
     methodologies, loadingMethodologies, methodologiesFailed, fetchMethodologies,
     negativeItems, personalInfoItems, inquiryItems,
@@ -60,6 +64,7 @@ export function StepConfigure() {
     discrepancySummary, loadingDiscrepancies,
     renderValidationMessages,
     getInstructionText,
+    itemDisputeInstructions, updateItemInstruction, updateItemCustomReasonCode,
   } = ctx;
 
   const today = businessDate();
@@ -67,6 +72,20 @@ export function StepConfigure() {
   const windowNotice = dunningWindowNotice(dunningNoticeDate);
   // Only template letters carry what staff typed for an item.
   const unusedInstructions = generationMethod === 'ai' && selectedItems.some(id => getInstructionText(id));
+  // A template prints the reason staff chose, so an account without one is asked for here.
+  const missingReasons = generationMethod === 'template' ? negativeItems.filter(item => {
+    if (!selectedItems.includes(item.id)) return false;
+    if (!needsStaffReason({ generationMethod, effectiveSummary: null, selectedMethodology, strategies: methodologies, targetRecipient, disputeRound }, item)) return false;
+    const instruction = itemDisputeInstructions.get(item.id);
+    const blank = instruction?.instructionType === 'custom' && !instruction.customText?.trim();
+    return blank || !getInstructionReasonCode(instruction);
+  }) : [];
+  // A typed instruction is kept: only its reason code is missing.
+  const chooseReason = (itemId: string, code: string) => {
+    const instruction = itemDisputeInstructions.get(itemId);
+    if (instruction?.instructionType === 'custom' && instruction.customText?.trim()) updateItemCustomReasonCode(itemId, code);
+    else updateItemInstruction(itemId, 'preset', code);
+  };
   const totalSelected = selectedItems.length + selectedPersonalItems.length + selectedInquiryItems.length;
   const selectedCfpbItemIds = React.useMemo(
     () => [...selectedItems, ...selectedPersonalItems, ...selectedInquiryItems],
@@ -96,24 +115,45 @@ export function StepConfigure() {
   // Each creditor's letter is addressed by its own entry, so its address is saved as that creditor's kind of company.
   const addressees = selected.flatMap(item => {
     const recipient = strategy && companyRecipientForItem(strategy, item.kind, item.itemType);
-    return recipient ? [{ name: item.name.trim().toLowerCase(), entityType: recipient === 'collector' ? 'collector' as const : 'furnisher' as const }] : [];
+    return recipient ? [{ name: normalizeCreditorName(item.name), entityType: recipient === 'collector' ? 'collector' as const : 'furnisher' as const }] : [];
   });
   const listedEntityTypes: string[] = addressees.length > 0 ? addressees.map(entry => entry.entityType) : [recipientEntityType];
   const listedAddresses = recipientAddresses.filter(address => listedEntityTypes.includes(address.entityType));
 
   async function createInlineRecipient(event: React.FormEvent) {
     event.preventDefault();
-    const matching = addressees.filter(entry => entry.name === newRecipient.normalizedName.trim().toLowerCase()).map(entry => entry.entityType);
-    const saved: RecipientAddress[] = [];
+    const name = normalizeCreditorName(newRecipient.normalizedName);
+    const matching = addressees.filter(entry => entry.name === name).map(entry => entry.entityType);
+    const findSaved = (list: RecipientAddress[], entityType: string) =>
+      list.find(address => address.entityType === entityType && normalizeCreditorName(address.normalizedName) === name);
+    let known = recipientAddresses;
+    const added: RecipientAddress[] = [];
+    let existed = false;
     for (const entityType of new Set(matching.length > 0 ? matching : [recipientEntityType])) {
-      const response = await fetch('/api/workspace/creditor-addresses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...newRecipient, entityType }) });
-      if (!response.ok) { toast.error('Enter a complete, valid recipient address'); return; }
-      saved.push((await response.json()).address);
+      let existing = findSaved(known, entityType);
+      if (!existing) {
+        const response = await fetch('/api/workspace/creditor-addresses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...newRecipient, entityType }) });
+        if (response.ok) { added.push((await response.json()).address); continue; }
+        if (response.status !== 409) { toast.error('Enter a complete, valid recipient address'); return; }
+        // Saved since the list was read, so the list is read again.
+        const list = await fetch('/api/workspace/creditor-addresses');
+        if (list.ok) {
+          const data = await list.json();
+          if (Array.isArray(data.addresses)) known = data.addresses;
+          existing = findSaved(known, entityType);
+        }
+      }
+      // A stored street that cannot be read leaves the address unusable until it is entered again.
+      if (existing && !isCompleteRecipientAddress(existing)) {
+        toast.error(`The saved address for ${name} is incomplete. Correct it in Settings > Creditor Addresses.`);
+        return;
+      }
+      existed = true;
     }
-    setRecipientAddresses(current => [...current, ...saved]);
+    setRecipientAddresses([...known, ...added]);
     setShowNewRecipient(false);
     setNewRecipient({ normalizedName: '', entityType: 'furnisher', street: '', city: '', state: '', zip: '' });
-    toast.success('Address saved');
+    toast.success(existed ? `An address for ${name} is already saved. It will be used.` : 'Address saved');
   }
 
   React.useEffect(() => {
@@ -205,9 +245,10 @@ export function StepConfigure() {
         {renderValidationMessages()}
 
         <div className="space-y-3">
-          <label className="text-sm font-medium">Report Scope</label>
+          <label htmlFor="report-scope" className="text-sm font-medium">Report Scope</label>
           {creditReports.length > 0 ? (
             <select
+              id="report-scope"
               value={selectedReportId ?? ''}
               onChange={(e) => setSelectedReportId(e.target.value || null)}
               className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
@@ -243,7 +284,7 @@ export function StepConfigure() {
             <Input aria-label="Prior CRA dispute ID" placeholder="Prior CRA dispute ID" value={priorDisputeId} onChange={event => setPriorDisputeId(event.target.value)} />
             {loadingCfpbEligibility && <p className="text-xs text-muted-foreground" aria-live="polite">Checking the prior CRA dispute eligibility…</p>}
             {!loadingCfpbEligibility && cfpbEligibility && (
-              <div data-testid="cfpb-eligibility-preview" data-selected-item-count={selectedCfpbItemIds.length} data-selected-client-id={selectedClient?.id ?? ''} className={cfpbEligibility.eligible ? 'rounded-md bg-success/10 p-3 text-success' : 'rounded-md bg-warning/10 p-3 text-warning'}>
+              <div data-testid="cfpb-eligibility-preview" data-selected-item-count={selectedCfpbItemIds.length} data-selected-client-id={selectedClient?.id ?? ''} className={cfpbEligibility.eligible ? 'rounded-md bg-success/10 p-3 text-success' : 'rounded-md bg-warning/10 p-3 text-foreground'}>
                 <p className="font-medium">{cfpbEligibility.eligible ? 'Eligible for CFPB escalation' : `Not eligible yet: ${formatCfpbReason(cfpbEligibility.reason)}`}</p>
                 <p className="mt-1 text-xs">{cfpbEligibility.message}</p>
                 {cfpbEligibility.eligibleAt && <p className="mt-1 text-xs">Eligible after {formatEligibilityDate(cfpbEligibility.eligibleAt)}.</p>}
@@ -287,12 +328,12 @@ export function StepConfigure() {
                 ? isCompanyRecipient(targetRecipient)
                 : disputeRound === round && targetRecipient === target;
               return (
-              <div key={key} className={`p-4 rounded-lg border cursor-pointer transition-all ${selected ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => { setDisputeRound(round); setTargetRecipient(target); }}>
-                <div className="flex items-center gap-3">
-                  <div className={`w-4 h-4 rounded-full border-2 ${selected ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
-                  <div><p className="font-medium">{label}</p><p className="text-sm text-muted-foreground">{desc}</p></div>
-                </div>
-              </div>
+              <button type="button" key={key} aria-pressed={selected} className={`block w-full text-left p-4 rounded-lg border cursor-pointer transition-all ${selected ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => { setDisputeRound(round); setTargetRecipient(target); }}>
+                <span className="flex items-center gap-3">
+                  <span className={`w-4 h-4 rounded-full border-2 ${selected ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
+                  <span><span className="block font-medium">{label}</span><span className="block text-sm text-muted-foreground">{desc}</span></span>
+                </span>
+              </button>
               );
             })}
           </div>
@@ -309,7 +350,7 @@ export function StepConfigure() {
             )}
           </div>
           {unsuited.notices.length > 0 && (
-            <div data-testid="unsuited-items" role="status" className="rounded-md bg-warning/10 p-3 text-sm text-warning">
+            <div data-testid="unsuited-items" role="status" className="rounded-md bg-warning/10 p-3 text-sm text-foreground">
               {unsuited.notices.map((notice, index) => <p key={index}>{notice}</p>)}
               {unsuited.noneSuit && <p className="mt-1 font-medium">No letter can be generated. Choose another strategy or other items.</p>}
             </div>
@@ -325,24 +366,24 @@ export function StepConfigure() {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {methodologies.filter(m => strategyFits(m, targetRecipient, disputeRound)).map((methodology) => (
-                <div key={methodology.code} className={`p-4 rounded-lg border cursor-pointer transition-all ${selectedMethodology === methodology.code ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => setSelectedMethodology(methodology.code)}>
-                  <div className="flex items-start gap-3">
-                    <div className={`w-4 h-4 mt-0.5 rounded-full border-2 flex-shrink-0 ${selectedMethodology === methodology.code ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="font-medium">{methodology.name}</p>
+                <button type="button" key={methodology.code} aria-pressed={selectedMethodology === methodology.code} className={`block w-full text-left p-4 rounded-lg border cursor-pointer transition-all ${selectedMethodology === methodology.code ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => setSelectedMethodology(methodology.code)}>
+                  <span className="flex items-start gap-3">
+                    <span className={`w-4 h-4 mt-0.5 rounded-full border-2 flex-shrink-0 ${selectedMethodology === methodology.code ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
+                    <span className="block flex-1 min-w-0">
+                      <span className="flex items-center gap-2">
+                        <span className="font-medium">{methodology.name}</span>
                         {recommendedMethodology === methodology.code && <span className="text-xs px-1.5 py-0.5 rounded bg-success/15 text-success">Recommended</span>}
-                      </div>
-                      <p className="text-sm text-muted-foreground mt-1 line-clamp-2">{methodology.description}</p>
+                      </span>
+                      <span className="text-sm text-muted-foreground mt-1 line-clamp-2">{methodology.description}</span>
                       {methodology.bestFor.length > 0 && (
-                        <div className="flex flex-wrap gap-1 mt-2">
+                        <span className="flex flex-wrap gap-1 mt-2">
                           {methodology.bestFor.slice(0, 2).map((use, i) => <span key={i} className="text-xs px-1.5 py-0.5 rounded bg-muted text-muted-foreground">{use}</span>)}
                           {methodology.bestFor.length > 2 && <span className="text-xs text-muted-foreground">+{methodology.bestFor.length - 2} more</span>}
-                        </div>
+                        </span>
                       )}
-                    </div>
-                  </div>
-                </div>
+                    </span>
+                  </span>
+                </button>
               ))}
             </div>
           )}
@@ -363,7 +404,7 @@ export function StepConfigure() {
             />
             <p id="dunningNoticeDate-help" className="text-xs text-muted-foreground">The date on the collector&apos;s first notice to the client. It is recorded on the dispute. If more than 30 days have passed since this date, you see a warning here. It is for staff and is not printed in the letter.</p>
             {futureNotice && <p role="alert" className="text-sm text-destructive">The collection notice date cannot be in the future.</p>}
-            {windowNotice && <p role="status" className="rounded-md bg-warning/10 p-3 text-sm text-warning">{windowNotice} The 30-day validation window runs from the day the client received the notice, so confirm when that was.</p>}
+            {windowNotice && <p role="status" className="rounded-md bg-warning/10 p-3 text-sm text-foreground">{windowNotice} The 30-day validation window runs from the day the client received the notice, so confirm when that was.</p>}
           </div>
         )}
 
@@ -385,7 +426,7 @@ export function StepConfigure() {
             <label className="text-sm font-medium">Select Credit Bureaus</label>
             <div className="flex flex-wrap gap-3">
               {BUREAUS.map((bureau) => (
-                <Button key={bureau.code} variant={selectedBureaus.includes(bureau.code) ? 'secondary' : 'outline'} onClick={() => handleToggleBureau(bureau.code)}>
+                <Button key={bureau.code} className="h-auto min-h-10 whitespace-normal" variant={selectedBureaus.includes(bureau.code) ? 'secondary' : 'outline'} onClick={() => handleToggleBureau(bureau.code)}>
                   {selectedBureaus.includes(bureau.code) && <Check className="w-4 h-4 mr-2" />}
                   {bureau.label}
                 </Button>
@@ -394,7 +435,7 @@ export function StepConfigure() {
             <label className="text-sm font-medium block pt-2">Secondary Agencies (optional)</label>
             <div className="flex flex-wrap gap-3">
               {SECONDARY_BUREAUS.map((bureau) => (
-                <Button key={bureau.code} variant={selectedBureaus.includes(bureau.code) ? 'secondary' : 'outline'} onClick={() => handleToggleBureau(bureau.code)}>
+                <Button key={bureau.code} className="h-auto min-h-10 whitespace-normal" variant={selectedBureaus.includes(bureau.code) ? 'secondary' : 'outline'} onClick={() => handleToggleBureau(bureau.code)}>
                   {selectedBureaus.includes(bureau.code) && <Check className="w-4 h-4 mr-2" />}
                   {bureau.label}
                 </Button>
@@ -404,23 +445,17 @@ export function StepConfigure() {
           </div>
         )}
 
-        {targetRecipient === 'bureau' && generationMethod === 'template' && (
-          <div className="space-y-3 rounded-lg border border-border p-4" aria-label="Bureau template facts">
-            <p className="text-sm font-medium">Specific bureau facts (optional)</p>
-            <p className="text-xs text-muted-foreground">Enter the reported and accurate values when a specific field is wrong. These values are stored with the encrypted letter context.</p>
-            <div className="grid gap-2 md:grid-cols-3">
-              <Input aria-label="Wrong field" placeholder="Field, e.g. payment status" value={wrongField.field} onChange={event => setWrongField(current => ({ ...current, field: event.target.value }))} />
-              <Input aria-label="Reported value" placeholder="Reported value" value={wrongField.reported} onChange={event => setWrongField(current => ({ ...current, reported: event.target.value }))} />
-              <Input aria-label="Accurate value" placeholder="Accurate value" value={wrongField.accurate} onChange={event => setWrongField(current => ({ ...current, accurate: event.target.value }))} />
-            </div>
-            <Input aria-label="Frivolous notice reason" placeholder="Bureau's stated reason for calling the dispute frivolous" value={frivolousReason} onChange={event => setFrivolousReason(event.target.value)} />
-          </div>
-        )}
+        <StaffFactsFields
+          targets={staffFactTargets ?? []}
+          drafts={staffFacts ?? {}}
+          setDrafts={setStaffFacts}
+          withWrongField={generationMethod === 'template'}
+        />
 
         {/* Generation Method */}
         <div className="space-y-3">
           <label className="text-sm font-medium">Letter Generation Method</label>
-          <div className="flex gap-3">
+          <div className="flex flex-col gap-3 sm:flex-row">
             <Button variant={generationMethod === 'ai' ? 'secondary' : 'outline'} className="flex-1" onClick={() => setGenerationMethod('ai')}>
               <Sparkles className="w-4 h-4 mr-2" />AI-Generated (Unique)
             </Button>
@@ -442,8 +477,24 @@ export function StepConfigure() {
               </div>
             </div>
           )}
+          {generationMethod === 'template' && (targetRecipient === 'bureau' || targetRecipient === 'cfpb') && (
+            <p className="text-sm text-muted-foreground">The dispute strategy does not change a template {targetRecipient === 'cfpb' ? 'complaint' : 'bureau letter'}.</p>
+          )}
+          {missingReasons.length > 0 && (
+            <div className="space-y-3 rounded-lg border border-border p-3">
+              {missingReasons.map(item => (
+                <div key={item.id} className="space-y-1">
+                  <label htmlFor={`configure-reason-${item.id}`} className="block text-sm font-medium">Dispute reason for {item.creditor_name}</label>
+                  <select id={`configure-reason-${item.id}`} className="w-full p-2 rounded-md border border-border bg-background text-sm" value="" onChange={event => chooseReason(item.id, event.target.value)}>
+                    <option value="">Select dispute reason...</option>
+                    {PRESET_DISPUTE_INSTRUCTIONS.filter(preset => preset.code !== 'custom').map(preset => <option key={preset.code} value={preset.code}>{preset.label}</option>)}
+                  </select>
+                </div>
+              ))}
+            </div>
+          )}
           {unusedInstructions && (
-            <p role="status" className="rounded-md bg-warning/10 p-3 text-sm text-warning">AI letters will not use the instructions typed for individual items. Choose Template-Based to include them.</p>
+            <p role="status" className="rounded-md bg-warning/10 p-3 text-sm text-foreground">AI letters will not use the instructions typed for individual items. Choose Template-Based to include them.</p>
           )}
         </div>
 
@@ -452,18 +503,18 @@ export function StepConfigure() {
           <div className="space-y-3">
             <label className="text-sm font-medium">Letter Format</label>
             <div className="space-y-2">
-              <div className={`p-4 rounded-lg border cursor-pointer transition-all ${combineItemsPerBureau ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => setCombineItemsPerBureau(true)}>
-                <div className="flex items-center gap-3">
-                  <div className={`w-4 h-4 rounded-full border-2 ${combineItemsPerBureau ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
-                  <div><p className="font-medium">Combined Letter per Bureau (Recommended)</p><p className="text-sm text-muted-foreground">{totalSelected} items combined into {selectedBureaus.length} letter(s) - one per bureau</p></div>
-                </div>
-              </div>
-              <div className={`p-4 rounded-lg border cursor-pointer transition-all ${!combineItemsPerBureau ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => setCombineItemsPerBureau(false)}>
-                <div className="flex items-center gap-3">
-                  <div className={`w-4 h-4 rounded-full border-2 ${!combineItemsPerBureau ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
-                  <div><p className="font-medium">Individual Letter per Item</p><p className="text-sm text-muted-foreground">{totalSelected * selectedBureaus.length} separate letters - one per item per bureau</p></div>
-                </div>
-              </div>
+              <button type="button" aria-pressed={combineItemsPerBureau} className={`block w-full text-left p-4 rounded-lg border cursor-pointer transition-all ${combineItemsPerBureau ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => setCombineItemsPerBureau(true)}>
+                <span className="flex items-center gap-3">
+                  <span className={`w-4 h-4 rounded-full border-2 ${combineItemsPerBureau ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
+                  <span><span className="block font-medium">Combined Letter per Bureau (Recommended)</span><span className="block text-sm text-muted-foreground">{totalSelected} items combined into {selectedBureaus.length} letter(s) - one per bureau</span></span>
+                </span>
+              </button>
+              <button type="button" aria-pressed={!combineItemsPerBureau} className={`block w-full text-left p-4 rounded-lg border cursor-pointer transition-all ${!combineItemsPerBureau ? 'border-secondary bg-secondary/10' : 'border-border hover:border-secondary/50'}`} onClick={() => setCombineItemsPerBureau(false)}>
+                <span className="flex items-center gap-3">
+                  <span className={`w-4 h-4 rounded-full border-2 ${!combineItemsPerBureau ? 'border-secondary bg-secondary' : 'border-muted-foreground/30'}`} />
+                  <span><span className="block font-medium">Individual Letter per Item</span><span className="block text-sm text-muted-foreground">{totalSelected * selectedBureaus.length} separate letters - one per item per bureau</span></span>
+                </span>
+              </button>
             </div>
           </div>
         )}

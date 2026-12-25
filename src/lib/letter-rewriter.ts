@@ -44,6 +44,7 @@ RULES
 - Preserve the factual substance and requested remedy.
 - Write in the first person as the client (I, me, my). The letter is the client's own: never name or speak for a credit repair company, firm or representative, and never write "my client", "our client" or "on behalf of" the client.
 - Do not add legal threats, damages, or unsupported statutory claims.
+- Do not write an Enclosures section or list attached documents; any enclosures are added to the letter separately.
 - ${instruction}
 
 CURRENT LETTER

@@ -55,6 +55,19 @@ describe('StepReview Letter Studio integration', () => {
     });
   });
 
+  it('says which letters were not generated beside the ones that were', () => {
+    useWizardContextMock.mockReturnValue({ ...buildContext(), generationFailure: 'Could not generate the equifax letter: Record the result' });
+    render(<StepReview />);
+    expect(screen.getByRole('alert')).toHaveTextContent('Some letters were not generated');
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not generate the equifax letter: Record the result');
+  });
+
+  it('shows no warning when every letter was generated', () => {
+    useWizardContextMock.mockReturnValue({ ...buildContext(), generationFailure: null });
+    render(<StepReview />);
+    expect(screen.queryByText('Some letters were not generated')).toBeNull();
+  });
+
   const twoLetters = () => {
     const context = buildContext();
     const creditorLetter = (id: string, creditorName: string) => ({ ...context.generatedLetters[0], id, bureau: 'direct', items: [{ id, kind: 'tradeline', creditorName }] });
