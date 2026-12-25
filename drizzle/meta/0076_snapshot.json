@@ -1,5 +1,5 @@
 {
-  "id": "70a69bce-7962-4dab-a971-6f132180f5d3",
+  "id": "146ffd15-6fd5-45f9-92bd-c297931a2786",
   "prevId": "0e03086c-3b20-40a1-8082-d4043a737400",
   "version": "7",
   "dialect": "postgresql",
@@ -7319,6 +7319,7 @@
             }
           ],
           "isUnique": true,
+          "where": "\"finding_reviews\".\"finding_text_hash\" IS NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}

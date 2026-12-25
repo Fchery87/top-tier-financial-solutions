@@ -1133,7 +1133,7 @@ export const findingReviews = pgTable('finding_reviews', {
   decidedAt: timestamp('decided_at').defaultNow().notNull(),
 }, (table) => [
   index('finding_reviews_clientId_idx').on(table.clientId),
-  uniqueIndex('finding_reviews_item_text_idx').on(table.negativeItemId, table.findingText),
+  uniqueIndex('finding_reviews_item_text_idx').on(table.negativeItemId, table.findingText).where(sql`${table.findingTextHash} IS NULL`),
   uniqueIndex('finding_reviews_item_hash_idx').on(table.negativeItemId, table.findingTextHash),
 ]);
 
