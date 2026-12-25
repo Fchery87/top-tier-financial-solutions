@@ -10,6 +10,7 @@ import { isBureauDispute } from '@/lib/dispute-policy-decision';
 import {
   isDifferentItemAnswerCurrent,
   isEarlierResultAnswerCurrent,
+  isHistoryBasisCurrent,
   loadBureauHistoryMatches,
   parseDifferentItemIds,
   parseEarlierResultAnswer,
@@ -64,6 +65,8 @@ interface StoredHistoryAnswer {
   item: BureauFactsItem | null;
   earlierResult?: unknown;
   differentItem?: unknown;
+  /** The certain history the letter was written from (`HistoryBasis`). */
+  historyBasis?: unknown;
 }
 
 type SnapshotExtraction =
@@ -173,6 +176,7 @@ function extractDraftHistoryAnswers(row: DraftHistoryRow): SnapshotExtraction {
             item,
             ...(extracted.hasEarlierResult ? { earlierResult: extracted.earlierResult } : {}),
             ...(extracted.hasDifferentItem ? { differentItem: extracted.differentItem } : {}),
+            historyBasis: decoded.historyBasis,
           });
         }
       }
@@ -301,7 +305,10 @@ export async function checkDraftHistoryAnswers(
         if (answer.differentItem !== undefined && !isDifferentItemAnswerCurrent(answer.differentItem, matched).current) {
           return true;
         }
-        return false;
+        // The answer can still hold while the history it left standing has changed: a dispute known to be about this
+        // item was sent, or answered. An earlier-result answer names that dispute itself; a different-item one does not.
+        return (answer.differentItem !== undefined || answer.historyBasis !== undefined)
+          && !isHistoryBasisCurrent(answer.historyBasis, matched);
       });
       if (stale) {
         issues.push({ disputeId: draft.row.id, kind: 'stale' });

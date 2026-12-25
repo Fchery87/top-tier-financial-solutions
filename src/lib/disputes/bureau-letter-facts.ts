@@ -214,6 +214,7 @@ async function loadItemNewFacts(clientId: string, itemId: string, bureau: string
 interface ItemHistoryRefs {
   lastDispute?: HistoryDisputeRef;
   uncertainDisputes: HistoryDisputeRef[];
+  basis: HistoryBasis;
 }
 
 interface PendingRefusal {
@@ -247,6 +248,33 @@ export interface MatchedItemHistory {
   last: EarlierBureauDispute | undefined;
   lastDispute: HistoryDisputeRef | undefined;
   uncertainDisputes: HistoryDisputeRef[];
+}
+
+/** The certain earlier disputes a letter was written from, kept with staff's answers so a later change is noticed. */
+export interface HistoryBasis {
+  disputeIds: string[];
+  /** The recorded result of the latest one, before any answer of staff's; null when there is none. */
+  lastOutcome: string | null;
+}
+
+export function historyBasisOf(matched: Pick<MatchedItemHistory, 'certainEntries' | 'last'>): HistoryBasis {
+  const outcome = matched.last?.outcome ?? null;
+  return {
+    disputeIds: matched.certainEntries.map(entry => entry.row.id),
+    // Recording that no response came says what the letter already says of an unanswered dispute.
+    lastOutcome: outcome === 'unanswered' ? 'no_response' : outcome,
+  };
+}
+
+/** True only when the item's certain history is still the one the letter was written from. */
+export function isHistoryBasisCurrent(raw: unknown, matched: Pick<MatchedItemHistory, 'certainEntries' | 'last'>): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const { disputeIds, lastOutcome } = raw as Partial<Record<keyof HistoryBasis, unknown>>;
+  if (!Array.isArray(disputeIds)) return false;
+  const current = historyBasisOf(matched);
+  return lastOutcome === current.lastOutcome
+    && disputeIds.length === current.disputeIds.length
+    && current.disputeIds.every((id, index) => disputeIds[index] === id);
 }
 
 export function parseDifferentItemIds(raw: unknown): Set<string> | null {
@@ -406,7 +434,7 @@ async function loadBureauLetterFactsInternal(input: LoadBureauLetterFactsInput):
     const matched = matchedByItem[item.id];
     const staff = input.staffFacts?.[item.id] ?? {};
     const { chain, priorIds, earlier, rawPossibleEarlier, last, lastDispute, uncertainDisputes } = matched;
-    historyRefs[item.id] = { lastDispute, uncertainDisputes };
+    historyRefs[item.id] = { lastDispute, uncertainDisputes, basis: historyBasisOf(matched) };
 
     const obsoleteChosen = (input.reasonCodesByItem && Object.hasOwn(input.reasonCodesByItem, item.id) ? input.reasonCodesByItem[item.id] : input.reasonCodes).includes('obsolete');
     const reportingPeriod = periods.get(item.id);
@@ -513,6 +541,8 @@ export async function loadBureauLetterFacts(input: LoadBureauLetterFactsInput): 
 export interface PreparedBureauLetter {
   facts: Record<string, BureauLetterFacts>;
   templates: Record<string, BureauLetterTemplate>;
+  /** Saved with a letter that carries staff's history answers. */
+  historyBasis: Record<string, HistoryBasis>;
   warnings: string[];
   /** True when any item's letter is more than a first dispute: the template writes it. */
   followUp: boolean;
@@ -525,7 +555,7 @@ export interface PreparedBureauLetter {
 /** Loads the facts and picks each item's template, or throws `BureauTemplateRefusedError` before anything is written. */
 export async function prepareBureauLetter(input: LoadBureauLetterFactsInput): Promise<PreparedBureauLetter> {
   const { bureau, facts, evidence, historyRefs, staleRefusals } = await loadBureauLetterFactsInternal(input);
-  const prepared: PreparedBureauLetter = { facts, templates: {}, warnings: [], followUp: false, enclosures: [], documentIds: [], evidencePacketIds: [] };
+  const prepared: PreparedBureauLetter = { facts, templates: {}, historyBasis: {}, warnings: [], followUp: false, enclosures: [], documentIds: [], evidencePacketIds: [] };
   const templateRefusals: PendingRefusal[] = [];
 
   for (const item of input.items) {
@@ -551,6 +581,7 @@ export async function prepareBureauLetter(input: LoadBureauLetterFactsInput): Pr
       continue;
     }
     prepared.templates[item.id] = choice.template;
+    prepared.historyBasis[item.id] = historyRefs[item.id].basis;
     if (choice.warning) prepared.warnings.push(choice.warning);
     prepared.followUp ||= isBureauFollowUp(facts[item.id]);
     if (choice.template !== 'new_evidence') continue;

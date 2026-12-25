@@ -116,15 +116,18 @@ function historyIssuesResponse(historyIssues: DraftHistoryIssue[]): Response | n
   return Response.json({ ...first, error, issues }, { status: 409 });
 }
 
+const unsentLetters = (rows: Dispute[]) => rows.filter(d => !d.sentAt && (!d.status || d.status === 'draft' || d.status === 'ready'));
+
 async function recordReady(rows: Dispute[], engagementId: string, connectorId: string) {
   await db.transaction(async tx => {
     await lockClientDisputeHistory(tx, rows[0].clientId);
     const refusal = await lockRestorationEngagementShared(tx, engagementId, rows[0].clientId);
     if (refusal) throw refusal;
     await refuseUnlessGateCleared(engagementId, tx);
-    const transitioning = rows.filter(d => !d.sentAt && ['draft','ready'].includes(d.status ?? '') && !d.deliveryStatus && !d.externalMailId);
-    const historyRefusal = historyIssuesResponse(await checkDraftHistoryAnswers(tx, transitioning));
+    // Every unsent letter in the packet is checked, also one a first download already marked ready to mail.
+    const historyRefusal = historyIssuesResponse(await checkDraftHistoryAnswers(tx, unsentLetters(rows)));
     if (historyRefusal) throw historyRefusal;
+    const transitioning = rows.filter(d => !d.sentAt && ['draft','ready'].includes(d.status ?? '') && !d.deliveryStatus && !d.externalMailId);
     for (const d of transitioning) {
       // Compare against the exact stored value read in loadRound (ciphertext for encrypted rows,
       // plaintext for legacy rows) without re-encrypting, so any concurrent edit triggers a 409.
@@ -156,8 +159,7 @@ export async function downloadPackets(selection: Selection, connector: MailDispa
     if (!draft && await findAwaitingClientConfirmation(d.id)) return conflict('Client confirmation required');
   }
   if (!draft) {
-    const unsent = rows.filter(d => !d.sentAt && (!d.status || d.status === 'draft' || d.status === 'ready'));
-    const historyRefusal = historyIssuesResponse(await checkDraftHistoryAnswers(db, unsent));
+    const historyRefusal = historyIssuesResponse(await checkDraftHistoryAnswers(db, unsentLetters(rows)));
     if (historyRefusal) return historyRefusal;
   }
   const collected = await collect(rows, audit);

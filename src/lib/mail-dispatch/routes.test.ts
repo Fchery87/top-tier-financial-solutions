@@ -154,7 +154,10 @@ it('still allows watermarked draft downloads and already-sent packet downloads w
   expect(mocks.write).not.toHaveBeenCalled();
 });
 
-it('re-checks history freshness inside the recordReady transaction after locking the engagement', async () => {
+it.each([
+  ['a first download', {}],
+  ['a repeat download of a letter already ready to mail', { status: 'ready', deliveryStatus: 'ready_to_mail' }],
+])('re-checks history freshness inside the recordReady transaction: %s', async (_label, state) => {
   const validSnapshot = JSON.stringify({
     version: 1,
     reasonCodes: ['wrong_balance'],
@@ -186,7 +189,7 @@ it('re-checks history freshness inside the recordReady transaction after locking
   });
 
   // 1) loadRound
-  rows([{ ...dispute, letterContextSnapshot: validSnapshot }]);
+  rows([{ ...dispute, ...state, letterContextSnapshot: validSnapshot }]);
   // 2) Pre-connector freshness check: d-comb-1 is still the latest combined dispute, outcomes = []
   rows([combinedSent('d-comb-1', '2026-10-01')], []);
   // 3) collect() enclosures

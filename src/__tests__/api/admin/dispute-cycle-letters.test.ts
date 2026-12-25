@@ -105,7 +105,7 @@ beforeEach(() => {
   dbMock.select.mockImplementation(() => ({ from: (table: unknown) => queryChain(rowsByTable.get(table) ?? []) }));
   dbMock.update.mockImplementation(() => queryChain(undefined));
   dbMock.insert.mockImplementation(() => queryChain(undefined));
-  dbMock.delete.mockImplementation(() => queryChain(undefined));
+  dbMock.delete.mockImplementation(() => queryChain([{ id: 'dispute-1' }]));
   // Deletes run in a transaction with their audit row; the fake transaction is the same fake db.
   dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
   decideHighRiskClaimsMock.mockResolvedValue(APPROVED);
@@ -370,6 +370,13 @@ describe('DELETE /api/workspace/disputes/[id] completes the cycle when the last 
   it('does nothing for a dispute outside any cycle', async () => {
     rowsByTable.set(disputes, [{ id: 'dispute-1', clientId: 'client-1', disputeCycleId: null }]);
     expect((await del()).status).toBe(200);
+    expect(storeMock.moveCycleToSentIfComplete).not.toHaveBeenCalled();
+  });
+
+  it('refuses with 409 when the dispute was sent after it was read', async () => {
+    rowsByTable.set(disputes, [{ id: 'dispute-1', clientId: 'client-1', disputeCycleId: 'cycle-1' }]);
+    dbMock.delete.mockImplementation(() => queryChain([]));
+    expect((await del()).status).toBe(409);
     expect(storeMock.moveCycleToSentIfComplete).not.toHaveBeenCalled();
   });
 

@@ -292,6 +292,10 @@ describe('wizard to printed bureau letter', () => {
     const staffFacts = { 'neg-1:experian': { field: '', reported: '', accurate: '', frivolousReason: '', differentItem: true } };
     const ok = await generate(wizardBody({ selectedItems: ['neg-1'], staffFacts, historyQuestions: questions }));
     expect(ok.status).toBe(200);
+    // The certain history (none) is saved with the answer, to compare before the letter goes out.
+    expect(persistMock).toHaveBeenCalledWith(expect.objectContaining({
+      items: [expect.objectContaining({ historyBasis: { disputeIds: [], lastOutcome: null } })],
+    }));
 
     // A second possible match u2 is sent in between -> u1 alone is refused and both are returned
     persistMock.mockClear();

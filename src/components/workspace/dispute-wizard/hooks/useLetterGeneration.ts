@@ -9,6 +9,8 @@ import { BureauHistoryRefusalError } from '../services/historyQuestions';
 /** A request body that carries a history answer (see `StaffFactsFields`). */
 const HISTORY_ANSWER = /"(?:earlierResult|differentItem)":/;
 
+const HISTORY_NOT_CHECKED = 'It could not be checked whether the dispute history behind this letter has changed. Generate again before you use it.';
+
 interface GenerateLettersFromPlanOptions {
   onError?: (error: unknown, request: LetterGenerationRequestPlan) => void;
 }
@@ -48,7 +50,10 @@ export function useLetterGeneration() {
       const outdated = history !== null && history.ok && history.issue !== null;
       if (outdated) savedRef.current.delete(signature);
       if (saved && !outdated) {
-        letters.push(saved);
+        // The letter and any edit in it are kept, and staff are told it was not checked.
+        const earlierNotice = saved.generationNotice?.replace(HISTORY_NOT_CHECKED, '').trim();
+        const notice = [earlierNotice, history?.ok === false ? HISTORY_NOT_CHECKED : ''].filter(Boolean).join(' ');
+        letters.push({ ...saved, generationNotice: notice || undefined });
         completed++;
         setGenerationProgress(Math.round((completed / totalLetters) * 100));
         continue;

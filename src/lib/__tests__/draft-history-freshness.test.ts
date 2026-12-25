@@ -194,16 +194,47 @@ describe('checkDraftHistoryAnswers / assertDraftHistoryAnswersCurrent', () => {
     const u1 = sentDispute({ id: 'u1', negativeItemId: 'old-1', itemId: 'old-1', sentAt: new Date('2026-10-01T12:00:00.000Z'), responseDeadline: new Date('2099-01-01T12:00:00.000Z'), responseReceivedAt: null, outcome: null });
     const u2 = sentDispute({ id: 'u2', negativeItemId: 'old-1', itemId: 'old-1', sentAt: new Date('2026-11-01T12:00:00.000Z'), responseDeadline: new Date('2099-02-01T12:00:00.000Z'), responseReceivedAt: null, outcome: null });
 
+    const historyBasis = { disputeIds: [], lastOutcome: null };
     dbState.disputes = [u1];
     expect(await checkDraftHistoryAnswers(makeReader() as never, [
-      draftRow(snapshotWithItemFacts({ differentItem: { disputeIds: ['u1'] } })),
+      draftRow(snapshotWithItemFacts({ differentItem: { disputeIds: ['u1'] }, historyBasis })),
     ])).toEqual([]);
 
     // A second uncertain match was sent after the draft was written -> stale
     dbState.disputes = [u1, u2];
     expect(await checkDraftHistoryAnswers(makeReader() as never, [
-      draftRow(snapshotWithItemFacts({ differentItem: { disputeIds: ['u1'] } })),
+      draftRow(snapshotWithItemFacts({ differentItem: { disputeIds: ['u1'] }, historyBasis })),
     ])).toEqual([{ disputeId: 'draft-1', kind: 'stale' }]);
+  });
+
+  it('refuses a differentItem draft once the certain history it was written from changes', async () => {
+    const { checkDraftHistoryAnswers } = await import('@/lib/disputes/draft-history-freshness');
+    setupUncertainMatches();
+    const u1 = sentDispute({ id: 'u1', negativeItemId: 'old-1', itemId: 'old-1' });
+    const open = { responseReceivedAt: null, outcome: null };
+    const c1 = sentDispute({ id: 'c1', sentAt: new Date('2026-10-05T12:00:00.000Z'), ...open });
+    const c2 = sentDispute({ id: 'c2', sentAt: new Date('2026-11-05T12:00:00.000Z'), ...open });
+    const check = (historyBasis: unknown) => checkDraftHistoryAnswers(makeReader() as never, [
+      draftRow(snapshotWithItemFacts({ differentItem: { disputeIds: ['u1'] }, historyBasis })),
+    ]);
+    const stale = [{ disputeId: 'draft-1', kind: 'stale' }];
+    const first = { disputeIds: [], lastOutcome: null };
+    const afterC1 = { disputeIds: ['c1'], lastOutcome: 'no_response' };
+
+    // The uncertain match is u1 throughout, so only the certain disputes change.
+    dbState.disputes = [u1];
+    expect(await check(first)).toEqual([]);
+    expect(await check(undefined)).toEqual(stale);
+    dbState.disputes = [u1, c1];
+    expect(await check(first)).toEqual(stale);
+    expect(await check(afterC1)).toEqual([]);
+    // Recording that no response came is what the letter says already; a real response is not.
+    dbState.disputes = [u1, { ...c1, outcome: 'no_response' }];
+    expect(await check(afterC1)).toEqual([]);
+    dbState.disputes = [u1, { ...c1, outcome: 'verified' }];
+    expect(await check(afterC1)).toEqual(stale);
+    dbState.disputes = [u1, c1, c2];
+    expect(await check(afterC1)).toEqual(stale);
   });
 
   it('matches history on the decrypted name, and reports a name it cannot read', async () => {
@@ -215,7 +246,7 @@ describe('checkDraftHistoryAnswers / assertDraftHistoryAnswersCurrent', () => {
       letterContextSnapshot: JSON.stringify({ items: [{ id: 'inq-old', kind: 'inquiry', creditorName: 'Alpha' }, { id: 'inq-x', kind: 'inquiry', creditorName: 'Beta' }] }),
     })];
     const check = (creditorName: string) => checkDraftHistoryAnswers(makeReader() as never, [draftRow(
-      snapshotWithItemFacts({ differentItem: { disputeIds: ['d-comb-1'] } }, { id: 'inq-1', kind: 'inquiry', creditorName }),
+      snapshotWithItemFacts({ differentItem: { disputeIds: ['d-comb-1'] }, historyBasis: { disputeIds: [], lastOutcome: null } }, { id: 'inq-1', kind: 'inquiry', creditorName }),
       { negativeItemId: null, itemId: 'inq-1', itemKind: 'inquiry' },
     )]);
     const envelope = encrypt('Alpha')!;

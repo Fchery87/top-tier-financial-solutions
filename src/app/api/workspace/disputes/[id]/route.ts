@@ -8,7 +8,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
 import { clients, disputes, negativeItems, disputeOutcomes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, notInArray, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { decryptNegativeItemData, DECRYPTION_FAILED, encryptCreditorName, readableCreditorName, readableLetterContent } from '@/lib/db-encryption';
 import { isAnnualDisclosureDispute, lockAnnualDisclosureForSend } from '@/lib/disputes/annual-disclosure';
@@ -806,8 +806,12 @@ export async function DELETE(
       return NextResponse.json({ error: 'Sent or resolved disputes cannot be deleted' }, { status: 409 });
     }
 
-    await db.transaction(async (tx) => {
-      await tx.delete(disputes).where(eq(disputes.id, id));
+    const deleted = await db.transaction(async (tx) => {
+      // It may have been sent since it was read; a sent dispute is part of the client's history.
+      const [removed] = await tx.delete(disputes)
+        .where(and(eq(disputes.id, id), isNull(disputes.sentAt), or(isNull(disputes.status), notInArray(disputes.status, ['sent', 'resolved']))))
+        .returning({ id: disputes.id });
+      if (!removed) return false;
       await recordAdminActivity(tx, {
         actorUserId: adminUser.id,
         action: 'dispute.deleted',
@@ -815,7 +819,11 @@ export async function DELETE(
         subjectId: id,
         metadata: { clientId: dispute.clientId, status: dispute.status },
       });
+      return true;
     });
+    if (!deleted) {
+      return NextResponse.json({ error: 'This dispute was sent or removed while you were deleting it. Reload and check it.' }, { status: 409 });
+    }
 
     // Deleting the cycle's last unsent letter can complete the cycle (ready -> sent).
     await moveCycleAfterSentChange(dispute.disputeCycleId, adminUser.id);

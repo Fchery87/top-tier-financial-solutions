@@ -17,6 +17,7 @@ import type { Selection } from '@/lib/letter-library-selector';
 import type { LetterRevisionSource } from '@/lib/dispute-letter-workflow';
 import type { DisputePolicyDecision } from '@/lib/dispute-policy-decision';
 import type { BureauLetterTemplate, StaffItemFacts } from '@/lib/bureau-letter-templates';
+import type { HistoryBasis } from '@/lib/disputes/bureau-letter-facts';
 
 export interface DraftItemSnapshotInput {
   /** The item this entry covers. Recorded so a combined letter's dispute can be matched to its items later. */
@@ -32,6 +33,8 @@ export interface DraftItemSnapshotInput {
   inquiryDate?: string | null;
   /** What staff typed for this item at this bureau. */
   staffFacts?: StaffItemFacts;
+  /** The earlier disputes the letter was written from; saved with `staffFacts`. */
+  historyBasis?: HistoryBasis;
   /** The bureau template this item's letter used; a later letter reads it from the history. */
   bureauTemplate?: BureauLetterTemplate;
 }
@@ -130,7 +133,7 @@ export function buildLetterContextSnapshot(input: {
       amount: item.amount ?? undefined,
       dateReported: item.dateReported || item.inquiryDate || undefined,
       ...(item.bureauTemplate ? { bureauTemplate: item.bureauTemplate } : {}),
-      ...(item.staffFacts ? { bureauTemplateFacts: encryptFacts(item.staffFacts) } : {}),
+      ...(item.staffFacts ? { bureauTemplateFacts: encryptFacts({ ...item.staffFacts, ...(item.historyBasis ? { historyBasis: item.historyBasis } : {}) }) } : {}),
     })),
   });
 }

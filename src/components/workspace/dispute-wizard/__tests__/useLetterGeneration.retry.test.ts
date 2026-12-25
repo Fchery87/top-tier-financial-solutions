@@ -59,7 +59,9 @@ describe('retrying after a partial failure', () => {
     });
 
     it('is kept when the check itself fails, since copying and downloading check again', async () => {
-      expect((await retry(failed()))[0].content).toBe('edited by staff');
+      const [letter] = await retry(failed());
+      expect(letter.content).toBe('edited by staff');
+      expect(letter.generationNotice).toMatch(/could not be checked/);
     });
   });
 

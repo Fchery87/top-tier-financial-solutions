@@ -671,6 +671,7 @@ async function postHandler(request: NextRequest) {
     const snapshotWithFacts = (payload: DisputeItemPayload, prepared: PreparedBureauLetter | null): DraftItemSnapshotInput => ({
       ...mapPayloadToSnapshot(payload),
       staffFacts: prepared && Object.hasOwn(staffFacts.data, payload.id) ? staffFacts.data[payload.id] : undefined,
+      historyBasis: prepared?.historyBasis[payload.id],
       bureauTemplate: prepared?.templates[payload.id],
     });
 
