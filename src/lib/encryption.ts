@@ -391,13 +391,13 @@ function isValidLegacyCbcShape(value: string): boolean {
 function isDamagedV3Envelope(parts: string[]): boolean {
   if (parts.length < 3) return false;
   const keyId = parts[1];
-  if (!KEY_ID_PATTERN.test(keyId)) {
-    // A key id that is missing or not a valid one: only an otherwise whole envelope counts, never prose.
-    return parts.length === 5
-      && isExactHex(parts[2], GCM_IV_BYTES)
-      && isExactHex(parts[3], GCM_TAG_BYTES)
-      && isHexOrEmpty(parts[4]);
+  // A key id that is missing, invalid or split by a stray colon: the last three fields still show a whole envelope.
+  // Prose never does.
+  const [iv, tag, payload] = parts.slice(-3);
+  if (parts.length >= 5 && isExactHex(iv, GCM_IV_BYTES) && isExactHex(tag, GCM_TAG_BYTES) && isHexOrEmpty(payload)) {
+    return true;
   }
+  if (!KEY_ID_PATTERN.test(keyId)) return false;
   if (parts.length >= 4 && isExactHex(parts[2], GCM_IV_BYTES)) {
     return true;
   }

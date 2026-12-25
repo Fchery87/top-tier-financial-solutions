@@ -105,7 +105,7 @@ describe('versioned encryption', () => {
     expect(classifyCiphertextValue(`${'a'.repeat(32)}:not-valid-ciphertext`)).toBe('damaged');
 
     // A key id that is not a valid one does not turn an otherwise whole envelope into a readable letter.
-    for (const keyId of ['current.2026', 'bad key', '']) {
+    for (const keyId of ['current.2026', 'bad key', '', 'current:2026', 'a:b:c']) {
       expect(classifyCiphertextValue(validV3.replace(/^v3:[^:]+:/, `v3:${keyId}:`))).toBe('damaged');
     }
 

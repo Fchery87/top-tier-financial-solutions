@@ -1,5 +1,6 @@
 import { lintGeneratedLetter, type LetterLintContext, type LetterLintFinding } from '@/lib/letter-lint';
 import { quotedBureauWords } from '@/lib/bureau-letter-templates';
+import { classifyCiphertextValue } from '@/lib/encryption';
 import { DECRYPTION_FAILED, decryptDisputeData, decryptSnapshotItem, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -136,6 +137,14 @@ export function checkSuppliedLetter(
   input: Parameters<typeof buildLetterLintContextForDispute>[0],
   acknowledgeWarnings: boolean,
 ): { kind: 'blocked' | 'warnings' | 'accepted'; findings: LetterLintFinding[]; warningsAcknowledged: boolean } {
+  // Stored letters are encrypted once, so text shaped like a stored envelope would be saved as is and never open again.
+  if (classifyCiphertextValue(content) !== 'plain') {
+    return {
+      kind: 'blocked',
+      findings: [{ code: 'encrypted_text', severity: 'block', message: 'This is encrypted text, not a letter. Enter the letter itself.' }],
+      warningsAcknowledged: false,
+    };
+  }
   const lint = lintGeneratedLetter(content, buildLetterLintContextForDispute(input));
   const warnings = lint.findings.filter((finding) => finding.severity === 'warn');
   if (lint.blocked) return { kind: 'blocked', findings: lint.findings, warningsAcknowledged: false };
