@@ -92,6 +92,7 @@ describe('an inaccuracy claim in a goodwill letter', () => {
     'I entered incorrect payment information when setting up autopay.',
     'I accidentally gave you the incorrect payment information.',
     'I must have accidentally entered the incorrect payment information.',
+    'I once entered incorrect payment information when setting up autopay.',
   ];
 
   it.each(CLAIMS)('is refused: %s', (claim) => {
