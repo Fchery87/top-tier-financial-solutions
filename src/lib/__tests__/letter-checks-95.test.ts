@@ -70,6 +70,8 @@ describe('an inaccuracy claim in a goodwill letter', () => {
     'This account has an incorrect date.',
     'The late payment is inaccurate on my bank account.',
     'The balance is wrong on the statement.',
+    'I provided proof of the incorrect balance.',
+    'I noticed incorrect payment information.',
   ];
   const ALLOWED = [
     'I made a mistake and paid late.',
@@ -85,6 +87,8 @@ describe('an inaccuracy claim in a goodwill letter', () => {
     'The autopay date was wrong, so my payment went out two days late.',
     'My paycheck date was wrong, so I paid late.',
     'The late payment was a mistake on my part.',
+    'I entered incorrect payment information when setting up autopay.',
+    'I accidentally gave you the incorrect payment information.',
   ];
 
   it.each(CLAIMS)('is refused: %s', (claim) => {
@@ -157,6 +161,8 @@ describe('a softly worded bureau demand to a company', () => {
     'Could you consider opening an investigation?',
     'Please consider investigating this account.',
     'I would appreciate you investigating this account.',
+    'I would be grateful if you could investigate this account.',
+    'It would help if you would please open an investigation.',
     "I'd appreciate an investigation of this account.",
     'I would greatly appreciate your investigation of this account.',
   ])('is refused: %s', (text) => {
@@ -246,6 +252,8 @@ describe('text after an Enclosures heading', () => {
 
   it('checks a request with no full stop, but not a document whose name starts with the same word', () => {
     expect(after('- Call me at the office of my client')).toEqual(['company_voice']);
+    expect(after('- Provide written confirmation to my client')).toEqual(['company_voice']);
+    expect(after('- Written confirmation for our client')).toEqual(['company_voice']);
     expect(after('- Complete payment history of staff only account')).toEqual([]);
   });
 

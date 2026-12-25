@@ -79,6 +79,7 @@ const BUREAU_DEMAND_PATTERNS = [
   // An investigation someone else made ("an insurance investigation delayed my pay") is not a request for one.
   new RegExp(`\\b(?:please|kindly)\\s+(?:(?!${NOT_A_REQUEST_WORD})[\\w']+\\s+){0,5}?${INVESTIGATE}`, 'i'),
   new RegExp(`\\b(?:can|could|would|will)\\s+you\\s+(?:(?!${NOT_A_REQUEST_WORD})[\\w']+\\s+){0,4}?${INVESTIGATE}`, 'i'),
+  new RegExp(`\\bif\\s+you\\s+(?:can|could|would|will)\\s+(?:(?!${NOT_A_REQUEST_WORD})[\\w']+\\s+){0,4}?${INVESTIGATE}`, 'i'),
   // "I appreciate you investigating" is thanks for work already done, so only "would appreciate" is a request.
   new RegExp(`\\bI(?:(?:\\s+am|\\s+would|['’][md])?\\s+(?:ask(?:ing)?|request(?:ing)?|want|need|like)|(?:\\s+would|['’]d)\\s+(?:\\w+\\s+)?appreciate)\\b[^.?!\\n]{0,30}\\b(?:you|your\\s+\\w+)\\s+(?:to\\s+)?(?:[\\w']+\\s+){0,3}?${INVESTIGATE}`, 'i'),
   /\bI(?:(?:\s+am|\s+would|['’][md])?\s+(?:ask(?:ing)?(?:\s+for)?|request(?:ing)?|want|need|like)|(?:\s+would|['’]d)\s+(?:\w+\s+)?appreciate)\s+(?:an?|your)\s+(?:(?:full|new|prompt|proper|thorough|complete|formal)\s+)?investigation\b/i,
@@ -118,6 +119,8 @@ const AMBIGUOUS_INACCURACY_PATTERNS = [
 const NOT_A_CLAIM_PATTERN = /\b(?:not|never)\s+(?:\w+\s+){0,2}?(?:disput|claim|suggest|say|contend|challeng)\w*|\bno\s+(?:claim|dispute)\b|\bnot\s+(?!only\b)(?:\w+\s+){0,2}?(?:in error|inaccurate|incorrect|erroneous|wrong|false)(?:ly)?\b/i;
 /** Why a payment was late, such as an old address or what a representative said, says nothing about the reporting. */
 const HARDSHIP_PATTERN = /\b(?:address|phone|e-?mail|auto-?pay|bank|paperwork|routing|due\s+date|statements?|representative|agent|told|gave\s+me|sent\s+me)\b/i;
+/** "I entered incorrect payment information" admits the client's own slip. Tested on the words before the claim. */
+const OWN_SLIP_PATTERN = /\bI\s+(?:\w+\s+){0,2}?(?:entered|typed|gave|provided|submitted|used|wrote)\s+(?:(?:you|them|the|an?|my|some)\s+){0,3}$/i;
 const REPORTING_PATTERN = /\breport(?:ed|ing|s)?\b/i;
 const REPORTING_CONTEXT_PATTERN = /\b(?:account|report(?:ed|ing|s)?|entry|item|record|tradeline|bureau|credit|shown|listed)\b/i;
 
@@ -132,7 +135,7 @@ function clauseClaimsInaccuracy(clause: string): boolean {
   // A hardship word excuses only what follows it: "the late payment is inaccurate on my bank account" is still a claim.
   const claims = (pattern: RegExp) => {
     const match = pattern.exec(clause);
-    if (!match) return false;
+    if (!match || OWN_SLIP_PATTERN.test(clause.slice(0, match.index))) return false;
     return REPORTING_PATTERN.test(clause) || !HARDSHIP_PATTERN.test(clause.slice(0, match.index + match[0].length));
   };
   if (INACCURACY_PATTERNS.some(claims)) return true;
