@@ -1,12 +1,14 @@
 import { randomUUID } from 'crypto';
-import { and, eq, inArray, max, sql } from 'drizzle-orm';
+import { and, eq, inArray, max, ne, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clientIdentityDocuments, clients, creditReports, disputeCycles, disputes, inquiryDisputes, negativeItems, personalInfoDisputes, serviceEngagements } from '@/db/schema';
+import { clientIdentityDocuments, clients, creditReports, deletionCharges, disputeCycles, disputes, inquiryDisputes, negativeItems, personalInfoDisputes, serviceEngagements } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { selectPrimaryEngagement } from '@/lib/client-workspace/stage-steps';
 import { decideAddToRound, parseSelection, removeFromRound, trayCounts, type RoundRefusal, type SelectionEntry } from '@/lib/next-round';
 import { readableCreditorName } from '@/lib/db-encryption';
+import { isBureauDispute } from '@/lib/dispute-policy-decision';
+import { loadLiveInvoicedRounds } from '@/lib/round-invoice-rounds';
 import { PERSONAL_INFORMATION_NAME } from '@/lib/disputes/typed-subject';
 import { getSecondaryBureau } from '@/lib/secondary-bureaus';
 import { loadEffectiveNegativeItems } from '@/lib/report-view/effective-items';
@@ -45,10 +47,11 @@ export async function createSelectedDraft(input: { clientId: string; serviceEnga
 }
 
 /**
- * The next-round list lives in the engagement's single draft `dispute_cycles` row. Every write
- * locks the negative item row first and then the draft row (`FOR UPDATE`), always in that order,
- * so concurrent adds, removes and disposition changes serialise without deadlocking. The partial
- * unique index `dispute_cycles_one_draft_per_engagement` backs the one-draft rule.
+ * The next-round list lives in the engagement's single draft `dispute_cycles` row. Writes follow the
+ * global lock order: negative item (`FOR NO KEY UPDATE` when also locking the engagement, so foreign-key
+ * `FOR KEY SHARE` locks from `deletion_charges` inserts cannot deadlock against it), then service
+ * engagement (`FOR UPDATE` in `lockOrCreateDraft`, matching `createRoundDraft`), then draft cycle
+ * (`FOR UPDATE`). The partial unique index `dispute_cycles_one_draft_per_engagement` backs the one-draft rule.
  */
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -84,14 +87,19 @@ export function resolveRoundEngagement(activeEngagements: readonly EngagementRow
 }
 
 /** Locks the client's negative item row and returns it with its report's engagement id, or null. */
-export async function lockRoundItem(tx: Tx, clientId: string, negativeItemId: string) {
+export async function lockRoundItem(
+  tx: Tx,
+  clientId: string,
+  negativeItemId: string,
+  mode: 'update' | 'no key update' = 'update',
+) {
   const [item] = await tx
     .select({ id: negativeItems.id, disposition: negativeItems.disposition, reportEngagementId: creditReports.serviceEngagementId })
     .from(negativeItems)
     .innerJoin(creditReports, eq(creditReports.id, negativeItems.creditReportId))
     .where(and(eq(negativeItems.id, negativeItemId), eq(negativeItems.clientId, clientId)))
     .limit(1)
-    .for('update', { of: negativeItems });
+    .for(mode, { of: negativeItems });
   return item ?? null;
 }
 
@@ -108,21 +116,82 @@ export async function roundEngagementFor(
   return resolveRoundEngagement(engagements, reportEngagementId);
 }
 
-/** Next round number: one past the highest dispute round or cycle number the engagement has used. */
-async function nextCycleNumber(tx: Tx, engagementId: string): Promise<number> {
-  const [rounds] = await tx.select({ value: max(disputes.round) }).from(disputes).where(eq(disputes.serviceEngagementId, engagementId));
-  const [cycles] = await tx.select({ value: max(disputeCycles.cycleNumber) }).from(disputeCycles).where(eq(disputeCycles.serviceEngagementId, engagementId));
-  return Math.max(rounds?.value ?? 0, cycles?.value ?? 0) + 1;
+/**
+ * Next round number: one past the highest bureau round or cycle number used, and past every round already billed. A
+ * company letter or CFPB complaint is no bureau round, but a removal a company letter won is billed under its round
+ * number, and a later bureau round with that number could not be invoiced.
+ */
+async function nextCycleNumber(
+  tx: Tx,
+  engagementId: string,
+  options: { excludeCycleId?: string; charged?: number; invoiced?: Set<number> } = {},
+): Promise<number> {
+  const rows = await tx
+    .select({
+      round: disputes.round,
+      escalationPath: disputes.escalationPath,
+      disputeType: disputes.disputeType,
+      methodology: disputes.methodology,
+      policyDecision: disputes.policyDecision,
+    })
+    .from(disputes)
+    .where(eq(disputes.serviceEngagementId, engagementId));
+  const highestRound = Math.max(0, ...rows.filter(row => isBureauDispute(row)).map(row => row.round ?? 0));
+  const [cycles] = await tx
+    .select({ value: max(disputeCycles.cycleNumber) })
+    .from(disputeCycles)
+    .where(options.excludeCycleId
+      ? and(eq(disputeCycles.serviceEngagementId, engagementId), ne(disputeCycles.id, options.excludeCycleId))
+      : eq(disputeCycles.serviceEngagementId, engagementId));
+  const chargedValue = options.charged ?? (await tx
+    .select({ value: max(deletionCharges.disputeRound) })
+    .from(deletionCharges)
+    .where(eq(deletionCharges.serviceEngagementId, engagementId)))[0]?.value ?? 0;
+  const invoiced = options.invoiced ?? await loadLiveInvoicedRounds(tx, engagementId);
+  return Math.max(highestRound, cycles?.value ?? 0, chargedValue, ...invoiced) + 1;
 }
 
 /**
- * Creates an empty draft directly (the empty list is valid here; evaluateDisputeCycleDraft is for
- * the dispute-cycles route). A concurrent request may win the partial unique index: the insert
- * then does nothing (no aborted transaction) and the winner's draft is locked and reused.
+ * If a reused draft's round number is no longer above every charged or live-invoiced round and no dispute belongs to
+ * that cycle yet, moves it to the next free number in the same transaction.
  */
-async function lockOrCreateDraft(tx: Tx, clientId: string, engagementId: string, now: Date): Promise<DraftCycle> {
+async function refreshDraftCycleNumber(tx: Tx, engagementId: string, draft: DraftCycle, now: Date): Promise<DraftCycle> {
+  const [charged] = await tx
+    .select({ value: max(deletionCharges.disputeRound) })
+    .from(deletionCharges)
+    .where(eq(deletionCharges.serviceEngagementId, engagementId));
+  const invoiced = await loadLiveInvoicedRounds(tx, engagementId);
+  const highestBilled = Math.max(0, charged?.value ?? 0, ...invoiced);
+  if (draft.cycleNumber > highestBilled) return draft;
+  const [linkedDispute] = await tx
+    .select({ id: disputes.id })
+    .from(disputes)
+    .where(eq(disputes.disputeCycleId, draft.id))
+    .limit(1);
+  if (linkedDispute) return draft;
+  const cycleNumber = await nextCycleNumber(tx, engagementId, { excludeCycleId: draft.id, charged: charged?.value ?? 0, invoiced });
+  await tx
+    .update(disputeCycles)
+    .set({ cycleNumber, updatedAt: now })
+    .where(eq(disputeCycles.id, draft.id));
+  return { ...draft, cycleNumber };
+}
+
+/**
+ * Locks the engagement row `FOR UPDATE` (matching `createRoundDraft`, so a draft and a round invoice cannot pick the
+ * same number concurrently), then locks and refreshes any existing draft or creates an empty one directly (the empty
+ * list is valid here; evaluateDisputeCycleDraft is for the dispute-cycles route). A concurrent request may win the
+ * partial unique index: the insert then does nothing (no aborted transaction) and the winner's draft is locked and reused.
+ */
+export async function lockOrCreateDraft(tx: Tx, clientId: string, engagementId: string, now: Date): Promise<DraftCycle> {
+  await tx
+    .select({ id: serviceEngagements.id })
+    .from(serviceEngagements)
+    .where(and(eq(serviceEngagements.id, engagementId), eq(serviceEngagements.clientId, clientId)))
+    .limit(1)
+    .for('update');
   const existing = await loadDraftCycle(engagementId, tx, { lock: true });
-  if (existing) return existing;
+  if (existing) return refreshDraftCycleNumber(tx, engagementId, existing, now);
   const cycleNumber = await nextCycleNumber(tx, engagementId);
   const [created] = await tx
     .insert(disputeCycles)
@@ -132,7 +201,7 @@ async function lockOrCreateDraft(tx: Tx, clientId: string, engagementId: string,
   if (created) return { id: created.id, cycleNumber: created.cycleNumber, selection: [] };
   const raced = await loadDraftCycle(engagementId, tx, { lock: true });
   if (!raced) throw new Error('Draft dispute cycle could not be created');
-  return raced;
+  return refreshDraftCycleNumber(tx, engagementId, raced, now);
 }
 
 /** The client's draft the next-round screen shows: that of the primary active engagement that has one. */
@@ -188,7 +257,10 @@ export async function addToNextRound(input: {
 }): Promise<AddToNextRoundResult> {
   try {
     return await db.transaction(async (tx): Promise<AddToNextRoundResult> => {
-      const item = await lockRoundItem(tx, input.clientId, input.negativeItemId);
+      // NO KEY UPDATE (not FOR UPDATE): still serializes against disposition changes, removes and reparses, while
+      // letting foreign-key FOR KEY SHARE locks from deletion_charges inserts succeed without deadlocking on the
+      // engagement lock taken next.
+      const item = await lockRoundItem(tx, input.clientId, input.negativeItemId, 'no key update');
       if (!item) return refuse(404, 'NOT_FOUND', 'Item not found');
       const engagementId = await roundEngagementFor(tx, input.clientId, item.reportEngagementId);
       if (!engagementId) return refuse(409, 'NO_ENGAGEMENT', 'This client has no active credit restoration engagement');
@@ -216,6 +288,7 @@ export async function addToNextRound(input: {
           escalationPath: disputes.escalationPath,
           disputeType: disputes.disputeType,
           methodology: disputes.methodology,
+          policyDecision: disputes.policyDecision,
         })
         .from(disputes)
         .where(and(eq(disputes.clientId, input.clientId), eq(disputes.negativeItemId, input.negativeItemId)));

@@ -9,10 +9,12 @@ export interface RenderedWhere {
 /**
  * An in-memory db keyed by table. A test passes `filter` to evaluate the parts of a WHERE clause it cares about, from
  * the rendered SQL and its parameters. Updates are merged into the rows the same filter selects, and recorded.
+ * `locks` lists every `FOR ...` read with its table, in order.
  */
 export function createTableDb(filter: (table: unknown, rows: Record<string, unknown>[], where: RenderedWhere) => Record<string, unknown>[] = (_table, rows) => rows) {
   const tables = new Map<unknown, Record<string, unknown>[]>();
   const updates: Array<{ table: unknown; values: Record<string, unknown>; rows: Record<string, unknown>[] }> = [];
+  const locks: Array<{ table: unknown; strength: string }> = [];
   const dialect = new PgDialect();
   const select = (table: unknown, where?: SQL) => {
     const rows = tables.get(table) ?? [];
@@ -33,7 +35,7 @@ export function createTableDb(filter: (table: unknown, rows: Record<string, unkn
         orderBy: () => chain,
         limit: () => chain,
         offset: () => chain,
-        for: () => chain,
+        for(strength: string) { locks.push({ table, strength }); return chain; },
         then(resolve: (rows: unknown[]) => unknown, reject?: (error: unknown) => unknown) {
           return Promise.resolve(select(table, where).map((row) => ({ ...row }))).then(resolve, reject);
         },
@@ -53,5 +55,5 @@ export function createTableDb(filter: (table: unknown, rows: Record<string, unkn
     transaction: async <T>(callback: (tx: never) => Promise<T>): Promise<T> => callback(db as never),
   };
 
-  return { db, tables, updates };
+  return { db, tables, updates, locks };
 }

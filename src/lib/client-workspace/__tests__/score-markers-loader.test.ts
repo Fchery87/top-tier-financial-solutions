@@ -39,6 +39,9 @@ describe('loadClientScoreMarkers', () => {
         { round: 1, sentAt: new Date('2026-01-05T00:00:00Z'), status: 'sent' },
         { round: 2, sentAt: new Date('2026-02-01T00:00:00Z'), status: 'withdrawn' },
         { round: null, sentAt: new Date('2026-03-01T00:00:00Z'), status: 'sent' },
+        { round: 3, sentAt: new Date('2026-04-01T00:00:00Z'), status: 'sent', methodology: 'goodwill' },
+        { round: 4, sentAt: new Date('2026-04-10T00:00:00Z'), status: 'sent', escalationPath: 'cfpb' },
+        { round: 5, sentAt: new Date('2026-04-20T00:00:00Z'), status: 'sent', policyDecision: JSON.stringify({ targetRecipient: 'cfpb' }) },
       ],
       [{ responseDate: new Date('2026-02-10T00:00:00Z'), creditorName: 'Midland' }],
     ];

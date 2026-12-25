@@ -192,3 +192,27 @@ describe('staleRoundNeedsManualReimport', () => {
     expect(staleRoundNeedsManualReimport({ ...base, serviceType: 'credit_audit' })).toBe(false);
   });
 });
+
+describe('latestRoundFacts and company letters', () => {
+  const sent = (round: number, escalationPath: string | null, day: string, policyDecision?: string | null) => ({
+    round, escalationPath, policyDecision, status: 'sent', sentAt: new Date(`2026-10-${day}T00:00:00Z`), responseReceivedAt: null,
+  });
+
+  it('takes the round from the bureau letters when a company letter has a higher number', () => {
+    expect(latestRoundFacts([sent(1, 'bureau', '01'), sent(3, 'collector', '20')]))
+      .toMatchObject({ roundsSent: 1, latestRoundFirstSentAt: new Date('2026-10-01T00:00:00Z') });
+  });
+
+  it('ignores CFPB complaints when bureau letters exist', () => {
+    expect(latestRoundFacts([
+      sent(2, 'bureau', '01'),
+      sent(3, 'cfpb', '15'),
+      sent(4, null, '20', JSON.stringify({ targetRecipient: 'cfpb' })),
+    ])).toMatchObject({ roundsSent: 2, latestRoundFirstSentAt: new Date('2026-10-01T00:00:00Z') });
+  });
+
+  it('still follows company letters or CFPB complaints when no bureau letter was sent', () => {
+    expect(latestRoundFacts([sent(2, 'creditor', '05')])).toMatchObject({ roundsSent: 2 });
+    expect(latestRoundFacts([sent(3, 'cfpb', '10')])).toMatchObject({ roundsSent: 3 });
+  });
+});

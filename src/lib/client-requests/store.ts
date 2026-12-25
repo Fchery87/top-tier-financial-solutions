@@ -1,3 +1,4 @@
+import { roundLetters } from '@/lib/dispute-policy-decision';
 import { randomUUID } from 'crypto';
 import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '@/db/client';
@@ -491,17 +492,24 @@ export async function listReimportCandidates(input: { afterId: string | null; li
   };
   const clientIdsOnPage = [...new Set(engagements.map((engagement) => engagement.clientId))];
 
+  // Who each letter went to, so company letters and CFPB complaints can be told apart from bureau rounds.
+  const recipient = {
+    escalationPath: disputes.escalationPath,
+    disputeType: disputes.disputeType,
+    methodology: disputes.methodology,
+    policyDecision: disputes.policyDecision,
+  };
   const linked = await db
-    .select({ engagementId: disputes.serviceEngagementId, round: roundColumn, ...stats })
+    .select({ engagementId: disputes.serviceEngagementId, round: roundColumn, ...recipient, ...stats })
     .from(disputes)
     .where(sentDisputes(inArray(disputes.serviceEngagementId, engagements.map((engagement) => engagement.id))))
-    .groupBy(disputes.serviceEngagementId, sql`coalesce(${disputes.round}, 1)`);
+    .groupBy(disputes.serviceEngagementId, sql`coalesce(${disputes.round}, 1)`, disputes.escalationPath, disputes.disputeType, disputes.methodology, disputes.policyDecision);
 
   const unlinked = await db
-    .select({ clientId: disputes.clientId, round: roundColumn, ...stats })
+    .select({ clientId: disputes.clientId, round: roundColumn, ...recipient, ...stats })
     .from(disputes)
     .where(sentDisputes(and(inArray(disputes.clientId, clientIdsOnPage), isNull(disputes.serviceEngagementId))))
-    .groupBy(disputes.clientId, sql`coalesce(${disputes.round}, 1)`);
+    .groupBy(disputes.clientId, sql`coalesce(${disputes.round}, 1)`, disputes.escalationPath, disputes.disputeType, disputes.methodology, disputes.policyDecision);
 
   // Legacy disputes belong to the client's one active engagement. Count every active engagement, not just this page.
   const unlinkedClientIds = [...new Set(unlinked.map((row) => row.clientId))];
@@ -520,10 +528,11 @@ export async function listReimportCandidates(input: { afterId: string | null; li
   const ambiguousClientIds = unlinkedClientIds.filter((clientId) => activeCount.get(clientId) !== 1);
   const engagementByClient = new Map(engagements.map((engagement) => [engagement.clientId, engagement.id]));
 
-  const perEngagement = new Map<string, Map<number, RoundStats>>();
-  const add = (engagementId: string, row: RoundStats) => {
-    const byRound = perEngagement.get(engagementId) ?? new Map<number, RoundStats>();
-    perEngagement.set(engagementId, byRound);
+  const letters = new Map<string, Array<(typeof linked)[number] | (typeof unlinked)[number]>>();
+  const collect = (engagementId: string, row: (typeof linked)[number] | (typeof unlinked)[number]) => {
+    letters.set(engagementId, [...(letters.get(engagementId) ?? []), row]);
+  };
+  const add = (byRound: Map<number, RoundStats>, row: RoundStats) => {
     const current = byRound.get(row.round);
     byRound.set(row.round, current
       ? {
@@ -534,14 +543,16 @@ export async function listReimportCandidates(input: { afterId: string | null; li
         }
       : row);
   };
-  for (const row of linked) if (row.engagementId) add(row.engagementId, row);
+  for (const row of linked) if (row.engagementId) collect(row.engagementId, row);
   for (const row of unlinked) {
     const engagementId = engagementByClient.get(row.clientId);
-    if (activeCount.get(row.clientId) === 1 && engagementId) add(engagementId, row);
+    if (activeCount.get(row.clientId) === 1 && engagementId) collect(engagementId, row);
   }
 
   const latest = new Map<string, RoundStats>();
-  for (const [engagementId, byRound] of perEngagement) {
+  for (const [engagementId, rows] of letters) {
+    const byRound = new Map<number, RoundStats>();
+    for (const row of roundLetters(rows)) add(byRound, row);
     for (const row of byRound.values()) {
       const current = latest.get(engagementId);
       if (!current || row.round > current.round) latest.set(engagementId, row);

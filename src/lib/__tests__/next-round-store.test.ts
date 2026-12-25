@@ -56,11 +56,15 @@ describe('next-round store', () => {
   describe('addToNextRound', () => {
     it('adds the item to the existing draft under a lock and audits it in the same transaction', async () => {
       const itemChain = queryChain([lockedItem]);
+      const engagementLock = queryChain([{ id: 'e1' }]);
       const draftChain = queryChain([draftRow([entry('n9', ['equifax'])])]);
       dbMock.select
         .mockReturnValueOnce(itemChain)
         .mockReturnValueOnce(queryChain([restoration]))
+        .mockReturnValueOnce(engagementLock)
         .mockReturnValueOnce(draftChain)
+        .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce(queryChain([]));
       effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
       const update = queryChain(undefined);
@@ -70,7 +74,8 @@ describe('next-round store', () => {
       const { addToNextRound } = await import('@/lib/next-round-store');
 
       await expect(addToNextRound(addInput)).resolves.toEqual({ result: 'added', cycleId: 'cycle-1', added: ['transunion', 'experian'], refused: [] });
-      expect(itemChain.for).toHaveBeenCalledWith('update', expect.anything());
+      expect(itemChain.for).toHaveBeenCalledWith('no key update', expect.anything());
+      expect(engagementLock.for).toHaveBeenCalledWith('update');
       expect(draftChain.for).toHaveBeenCalledWith('update');
       expect(effectiveMock.loadEffectiveNegativeItems).toHaveBeenCalledWith({ ids: ['n1'] }, { includeNotDisputing: true });
       const set = update.set.mock.calls[0][0];
@@ -90,9 +95,14 @@ describe('next-round store', () => {
       dbMock.select
         .mockReturnValueOnce(queryChain([lockedItem]))
         .mockReturnValueOnce(queryChain([restoration]))
+        .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
         .mockReturnValueOnce(queryChain([]))
-        .mockReturnValueOnce(queryChain([{ value: 2 }]))
+        // Round 5 went to a collector: only bureau rounds count.
+        .mockReturnValueOnce(queryChain([{ round: 2, escalationPath: 'bureau' }, { round: 5, escalationPath: 'collector' }]))
         .mockReturnValueOnce(queryChain([{ value: 1 }]))
+        // Nothing billed yet.
+        .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce(queryChain([]));
       effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
       dbMock.update.mockReturnValue(queryChain(undefined));
@@ -104,14 +114,237 @@ describe('next-round store', () => {
       expect(insertCycle.onConflictDoNothing).toHaveBeenCalled();
     });
 
+    it.each([
+      ['a deletion charge', 4, [], 5],
+      ['a live invoice', null, [{ disputeRound: 3 }], 4],
+    ])('starts above a round that already has %s, even one a company letter used', async (_label, charged, invoiced, expected) => {
+      const insertCycle = queryChain([{ id: 'new-cycle', cycleNumber: expected }]);
+      const invoiceRounds = queryChain(invoiced);
+      dbMock.select
+        .mockReturnValueOnce(queryChain([lockedItem]))
+        .mockReturnValueOnce(queryChain([restoration]))
+        .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
+        .mockReturnValueOnce(queryChain([]))
+        .mockReturnValueOnce(queryChain([{ round: 1, escalationPath: 'bureau' }, { round: 3, escalationPath: 'collector' }]))
+        .mockReturnValueOnce(queryChain([{ value: 1 }]))
+        .mockReturnValueOnce(queryChain([{ value: charged }]))
+        .mockReturnValueOnce(invoiceRounds)
+        .mockReturnValueOnce(queryChain([]));
+      effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
+      dbMock.update.mockReturnValue(queryChain(undefined));
+      dbMock.insert.mockReturnValueOnce(insertCycle).mockReturnValueOnce(queryChain(undefined));
+      const { addToNextRound } = await import('@/lib/next-round-store');
+
+      await addToNextRound(addInput);
+
+      expect(insertCycle.values.mock.calls[0][0]).toMatchObject({ cycleNumber: expected });
+      // A void invoice does not hold its round.
+      expect(renderedWhere(invoiceRounds).params).toContain('void');
+    });
+
+    it('reads who each dispute went to, so a company letter named only by its type or method is left out', async () => {
+      dbMock.select
+        .mockReturnValueOnce(queryChain([lockedItem]))
+        .mockReturnValueOnce(queryChain([restoration]))
+        .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
+        .mockReturnValueOnce(queryChain([]))
+        .mockReturnValueOnce(queryChain([{ round: 4, methodology: 'goodwill' }, { round: 6, disputeType: 'debt_validation' }]))
+        .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([]))
+        .mockReturnValueOnce(queryChain([]));
+      effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
+      dbMock.update.mockReturnValue(queryChain(undefined));
+      const insertCycle = queryChain([{ id: 'new-cycle', cycleNumber: 1 }]);
+      dbMock.insert.mockReturnValueOnce(insertCycle).mockReturnValueOnce(queryChain(undefined));
+      const { addToNextRound } = await import('@/lib/next-round-store');
+
+      await addToNextRound(addInput);
+
+      const fields = dbMock.select.mock.calls.map(call => Object.keys(call[0] ?? {})).find(keys => keys.includes('round'));
+      expect(fields).toEqual(expect.arrayContaining(['escalationPath', 'disputeType', 'methodology', 'policyDecision']));
+      expect(insertCycle.values.mock.calls[0][0]).toMatchObject({ cycleNumber: 1 });
+    });
+
+    it('gives next bureau round 3 for bureau round 2 plus a CFPB complaint numbered 3', async () => {
+      const insertCycle = queryChain([{ id: 'new-cycle', cycleNumber: 3 }]);
+      dbMock.select
+        .mockReturnValueOnce(queryChain([lockedItem]))
+        .mockReturnValueOnce(queryChain([restoration]))
+        .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
+        .mockReturnValueOnce(queryChain([]))
+        .mockReturnValueOnce(queryChain([
+          { round: 2, escalationPath: 'bureau', policyDecision: null },
+          { round: 3, escalationPath: 'cfpb', policyDecision: null },
+          { round: 4, escalationPath: null, policyDecision: JSON.stringify({ targetRecipient: 'cfpb' }) },
+        ]))
+        .mockReturnValueOnce(queryChain([{ value: 2 }]))
+        .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([]))
+        .mockReturnValueOnce(queryChain([]));
+      effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
+      dbMock.update.mockReturnValue(queryChain(undefined));
+      dbMock.insert.mockReturnValueOnce(insertCycle).mockReturnValueOnce(queryChain(undefined));
+      const { addToNextRound } = await import('@/lib/next-round-store');
+
+      await addToNextRound(addInput);
+
+      expect(insertCycle.values.mock.calls[0][0]).toMatchObject({ cycleNumber: 3 });
+    });
+
+    it.each([
+      ['CFPB-only', [{ round: 3, escalationPath: 'cfpb' }, { round: 4, policyDecision: JSON.stringify({ targetRecipient: 'cfpb' }) }]],
+      ['company-only', [{ round: 2, escalationPath: 'collector' }, { round: 4, methodology: 'goodwill' }]],
+    ])('starts at bureau round 1 for %s histories when nothing is billed', async (_label, history) => {
+      const insertCycle = queryChain([{ id: 'new-cycle', cycleNumber: 1 }]);
+      dbMock.select
+        .mockReturnValueOnce(queryChain([lockedItem]))
+        .mockReturnValueOnce(queryChain([restoration]))
+        .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
+        .mockReturnValueOnce(queryChain([]))
+        .mockReturnValueOnce(queryChain(history))
+        .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([]))
+        .mockReturnValueOnce(queryChain([]));
+      effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
+      dbMock.update.mockReturnValue(queryChain(undefined));
+      dbMock.insert.mockReturnValueOnce(insertCycle).mockReturnValueOnce(queryChain(undefined));
+      const { addToNextRound } = await import('@/lib/next-round-store');
+
+      await addToNextRound(addInput);
+
+      expect(insertCycle.values.mock.calls[0][0]).toMatchObject({ cycleNumber: 1 });
+    });
+
+    describe('stale draft renumbering', () => {
+      it('locks engagement FOR UPDATE before the draft and renumbers a stale draft past charged and live-invoiced rounds', async () => {
+        const itemChain = queryChain([lockedItem]);
+        const engagementLock = queryChain([{ id: 'e1' }]);
+        const draftChain = queryChain([{ id: 'cycle-1', cycleNumber: 1, itemSelection: '[]' }]);
+        const cyclesMaxChain = queryChain([{ value: null }]);
+        dbMock.select
+          .mockReturnValueOnce(itemChain)
+          .mockReturnValueOnce(queryChain([restoration]))
+          .mockReturnValueOnce(engagementLock)
+          .mockReturnValueOnce(draftChain)
+          // Round 1 won by a company letter was verified and invoiced.
+          .mockReturnValueOnce(queryChain([{ value: 1 }]))
+          .mockReturnValueOnce(queryChain([{ disputeRound: 1 }]))
+          // No dispute row belongs to cycle-1.
+          .mockReturnValueOnce(queryChain([]))
+          // nextCycleNumber: only the round 1 company letter exists; cycle-1 is excluded from cycles max.
+          .mockReturnValueOnce(queryChain([{ round: 1, escalationPath: 'collector', policyDecision: null }]))
+          .mockReturnValueOnce(cyclesMaxChain)
+          .mockReturnValueOnce(queryChain([]));
+        effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
+        const renumberUpdate = queryChain(undefined);
+        const selectionUpdate = queryChain(undefined);
+        dbMock.update.mockReturnValueOnce(renumberUpdate).mockReturnValueOnce(selectionUpdate);
+        dbMock.insert.mockReturnValue(queryChain(undefined));
+        const { addToNextRound } = await import('@/lib/next-round-store');
+
+        const result = await addToNextRound(addInput);
+
+        expect(result).toMatchObject({ result: 'added', cycleId: 'cycle-1' });
+        expect(itemChain.for).toHaveBeenCalledWith('no key update', expect.anything());
+        expect(engagementLock.for).toHaveBeenCalledWith('update');
+        expect(draftChain.for).toHaveBeenCalledWith('update');
+        // Lock order: negative item -> service engagement -> draft cycle.
+        expect(dbMock.select.mock.invocationCallOrder[0]).toBeLessThan(dbMock.select.mock.invocationCallOrder[2]);
+        expect(dbMock.select.mock.invocationCallOrder[2]).toBeLessThan(dbMock.select.mock.invocationCallOrder[3]);
+        // Draft's own id is excluded from max(disputeCycles.cycleNumber).
+        const cyclesWhere = renderedWhere(cyclesMaxChain);
+        expect(cyclesWhere.sql).toContain('"dispute_cycles"."id" <> $');
+        expect(cyclesWhere.params).toContain('cycle-1');
+        // Renumbered to 2 in the same transaction.
+        expect(renumberUpdate.set).toHaveBeenCalledWith({ cycleNumber: 2, updatedAt: now });
+      });
+
+      it('leaves an unaffected draft number unchanged', async () => {
+        dbMock.select
+          .mockReturnValueOnce(queryChain([lockedItem]))
+          .mockReturnValueOnce(queryChain([restoration]))
+          .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
+          .mockReturnValueOnce(queryChain([{ id: 'cycle-2', cycleNumber: 2, itemSelection: '[]' }]))
+          .mockReturnValueOnce(queryChain([{ value: 1 }]))
+          .mockReturnValueOnce(queryChain([{ disputeRound: 1 }]))
+          .mockReturnValueOnce(queryChain([]));
+        effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
+        const selectionUpdate = queryChain(undefined);
+        dbMock.update.mockReturnValue(selectionUpdate);
+        dbMock.insert.mockReturnValue(queryChain(undefined));
+        const { addToNextRound } = await import('@/lib/next-round-store');
+
+        await expect(addToNextRound(addInput)).resolves.toMatchObject({ result: 'added', cycleId: 'cycle-2' });
+        expect(dbMock.update).toHaveBeenCalledTimes(1);
+        expect(selectionUpdate.set.mock.calls[0][0]).not.toHaveProperty('cycleNumber');
+      });
+
+      it('leaves a stale draft unchanged when disputes already belong to the cycle', async () => {
+        dbMock.select
+          .mockReturnValueOnce(queryChain([lockedItem]))
+          .mockReturnValueOnce(queryChain([restoration]))
+          .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
+          .mockReturnValueOnce(queryChain([{ id: 'cycle-1', cycleNumber: 1, itemSelection: '[]' }]))
+          .mockReturnValueOnce(queryChain([{ value: 1 }]))
+          .mockReturnValueOnce(queryChain([{ disputeRound: 1 }]))
+          // A dispute already points to this cycle.
+          .mockReturnValueOnce(queryChain([{ id: 'dispute-1' }]))
+          .mockReturnValueOnce(queryChain([]));
+        effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
+        const selectionUpdate = queryChain(undefined);
+        dbMock.update.mockReturnValue(selectionUpdate);
+        dbMock.insert.mockReturnValue(queryChain(undefined));
+        const { addToNextRound } = await import('@/lib/next-round-store');
+
+        await expect(addToNextRound(addInput)).resolves.toMatchObject({ result: 'added', cycleId: 'cycle-1' });
+        expect(dbMock.update).toHaveBeenCalledTimes(1);
+        expect(selectionUpdate.set.mock.calls[0][0]).not.toHaveProperty('cycleNumber');
+      });
+
+      it('does not keep increasing the draft number on repeated calls', async () => {
+        const { lockOrCreateDraft } = await import('@/lib/next-round-store');
+        // First call: draft round 1 is stale because round 1 was billed -> renumbered to 2.
+        dbMock.select
+          .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
+          .mockReturnValueOnce(queryChain([{ id: 'cycle-1', cycleNumber: 1, itemSelection: '[]' }]))
+          .mockReturnValueOnce(queryChain([{ value: 1 }]))
+          .mockReturnValueOnce(queryChain([{ disputeRound: 1 }]))
+          .mockReturnValueOnce(queryChain([]))
+          .mockReturnValueOnce(queryChain([{ round: 1, escalationPath: 'collector', policyDecision: null }]))
+          .mockReturnValueOnce(queryChain([{ value: null }]));
+        const renumberUpdate = queryChain(undefined);
+        dbMock.update.mockReturnValueOnce(renumberUpdate);
+
+        const first = await lockOrCreateDraft(dbMock as never, 'c1', 'e1', now);
+        expect(first.cycleNumber).toBe(2);
+        expect(renumberUpdate.set).toHaveBeenCalledWith({ cycleNumber: 2, updatedAt: now });
+
+        // Second call: draft now has cycleNumber 2, above billed round 1 -> stays 2 with no update.
+        dbMock.select
+          .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
+          .mockReturnValueOnce(queryChain([{ id: 'cycle-1', cycleNumber: first.cycleNumber, itemSelection: '[]' }]))
+          .mockReturnValueOnce(queryChain([{ value: 1 }]))
+          .mockReturnValueOnce(queryChain([{ disputeRound: 1 }]));
+
+        const second = await lockOrCreateDraft(dbMock as never, 'c1', 'e1', now);
+        expect(second.cycleNumber).toBe(2);
+        expect(dbMock.update).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('starts at cycle 1 when the engagement has no disputes or cycles yet', async () => {
       const insertCycle = queryChain([{ id: 'new-cycle', cycleNumber: 1 }]);
       dbMock.select
         .mockReturnValueOnce(queryChain([lockedItem]))
         .mockReturnValueOnce(queryChain([restoration]))
+        .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
+        .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce(queryChain([{ value: null }]))
         .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce(queryChain([]));
       effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
       dbMock.update.mockReturnValue(queryChain(undefined));
@@ -126,10 +359,15 @@ describe('next-round store', () => {
       dbMock.select
         .mockReturnValueOnce(queryChain([lockedItem]))
         .mockReturnValueOnce(queryChain([restoration]))
+        .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
         .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce(queryChain([{ value: 1 }]))
         .mockReturnValueOnce(queryChain([{ value: 1 }]))
+        .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce(relock)
+        .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce(queryChain([]));
       effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
       const update = queryChain(undefined);
@@ -169,7 +407,10 @@ describe('next-round store', () => {
       dbMock.select
         .mockReturnValueOnce(queryChain([{ ...lockedItem, reportEngagementId: 'e-report' }]))
         .mockReturnValueOnce(queryChain([restoration, { id: 'e-report', serviceType: 'credit_audit', openedAt: new Date('2025-01-01T00:00:00Z') }]))
+        .mockReturnValueOnce(queryChain([{ id: 'e-report' }]))
         .mockReturnValueOnce(draftChain)
+        .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce(queryChain([]));
       effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
       dbMock.update.mockReturnValue(queryChain(undefined));
@@ -189,7 +430,10 @@ describe('next-round store', () => {
       dbMock.select
         .mockReturnValueOnce(queryChain([{ ...lockedItem, disposition: 'not_disputing' }]))
         .mockReturnValueOnce(queryChain([restoration]))
+        .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
         .mockReturnValueOnce(queryChain([draftRow()]))
+        .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce(queryChain([]));
       effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem({ disposition: 'disputable' })]);
       dbMock.insert.mockReturnValue(queryChain(undefined));
@@ -202,7 +446,10 @@ describe('next-round store', () => {
       dbMock.select
         .mockReturnValueOnce(queryChain([lockedItem]))
         .mockReturnValueOnce(queryChain([restoration]))
+        .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
         .mockReturnValueOnce(queryChain([draftRow()]))
+        .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce(queryChain([]));
       effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem({ onEquifax: true, correctedFields: ['on_equifax'] })]);
       dbMock.update.mockReturnValue(queryChain(undefined));
@@ -216,7 +463,10 @@ describe('next-round store', () => {
         dbMock.select
           .mockReturnValueOnce(queryChain([lockedItem]))
           .mockReturnValueOnce(queryChain([restoration]))
+          .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
           .mockReturnValueOnce(queryChain([draftRow()]))
+          .mockReturnValueOnce(queryChain([{ value: null }]))
+          .mockReturnValueOnce(queryChain([]))
           .mockReturnValueOnce(queryChain(openDisputes));
       };
       effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
@@ -234,13 +484,18 @@ describe('next-round store', () => {
 
       arrange([{ negativeItemId: 'n1', bureau: 'experian', status: 'ready' }]);
       await expect(addToNextRound({ ...addInput, bureaus: ['experian'] })).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'OPEN_DISPUTE' });
+      // A CFPB complaint is told apart by its policy decision, so the query must read it.
+      expect(dbMock.select.mock.calls.some(([columns]) => columns && 'negativeItemId' in columns && 'policyDecision' in columns)).toBe(true);
     });
 
     it('refuses evidence that is not an accepted document of this client', async () => {
       dbMock.select
         .mockReturnValueOnce(queryChain([lockedItem]))
         .mockReturnValueOnce(queryChain([restoration]))
+        .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
         .mockReturnValueOnce(queryChain([draftRow()]))
+        .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce(queryChain([{ id: 'doc-1' }]));
       const { addToNextRound } = await import('@/lib/next-round-store');
       await expect(addToNextRound({ ...addInput, evidenceDocumentIds: ['doc-1', 'doc-2'] })).resolves.toMatchObject({ result: 'rejected', status: 400, code: 'INVALID_VALUE' });
@@ -252,7 +507,10 @@ describe('next-round store', () => {
       dbMock.select
         .mockReturnValueOnce(queryChain([lockedItem]))
         .mockReturnValueOnce(queryChain([restoration]))
+        .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
         .mockReturnValueOnce(queryChain([draftRow()]))
+        .mockReturnValueOnce(queryChain([{ value: null }]))
+        .mockReturnValueOnce(queryChain([]))
         .mockReturnValueOnce(queryChain([{ id: 'doc-1' }]))
         .mockReturnValueOnce(queryChain([]));
       effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);

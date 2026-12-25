@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isCompanyDispute } from '@/lib/dispute-policy-decision';
+import { isBureauDispute } from '@/lib/dispute-policy-decision';
 import type { SpecificBureau } from '@/lib/tradeline-matching';
 import { normalizeTypedDisputeItem } from '@/lib/typed-dispute-items';
 import { ALL_BUREAU_IDS, BIG_THREE_BUREAU_IDS, isKnownBureauId } from '@/lib/typed-dispute-items';
@@ -104,6 +104,7 @@ export type AddToRoundInput = {
     escalationPath?: string | null;
     disputeType?: string | null;
     methodology?: string | null;
+    policyDecision?: string | null;
   }>;
   actorUserId: string;
   now: Date;
@@ -130,7 +131,7 @@ export function decideAddToRound(input: AddToRoundInput): AddToRoundResult {
   for (const bureau of requested) {
     if (!reports(input.item, bureau)) refused.push({ bureau, code: 'NO_BUREAUS' });
     else if (existing?.bureaus.includes(bureau)) refused.push({ bureau, code: 'ALREADY_IN_ROUND' });
-    else if (input.openDisputes.some((d) => d.negativeItemId === input.item.id && d.bureau === bureau && isOpen(d.status) && !isCompanyDispute(d))) refused.push({ bureau, code: 'OPEN_DISPUTE' });
+    else if (input.openDisputes.some((d) => d.negativeItemId === input.item.id && d.bureau === bureau && isOpen(d.status) && isBureauDispute(d))) refused.push({ bureau, code: 'OPEN_DISPUTE' });
     else added.push(bureau);
   }
   if (added.length === 0) {

@@ -109,6 +109,8 @@ describe('turning annual disclosure on or off', () => {
 
     await expect(turn(true)).resolves.toBe(true);
 
+    // The report, then its disputes, are locked before either changes.
+    expect(store.locks).toEqual([{ table: creditReports, strength: 'update' }, { table: disputes, strength: 'update' }]);
     for (const id of ['single', 'combined', 'responded']) {
       expect(row(id).responseDeadline).toEqual(day(45));
       expect(row(id).escalationReadyAt).toEqual(day(50));
