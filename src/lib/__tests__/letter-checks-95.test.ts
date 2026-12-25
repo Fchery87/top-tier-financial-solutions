@@ -68,6 +68,8 @@ describe('an inaccuracy claim in a goodwill letter', () => {
     'The date shown on my report is inaccurate.',
     'The date listed on this entry is incorrect.',
     'This account has an incorrect date.',
+    'The late payment is inaccurate on my bank account.',
+    'The balance is wrong on the statement.',
   ];
   const ALLOWED = [
     'I made a mistake and paid late.',
@@ -154,6 +156,9 @@ describe('a softly worded bureau demand to a company', () => {
     'Could you please consider opening an investigation?',
     'Could you consider opening an investigation?',
     'Please consider investigating this account.',
+    'I would appreciate you investigating this account.',
+    "I'd appreciate an investigation of this account.",
+    'I would greatly appreciate your investigation of this account.',
   ])('is refused: %s', (text) => {
     expect(lintLetterText(text, { nonBureau: true }).map(finding => finding.code)).toEqual(['bureau_demand_to_non_bureau']);
     expect(lintLetterText(text, { nonBureau: false })).toEqual([]);
@@ -168,6 +173,7 @@ describe('a softly worded bureau demand to a company', () => {
     'I need to explain that a police investigation froze my wages.',
     'Could you consider that an investigation held up my benefits?',
     'I am not asking you to remove anything that is accurate.',
+    'I appreciate you investigating my missing payment last month.',
   ])('allows: %s', (text) => {
     expect(lintLetterText(text, { nonBureau: true })).toEqual([]);
   });
@@ -198,6 +204,12 @@ it('checks a long letter of blank lines quickly', () => {
   expect(performance.now() - started).toBeLessThan(1000);
 });
 
+it('checks a goodwill letter with a long run of spaces quickly', () => {
+  const started = performance.now();
+  lintLetterText(`Body${' '.repeat(100_000)}end.`, { nonBureau: true, goodwill: true });
+  expect(performance.now() - started).toBeLessThan(1000);
+});
+
 describe('text after an Enclosures heading', () => {
   const after = (rest: string, heading = 'Enclosures:') => found(`Please review this account.\n\n${heading}\n${rest}`, { nonBureau: true });
 
@@ -207,6 +219,7 @@ describe('text after an Enclosures heading', () => {
     ['- Please reinvestigate this account.'],
     ['- Please reinvestigate this account'],
     ['- Kindly open an investigation'],
+    ['- Open an investigation'],
     ['- I demand an investigation'],
     ['- You must investigate this account'],
     ['- Must investigate this account'],
@@ -229,6 +242,11 @@ describe('text after an Enclosures heading', () => {
   it.each(['Enclosures (2):', 'Attachments', 'Enclosures:'])('leaves names ending in a full stop, and bare file names, alone under %s', (heading) => {
     expect(after('- Letter from Acme Inc.\n- Bureau reinvestigation results.pdf', heading)).toEqual([]);
     expect(after('Letter from Acme.pdf\nBureau reinvestigation results.pdf', heading)).toEqual([]);
+  });
+
+  it('checks a request with no full stop, but not a document whose name starts with the same word', () => {
+    expect(after('- Call me at the office of my client')).toEqual(['company_voice']);
+    expect(after('- Complete payment history of staff only account')).toEqual([]);
   });
 
   it('checks words on the heading line itself', () => {
@@ -286,6 +304,7 @@ describe('a client whose surname is part of another name', () => {
     ['I was told this on behalf of Mr. Cooper Home Loans.', 'Jane Cooper'],
     ['I paid a representative of John Deere Financial.', 'John Deere'],
     ['They collect on behalf of Morgan Stanley Services.', 'Morgan Stanley'],
+    ['I paid on behalf of J. Smith.', 'Jane Smith'],
   ])('is not refused: %s', (text, consumerName) => {
     expect(codes(text, consumerName)).toEqual([]);
   });
@@ -294,7 +313,9 @@ describe('a client whose surname is part of another name', () => {
     ['I write on behalf of Ms. Sample.', 'Jane Sample'],
     ['I write on behalf of Ms. Jane Sample.', 'Jane Sample'],
     ['I write on behalf of Mrs. J. Sample.', 'Jane Sample'],
-    ['I write on behalf of J. Sample.', 'Jane Sample'],
+    ['I am the authorized representative of J. Sample.', 'Jane Sample'],
+    ['I write on behalf of Jane Sample.', 'Jane Q. Sample'],
+    ['I write on behalf of J. Jones.', 'J. Jones'],
     ['I am the authorized representative of Jane Sample.', 'Jane Sample'],
     ['We represent Mr. Cooper.', 'John Cooper'],
     ['We represent Mr. J Jones.', 'J Jones'],

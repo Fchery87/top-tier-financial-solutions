@@ -143,7 +143,7 @@ export function hasSignOff(text: string): boolean {
 
 const FILE_NAME = /\.(?:pdf|png|jpe?g|docx?|txt)$/i;
 /** A bullet item that reads as a request or statement rather than the name of an enclosed document. */
-const BULLET_REQUEST = /^(?:please|kindly|must|shall|investigate|re-?investigate|delete|remove|verify|conduct|perform|demand(?!\s+(?:letter|notice)\b))\b|^(?:i|you|we)(?:'[a-z]+)?\s|^(?:can|could|would|will)\s+you\b|^(?:my|our)\s+(?:client|firm|office|agency)\b|^warning\s*:|^note\s+(?:to|for)\s+staff\b/i;
+const BULLET_REQUEST = /^(?:please|kindly|must|shall|investigate|re-?investigate|delete|remove|verify|conduct|perform|demand(?!\s+(?:letter|notice)\b))\b|^(?:open|begin|start|call|contact|send|correct|update|respond|reply|complete|stop|cease|provide|explain|review)\s+(?:to\s+)?(?:an?|the|this|that|these|my|your|me|us|it)\b|^(?:i|you|we)(?:'[a-z]+)?\s|^(?:can|could|would|will)\s+you\b|^(?:my|our)\s+(?:client|firm|office|agency)\b|^warning\s*:|^note\s+(?:to|for)\s+staff\b/i;
 
 /** Whether a line is a bare file name (e.g. "Receipt.pdf"). */
 export const isEnclosureFileName = (line: string) => FILE_NAME.test(unbold(line));

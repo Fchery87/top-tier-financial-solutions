@@ -79,8 +79,9 @@ const BUREAU_DEMAND_PATTERNS = [
   // An investigation someone else made ("an insurance investigation delayed my pay") is not a request for one.
   new RegExp(`\\b(?:please|kindly)\\s+(?:(?!${NOT_A_REQUEST_WORD})[\\w']+\\s+){0,5}?${INVESTIGATE}`, 'i'),
   new RegExp(`\\b(?:can|could|would|will)\\s+you\\s+(?:(?!${NOT_A_REQUEST_WORD})[\\w']+\\s+){0,4}?${INVESTIGATE}`, 'i'),
-  new RegExp(`\\bI(?:\\s+am|\\s+would)?\\s+(?:ask(?:ing)?|request(?:ing)?|want|need|like|appreciate)\\b[^.?!\\n]{0,30}\\b(?:you|your\\s+\\w+)\\s+(?:to\\s+)?(?:[\\w']+\\s+){0,3}?${INVESTIGATE}`, 'i'),
-  /\bI(?:\s+am|\s+would)?\s+(?:ask(?:ing)?(?:\s+for)?|request(?:ing)?|want|need|like|appreciate)\s+(?:an?|your)\s+(?:(?:full|new|prompt|proper|thorough|complete|formal)\s+)?investigation\b/i,
+  // "I appreciate you investigating" is thanks for work already done, so only "would appreciate" is a request.
+  new RegExp(`\\bI(?:(?:\\s+am|\\s+would|['’][md])?\\s+(?:ask(?:ing)?|request(?:ing)?|want|need|like)|(?:\\s+would|['’]d)\\s+(?:\\w+\\s+)?appreciate)\\b[^.?!\\n]{0,30}\\b(?:you|your\\s+\\w+)\\s+(?:to\\s+)?(?:[\\w']+\\s+){0,3}?${INVESTIGATE}`, 'i'),
+  /\bI(?:(?:\s+am|\s+would|['’][md])?\s+(?:ask(?:ing)?(?:\s+for)?|request(?:ing)?|want|need|like)|(?:\s+would|['’]d)\s+(?:\w+\s+)?appreciate)\s+(?:an?|your)\s+(?:(?:full|new|prompt|proper|thorough|complete|formal)\s+)?investigation\b/i,
   /(?:^|[.!?]\s+)(?:[-*\u2022\u2013]\s+|\d+[.)]\s+)?(?:investigate\b|(?:conduct|open|perform|complete|begin|start)\s+(?:an?\s+)?(?:\w+\s+)?investigation\b)/im,
 ];
 /** How a bureau verified an item. A collector asked to validate a debt may fairly be asked the same. */
@@ -121,15 +122,21 @@ const REPORTING_PATTERN = /\breport(?:ed|ing|s)?\b/i;
 const REPORTING_CONTEXT_PATTERN = /\b(?:account|report(?:ed|ing|s)?|entry|item|record|tradeline|bureau|credit|shown|listed)\b/i;
 
 const sentences = (text: string) => text.split(/(?<=[.!?])\s+|\n+/);
-const clauses = (sentence: string) => sentence.split(
-  /\s*;\s*|,\s*(?:but|and|yet|so|however|although|though|while|whereas)\b|\s+(?:but|however|although|though|whereas)\b/i,
+/** Runs of spaces are collapsed first: splitting on `\s+` directly takes quadratic time on a long run. */
+const clauses = (sentence: string) => sentence.replace(/\s+/g, ' ').split(
+  / ?; ?|, ?(?:but|and|yet|so|however|although|though|while|whereas)\b| (?:but|however|although|though|whereas)\b/i,
 );
 function clauseClaimsInaccuracy(clause: string): boolean {
   if (NOT_A_CLAIM_PATTERN.test(clause)) return false;
   if (EXPLICIT_DISPUTE_PATTERNS.some(pattern => pattern.test(clause))) return true;
-  if (HARDSHIP_PATTERN.test(clause) && !REPORTING_PATTERN.test(clause)) return false;
-  if (INACCURACY_PATTERNS.some(pattern => pattern.test(clause))) return true;
-  return REPORTING_CONTEXT_PATTERN.test(clause) && AMBIGUOUS_INACCURACY_PATTERNS.some(pattern => pattern.test(clause));
+  // A hardship word excuses only what follows it: "the late payment is inaccurate on my bank account" is still a claim.
+  const claims = (pattern: RegExp) => {
+    const match = pattern.exec(clause);
+    if (!match) return false;
+    return REPORTING_PATTERN.test(clause) || !HARDSHIP_PATTERN.test(clause.slice(0, match.index + match[0].length));
+  };
+  if (INACCURACY_PATTERNS.some(claims)) return true;
+  return REPORTING_CONTEXT_PATTERN.test(clause) && AMBIGUOUS_INACCURACY_PATTERNS.some(claims);
 }
 const claimsInaccuracy = (text: string) => sentences(text)
   .some(sentence => clauses(sentence).some(clauseClaimsInaccuracy));
@@ -213,8 +220,11 @@ function speaksFor(text: string, consumerName: string): boolean {
   const before = given.length > 0 ? `(?:(?:${given.join('|')})\\s+){0,${parts.length}}` : '';
   const named = given.length > 0 ? `(?:(?:${given.join('|')})\\s+){1,${parts.length}}${escape(surname)}` : escape(name);
   const titled = `(?:mr|ms|mrs|mx|miss)\\.?\\s+${before}${escape(surname)}`;
-  const person = `(?:${escape(name)}|${named}|${titled})(?![\\w'-])(?!\\s+${COMPANY_WORDS}\\b)`;
-  return new RegExp(`\\b(?:on behalf of|(?:authori[sz]ed )?representative (?:of|for)|we represent) ${person}`).test(text);
+  const ending = `(?![\\w'-])(?!\\s+${COMPANY_WORDS}\\b)`;
+  // "I paid on behalf of J. Smith" may be a relative, so initials alone count only after "represent".
+  const notInitialsOnly = `(?!(?:[a-z]\\.?\\s+)+${escape(surname)})`;
+  return new RegExp(`\\b(?:on behalf of (?:${escape(name)}|${notInitialsOnly}${named}|${titled})`
+    + `|(?:(?:authori[sz]ed )?representative (?:of|for)|we represent) (?:${escape(name)}|${named}|${titled}))${ending}`).test(text);
 }
 
 /** The name in the header a rendered letter opens with, if the text has one. */
