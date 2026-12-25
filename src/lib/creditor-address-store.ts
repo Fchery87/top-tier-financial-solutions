@@ -4,7 +4,7 @@ import { db } from '@/db/client';
 import { creditorAddresses } from '@/db/schema';
 import type { CreditorAddress } from '@/lib/non-bureau-dispute';
 import { normalizeCreditorName } from '@/lib/creditor-name';
-import { decrypt, encrypt, isCiphertextValue } from '@/lib/encryption';
+import { classifyCiphertextValue, decrypt, encrypt } from '@/lib/encryption';
 import { logServerEvent } from '@/lib/server-logger';
 
 export { normalizeCreditorName };
@@ -31,12 +31,15 @@ function isUniqueViolation(error: unknown): boolean {
  * returned, and an empty street makes the address incomplete so a letter is refused until staff re-enter it.
  */
 function decryptStreet(value: string, id: string): string {
-  if (!isCiphertextValue(value)) return value;
-  try {
-    const plain = decrypt(value);
-    if (plain) return plain;
-  } catch {
-    // Falls through to the warning below.
+  const classification = classifyCiphertextValue(value);
+  if (classification === 'plain') return value;
+  if (classification === 'ciphertext') {
+    try {
+      const plain = decrypt(value);
+      if (plain) return plain;
+    } catch {
+      // Falls through to the warning below.
+    }
   }
   logServerEvent({ level: 'warn', event: 'server.lib.creditor_address.decrypt_failed', resourceType: 'creditor_address', resourceId: id });
   return '';

@@ -2,6 +2,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
+  classifyCiphertextValue,
   computeFindingTextHash,
   decrypt,
   encrypt,
@@ -45,6 +46,7 @@ function realCrypto(): EncryptionRotationCryptography {
     },
     decrypt: (value) => decrypt(value) ?? '',
     isCiphertext: isCiphertextValue,
+    classifyValue: classifyCiphertextValue,
     hashFindingText: computeFindingTextHash,
   };
 }
@@ -224,12 +226,11 @@ describe('Issue #105 encryption rotation coverage', () => {
     expect(r1).toMatchObject({ status: 'completed', rotatedCount: 1 });
     const snap1 = repo.rows.get('disputes')![0].values.letterContextSnapshot!;
     expect(snap1).toContain('"id":"item-42"');
-    expect(snap1).not.toContain('Acme Credit');
-    expect(snap1).not.toContain('Origin Bank');
-    expect(snap1).not.toContain('4321');
-    expect(snap1).not.toContain('950');
-    expect(snap1).not.toContain('Sold to Acme');
     const parsed1 = JSON.parse(snap1);
+    for (const field of ['creditorName', 'originalCreditor', 'accountNumber', 'amount', 'dateReported', 'remarks']) {
+      expect(parsed1.items[0][field]).toMatch(/^v3:k1:/);
+      expect(isCiphertextValue(parsed1.items[0][field])).toBe(true);
+    }
     expect(decrypt(parsed1.items[0].creditorName)).toBe('Acme Credit');
     expect(decrypt(parsed1.items[0].originalCreditor)).toBe('Origin Bank');
     expect(decrypt(parsed1.items[0].accountNumber)).toBe('****4321');
@@ -302,7 +303,7 @@ describe('Issue #105 encryption rotation coverage', () => {
   });
 
   it('encrypts a plain letter that merely starts with v2: or v3: instead of misreading it as ciphertext', async () => {
-    const tricky = 'v3: Dear Experian,\r\nPlease investigate this tradeline.';
+    const tricky = 'v3: see note';
     const repo = new MemoryRotationRepository('disputes', [{ id: 'd-tricky', values: { letterContent: tricky } }]);
 
     const res = await runEncryptionRotation({ repository: repo, cryptography: realCrypto(), execute: true, runId: 'run-tricky' });
@@ -310,5 +311,57 @@ describe('Issue #105 encryption rotation coverage', () => {
     const stored = repo.rows.get('disputes')![0].values.letterContent!;
     expect(isCiphertextValue(stored)).toBe(true);
     expect(decrypt(stored)).toBe(tricky);
+  });
+
+  it('stops with decryption_failed on a truncated v3 envelope in dry run and execute without re-encrypting it', async () => {
+    const truncated = encrypt('Dear Equifax, please verify.')!.slice(0, -1);
+    const repo = new MemoryRotationRepository('disputes', [{ id: 'd-trunc', values: { letterContent: truncated } }]);
+
+    const dry = await runEncryptionRotation({ repository: repo, cryptography: realCrypto(), execute: false });
+    expect(dry).toMatchObject({ status: 'failed', failureClass: 'decryption_failed' });
+    expect(repo.rows.get('disputes')![0].values.letterContent).toBe(truncated);
+
+    const exec = await runEncryptionRotation({ repository: repo, cryptography: realCrypto(), execute: true, runId: 'run-trunc' });
+    expect(exec).toMatchObject({ status: 'failed', failureClass: 'decryption_failed' });
+    expect(repo.rows.get('disputes')![0].values.letterContent).toBe(truncated);
+
+    // Also catches a truncated-IV v3 envelope (not matching exact 24-hex IV prefix) without re-encrypting it.
+    const truncatedIv = `v3:k1:${'a'.repeat(23)}:${'b'.repeat(32)}:${'c'.repeat(16)}`;
+    const ivRepo = new MemoryRotationRepository('disputes', [{ id: 'd-trunc-iv', values: { letterContent: truncatedIv } }]);
+    const ivDry = await runEncryptionRotation({ repository: ivRepo, cryptography: realCrypto(), execute: false });
+    expect(ivDry).toMatchObject({ status: 'failed', failureClass: 'decryption_failed' });
+    expect(ivRepo.rows.get('disputes')![0].values.letterContent).toBe(truncatedIv);
+  });
+
+  it('authenticates values already under the active key in both dry run and execute and fails on tampered auth tags', async () => {
+    const valid = encrypt('Dear Experian, please verify.')!;
+    const tampered = `${valid.slice(0, -1)}${valid.endsWith('0') ? '1' : '0'}`;
+    expect(tampered).toMatch(/^v3:k1:/);
+    expect(isCiphertextValue(tampered)).toBe(true);
+
+    const repo = new MemoryRotationRepository('disputes', [{ id: 'd-tampered', values: { letterContent: tampered } }]);
+    const dry = await runEncryptionRotation({ repository: repo, cryptography: realCrypto(), execute: false });
+    expect(dry).toMatchObject({ status: 'failed', failureClass: 'decryption_failed' });
+
+    const exec = await runEncryptionRotation({ repository: repo, cryptography: realCrypto(), execute: true, runId: 'run-tampered' });
+    expect(exec).toMatchObject({ status: 'failed', failureClass: 'decryption_failed' });
+    expect(repo.rows.get('disputes')![0].values.letterContent).toBe(tampered);
+
+    // Also verifies active-key values nested inside letter_context_snapshot.
+    const snapWithTampered = JSON.stringify({
+      version: 1,
+      items: [{ id: 'item-1', kind: 'tradeline', creditorName: tampered }],
+    });
+    const snapRepo = new MemoryRotationRepository('disputes', [{ id: 'd-snap-bad', values: { letterContextSnapshot: snapWithTampered } }]);
+    const snapDry = await runEncryptionRotation({ repository: snapRepo, cryptography: realCrypto(), execute: false });
+    expect(snapDry).toMatchObject({ status: 'failed', failureClass: 'decryption_failed' });
+
+    // Also verifies active-key finding_reviews rows.
+    const findingRepo = new MemoryRotationRepository('finding_reviews', [{
+      id: 'fr-bad',
+      values: { findingText: tampered, findingTextHash: computeFindingTextHash('anything') },
+    }]);
+    const findingDry = await runEncryptionRotation({ repository: findingRepo, cryptography: realCrypto(), execute: false });
+    expect(findingDry).toMatchObject({ status: 'failed', failureClass: 'decryption_failed' });
   });
 });

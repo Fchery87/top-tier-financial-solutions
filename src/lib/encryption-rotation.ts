@@ -1,4 +1,5 @@
 import { SNAPSHOT_SENSITIVE_NUMERIC_FIELDS, SNAPSHOT_SENSITIVE_STRING_FIELDS } from '@/lib/db-encryption';
+import { classifyCiphertextValue, type CiphertextClassification } from '@/lib/encryption';
 
 export const ENCRYPTION_ROTATION_TABLES = [
   'clients',
@@ -89,6 +90,8 @@ export type EncryptionRotationCryptography = {
   encrypt(value: string): string;
   decrypt(value: string): string;
   isCiphertext(value: string): boolean;
+  /** Optional shared classifier; defaults to `isCiphertext` plus `classifyCiphertextValue`. */
+  classifyValue?(value: string): CiphertextClassification;
   /** Computes the keyed blind index for `finding_reviews.finding_text` under the active key. */
   hashFindingText?(value: string): string;
 };
@@ -113,9 +116,6 @@ type RotationInput = {
 const DEFAULT_BATCH_SIZE = 100;
 /** How often one row is read again after an edit got in first, before the run stops where it can be resumed. */
 const MAX_ROW_ATTEMPTS = 5;
-const LEGACY_CBC_PREFIX_PATTERN = /^[a-f0-9]{32}:/i;
-const V2_CANDIDATE_PATTERN = /^v2:[a-f0-9]{24}:/i;
-const V3_CANDIDATE_PATTERN = /^v3:[A-Za-z0-9_-]{1,64}:[a-f0-9]{24}:/i;
 
 export async function runEncryptionRotation(input: RotationInput): Promise<EncryptionRotationResult> {
   validateRotationInput(input);
@@ -293,13 +293,23 @@ function rotateRow(input: {
     const rawText = input.row.values.findingText;
     const rawHash = input.row.values.findingTextHash ?? null;
     if (rawText !== null && rawText !== undefined && rawText !== '') {
-      const plaintext = shouldDecrypt(rawText, input.cryptography)
+      const classification = classifyForRotation(rawText, input.cryptography);
+      if (classification === 'damaged') {
+        throw new Error('Damaged encryption envelope');
+      }
+      // Authenticate active-key ciphertext as well as older ciphertext before trusting it.
+      const plaintext = classification === 'ciphertext'
         ? input.cryptography.decrypt(rawText)
         : rawText;
-      if (!isActiveCiphertext(rawText, input.cryptography)) {
+      const needsTextRotation = classification !== 'ciphertext' || !isActiveCiphertext(rawText, input.cryptography);
+      if (needsTextRotation) {
         updatedValues.findingText = input.cryptography.encrypt(plaintext);
       }
-      if (input.cryptography.hashFindingText) {
+      if (!input.cryptography.hashFindingText) {
+        if (needsTextRotation || rawHash === null) {
+          throw new Error('Finding text hash helper is required for finding_reviews rotation');
+        }
+      } else {
         const expectedHash = input.cryptography.hashFindingText(plaintext);
         if (rawHash !== expectedHash) {
           updatedValues.findingTextHash = expectedHash;
@@ -316,12 +326,20 @@ function rotateRow(input: {
       if (rotated !== value) updatedValues[field] = rotated;
       continue;
     }
-    if (isActiveCiphertext(value, input.cryptography)) continue;
 
-    const plaintext = shouldDecrypt(value, input.cryptography)
-      ? input.cryptography.decrypt(value)
-      : value;
-    updatedValues[field] = input.cryptography.encrypt(plaintext);
+    const classification = classifyForRotation(value, input.cryptography);
+    if (classification === 'damaged') {
+      throw new Error('Damaged encryption envelope');
+    }
+    if (classification === 'ciphertext') {
+      // Authenticate values already under the active key (decrypt & discard) so dry runs and executes catch unreadable data.
+      const plaintext = input.cryptography.decrypt(value);
+      if (isActiveCiphertext(value, input.cryptography)) continue;
+      updatedValues[field] = input.cryptography.encrypt(plaintext);
+      continue;
+    }
+
+    updatedValues[field] = input.cryptography.encrypt(value);
   }
 
   return updatedValues;
@@ -334,10 +352,19 @@ function rotateLetterContextSnapshot(value: string, cryptography: EncryptionRota
   const root = parsed as { bureauTemplateFacts?: unknown; items?: unknown };
   let changed = false;
   const rotateString = (raw: unknown): unknown => {
-    if (typeof raw !== 'string' || raw.length === 0 || isActiveCiphertext(raw, cryptography)) return raw;
-    const plaintext = shouldDecrypt(raw, cryptography) ? cryptography.decrypt(raw) : raw;
+    if (typeof raw !== 'string' || raw.length === 0) return raw;
+    const classification = classifyForRotation(raw, cryptography);
+    if (classification === 'damaged') {
+      throw new Error('Damaged encryption envelope');
+    }
+    if (classification === 'ciphertext') {
+      const plaintext = cryptography.decrypt(raw);
+      if (isActiveCiphertext(raw, cryptography)) return raw;
+      changed = true;
+      return cryptography.encrypt(plaintext);
+    }
     changed = true;
-    return cryptography.encrypt(plaintext);
+    return cryptography.encrypt(raw);
   };
   const rotateNumericOrString = (raw: unknown): unknown => {
     if (typeof raw === 'number' && Number.isFinite(raw)) {
@@ -371,9 +398,12 @@ function isActiveCiphertext(value: string, cryptography: EncryptionRotationCrypt
   return value.startsWith(`v3:${cryptography.activeKeyId}:`) && cryptography.isCiphertext(value);
 }
 
-function shouldDecrypt(value: string, cryptography: EncryptionRotationCryptography): boolean {
-  return cryptography.isCiphertext(value)
-    || V2_CANDIDATE_PATTERN.test(value)
-    || V3_CANDIDATE_PATTERN.test(value)
-    || LEGACY_CBC_PREFIX_PATTERN.test(value);
+function classifyForRotation(value: string, cryptography: EncryptionRotationCryptography): CiphertextClassification {
+  if (cryptography.classifyValue) {
+    return cryptography.classifyValue(value);
+  }
+  if (cryptography.isCiphertext(value)) {
+    return 'ciphertext';
+  }
+  return classifyCiphertextValue(value);
 }

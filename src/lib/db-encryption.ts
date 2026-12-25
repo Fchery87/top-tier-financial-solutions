@@ -12,7 +12,7 @@
  * - personalInfoDisputes: value
  */
 
-import { decrypt, encrypt, isCiphertextValue } from './encryption';
+import { classifyCiphertextValue, decrypt, encrypt } from './encryption';
 import { logServerEvent } from '@/lib/server-logger';
 
 // List of fields that should be encrypted in each table
@@ -122,12 +122,22 @@ export function readableDecryptedValue(value: string | null | undefined): string
 function safeDecryptValue(value: unknown): unknown {
   if (!value) return value;
 
-  if (!isCiphertextValue(value)) {
+  const classification = classifyCiphertextValue(value);
+  if (classification === 'plain') {
     return value;
   }
 
+  if (classification === 'damaged') {
+    logServerEvent({
+      level: 'error',
+      event: 'server.lib.db.encryption.decrypt.failed',
+      error: new Error('Damaged encryption envelope'),
+    });
+    return DECRYPTION_FAILED;
+  }
+
   try {
-    return decrypt(value);
+    return decrypt(value as string);
   } catch (error) {
     logServerEvent({
       level: 'error',
@@ -183,13 +193,26 @@ export function decryptClientData(data: Record<string, unknown>) {
 function encryptOnce(value: string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
   if (value === '') return '';
-  return isCiphertextValue(value) ? value : encrypt(value);
+  const classification = classifyCiphertextValue(value);
+  if (classification === 'damaged') {
+    throw new Error('Refusing to encrypt a damaged encryption envelope');
+  }
+  return classification === 'ciphertext' ? value : encrypt(value);
 }
 
 function decryptStrictValue(value: string | null | undefined, label: string): string | null {
   if (value === null || value === undefined) return null;
   if (value === '') return '';
-  if (!isCiphertextValue(value)) return value;
+  const classification = classifyCiphertextValue(value);
+  if (classification === 'plain') return value;
+  if (classification === 'damaged') {
+    logServerEvent({
+      level: 'error',
+      event: 'server.lib.db.encryption.decrypt.failed',
+      error: new Error(`Damaged encryption envelope for ${label}`),
+    });
+    throw new Error(`Unreadable ${label}`);
+  }
   const plaintext = decrypt(value);
   if (plaintext === null) throw new Error(`Unreadable ${label}`);
   return plaintext;
@@ -203,8 +226,7 @@ export function encryptCreditAccountData(data: Record<string, unknown>) {
 
   for (const field of ENCRYPTED_FIELDS.creditAccounts) {
     if (field in encrypted && encrypted[field]) {
-      const text = String(encrypted[field]);
-      encrypted[field] = isCiphertextValue(text) ? text : encrypt(text);
+      encrypted[field] = encryptOnce(String(encrypted[field]));
     }
   }
 
@@ -234,7 +256,7 @@ export function readableAccountRemarks(value: string | null | undefined): string
 }
 
 export function encryptChargeCreditor(name: string): string {
-  const ciphertext = isCiphertextValue(name) ? name : encrypt(name);
+  const ciphertext = encryptOnce(name);
   if (!ciphertext) throw new Error('Missing deletion charge creditor');
   return ciphertext;
 }
@@ -251,7 +273,10 @@ export function readableMatchSignals(stored: string | null | undefined): string 
 
 /** Legacy charges contain plaintext. Refuse unreadable ciphertext rather than invoicing it. */
 export function readableCharge<T extends { creditorName: string }>(charge: T): T {
-  if (!charge.creditorName || !isCiphertextValue(charge.creditorName)) return charge;
+  if (!charge.creditorName) return charge;
+  const classification = classifyCiphertextValue(charge.creditorName);
+  if (classification === 'plain') return charge;
+  if (classification === 'damaged') throw new Error('Unreadable deletion charge creditor');
   const creditorName = decrypt(charge.creditorName);
   if (!creditorName) throw new Error('Unreadable deletion charge creditor');
   return { ...charge, creditorName };
@@ -262,8 +287,7 @@ export function encryptNegativeItemData(data: Record<string, unknown>) {
 
   for (const field of ENCRYPTED_FIELDS.negativeItems) {
     if (field in encrypted && encrypted[field]) {
-      const text = String(encrypted[field]);
-      encrypted[field] = isCiphertextValue(text) ? text : encrypt(text);
+      encrypted[field] = encryptOnce(String(encrypted[field]));
     }
   }
 
@@ -293,8 +317,7 @@ export function encryptDisputeData(data: Record<string, unknown>) {
 
   for (const field of ENCRYPTED_FIELDS.disputes) {
     if (field in encrypted && encrypted[field]) {
-      const text = String(encrypted[field]);
-      encrypted[field] = isCiphertextValue(text) ? text : encrypt(text);
+      encrypted[field] = encryptOnce(String(encrypted[field]));
     }
   }
 
@@ -303,8 +326,7 @@ export function encryptDisputeData(data: Record<string, unknown>) {
 
 /** `disputes.letter_content` and `dispute_letter_revisions.content` for a write: encrypted once, byte-exact. */
 export function encryptLetterContent(content: string): string {
-  if (isCiphertextValue(content)) return content;
-  const ciphertext = encrypt(content);
+  const ciphertext = encryptOnce(content);
   if (!ciphertext) throw new Error('Refusing to store an empty letter');
   return ciphertext;
 }
@@ -322,7 +344,6 @@ export function readableLetterContent(stored: string | null | undefined): string
 export function readableOptionalLetterContent(stored: string | null | undefined): string | null {
   if (stored === null || stored === undefined) return null;
   if (stored === '') return '';
-  if (!isCiphertextValue(stored)) return stored;
   const result = safeDecryptValue(stored);
   return typeof result === 'string' && result !== DECRYPTION_FAILED ? result : null;
 }
@@ -339,8 +360,7 @@ export function readableCitedFindings(stored: string | null | undefined): string
 
 /** `finding_reviews.finding_text` for a write: encrypted once. */
 export function encryptFindingText(text: string): string {
-  if (isCiphertextValue(text)) return text;
-  const ciphertext = encrypt(text);
+  const ciphertext = encryptOnce(text);
   if (!ciphertext) throw new Error('Missing finding text');
   return ciphertext;
 }
@@ -381,7 +401,7 @@ export function encryptBureauDiscrepancyData<T extends Record<string, unknown>>(
   for (const field of ENCRYPTED_FIELDS.bureauDiscrepancies) {
     const value = encrypted[field];
     if (typeof value === 'string' && value.length > 0) {
-      encrypted[field] = isCiphertextValue(value) ? value : encrypt(value);
+      encrypted[field] = encryptOnce(value);
     }
   }
   return encrypted as T;
@@ -410,7 +430,7 @@ export function encryptInquiryDisputeData<T extends Record<string, unknown>>(dat
   for (const field of ENCRYPTED_FIELDS.inquiryDisputes) {
     const value = encrypted[field];
     if (typeof value === 'string' && value.length > 0) {
-      encrypted[field] = isCiphertextValue(value) ? value : encrypt(value);
+      encrypted[field] = encryptOnce(value);
     }
   }
   return encrypted as T;
@@ -438,7 +458,7 @@ export function encryptSnapshotItem<T extends Record<string, unknown>>(item: T):
   for (const field of SNAPSHOT_SENSITIVE_STRING_FIELDS) {
     const value = encrypted[field];
     if (typeof value === 'string' && value.length > 0) {
-      encrypted[field] = isCiphertextValue(value) ? value : encrypt(value);
+      encrypted[field] = encryptOnce(value);
     }
   }
   for (const field of SNAPSHOT_SENSITIVE_NUMERIC_FIELDS) {
@@ -446,7 +466,7 @@ export function encryptSnapshotItem<T extends Record<string, unknown>>(item: T):
     if (typeof value === 'number' && Number.isFinite(value)) {
       encrypted[field] = encrypt(String(value));
     } else if (typeof value === 'string' && value.length > 0) {
-      encrypted[field] = isCiphertextValue(value) ? value : encrypt(value);
+      encrypted[field] = encryptOnce(value);
     }
   }
   return encrypted as T;
@@ -467,7 +487,7 @@ export function decryptSnapshotItem<T extends Record<string, unknown>>(item: T):
   }
   for (const field of SNAPSHOT_SENSITIVE_NUMERIC_FIELDS) {
     const value = decrypted[field];
-    if (typeof value === 'string' && value.length > 0 && isCiphertextValue(value)) {
+    if (typeof value === 'string' && value.length > 0 && classifyCiphertextValue(value) !== 'plain') {
       const plain = safeDecryptValue(value);
       if (typeof plain === 'string' && plain !== DECRYPTION_FAILED) {
         const numeric = Number(plain);
@@ -483,7 +503,7 @@ export function decryptSnapshotItem<T extends Record<string, unknown>>(item: T):
 /** A creditor-name column for a write (disputes, dispute outcomes, original creditors): encrypted once, ciphertext is kept. */
 export function encryptCreditorName(value: string | null | undefined): string | null {
   if (!value) return null;
-  return isCiphertextValue(value) ? value : encrypt(value);
+  return encryptOnce(value);
 }
 
 /** A creditor-name column as read: decrypted (legacy plaintext passes through), null when it cannot be read. */
@@ -500,7 +520,9 @@ export function encryptReportHtml(html: string): string {
 
 /** audit_reports.report_html as served. Older rows are plain HTML. Throws rather than serving an unreadable snapshot. */
 export function readableReportHtml(stored: string): string {
-  if (!isCiphertextValue(stored)) return stored;
+  const classification = classifyCiphertextValue(stored);
+  if (classification === 'plain') return stored;
+  if (classification === 'damaged') throw new Error('Unreadable audit report');
   const html = decrypt(stored);
   if (!html) throw new Error('Unreadable audit report');
   return html;
