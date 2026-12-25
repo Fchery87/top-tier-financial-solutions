@@ -105,7 +105,7 @@ When this lock applies, the system must prevent result-based fees until the prom
 
 One coordinated round of dispute work for a client.
 
-A Dispute Cycle includes item selection, policy approval, evidence attachment, letter generation, client approval, mailing or submission, response deadline tracking, bureau/furnisher/collector response capture, outcome recording, and the next-cycle decision.
+A Dispute Cycle includes item selection, policy approval, evidence attachment, letter generation, client confirmation of high-risk claims, mailing or submission, response deadline tracking, bureau/furnisher/collector response capture, outcome recording, and the next-cycle decision.
 
 Use Dispute Cycle as the canonical term. A round is only the cycle number within a client's dispute history.
 

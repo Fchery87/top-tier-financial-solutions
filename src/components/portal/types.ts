@@ -82,6 +82,8 @@ export interface LetterForApproval {
   bureau: string;
   round: number | null;
   status: 'pending' | 'approved' | 'rejected';
+  /** True once the letter has gone out. */
+  sent: boolean;
   creditor_name: string;
   letter_content: string;
   created_at: string | null;

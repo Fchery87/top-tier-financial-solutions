@@ -3,7 +3,8 @@
 import { FileCheck2, LockKeyhole, Shield } from 'lucide-react';
 
 interface PortalHeaderProps {
-  userName: string;
+  /** Null when the client record has no readable name. */
+  userName: string | null;
 }
 
 export default function PortalHeader({ userName }: PortalHeaderProps) {
@@ -18,10 +19,10 @@ export default function PortalHeader({ userName }: PortalHeaderProps) {
               Secure client workspace
             </div>
             <h1 className="font-editorial text-4xl leading-[1.08] text-foreground md:text-6xl">
-              Welcome back, <em>{userName}</em>
+              Welcome back{userName && <>, <em>{userName}</em></>}
             </h1>
             <p className="mt-4 max-w-2xl text-base leading-7 text-muted-foreground md:text-lg">
-              Follow your current phase, complete required tasks, approve documents, and review progress without sorting through internal operations data.
+              Follow your current phase, complete required tasks, upload documents, and review progress without sorting through internal operations data.
             </p>
           </div>
 
@@ -34,7 +35,7 @@ export default function PortalHeader({ userName }: PortalHeaderProps) {
             <div className="surface-panel rounded-lg p-4">
               <FileCheck2 className="h-5 w-5 text-secondary" />
               <p className="mt-3 text-sm font-semibold">Action-led</p>
-              <p className="mt-1 text-xs text-muted-foreground">Open tasks and approvals are surfaced before everything else.</p>
+              <p className="mt-1 text-xs text-muted-foreground">Open tasks are surfaced before everything else.</p>
             </div>
           </div>
         </div>

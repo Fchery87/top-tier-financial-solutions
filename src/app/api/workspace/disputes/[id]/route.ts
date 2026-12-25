@@ -300,6 +300,10 @@ export async function PUT(
     if (currentDispute.sentAt && sentAt !== undefined && !sentAt) {
       return NextResponse.json({ error: 'The send date of a sent dispute cannot be cleared' }, { status: 409 });
     }
+    // The portal and the round counts would read a mailed letter as unsent.
+    if (currentDispute.sentAt && status !== currentDispute.status && (status === 'draft' || status === 'ready')) {
+      return NextResponse.json({ error: 'A sent dispute cannot go back to draft or ready' }, { status: 409 });
+    }
 
     const hasSubmissionTracking = Boolean(submissionMethod && submissionRecipient && (submissionDate || sentAt));
     if (isMarkingSubmitted && !hasSubmissionTracking) {

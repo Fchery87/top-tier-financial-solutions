@@ -32,6 +32,8 @@ export interface CreditReport {
   parse_status: string;
   parser_review_status?: string | null;
   retry_work?: 'approval' | 'billing' | null;
+  /** Set only while the report waits for staff review. */
+  review_counts?: { accounts: number; items: number } | null;
   /** Other reports whose unfinished review can hold back this report's billing checks. */
   billing_waits_on?: Array<{ file_name: string; rejected: boolean }>;
   is_annual_disclosure?: boolean;

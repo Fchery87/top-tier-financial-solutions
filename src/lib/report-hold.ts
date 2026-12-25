@@ -23,6 +23,19 @@ export function isHeldReparse(report: { parserReviewStatus: string | null; rawDa
   return report.parserReviewStatus !== 'approved' && pendingIngestion(report.rawData);
 }
 
+/** What a report waiting for staff review would add, from the summary its hold recorded; null when not recorded. */
+export function reviewCounts(report: { parserReviewStatus: string | null; rawData: string | null | undefined }): { accounts: number; items: number } | null {
+  if (report.parserReviewStatus !== 'needs_review' || !report.rawData) return null;
+  try {
+    const summary = JSON.parse(report.rawData);
+    const accounts = summary?.accountCount;
+    const items = summary?.negativeItemCount;
+    return typeof accounts === 'number' && typeof items === 'number' ? { accounts, items } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The client's other reports whose held re-parse can keep this one's billing checks pending, whatever the upload order. */
 export function otherHeldReports<T extends { id: string; parserReviewStatus: string | null; rawData: string | null }>(reportId: string, reports: readonly T[]): T[] {
   return reports.filter((other) => other.id !== reportId && isHeldReparse(other));

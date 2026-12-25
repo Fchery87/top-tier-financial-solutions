@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 const FOCUSABLE = 'a[href],button:not([disabled]),textarea:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])';
-const SIZES = { sm: 'max-w-md', md: 'max-w-lg', lg: 'max-w-3xl' } as const;
+const SIZES = { sm: 'max-w-md', md: 'max-w-lg', lg: 'max-w-3xl', xl: 'max-w-4xl' } as const;
 
 export interface DialogProps {
   open: boolean;
@@ -16,14 +16,18 @@ export interface DialogProps {
   size?: keyof typeof SIZES;
   /** Hide the header close button (Escape and backdrop still close). Defaults to shown. */
   hideCloseButton?: boolean;
+  /** Sit above page overlays that use a higher layer (confirmations). */
+  raised?: boolean;
   children: React.ReactNode;
 }
 
 /** Open dialogs, topmost last, so Escape and Tab only act on the top one. */
 const openStack: symbol[] = [];
+/** The page's own overflow, kept from the first dialog to open until the last one closes. */
+let pageOverflow = '';
 
 /** Accessible modal: labelled, focus trapped, Escape closes, focus returns to the opener. */
-export function Dialog({ open, onClose, title, description, footer, size = 'sm', hideCloseButton = false, children }: DialogProps) {
+export function Dialog({ open, onClose, title, description, footer, size = 'sm', hideCloseButton = false, raised = false, children }: DialogProps) {
   const panelRef = React.useRef<HTMLDivElement>(null);
   const titleId = React.useId();
   const descriptionId = React.useId();
@@ -36,9 +40,9 @@ export function Dialog({ open, onClose, title, description, footer, size = 'sm',
   React.useEffect(() => {
     if (!open) return;
     const token = Symbol('dialog');
+    if (openStack.length === 0) pageOverflow = document.body.style.overflow;
     openStack.push(token);
     const trigger = document.activeElement as HTMLElement | null;
-    const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const panel = panelRef.current;
     (panel?.querySelector<HTMLElement>(FOCUSABLE) ?? panel)?.focus();
@@ -73,15 +77,15 @@ export function Dialog({ open, onClose, title, description, footer, size = 'sm',
       document.removeEventListener('keydown', onKeyDown);
       const index = openStack.indexOf(token);
       if (index !== -1) openStack.splice(index, 1);
-      document.body.style.overflow = previousOverflow;
-      trigger?.focus();
+      if (openStack.length === 0) document.body.style.overflow = pageOverflow;
+      if (trigger?.isConnected) trigger.focus();
     };
   }, [open]);
 
   if (!open || typeof document === 'undefined') return null;
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+      className={`fixed inset-0 ${raised ? 'z-[100]' : 'z-50'} flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm`}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onCloseRef.current();
       }}
@@ -106,7 +110,7 @@ export function Dialog({ open, onClose, title, description, footer, size = 'sm',
             </button>
           )}
         </div>
-        <div className="space-y-4 p-4">{children}</div>
+        {children && <div className="space-y-4 p-4">{children}</div>}
         {footer && <div className="flex justify-end gap-2 border-t border-border p-4">{footer}</div>}
       </div>
     </div>,

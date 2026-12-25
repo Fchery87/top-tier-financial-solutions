@@ -49,6 +49,14 @@ interface ReportsTabProps {
 const GRID_ACTIONS: readonly GridActionKind[] = ['dispute', 'correct', 'not_disputing'];
 const NO_DOCUMENTS: EvidenceDocumentOption[] = [];
 
+const counted = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
+function approvalSummary({ file_name, review_counts }: CreditReport) {
+  return review_counts
+    ? `This approves ${counted(review_counts.accounts, 'account')} and ${counted(review_counts.items, 'negative item')} read from ${file_name}. Check them against the file first.`
+    : `The account and item counts were not recorded for ${file_name}. Check the file before you approve.`;
+}
+
 export function ReportsTab({
   clientId,
   creditReports,
@@ -72,6 +80,7 @@ export function ReportsTab({
   const [reviewing, setReviewing] = React.useState<string | null>(null);
   const [pendingRejectReportId, setPendingRejectReportId] = React.useState<string | null>(null);
   const [rejectError, setRejectError] = React.useState<string | null>(null);
+  const [approving, setApproving] = React.useState<CreditReport | null>(null);
 
   const handleReview = async (reportId: string, decision: 'approve' | 'reject') => {
     setReviewing(reportId);
@@ -243,7 +252,7 @@ export function ReportsTab({
                       )}
                       {report.parser_review_status === 'needs_review' && (
                         <>
-                          <Button size="sm" onClick={() => void handleReview(report.id, 'approve')} disabled={reviewing === report.id}>
+                          <Button size="sm" onClick={() => setApproving(report)} disabled={reviewing === report.id}>
                             {reviewing === report.id && <Loader2 className="w-3 h-3 animate-spin mr-1" />}
                             Approve parse
                           </Button>
@@ -270,6 +279,17 @@ export function ReportsTab({
       </div>
 
       <NextRoundTray clientId={clientId} round={nextRound} />
+
+      {approving && (
+        <Dialog title="Approve this parse?" description={approvalSummary(approving)} onClose={() => setApproving(null)}>
+          <div className="flex gap-2 pt-2">
+            <Button variant="outline" className="flex-1" onClick={() => setApproving(null)}>Cancel</Button>
+            <Button className="flex-1" onClick={() => { setApproving(null); void handleReview(approving.id, 'approve'); }}>
+              Approve parse
+            </Button>
+          </div>
+        </Dialog>
+      )}
 
       {pendingRejectReportId && (
         <Dialog
