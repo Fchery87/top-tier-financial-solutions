@@ -6,6 +6,7 @@ import { disputes, disputeLetterRevisions } from '@/db/schema';
 import { checkSuppliedLetter } from '@/lib/letter-lint-context';
 import type { LetterLintFinding } from '@/lib/letter-lint';
 import type { LetterTone } from '@/lib/letter-rewriter';
+import { logServerEvent } from '@/lib/server-logger';
 
 export type LetterRevisionSource = 'generated' | 'manual' | 'ai_rewrite' | 'ai_tone' | 'revert';
 
@@ -22,7 +23,9 @@ export interface DisputeWorkflowRow {
   id: string;
   status: string | null;
   sentAt: Date | null;
+  /** Null when there is no letter or, with `letterUnreadable`, when the stored one cannot be decrypted. */
   letterContent: string | null;
+  letterUnreadable?: boolean;
   reasonCodes: string[];
   creditorName: string | null;
   originalCreditor: string | null;
@@ -66,7 +69,7 @@ export type SaveLetterResult =
   | { kind: 'warnings'; findings: LetterLintFinding[] }
   | { kind: 'blocked'; findings: LetterLintFinding[] }
   | { kind: 'immutable' }
-  | { kind: 'conflict'; currentContent: string; currentRevision: number };
+  | { kind: 'conflict'; currentContent: string | null; currentRevision: number };
 
 export interface SaveLetterInput {
   disputeId: string;
@@ -102,13 +105,26 @@ function getReasonCodes(value: unknown): string[] {
   }
 }
 
+/**
+ * A letter that cannot be decrypted must not block saving a full replacement or restoring an earlier version. Nothing
+ * here returns or re-saves the stored bytes, and every path that sends a letter still reads it strictly.
+ */
+function lockedLetter(disputeId: string, stored: string | null): Pick<DisputeWorkflowRow, 'letterContent' | 'letterUnreadable'> {
+  try {
+    return { letterContent: readableLetterContent(stored) };
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'dispute-letter.current.unreadable', resourceType: 'dispute_letter', resourceId: disputeId, error });
+    return { letterContent: null, letterUnreadable: true };
+  }
+}
+
 function parseLockedDispute(value: unknown): DisputeWorkflowRow | null {
   if (!isRecord(value) || typeof value.id !== 'string') return null;
   return {
     id: value.id,
     status: getString(value.status),
     sentAt: getDate(value.sent_at),
-    letterContent: readableLetterContent(getString(value.letter_content)),
+    ...lockedLetter(value.id, getString(value.letter_content)),
     reasonCodes: getReasonCodes(value.reason_codes),
     creditorName: readableCreditorName(getString(value.creditor_name)),
     storedCreditorName: getString(value.creditor_name),
@@ -202,7 +218,7 @@ export async function saveDisputeLetterInTransaction(
       if (input.expectedRevision !== undefined && input.expectedRevision !== currentRevision) {
         return {
           kind: 'conflict',
-          currentContent: dispute.letterContent || '',
+          currentContent: dispute.letterUnreadable ? null : dispute.letterContent || '',
           currentRevision,
         };
       }

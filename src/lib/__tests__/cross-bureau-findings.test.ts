@@ -86,6 +86,18 @@ describe('findCrossBureauMismatches', () => {
     expect(lastPaid('2023-01-20T00:00:00.000Z', '2022-01-01T00:00:00.000Z')).toEqual([{ transunion: '1/2023', equifax: '1/2022' }]);
   });
 
+  it('never says a bureau left out the dispute notation when that bureau\'s remarks cannot be read', () => {
+    const disputed = row({ id: 'tu', bureau: 'transunion', remarks: 'Account information disputed by consumer' });
+    const unreadable = row({ id: 'ex', bureau: 'experian', remarks: null, remarksUnreadable: true });
+    expect(findCrossBureauMismatches([disputed, unreadable])).toEqual([]);
+
+    // The bureaus that can be read are still compared.
+    const [finding] = findCrossBureauMismatches([disputed, unreadable, row({ id: 'eq', bureau: 'equifax' })]);
+    expect(finding.field).toBe('dispute_flag');
+    expect(Object.keys(finding.letterText)).toEqual(['equifax']);
+    expect(finding.values).not.toHaveProperty('experian');
+  });
+
   it('asks the bureau missing the dispute notation to add it', () => {
     const findings = findCrossBureauMismatches([
       row({ id: 'tu', bureau: 'transunion', remarks: 'Account information disputed by consumer' }),

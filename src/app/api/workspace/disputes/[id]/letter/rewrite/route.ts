@@ -103,7 +103,13 @@ async function postHandler(request: NextRequest, context: RouteContext) {
     if (!dispute) return NextResponse.json({ error: 'Dispute not found' }, { status: 404 });
     const archived = await clientArchivedResponse(dispute.clientId);
     if (archived) return archived;
-    const currentLetter = readableLetterContent(dispute.letterContent);
+    let currentLetter: string | null;
+    try {
+      currentLetter = readableLetterContent(dispute.letterContent);
+    } catch (error) {
+      logServerEvent({ level: 'error', event: 'dispute-letter.rewrite.unreadable', resourceType: 'dispute_letter', resourceId: dispute.id, error });
+      return NextResponse.json({ error: 'The saved letter cannot be read, so it cannot be rewritten. Restore an earlier version or write a full replacement.' }, { status: 422 });
+    }
     if (!currentLetter?.trim()) return NextResponse.json({ error: 'This dispute does not have a letter to rewrite' }, { status: 400 });
     if (dispute.status === 'sent' || dispute.sentAt) {
       return NextResponse.json({ error: 'This letter has already been sent and cannot be rewritten. Start a new round instead.' }, { status: 409 });
@@ -137,6 +143,9 @@ async function postHandler(request: NextRequest, context: RouteContext) {
     // The rewrite could not be saved (the lint has no creditor to check it against), so no AI call is made.
     if (lintContext.creditorUnverifiable) {
       return NextResponse.json({ error: 'The creditor on this letter cannot be read, so a rewrite cannot be checked. Correct the creditor name first.' }, { status: 422 });
+    }
+    if (lintContext.accountUnverifiable) {
+      return NextResponse.json({ error: 'An account number on this letter cannot be read, so a rewrite cannot be checked. The dispute record must be repaired first.' }, { status: 422 });
     }
     let selectedStart: number | undefined = selectionStart;
     let selectedEnd: number | undefined = selectionEnd;

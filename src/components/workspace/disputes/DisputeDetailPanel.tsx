@@ -84,6 +84,12 @@ function getErrorMessage(payload: unknown, fallback: string): string {
   return fallback;
 }
 
+function getRecommendationNote(payload: unknown): string | null {
+  return typeof payload === 'object' && payload !== null && 'recommendation_note' in payload && typeof payload.recommendation_note === 'string'
+    ? payload.recommendation_note
+    : null;
+}
+
 function getRecommendation(payload: unknown): ResponseReviewRecommendation | null {
   if (
     typeof payload !== 'object'
@@ -173,6 +179,7 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged, v
   const [uploadingEvidence, setUploadingEvidence] = React.useState(false);
   const [scoreImpact, setScoreImpact] = React.useState('');
   const [recommendation, setRecommendation] = React.useState<ResponseReviewRecommendation | null>(null);
+  const [recommendationNote, setRecommendationNote] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
   const [creatingDraft, setCreatingDraft] = React.useState(false);
   const [showEvidencePacket, setShowEvidencePacket] = React.useState(false);
@@ -188,6 +195,7 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged, v
       setEvidenceDocuments([]);
       setScoreImpact(dispute.score_impact !== null && dispute.score_impact !== undefined ? String(dispute.score_impact) : '');
       setRecommendation(null);
+      setRecommendationNote(null);
       setShowEvidencePacket(false);
     }
   }, [dispute]);
@@ -278,6 +286,7 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged, v
       }
 
       setRecommendation(getRecommendation(data));
+      setRecommendationNote(getRecommendationNote(data));
       onResponseLogged();
       toast.success('Response review recorded.');
     } catch (error) {
@@ -409,6 +418,7 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged, v
                       onChange={(event) => {
                         setResponseOutcome(event.target.value);
                         setRecommendation(null);
+                        setRecommendationNote(null);
                       }}
                       className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
                     >
@@ -550,6 +560,10 @@ export function DisputeDetailPanel({ open, dispute, onClose, onResponseLogged, v
                     </div>
                   )}
                 </div>
+
+                {recommendationNote && (
+                  <p role="status" className="rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm">{recommendationNote}</p>
+                )}
 
                 {recommendation && (
                   <div className="rounded-lg border border-secondary/30 bg-secondary/10 p-3" aria-live="polite">

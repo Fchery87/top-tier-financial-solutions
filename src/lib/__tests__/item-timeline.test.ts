@@ -77,6 +77,15 @@ describe('findTimelineFindings', () => {
     expect(findings[0].text).toBe('You told me this account was verified as accurate on 2/2026, but you have since changed the balance from $1,200.00 to $950.00. The information you verified was not accurate.');
   });
 
+  it('does not claim a missing dispute notation when the remarks cannot be read, but keeps the other findings', () => {
+    const findings = findTimelineFindings({
+      pulls,
+      rows: [row('p1'), row('p2', { balance: 95000, remarksUnreadable: true })],
+      disputes: [{ creditAccountId: 'p1-ex', bureau: 'experian', outcome: 'verified', responseReceivedAt: at('2026-02-20'), stillDisputed: true }],
+    });
+    expect(findings.map(item => item.kind)).toEqual(['changed_after_verification']);
+  });
+
   it('does not ask for a dispute notation once the client stops disputing', () => {
     const findings = findTimelineFindings({
       pulls,

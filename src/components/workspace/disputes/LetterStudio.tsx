@@ -20,6 +20,7 @@ interface LetterLibraryInfo {
 
 interface LetterAggregate {
   content: string;
+  contentUnreadable: boolean;
   currentRevision: number;
   immutableReason: string | null;
   findings: LetterFinding[];
@@ -56,6 +57,7 @@ export function LetterStudio({ disputeId, initialLetter, readOnly = false, onSav
   const [saved, setSaved] = React.useState(false);
   const [error, setError] = React.useState('');
   const [loaded, setLoaded] = React.useState(false);
+  const [contentUnreadable, setContentUnreadable] = React.useState(false);
   const [revision, setRevision] = React.useState(0);
   const [immutableReason, setImmutableReason] = React.useState<string | null>(null);
   const [revisions, setRevisions] = React.useState<LetterRevisionSummary[]>([]);
@@ -69,6 +71,7 @@ export function LetterStudio({ disputeId, initialLetter, readOnly = false, onSav
     if (!aggregate) throw new Error(readError(value, 'The letter state could not be loaded.'));
     setLetter(aggregate.content);
     setSavedLetter(aggregate.content);
+    setContentUnreadable(aggregate.contentUnreadable);
     setRevision(aggregate.currentRevision);
     setImmutableReason(aggregate.immutableReason);
     setFindings(aggregate.findings);
@@ -112,6 +115,7 @@ export function LetterStudio({ disputeId, initialLetter, readOnly = false, onSav
   const applySavedState = React.useCallback((content: string, nextRevision: number) => {
     setLetter(content);
     setSavedLetter(content);
+    setContentUnreadable(false);
     setRevision(nextRevision);
     setSaved(true);
     setAcknowledgeWarnings(false);
@@ -239,6 +243,8 @@ export function LetterStudio({ disputeId, initialLetter, readOnly = false, onSav
   }, [applySavedState, disputeId, revision]);
 
   const handleBlur = () => {
+    // Replacing a letter nobody can read is a deliberate step, never an autosave of half-typed text.
+    if (contentUnreadable) return;
     if (!letter.trim() || letter === savedLetter || saving || readOnly || immutableReason) return;
     cancelPendingAutosave();
     const generation = autosaveGenerationRef.current;
@@ -257,8 +263,9 @@ export function LetterStudio({ disputeId, initialLetter, readOnly = false, onSav
 
   return (
     <section ref={rootRef} data-letter-studio className="space-y-4 border-b border-border pb-5">
-      <PacketDownload target={{ disputeId }} disabled={!loaded || saving || blocked || !letter.trim() || letter !== savedLetter} />
+      <PacketDownload target={{ disputeId }} disabled={!loaded || saving || contentUnreadable || blocked || !letter.trim() || letter !== savedLetter} />
       {immutableReason && <div className="rounded-md border border-warning/40 bg-warning/5 p-3 text-xs text-warning"><AlertTriangle className="mr-2 inline h-4 w-4" />{immutableReason}</div>}
+      {contentUnreadable && <div role="status" className="rounded-md border border-warning/40 bg-warning/5 p-3 text-xs text-warning"><AlertTriangle className="mr-2 inline h-4 w-4" />{immutable ? 'This saved letter cannot be read.' : 'This saved letter cannot be read. Restore an earlier version, or write a full replacement and save it.'}</div>}
       <div className="flex items-start justify-between gap-3">
         <div><h3 className="text-sm font-semibold">Letter Studio</h3><p className="text-xs text-muted-foreground">Edit the saved letter or rewrite it with a deliberate voice.</p></div>
         {saved && <span className="inline-flex items-center gap-1 text-xs text-success"><Check className="h-3.5 w-3.5" />Saved as revision {revision}</span>}
@@ -288,7 +295,7 @@ export function LetterStudio({ disputeId, initialLetter, readOnly = false, onSav
             {mode === 'tone' ? <select value={tone} onChange={event => setTone(parseTone(event.target.value))} className="h-10 rounded-md border border-input bg-background px-3 text-sm" aria-label="Letter tone">
               <option value="professional">Professional</option><option value="concerned">Concerned</option><option value="annoyed">Annoyed</option><option value="disappointed">Disappointed</option><option value="demanding">Demanding</option>
             </select> : mode === 'custom' ? <input value={instruction} onChange={event => setInstruction(event.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm" placeholder="Make the request more specific" aria-label="Rewrite instruction" /> : <p className="flex items-center px-1 text-xs text-muted-foreground">Select text to rewrite only that passage.</p>}
-            <Button variant="outline" onMouseDown={cancelPendingAutosave} onClick={() => void rewrite(false)} disabled={saving || blocked || !letter.trim()}><Wand2 className="mr-2 h-4 w-4" />Rewrite</Button>
+            <Button variant="outline" onMouseDown={cancelPendingAutosave} onClick={() => void rewrite(false)} disabled={saving || contentUnreadable || blocked || !letter.trim()}><Wand2 className="mr-2 h-4 w-4" />Rewrite</Button>
           </div>}
           {!immutable && <div className="mt-3 flex justify-end gap-2"><Button onMouseDown={cancelPendingAutosave} onClick={() => void saveManual(acknowledgeWarnings)} disabled={saving || blocked || !letter.trim()}><Save className="mr-2 h-4 w-4" />Save letter</Button>{warning && acknowledgeWarnings && <Button variant="outline" onMouseDown={cancelPendingAutosave} onClick={() => void saveManual(true)} disabled={saving}>Apply with warnings</Button>}</div>}
         </div>
@@ -297,7 +304,7 @@ export function LetterStudio({ disputeId, initialLetter, readOnly = false, onSav
           <LetterCompliancePanel findings={findings} loading={linting} acknowledged={acknowledgeWarnings} onAcknowledge={setAcknowledgeWarnings} />
           {library && <div className="rounded-lg border border-border p-3 text-xs"><h4 className="font-semibold">Attributed strategy</h4><p className="mt-1 font-medium">{library.name}</p><p className="text-muted-foreground">{library.methodology}</p>{library.rationale.length > 0 && <ul className="mt-2 list-disc space-y-1 pl-4 text-muted-foreground">{library.rationale.map(item => <li key={item}>{item}</li>)}</ul>}</div>}
           <LetterRevisionHistory revisions={revisions} selectedRevisionId={selectedRevision?.id || null} immutable={immutable} onSelect={setSelectedRevision} onRevert={selected => void revert(selected)} />
-          {selectedRevision && !selectedRevision.contentUnreadable && selectedRevision.content !== null && <div className="space-y-2"><h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Diff against revision {selectedRevision.revision}</h4><LetterDiffView before={selectedRevision.content} after={letter} /></div>}
+          {selectedRevision && !selectedRevision.contentUnreadable && selectedRevision.content !== null && !(contentUnreadable && !letter) && <div className="space-y-2"><h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Diff against revision {selectedRevision.revision}</h4><LetterDiffView before={selectedRevision.content} after={letter} /></div>}
         </aside>
       </div>
       {error && <p className="text-xs text-destructive">{error}</p>}
@@ -310,14 +317,16 @@ function parseMode(value: string): RewriteMode { return value === 'tone' || valu
 function parseTone(value: string): LetterTone { return value === 'concerned' || value === 'annoyed' || value === 'disappointed' || value === 'demanding' ? value : 'professional'; }
 
 function parseAggregate(value: unknown): LetterAggregate | null {
-  if (!isRecord(value) || typeof value.content !== 'string' || typeof value.current_revision !== 'number') return null;
+  if (!isRecord(value) || typeof value.current_revision !== 'number') return null;
+  const contentUnreadable = value.content_unreadable === true;
+  if (!contentUnreadable && typeof value.content !== 'string') return null;
   const revisions = Array.isArray(value.revisions)
     ? value.revisions.map(parseRevision).filter((item): item is LetterRevisionSummary => item !== null)
     : [];
   const library = isRecord(value.library) && typeof value.library.name === 'string' && typeof value.library.methodology === 'string'
     ? { name: value.library.name, methodology: value.library.methodology, rationale: isRecord(value.library.rationale) && Array.isArray(value.library.rationale.rationale) ? value.library.rationale.rationale.filter((item): item is string => typeof item === 'string') : [] }
     : null;
-  return { content: value.content, currentRevision: value.current_revision, immutableReason: typeof value.immutable_reason === 'string' ? value.immutable_reason : null, findings: isLintResult(value.lint) ? value.lint.findings : [], revisions, library };
+  return { content: typeof value.content === 'string' ? value.content : '', contentUnreadable, currentRevision: value.current_revision, immutableReason: typeof value.immutable_reason === 'string' ? value.immutable_reason : null, findings: isLintResult(value.lint) ? value.lint.findings : [], revisions, library };
 }
 
 function parseRevision(value: unknown): LetterRevisionSummary | null {

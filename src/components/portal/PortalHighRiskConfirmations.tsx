@@ -24,6 +24,8 @@ interface AwaitingPacket {
   claim_type: string;
   dispute_id: string | null;
   item: ClaimItem | null;
+  /** The item cannot be named right now, so its claim cannot be confirmed. */
+  item_unreadable?: boolean;
   created_at: string | null;
 }
 
@@ -95,6 +97,7 @@ export default function PortalHighRiskConfirmations() {
           setPackets(payload.packets.filter(isAwaitingPacket).map((packet: AwaitingPacket & { item?: unknown }) => ({
             ...packet,
             item: parseClaimItem(packet.item),
+            item_unreadable: packet.item_unreadable === true,
           })));
         }
       } catch (error) {
@@ -177,6 +180,11 @@ export default function PortalHighRiskConfirmations() {
                 <p className="text-sm text-muted-foreground">You are confirming: “{claimStatement(packet.claim_type)}”</p>
               )}
             </div>
+            {packet.item_unreadable ? (
+              <p className="text-sm text-muted-foreground">
+                We can&apos;t show which item this claim is about right now, so it can&apos;t be confirmed yet. Please contact your team.
+              </p>
+            ) : (<>
             <label className="text-xs font-medium text-muted-foreground" htmlFor={`confirm-${packet.id}`}>
               Confirm this factual claim in your own words
             </label>
@@ -196,6 +204,7 @@ export default function PortalHighRiskConfirmations() {
                 <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Saving...</>
               ) : 'Confirm claim'}
             </Button>
+            </>)}
           </div>
         ))}
       </CardContent>

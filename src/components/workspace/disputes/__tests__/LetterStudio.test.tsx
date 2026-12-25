@@ -63,6 +63,31 @@ describe('LetterStudio', () => {
     expect(screen.getByRole('textbox', { name: 'Dispute letter content' })).toBeDisabled();
   });
 
+  it('explains a current letter that cannot be read, allows a replacement or restore, and never autosaves one', async () => {
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('/letter')
+      ? new Response(JSON.stringify({
+        content: null, content_unreadable: true, current_revision: 2, immutable_reason: null, lint: { findings: [], blocked: false }, library: null,
+        revisions: [{ id: 'rev-1', revision: 1, source: 'generated', tone_label: null, warnings_acknowledged: false, created_by: 'admin-1', created_at: '2026-08-02T00:00:00.000Z', content: 'Earlier letter', content_unreadable: false }],
+      }), { status: 200 })
+      : new Response(JSON.stringify({ findings: [] }), { status: 200 })) as typeof fetch;
+    render(<><LetterStudio disputeId="dispute-4" initialLetter={null} /><button type="button">Outside studio</button></>);
+
+    expect(await screen.findByText(/saved letter cannot be read/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /revert to revision 1/i })).toBeEnabled();
+    const textarea = screen.getByRole('textbox', { name: 'Dispute letter content' });
+    expect(textarea).toHaveValue('');
+    fireEvent.change(textarea, { target: { value: 'Half a replacement' } });
+    expect(screen.getByRole('button', { name: 'Rewrite' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Download PDF Packet' })).toBeDisabled();
+    screen.getByRole('button', { name: 'Outside studio' }).focus();
+    fireEvent.blur(textarea);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const saves = () => vi.mocked(global.fetch).mock.calls.filter(([, init]) => init?.method === 'PUT');
+    expect(saves()).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: /save letter/i }));
+    await waitFor(() => expect(saves()).toHaveLength(1));
+  });
+
   it('keeps the current letter editable and marks a damaged old revision unavailable with no revert button', async () => {
     global.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);

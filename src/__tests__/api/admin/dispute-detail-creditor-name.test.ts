@@ -43,6 +43,14 @@ describe('GET /api/workspace/disputes/[id] creditor names', () => {
     expect(body.negative_item.creditor_name).toBe('Example Bank');
   });
 
+  it('returns the rest of the dispute when its letter cannot be read', async () => {
+    const unreadable = `v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}`;
+    const item = encryptNegativeItemData({ id: 'item-1', creditorName: 'Example Bank', itemType: 'collection' });
+    const body = await get({ ...disputeRow(null), letterContent: unreadable }, item);
+    expect(body.dispute).toMatchObject({ id: 'dispute-1', bureau: 'experian', letter_content: null, letter_content_unreadable: true });
+    expect(JSON.stringify(body)).not.toContain(unreadable);
+  });
+
   it('falls back to the decrypted item name when the dispute stores none', async () => {
     const item = encryptNegativeItemData({ id: 'item-1', creditorName: 'Example Bank', itemType: 'collection' });
     const body = await get(disputeRow(null), item);

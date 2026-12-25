@@ -728,7 +728,7 @@ describe('Issue #105 column encryption (a)-(h)', () => {
 
   // (g) deletion_charges.match_signals
   describe('(g) deletion_charges.match_signals', () => {
-    it('encrypts matchSignals on write, reads plain and encrypted identically, and fails closed when undecryptable', async () => {
+    it('encrypts matchSignals on write, reads plain and encrypted identically, and marks an undecryptable value unavailable', async () => {
       const { encryptMatchSignals } = await import('@/lib/db-encryption');
       const { listCharges } = await import('@/lib/deletion-charge-store');
 
@@ -780,9 +780,9 @@ describe('Issue #105 column encryption (a)-(h)', () => {
       expect(fromEncrypted).toEqual(fromPlain);
       expect(fromEncrypted[0].matchSignals).toMatchObject({ kind: 'gone', proofReportRejected: true });
 
-      // Undecryptable matchSignals throws (fails closed).
+      // In the list an undecryptable value is marked unavailable; verifying the charge is refused (deletion-charge-store.test.ts).
       store.tables.set(deletionCharges, [{ ...baseCharge, matchSignals: UNREADABLE_V3 }]);
-      await expect(listCharges('client-1')).rejects.toThrow();
+      expect((await listCharges('client-1'))[0]).toMatchObject({ matchSignals: null, matchSignalsUnreadable: true });
     });
   });
 

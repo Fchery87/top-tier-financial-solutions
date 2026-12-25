@@ -16,6 +16,8 @@ export interface LetterLintContext {
   identityTheftFlag?: boolean;
   /** The dispute names a creditor that cannot be read and nothing else names one, so creditors cannot be checked. */
   creditorUnverifiable?: boolean;
+  /** An account number on the letter's record cannot be read, so the numbers in the letter cannot be checked. */
+  accountUnverifiable?: boolean;
   /** The letter is addressed to a furnisher or collector, so it carries no bureau demand (ADR 0004). */
   nonBureau?: boolean;
   /** A debt-validation request, which may not say where the 30-day validation window stands. */
@@ -443,6 +445,14 @@ export function lintGeneratedLetter(letter: string, context: LetterLintContext):
       code: 'creditor_unverifiable',
       severity: 'block',
       message: 'The creditor name stored for this dispute cannot be read, so creditor details in this letter cannot be checked. The dispute record must be repaired first.',
+    });
+  }
+
+  if (context.accountUnverifiable) {
+    findings.push({
+      code: 'account_unverifiable',
+      severity: 'block',
+      message: 'An account number stored for this dispute cannot be read, so the account numbers in this letter cannot be checked. The dispute record must be repaired first.',
     });
   }
 

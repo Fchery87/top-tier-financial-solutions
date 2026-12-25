@@ -105,7 +105,24 @@ export async function GET(request: NextRequest, context: RouteContext) {
     const library = dispute.letterTemplateId
       ? (await db.select().from(disputeLetterLibrary).where(eq(disputeLetterLibrary.id, dispute.letterTemplateId)).limit(1))[0] || null
       : null;
-    const letterContent = readableLetterContent(dispute.letterContent) || '';
+    let letterContent: string | null = null;
+    let letterUnreadable = false;
+    try {
+      letterContent = readableLetterContent(dispute.letterContent) || '';
+    } catch (error) {
+      letterUnreadable = true;
+      logServerEvent({
+        level: 'error',
+        event: 'dispute-letter.current.unreadable',
+        requestId: request.headers.get('x-request-id') ?? 'unavailable',
+        route: request.nextUrl.pathname,
+        method: request.method,
+        actorUserId: user.id,
+        resourceType: 'dispute_letter',
+        resourceId: dispute.id,
+        error,
+      });
+    }
     const decryptedRevisions = revisions.map((revision) => {
       try {
         return {
@@ -132,7 +149,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         };
       }
     });
-    const lint = lintGeneratedLetter(letterContent, buildLetterLintContextForDispute({
+    const lint = letterContent === null ? { findings: [], blocked: false } : lintGeneratedLetter(letterContent, buildLetterLintContextForDispute({
       reasonCodes: parseReasonCodes(dispute.reasonCodes),
       storedCreditorName: dispute.creditorName,
       originalCreditor: await loadDisputeOriginalCreditor(dispute),
@@ -148,6 +165,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     return NextResponse.json({
       dispute_id: dispute.id,
       content: letterContent,
+      content_unreadable: letterUnreadable,
       current_revision: latestRevision?.revision || 0,
       immutable_reason: dispute.status === 'sent' || dispute.sentAt
         ? 'This dispute has been sent and its letter is immutable.'

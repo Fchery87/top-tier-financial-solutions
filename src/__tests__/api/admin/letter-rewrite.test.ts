@@ -201,6 +201,15 @@ describe('POST letter/rewrite never gives the provider a reported personal-info 
   const personal = { id: 'personal-1', kind: 'personal_info' };
   const tradeline = { id: 'item-1', kind: 'tradeline' };
 
+  it('refuses to rewrite a saved letter that cannot be read, without calling the provider', async () => {
+    mockDisputeQueries({ ...dispute, letterContent: `v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}` });
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
+    const response = await POST(request({ mode: 'rewrite' }), { params: Promise.resolve({ id: 'dispute-1' }) });
+    expect(response.status).toBe(422);
+    expect((await response.json()).error).toContain('cannot be read');
+    expect(rewriteLetterMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['a single personal-info letter', { itemKind: 'personal_info', negativeItemId: null, letterContextSnapshot: snapshot([personal]), letterContent: 'Reported information: 42 Former Street' }],
     ['a legacy personal item kind', { itemKind: 'personal', negativeItemId: null, letterContextSnapshot: null, letterContent: 'Reported information: 42 Former Street' }],

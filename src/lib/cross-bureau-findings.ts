@@ -15,6 +15,8 @@ export interface CrossBureauRow extends BureauTradeline {
   bureauStatedRemovalDate: Date | null;
   dateOfLastPayment: Date | null;
   remarks: string | null;
+  /** The stored remarks cannot be read, so nothing may be said about what they do or do not show. */
+  remarksUnreadable?: boolean;
   paymentHistoryGrid: string | null;
 }
 
@@ -274,7 +276,7 @@ function groupFindings(group: Group): CrossBureauFinding[] {
   }
 
   // A furnisher must tell every bureau it reports to that the account is disputed.
-  const flags: Value[] = [...group.entries()].map(([bureau, row]) => {
+  const flags: Value[] = [...group.entries()].filter(([, row]) => !row.remarksUnreadable).map(([bureau, row]) => {
     const disputed = /disput/i.test(row.remarks ?? '');
     return { bureau, display: disputed ? 'marked as disputed' : 'not marked as disputed', compare: String(disputed) };
   });

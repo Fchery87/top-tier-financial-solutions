@@ -53,6 +53,7 @@ export interface Charge {
   proofKind: 'report_absence' | 'bureau_letter';
   matchConfidence: number | null;
   matchSignals: Record<string, unknown> | null;
+  matchSignalsUnreadable?: boolean;
   baselineReportId: string | null;
   proofReportId: string | null;
   proofDocumentName: string | null;

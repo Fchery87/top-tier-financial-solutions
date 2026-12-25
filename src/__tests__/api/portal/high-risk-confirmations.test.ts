@@ -26,6 +26,9 @@ vi.mock('next/headers', () => ({
   headers: vi.fn().mockResolvedValue(new Headers()),
 }));
 
+/** A whole envelope whose key is not available. */
+const UNREADABLE = `v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}`;
+
 describe('POST /api/portal/high-risk-confirmations', () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -138,6 +141,42 @@ describe('GET /api/portal/high-risk-confirmations', () => {
     }]);
     expect(dbMock.select).toHaveBeenCalledTimes(2);
   }, 30000);
+
+  it('still lists the other claims when one item cannot be read, and never names that one', async () => {
+    const { GET } = await import('@/app/api/portal/high-risk-confirmations/route');
+    const packet = (id: string, itemKind: string, itemId: string) => ({ id, claimType: 'not_mine', disputeId: null, itemKind, itemId, createdAt: null, confirmations: '[]' });
+    dbMock.select
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([
+        packet('p-bad-line', 'tradeline', 'neg-1'), packet('p-bad', 'inquiry', 'inq-1'), packet('p-good', 'inquiry', 'inq-2'), packet('p-bad-info', 'personal_info', 'pi-1'),
+      ]) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'neg-1', clientId: 'client-1', creditorName: UNREADABLE, bureau: 'equifax' }]) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([
+        { id: 'inq-1', clientId: 'client-1', creditorName: UNREADABLE, bureau: 'equifax' },
+        { id: 'inq-2', clientId: 'client-1', creditorName: 'Inquiry Bank', bureau: 'equifax' },
+      ]) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'pi-1', clientId: 'client-1', type: 'previous_address', value: UNREADABLE, bureau: 'equifax' }]) }) });
+
+    const response = await GET();
+    const { packets } = await response.json();
+    expect(response.status).toBe(200);
+    expect(packets.map((row: { id: string; item: { name: string } | null; item_unreadable?: boolean }) => [row.id, row.item?.name ?? null, row.item_unreadable === true])).toEqual([
+      ['p-bad-line', null, true], ['p-bad', null, true], ['p-good', 'Inquiry Bank', false], ['p-bad-info', null, true],
+    ]);
+  });
+
+  it('refuses to confirm a claim about an item that cannot be read', async () => {
+    const { POST } = await import('@/app/api/portal/high-risk-confirmations/route');
+    dbMock.select
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([
+        { id: 'packet-1', clientId: 'client-1', claimType: 'not_mine', itemKind: 'inquiry', itemId: 'inq-1', confirmations: '[]' },
+      ]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{ id: 'inq-1', clientId: 'client-1', creditorName: UNREADABLE, bureau: 'equifax' }]) }) });
+    const response = await POST(new NextRequest('http://localhost/api/portal/high-risk-confirmations', {
+      method: 'POST', body: JSON.stringify({ evidence_packet_id: 'packet-1', confirmation_text: 'I confirm' }),
+    }));
+    expect(response.status).toBe(409);
+    expect(dbMock.update).not.toHaveBeenCalled();
+  });
 
   it('never names an item that belongs to another client', async () => {
     const { GET } = await import('@/app/api/portal/high-risk-confirmations/route');

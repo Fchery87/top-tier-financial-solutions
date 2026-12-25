@@ -104,6 +104,33 @@ describe('a stored creditor name that cannot be read', () => {
     expect(context.creditorUnverifiable).toBeFalsy();
   });
 
+  describe('account numbers that cannot be read', () => {
+    const context = (items: object[], accountNumber?: string) => buildLetterLintContextForDispute({
+      reasonCodes: ['not_mine'],
+      storedCreditorName: 'Acme Bank',
+      accountNumber,
+      letterContextSnapshot: JSON.stringify({ reasonCodes: ['not_mine'], items }),
+    });
+    const codes = (value: ReturnType<typeof context>) => lintGeneratedLetter('Please verify my Acme Bank account ****9999.', value).findings.map((finding) => finding.code);
+
+    it('blocks the letter rather than skip the check, even when another account can be read', () => {
+      const alone = context([{ creditorName: 'Acme Bank', accountNumber: DECRYPTION_FAILED }]);
+      expect(alone.items[0].accountNumber).toBeUndefined();
+      expect(codes(alone)).toContain('account_unverifiable');
+      expect(codes(context([{ creditorName: 'Acme Bank', accountNumber: DECRYPTION_FAILED }, { creditorName: 'Other', accountNumber: '****9999' }], '****9999'))).toContain('account_unverifiable');
+    });
+
+    it('uses the dispute\'s own number for a letter about one account', () => {
+      const repaired = context([{ creditorName: 'Acme Bank', accountNumber: DECRYPTION_FAILED }], '****1234');
+      expect(repaired.items[0].accountNumber).toBe('****1234');
+      expect(codes(repaired)).toEqual(['unknown_account_number']);
+    });
+
+    it('does not block an item that never had a number', () => {
+      expect(codes(context([{ creditorName: 'Acme Bank' }]))).not.toContain('account_unverifiable');
+    });
+  });
+
   it('keeps the readable creditor of a combined letter and drops the unreadable one', () => {
     const context = buildLetterLintContextForDispute({
       reasonCodes: ['not_mine'],

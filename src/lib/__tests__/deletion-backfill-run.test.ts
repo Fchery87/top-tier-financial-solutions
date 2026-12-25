@@ -193,9 +193,11 @@ describe('runBackfillDetection', () => {
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
     await expect(runBackfillDetection(input)).resolves.toMatchObject({ created: 1 });
     const { readableMatchSignals } = await import('@/lib/db-encryption');
+    const { isCiphertextValue } = await import('@/lib/encryption');
     const charge = insert.values.mock.calls[0][0];
     expect(charge.accountNumberMasked).toContain('1234');
-    expect(charge.matchSignals).not.toContain('1234');
+    // Random hex can contain "1234", so the check is that the value is encrypted, not that it lacks four digits.
+    expect(isCiphertextValue(charge.matchSignals)).toBe(true);
     const signals = JSON.parse(readableMatchSignals(charge.matchSignals)!);
     expect(signals.accountNumberCompared).toBe('****1234');
     expect(signals.corrections).toEqual([{ field: 'account_number', original: '****1234', corrected: '****9876', reason: 'Misread', at: '2024-02-01T00:00:00.000Z' }]);
