@@ -105,18 +105,9 @@ describe('escalating a dispute that may change while its letter is generated', (
     }
   });
 
-  it('credits no library letter for a follow-up the template writes', async () => {
-    const { prepareBureauLetter } = await import('@/lib/disputes/bureau-letter-facts');
+  it('credits no library letter: the template writes it', async () => {
     await expect(run()).resolves.toMatchObject({ escalated: 1 });
-    expect(selectLibrary).toHaveBeenCalledTimes(1);
-    dbMock.select.mockReset();
-    dbMock.select.mockReturnValueOnce(queryChain([candidate])).mockReturnValue(queryChain([]));
-    vi.mocked(prepareBureauLetter).mockResolvedValueOnce({ facts: {}, templates: { 'item-1': 'missed_deadline' }, warnings: [], followUp: true, enclosures: [], documentIds: [], evidencePacketIds: [] });
-
-    await expect(run()).resolves.toMatchObject({ escalated: 1 });
-
-    expect(selectLibrary).toHaveBeenCalledTimes(1);
-    expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({ selection: undefined }), tx);
+    expect(selectLibrary).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -299,7 +299,6 @@ export const EMBEDDED_STRATEGIES_CONFIG: DisputeStrategiesConfig = {
       ],
       "best_for": [
         "Single late payment on otherwise perfect history",
-        "Paid collections",
         "Hardship circumstances",
         "Long-term customer relationships"
       ],

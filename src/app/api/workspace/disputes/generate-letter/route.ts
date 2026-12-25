@@ -1,4 +1,4 @@
-import { companyStrategyRefusal } from '@/lib/disputes/strategy-recipient';
+import { companyStrategyRefusal, goodwillCollectionRefusal } from '@/lib/disputes/strategy-recipient';
 import { lintRefusalBody } from '@/lib/letter-rendering/lint-refusal';
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
@@ -19,7 +19,7 @@ import { DOCUMENT_TYPE_LABELS } from '@/lib/dispute-evidence';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { decideHighRiskClaims, disputeItemRefs, highRiskConfirmationRequiredBody, type DisputeItemRef } from '@/lib/high-risk-claim-gate';
-import { deriveTargetRecipient } from '@/lib/dispute-policy-decision';
+import { deriveTargetRecipient, isGoodwillRequest } from '@/lib/dispute-policy-decision';
 import type { DraftItemSnapshotInput } from '@/lib/dispute-draft-generator';
 import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
 import { loadEffectiveAccountNumbers } from '@/lib/disputes/effective-account-number';
@@ -329,7 +329,8 @@ async function postHandler(request: NextRequest) {
     if (generationMethod !== undefined && generationMethod !== 'ai' && generationMethod !== 'template') {
       return NextResponse.json({ error: 'generationMethod must be ai or template' }, { status: 400 });
     }
-    const templateOnly = generationMethod === 'template';
+    // With no choice made the template writes the letter and no AI provider is called.
+    const templateOnly = generationMethod !== 'ai';
     const instructions = itemInstructionsSchema.safeParse(perItemInstructions ?? {});
     if (!instructions.success) {
       return NextResponse.json({ error: 'perItemInstructions must be text of up to 2000 characters per item' }, { status: 400 });
@@ -340,7 +341,7 @@ async function postHandler(request: NextRequest) {
       return NextResponse.json({ error: 'reasonCodesByItem must list reason codes for each item' }, { status: 400 });
     }
     if (!staffFacts.success || hasRetiredFactFields(body)) {
-      return NextResponse.json({ error: 'Only a wrong field and a frivolous-notice reason may be entered for each item', code: 'INVALID_BUREAU_TEMPLATE_FACTS' }, { status: 400 });
+      return NextResponse.json({ error: 'Only a wrong field, a frivolous-notice reason, this item’s earlier result and that a possible match is a different item may be entered for each item', code: 'INVALID_BUREAU_TEMPLATE_FACTS' }, { status: 400 });
     }
 
     const strategyRefusal = companyStrategyRefusal({ methodology, disputeType, targetRecipient });
@@ -363,7 +364,9 @@ async function postHandler(request: NextRequest) {
     const archived = await clientArchivedResponse(clientId);
     if (archived) return archived;
 
-    if (!requestedReasonCodes || requestedReasonCodes.length === 0) {
+    // A goodwill letter asks a creditor for a courtesy and states no reason.
+    const goodwill = isGoodwillRequest({ targetRecipient: resolvedRequestedRecipient, disputeType, methodology });
+    if (!goodwill && (!requestedReasonCodes || requestedReasonCodes.length === 0)) {
       return NextResponse.json(
         { error: 'At least one reason code is required' },
         { status: 400 }
@@ -372,7 +375,7 @@ async function postHandler(request: NextRequest) {
     // An unknown code is dropped, never printed or sent to a provider.
     const knownReasonCodes: string[] = (Array.isArray(requestedReasonCodes) ? requestedReasonCodes : [])
       .filter((code: unknown): code is string => typeof code === 'string' && Object.hasOwn(REASON_CODE_DESCRIPTIONS, code));
-    if (knownReasonCodes.length === 0) {
+    if (!goodwill && knownReasonCodes.length === 0) {
       return NextResponse.json({ error: 'Choose a reason from the list', code: 'INVALID_VALUE' }, { status: 400 });
     }
 
@@ -388,6 +391,10 @@ async function postHandler(request: NextRequest) {
     const namedItems = namedItemIds.length > 0 ? await loadClientNegativeItems(clientId, namedItemIds) : new Map<string, EffectiveNegativeItem>();
     if (!namedItems) {
       return NextResponse.json(NEGATIVE_ITEM_NOT_FOUND_BODY, { status: 404 });
+    }
+    const goodwillRefusal = goodwillCollectionRefusal({ methodology, disputeType }, [...namedItems.values()].map(item => item.itemType));
+    if (goodwillRefusal) {
+      return NextResponse.json({ error: goodwillRefusal }, { status: 400 });
     }
 
     // A letter states the Effective account number of the stored tradeline (staff corrections applied), never a value
@@ -622,7 +629,7 @@ async function postHandler(request: NextRequest) {
         requestedDisputeType: disputeType,
         round: typeof round === 'number' ? round : 1,
         reasonCodes: knownReasonCodes,
-        reasonCodesByItem: reasonsByItem.data,
+        reasonCodesByItem: Object.fromEntries(payloads.map(payload => [payload.id, chosenReasons(payload.id)])),
         now: new Date(),
       });
       // New evidence the letter states is enclosed with it and tied to the dispute.
@@ -635,13 +642,19 @@ async function postHandler(request: NextRequest) {
       if (prepared.followUp && !templateOnly) prepared.warnings.push(TEMPLATE_USED_NOTICE);
       return prepared;
     };
-    // The codes staff chose for this item (all of the request's when not sent per item) and those of its findings.
-    const itemReasons = (itemId: string): string[] => {
-      const chosen = Object.hasOwn(reasonsByItem.data, itemId)
+    // The codes staff chose for this item. An item left out of the per-item list never takes another item's reasons. The request's codes are its own only
+    // when the letter covers it alone, or when nothing is listed per item and no account is in the letter.
+    const chosenReasons = (itemId: string): string[] => {
+      const refs = letterItemRefs(body);
+      const shared = refs.length === 1
+        || (Object.keys(reasonsByItem.data).length === 0 && refs.every(ref => ref.kind !== 'tradeline'));
+      return Object.hasOwn(reasonsByItem.data, itemId)
         ? reasonsByItem.data[itemId].filter(code => knownReasonCodes.includes(code))
-        : knownReasonCodes;
-      return [...new Set([...chosen, ...(crossBureau.reasonCodesByItem[itemId] ?? [])])];
+        : shared ? knownReasonCodes : [];
     };
+    /** With the codes of its own findings. */
+    const itemReasons = (itemId: string): string[] =>
+      [...new Set([...chosenReasons(itemId), ...(crossBureau.reasonCodesByItem[itemId] ?? [])])];
     const snapshotWithFacts = (payload: DisputeItemPayload, prepared: PreparedBureauLetter | null): DraftItemSnapshotInput => ({
       ...mapPayloadToSnapshot(payload),
       staffFacts: prepared && Object.hasOwn(staffFacts.data, payload.id) ? staffFacts.data[payload.id] : undefined,
@@ -677,6 +690,17 @@ async function postHandler(request: NextRequest) {
 
       if (validItems.length === 0) {
         return NextResponse.json({ error: 'No valid items found' }, { status: 400 });
+      }
+
+      // As for a letter about it alone, each account in a template letter needs a reason: chosen, or from a finding.
+      const unreasoned = templateOnly && !goodwill
+        ? validItems.filter(item => canonicalItemKind(item.kind) === 'tradeline' && itemReasons(item.id).length === 0)
+        : [];
+      if (unreasoned.length > 0) {
+        return NextResponse.json({
+          error: `Choose a reason for each account in this letter. None is recorded for ${unreasoned.map(item => mapPayloadToItemData(item).creditorName).join(', ')}.`,
+          code: 'REASON_REQUIRED',
+        }, { status: 400 });
       }
 
       const combinedRecipient = await resolveLetterRecipient({
@@ -734,7 +758,7 @@ async function postHandler(request: NextRequest) {
         negativeItemId: validItems.length === 1 && validItems[0]?.kind === 'tradeline' ? validItems[0].id : null,
         itemKind: validItems.length === 1 ? canonicalItemKind(validItems[0]?.kind) : undefined,
         itemId: validItems.length === 1 ? validItems[0]?.id : null,
-        disputeReason: reasonCodes.join(', '),
+        disputeReason: reasonCodes.join(', ') || 'Goodwill request',
         disputeType: disputeType || 'standard',
         round: typeof round === 'number' ? round : 1,
         reasonCodes,
@@ -867,7 +891,7 @@ async function postHandler(request: NextRequest) {
       serviceEngagementId: engagementIdFromBody,
       bureau,
       negativeItemId: snapshotItem.kind === 'tradeline' ? negativeItemId || snapshotItem.id : null,
-      disputeReason: reasonCodes.join(', '),
+      disputeReason: reasonCodes.join(', ') || 'Goodwill request',
       disputeType: disputeType || 'standard',
       round: typeof round === 'number' ? round : 1,
       itemKind: canonicalItemKind(snapshotItem.kind),

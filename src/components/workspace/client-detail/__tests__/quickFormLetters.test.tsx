@@ -53,6 +53,7 @@ vi.mock('@/lib/creditor-address-store', async (importOriginal) => ({
   findCreditorAddress: vi.fn(async (name: string) => (name === 'Beta Bank' ? { normalizedName: 'beta bank', street: '2 Beta Road', city: 'Dallas', state: 'TX', zip: '75201' } : null)),
 }));
 
+import { getLLMConfig } from '@/lib/settings-service';
 import { DisputesTab } from '../DisputesTab';
 import type { Dispute, NegativeItem } from '../types';
 
@@ -85,8 +86,8 @@ function openForm(negativeItem = item, rows: Dispute[] = []) {
 const chooseType = (value: string) => fireEvent.change(screen.getByLabelText('Dispute Type'), { target: { value } });
 const reasonBox = () => screen.getByLabelText('Dispute Reason') as HTMLTextAreaElement;
 
-async function submit() {
-  fireEvent.change(screen.getByLabelText('Reason Code'), { target: { value: 'wrong_balance' } });
+async function submit(reasonCode: string | null = 'wrong_balance') {
+  if (reasonCode) fireEvent.change(screen.getByLabelText('Reason Code'), { target: { value: reasonCode } });
   fireEvent.click(screen.getByRole('button', { name: 'Create Dispute' }));
   await waitFor(() => expect(created).not.toBeNull(), { timeout: 30000 });
   const letter = String(persistMock.mock.calls[0]?.[0].letterContent ?? '');
@@ -119,20 +120,76 @@ describe('quick form letters', { timeout: 40000 }, () => {
     expect(letter).not.toMatch(/Date of Birth|SSN|6789|Enclosures|Dispute Round/);
   });
 
-  it('writes a goodwill letter to the creditor that claims no inaccuracy', async () => {
+  it('writes a goodwill letter to the creditor that claims no inaccuracy and asks for no reason code', async () => {
     openForm();
     chooseType('goodwill');
+    expect(screen.queryByLabelText('Reason Code')).not.toBeInTheDocument();
     expect(reasonBox()).toHaveValue('');
     expect(reasonBox().placeholder).toMatch(/courtesy/i);
     expect(screen.getByRole('button', { name: 'Create Dispute' })).toBeDisabled();
     fireEvent.change(reasonBox(), { target: { value: 'I missed one payment during a hospital stay.' } });
-    const letter = await submit();
+    const letter = await submit(null);
 
+    expect(getLLMConfig).not.toHaveBeenCalled();
+    expect(persistMock.mock.calls[0][0]).toMatchObject({ reasonCodes: [], generatedByAi: false });
     expect(letter).toContain('Beta Bank\n2 Beta Road\nDallas, TX 75201');
     expect(letter).toContain('Re: Goodwill Adjustment Request');
     expect(letter).toContain('I missed one payment during a hospital stay.');
     expect(letter).not.toMatch(/inaccurate|should be removed|Reason for this request/i);
     expect(letter).not.toMatch(/Date of Birth|SSN|6789|Enclosures|Dispute Round/);
+  });
+
+  it.each(['standard', 'direct_creditor'])('writes a %s letter from the template, with no AI provider', async (type) => {
+    openForm();
+    chooseType(type);
+    const letter = await submit();
+
+    expect(letter).toContain('Beta Bank');
+    expect(getLLMConfig).not.toHaveBeenCalled();
+    expect(persistMock.mock.calls[0][0]).toMatchObject({ generatedByAi: false });
+  });
+
+  const post = async (body: Record<string, unknown>) => {
+    const { POST } = await import('@/app/api/workspace/disputes/route');
+    return POST(new NextRequest('http://localhost/api/workspace/disputes', {
+      method: 'POST',
+      body: JSON.stringify({ clientId: 'client-1', negativeItemId: 'n-1', bureau: 'transunion', disputeReason: 'Please look.', reasonCodes: ['wrong_balance'], ...body }),
+    }));
+  };
+
+  it('asks a provider only when the request says AI', async () => {
+    await post({ generationMethod: 'ai' });
+    expect(getLLMConfig).toHaveBeenCalled();
+  });
+
+  it('refuses a generation method it does not know', async () => {
+    expect((await post({ generationMethod: 'magic' })).status).toBe(400);
+    expect(persistMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a standard dispute', {}],
+    ['a courtesy direct dispute', { targetRecipient: 'furnisher', methodology: 'direct_dispute' }],
+    ['a goodwill methodology sent to a bureau', { targetRecipient: 'bureau', methodology: 'goodwill' }],
+  ])('still needs a reason code for %s', async (_name, extra) => {
+    expect((await post({ ...extra, reasonCodes: [] })).status).toBe(400);
+    expect(persistMock).not.toHaveBeenCalled();
+  });
+
+  it('does not offer goodwill for a collection', () => {
+    openForm({ ...item, item_type: 'collection' });
+    expect([...(screen.getByLabelText('Dispute Type') as HTMLSelectElement).options].map(option => option.value)).toEqual(['standard', 'direct_creditor']);
+  });
+
+  it.each([
+    [{ target_recipient: 'furnisher', company_letter: true, creditor_name: 'Beta Bank' }, 'Creditor: Beta Bank'],
+    [{ target_recipient: 'collector', company_letter: true, creditor_name: 'Alpha Collections' }, 'Collector: Alpha Collections'],
+    [{ target_recipient: 'cfpb', company_letter: false, creditor_name: 'Beta Bank' }, 'CFPB'],
+  ])('lists who a letter went to instead of a bureau: %o', (recipient, shownAs) => {
+    render(<DisputesTab clientId="client-1" negativeItems={[]} disputes={[{ id: 'd', bureau: 'transunion', round: 1, dispute_type: 'standard', status: 'sent', dispute_reason: 'x', created_at: null, ...recipient } as unknown as Dispute]} />);
+
+    expect(screen.getByText(new RegExp(`^${shownAs} • Round 1`))).toBeInTheDocument();
+    expect(screen.queryByText(/TRANSUNION/)).not.toBeInTheDocument();
   });
 
   it('keeps what staff typed when the type changes, and restores the default only for an untouched box', () => {

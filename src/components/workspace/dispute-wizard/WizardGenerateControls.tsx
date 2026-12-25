@@ -56,13 +56,13 @@ export function WizardGenerateControls() {
         </Button>
       </div>
       {generationFailure && (
-        <div data-testid="generation-failure" role="alert" className="max-w-xl text-right text-xs text-destructive">
+        <div data-testid="generation-failure" role="alert" className="max-w-xl whitespace-pre-line text-right text-xs text-destructive">
           {generationFailure}
         </div>
       )}
       {blockers.length > 0 && (
         <div data-testid="high-risk-blockers" className="max-w-xl text-right text-xs text-muted-foreground" aria-live="polite">
-          <p className="font-medium text-warning">Waiting on client confirmation:</p>
+          <p className="font-medium text-foreground">Waiting on client confirmation:</p>
           <ul className="space-y-0.5">
             {blockers.map(claim => <li key={claim.key}>{claimBlockerText(claim)}</li>)}
           </ul>

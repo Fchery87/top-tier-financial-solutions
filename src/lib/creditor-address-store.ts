@@ -3,8 +3,11 @@ import { randomUUID } from 'crypto';
 import { db } from '@/db/client';
 import { creditorAddresses } from '@/db/schema';
 import type { CreditorAddress } from '@/lib/non-bureau-dispute';
+import { normalizeCreditorName } from '@/lib/creditor-name';
 import { decrypt, encrypt, isCiphertextValue } from '@/lib/encryption';
 import { logServerEvent } from '@/lib/server-logger';
+
+export { normalizeCreditorName };
 
 /** Thrown when an address for the same name and entity type already exists (unique index). */
 export class DuplicateCreditorAddressError extends Error {
@@ -101,8 +104,4 @@ export async function updateCreditorAddress(id: string, input: CreditorAddress) 
     if (isUniqueViolation(error)) throw new DuplicateCreditorAddressError();
     throw error;
   }
-}
-
-export function normalizeCreditorName(name: string): string {
-  return name.trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-US');
 }

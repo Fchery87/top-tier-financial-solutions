@@ -119,7 +119,7 @@ export function WizardModals() {
                     if (draft.disputeRound !== undefined) setDisputeRound(draft.disputeRound);
                     if (draft.targetRecipient) setTargetRecipient(draft.targetRecipient);
                     if (draft.selectedBureaus) setSelectedBureaus(draft.selectedBureaus);
-                    if (draft.generationMethod) setGenerationMethod(draft.generationMethod);
+                    setGenerationMethod(draft.generationMethod ?? 'template');
                     if (draft.combineItemsPerBureau !== undefined) setCombineItemsPerBureau(draft.combineItemsPerBureau);
                     if (draft.selectedMethodology) setSelectedMethodology(draft.selectedMethodology);
                     if (draft.requestManualReview !== undefined) setRequestManualReview(draft.requestManualReview);

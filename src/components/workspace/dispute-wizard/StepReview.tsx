@@ -35,7 +35,7 @@ export function StepReview() {
   const ctx = useWizardContext();
   const {
     generationMethod, aiAnalysisResults, aiAnalysisSummary,
-    generatedLetters,
+    generatedLetters, generationFailure,
     setGeneratedLetters,
     trackingNumbersByLetter, setTrackingNumbersByLetter,
     submissionMethodsByLetter, setSubmissionMethodsByLetter, bulkSendDate, setBulkSendDate,
@@ -58,6 +58,15 @@ export function StepReview() {
   return (
     <div className="space-y-4">
       {renderValidationMessages()}
+      {generationFailure && (
+        <div role="alert" className="flex items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
+          <div className="min-w-0 space-y-1">
+            <p className="font-medium text-foreground">Some letters were not generated</p>
+            <p className="whitespace-pre-line break-words text-muted-foreground">{generationFailure}</p>
+          </div>
+        </div>
+      )}
       {generatedLetters.length > 0 && <div className="space-y-2">
         <PacketDownload target={{ cycleId: ctx.disputeCycleId, ids: generatedLetters.map(letter => letter.id) }} disabled={markingAsSent} />
         <p className="text-xs text-muted-foreground">The bundle includes the last saved version of each letter. Save edits before downloading.</p>
@@ -97,7 +106,7 @@ export function StepReview() {
                   {[
                     { range: [0.8, 1.0], label: 'Very High', color: 'text-success', bg: 'bg-success/10' },
                     { range: [0.6, 0.8], label: 'High', color: 'text-secondary', bg: 'bg-secondary/10' },
-                    { range: [0.4, 0.6], label: 'Medium', color: 'text-warning', bg: 'bg-warning/10' },
+                    { range: [0.4, 0.6], label: 'Medium', color: 'text-foreground', bg: 'bg-warning/10' },
                     { range: [0, 0.4], label: 'Low', color: 'text-destructive', bg: 'bg-destructive/10' },
                   ].map(({ range, label, color, bg }) => {
                     const count = aiAnalysisResults.filter(r => r.confidence >= range[0] && r.confidence < range[1]).length;
@@ -203,7 +212,7 @@ export function StepReview() {
 
             return (
               <div key={letter.id} className="border border-border rounded-lg overflow-hidden">
-                <div className="bg-muted/50 px-4 py-3 flex items-center justify-between">
+                <div className="bg-muted/50 px-4 py-3 flex flex-wrap gap-2 items-center justify-between">
                   <div>
                     {letter.combined ? (
                       <>
@@ -217,7 +226,7 @@ export function StepReview() {
                       <>
                         <p className="font-medium flex items-center gap-2">
                           {primaryItem?.kind === 'tradeline' && (
-                            <span className={`text-xs px-2 py-0.5 rounded-full ${primaryItem?.riskSeverity === 'severe' || primaryItem?.riskSeverity === 'high' ? 'bg-destructive/15 text-destructive' : primaryItem?.riskSeverity === 'medium' ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success'}`}>{primaryItem?.riskSeverity || 'unknown'}</span>
+                            <span className={`text-xs px-2 py-0.5 rounded-full ${primaryItem?.riskSeverity === 'severe' || primaryItem?.riskSeverity === 'high' ? 'bg-destructive/15 text-destructive' : primaryItem?.riskSeverity === 'medium' ? 'bg-warning/15 text-foreground' : 'bg-success/15 text-success'}`}>{primaryItem?.riskSeverity || 'unknown'}</span>
                           )}
                           {formatPayloadLabel(primaryItem || { id: '', kind: 'tradeline' })}
                           <span className="text-xs text-muted-foreground">({letter.bureau.charAt(0).toUpperCase() + letter.bureau.slice(1)})</span>
@@ -232,7 +241,7 @@ export function StepReview() {
                   </div>
                 </div>
                 {letter.generationNotice && (
-                  <div role="status" className="mx-4 mt-4 flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning">
+                  <div role="status" className="mx-4 mt-4 flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-foreground">
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                     <span>{letter.generationNotice}</span>
                   </div>

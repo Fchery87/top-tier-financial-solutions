@@ -43,7 +43,7 @@ export function StaffFactsFields({ targets, drafts, setDrafts, withWrongField }:
         const id = `${idPrefix}-${index}`;
         const partial = withWrongField && isPartialWrongField(draft);
         return (
-          <fieldset key={target.key} className="space-y-2 rounded-md border border-border p-3">
+          <fieldset key={target.key} className="min-w-0 space-y-2 rounded-md border border-border p-3">
             <legend className="px-1 text-sm font-medium">{target.label} at {bureau}</legend>
             {withWrongField && (
               <div className="grid gap-2 md:grid-cols-3">

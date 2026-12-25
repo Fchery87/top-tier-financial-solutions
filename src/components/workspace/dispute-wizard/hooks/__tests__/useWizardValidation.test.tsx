@@ -29,10 +29,12 @@ describe('useWizardValidation', () => {
     expect(result.current.canProceed()).toBe(true);
   });
 
-  it('requires a template instruction when template mode is selected', () => {
-    const { result } = renderHook(() => useWizardValidation(validationInput('template')));
+  it('requires a template instruction on the Configure step, not before the method can be chosen', () => {
+    const items = renderHook(() => useWizardValidation(validationInput('template')));
+    expect(items.result.current.canProceed()).toBe(true);
 
-    expect(result.current.canProceed()).toBe(false);
+    const configure = renderHook(() => useWizardValidation({ ...validationInput('template'), currentStep: 3 }));
+    expect(configure.result.current.canProceed()).toBe(false);
   });
 
   it('blocks CFPB generation without one eligible CRA predecessor', () => {

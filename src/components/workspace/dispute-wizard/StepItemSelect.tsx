@@ -43,7 +43,7 @@ export function StepItemSelect() {
           <div className="p-3 rounded-lg bg-secondary/10 border border-secondary/20">
             <p className="text-sm text-foreground">
               <strong>Template Mode:</strong> Select items below and set a dispute instruction for each one.
-              You can choose from pre-built reasons or enter a custom instruction.
+              You can choose from pre-built reasons or enter a custom instruction, here or on the Configure step.
             </p>
           </div>
         )}
@@ -94,7 +94,7 @@ function TradelinesTab({ ctx }: { ctx: ReturnType<typeof useWizardContext> }) {
         <div className="p-3 rounded-lg bg-secondary/10 border border-secondary/20">
           <div className="flex items-center gap-2 mb-2">
             <Zap className="w-4 h-4 text-secondary" />
-            <span className="text-sm font-medium text-secondary">Quick Actions</span>
+            <span className="text-sm font-medium text-foreground">Quick Actions</span>
           </div>
           <div className="flex flex-wrap gap-2">
             {triageQuickActions.map((action) => (
@@ -191,7 +191,7 @@ function TradelinesTab({ ctx }: { ctx: ReturnType<typeof useWizardContext> }) {
                     <div className="flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="font-medium">{item.creditor_name}</p>
-                        <span className={`text-xs px-2 py-0.5 rounded-full ${item.risk_severity === 'severe' || item.risk_severity === 'high' ? 'bg-destructive/15 text-destructive' : item.risk_severity === 'medium' ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success'}`}>{item.risk_severity}</span>
+                        <span className={`text-xs px-2 py-0.5 rounded-full ${item.risk_severity === 'severe' || item.risk_severity === 'high' ? 'bg-destructive/15 text-destructive' : item.risk_severity === 'medium' ? 'bg-warning/15 text-foreground' : 'bg-success/15 text-success'}`}>{item.risk_severity}</span>
                       </div>
                       <p className="text-sm text-muted-foreground mt-1">{formatItemType(item.item_type)} • {formatCurrency(item.amount)}</p>
                       <div className="flex items-center gap-1.5 mt-2">

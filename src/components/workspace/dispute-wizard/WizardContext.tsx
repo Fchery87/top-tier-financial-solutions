@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { needsStaffReason } from './services/buildLetterGenerationPayload';
 import { useWizardDraft, type DraftMetadata } from '@/hooks/useWizardDraft';
 import { type StepStatus } from '@/components/workspace/DisputeWizardProgressBar';
 import { useLetterGeneration } from './hooks/useLetterGeneration';
@@ -606,6 +607,12 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     requirePriorSteps: disputeCycleId !== null,
     itemNames: Object.fromEntries(negativeItems.map(item => [item.id, item.creditor_name])),
     onBackToItems: () => setCurrentStep(2),
+    needsReason: itemId => {
+      const item = negativeItems.find(candidate => candidate.id === itemId);
+      return !item || needsStaffReason({
+        generationMethod, effectiveSummary: aiAnalysisSummary, selectedMethodology, strategies: methodologies, targetRecipient, disputeRound,
+      }, item);
+    },
     recipientBlocker: companyLetterBlocker({
       targetRecipient, methodologies, selectedMethodology,
       selected: selectedForStrategy({ negativeItems, selectedItems, personalInfoItems, selectedPersonalItems, inquiryItems, selectedInquiryItems }),

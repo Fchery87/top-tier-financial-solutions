@@ -84,6 +84,24 @@ describe('useGenerateDisputeLetters', () => {
     expect(result.current.generationFailure).toBeNull();
   });
 
+  it('advances to review but keeps every refused letter when only some are generated', async () => {
+    const setCurrentStep = vi.fn();
+    const generateLettersFromPlan = vi.fn(async (_requests, opts) => {
+      opts?.onError?.(new Error('Record the result for each item'), { ...request, bureau: 'equifax' });
+      opts?.onError?.(new Error('At least one reason code is required'), request);
+      return { letters: [{ id: 'dispute-1' }] };
+    });
+    const { result } = renderHook(() => useGenerateDisputeLetters(options({ generateLettersFromPlan, setCurrentStep })));
+
+    await act(async () => { await result.current.generateLetters(); });
+
+    expect(setCurrentStep).toHaveBeenCalledWith(3);
+    expect(result.current.generationFailure).toBe([
+      'Could not generate the equifax letter: Record the result for each item',
+      'Could not generate the experian letter: At least one reason code is required',
+    ].join('\n'));
+  });
+
   it('generates the ready items when only a blocked item has a half-filled wrong field', async () => {
     const generateLettersFromPlan = vi.fn(async () => ({ letters: [{ id: 'dispute-1' }] }));
     const account = (id: string) => ({ id, creditor_name: id, item_type: 'collection', bureau: 'combined' });
@@ -99,6 +117,26 @@ describe('useGenerateDisputeLetters', () => {
 
     expect(result.current.generationFailure).toBeNull();
     expect(generateLettersFromPlan).toHaveBeenCalled();
+  });
+
+  it('drops the message when another client is chosen', async () => {
+    const generateLettersFromPlan = vi.fn(async (_requests, opts) => { opts?.onError?.(new Error('refused'), request); return { letters: [{ id: 'dispute-1' }] }; });
+    const { result, rerender } = renderHook((props: never) => useGenerateDisputeLetters(props), { initialProps: options({ generateLettersFromPlan }) });
+    await act(async () => { await result.current.generateLetters(); });
+    expect(result.current.generationFailure).toContain('refused');
+
+    rerender(options({ generateLettersFromPlan, selectedClient: { id: 'client-2' } }));
+    expect(result.current.generationFailure).toBeNull();
+  });
+
+  it('names the account when each item has its own bureau letter', async () => {
+    const generateLettersFromPlan = vi.fn(async (_requests, opts) => {
+      for (const creditorName of ['Alpha', 'Beta']) opts?.onError?.(new Error('refused'), { ...request, items: [{ kind: 'tradeline', id: creditorName, creditorName }] });
+      return { letters: [] };
+    });
+    const { result } = renderHook(() => useGenerateDisputeLetters(options({ generateLettersFromPlan })));
+    await act(async () => { await result.current.generateLetters(); });
+    expect(result.current.generationFailure).toBe('Could not generate the experian letter for Alpha: refused\nCould not generate the experian letter for Beta: refused');
   });
 
   it('plans letters with the round list cycle and per-item bureaus', async () => {

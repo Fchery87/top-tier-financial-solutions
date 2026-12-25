@@ -66,6 +66,23 @@ export function buildSelectedDisputeItems(input: LetterGenerationBuilderInput): 
   ];
 }
 
+type LetterRecipientInput = Pick<LetterGenerationBuilderInput,
+  'generationMethod' | 'effectiveSummary' | 'selectedMethodology' | 'strategies' | 'targetRecipient' | 'disputeRound'>;
+
+/** A template prints the reason staff chose, except in a goodwill letter, which states none. */
+export function needsStaffReason(input: LetterRecipientInput, item: Pick<NegativeItem, 'item_type'>): boolean {
+  if (!itemGetsLetter(input, { kind: 'tradeline', payload: { itemType: item.item_type } })) return false;
+  return !(isCompanyRecipient(input.targetRecipient) && methodology(input, input.effectiveSummary) === 'goodwill');
+}
+
+/** False for an item the chosen creditor or collector strategy does not suit: no letter is made for it. */
+export function itemGetsLetter(input: LetterRecipientInput, entry: { kind: DisputeItemKind; payload: { itemType?: string } }): boolean {
+  if (!isCompanyRecipient(input.targetRecipient)) return true;
+  const code = methodology(input, input.effectiveSummary);
+  const strategy = input.strategies?.find(candidate => candidate.code === code);
+  return !strategy || companyRecipientForItem(strategy, entry.kind, entry.payload.itemType) !== null;
+}
+
 const PERSONAL_INFO_REASON_CODES = ['verification_required', 'inaccurate_reporting'];
 
 function inquiryReasonCodes(item: InquiryItem): string[] {
@@ -211,7 +228,7 @@ function dunningField(input: LetterGenerationBuilderInput, entries: SelectedDisp
     : {};
 }
 
-function methodology(input: LetterGenerationBuilderInput, summary: AIAnalysisSummary | null): string {
+function methodology(input: LetterRecipientInput, summary: AIAnalysisSummary | null): string {
   return methodologyUsed({
     generationMethod: input.generationMethod,
     recommended: summary?.recommendedMethodology,

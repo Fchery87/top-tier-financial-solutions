@@ -395,6 +395,7 @@ describe('findings on a combined bureau letter', () => {
   const combined = (ids: string[], extra: Record<string, unknown> = {}) => post(generateUrl, {
     clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'], combineItems: true,
     metro2Violations: ['Violation text the client sent'],
+    reasonCodesByItem: Object.fromEntries(ids.map((id) => [id, ['verification_required']])),
     disputeItems: ids.map((id) => ({ id, kind: 'tradeline', creditorName: 'Typed by the wizard', itemType: 'collection' })),
     ...extra,
   });

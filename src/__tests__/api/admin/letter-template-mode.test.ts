@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { renderHook } from '@testing-library/react';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+import { useDisputeWizardOptions } from '@/components/workspace/dispute-wizard/hooks/useDisputeWizardOptions';
+import { buildLetterGenerationPayload } from '@/components/workspace/dispute-wizard/services/buildLetterGenerationPayload';
+import type { LetterGenerationBuilderInput } from '@/components/workspace/dispute-wizard/types/letter-generation';
 import { clients } from '@/db/schema';
 
 // Template mode (issue #88): the real letter generator runs, with only the provider faked.
@@ -112,6 +116,48 @@ describe('POST generate-letter in template mode', () => {
 
   it('refuses item instructions that are not text', async () => {
     expect((await generate({ ...combined, generationMethod: 'template', perItemInstructions: { 'i-1': 5 } })).status).toBe(400);
+  });
+});
+
+describe('POST generate-letter with no generation method', () => {
+  it.each([['single', single], ['combined', combined]])('writes a %s letter from the template without reading the AI settings', async (_name, body) => {
+    const { status, json } = await generate(body);
+
+    expect(status).toBe(200);
+    expect(json).toMatchObject({ generation_source: 'template' });
+    expect(json.warnings.join(' ')).not.toMatch(/instead of AI/);
+    expect(getLLMConfigMock).not.toHaveBeenCalled();
+    expect(generateLetterDraftMock).not.toHaveBeenCalled();
+    expect(persistMock.mock.calls[0][0]).toMatchObject({ generatedByAi: false });
+  });
+
+  it.each([false, true])('writes the wizard\'s untouched request from the template (combined: %s)', async (combineItemsPerBureau) => {
+    const options = renderHook(() => useDisputeWizardOptions()).result.current;
+    const inquiry = (id: string, creditorName: string) => ({ id, creditor_name: creditorName, bureau: 'experian', inquiry_date: null, inquiry_type: 'hard', is_past_fcra_limit: false, days_since_inquiry: 10 });
+    const { requests } = buildLetterGenerationPayload({
+      selectedClientId: 'client-1', negativeItems: [], selectedItems: [], personalInfoItems: [], selectedPersonalItems: [],
+      inquiryItems: [inquiry('i-1', 'Alpha Lending'), inquiry('i-2', 'Beta Bank')], selectedInquiryItems: ['i-1', 'i-2'],
+      generationMethod: options.generationMethod, effectiveAnalyses: [], effectiveSummary: null, selectedMethodology: 'factual',
+      selectedBureaus: ['experian'], targetRecipient: options.targetRecipient, disputeRound: options.disputeRound, customReason: '',
+      combineItemsPerBureau, selectedEvidenceIds: [], getItemReasonCode: () => null, getInstructionText: () => '',
+      hasItemInstruction: () => false, itemAppearsOnBureau: () => true,
+    } as unknown as LetterGenerationBuilderInput);
+
+    for (const request of requests) {
+      const { status, json } = await generate(request.body as unknown as Record<string, unknown>);
+      expect(status).toBe(200);
+      expect(json.generation_source).toBe('template');
+      expect(json.letter_content).toContain(request.items[0].creditorName);
+    }
+    expect(getLLMConfigMock).not.toHaveBeenCalled();
+    expect(generateLetterDraftMock).not.toHaveBeenCalled();
+  });
+
+  it('writes the same bureau letter whatever strategy is chosen', async () => {
+    const first = await generate({ ...single, methodology: 'factual' });
+    const second = await generate({ ...single, methodology: 'metro2_compliance' });
+
+    expect(second.json.letter_content).toBe(first.json.letter_content);
   });
 });
 
