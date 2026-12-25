@@ -221,6 +221,7 @@ export function DeletionChargesPanel({ clientId, engagementId, charges, reports 
 
       {active && (
         <DeletionEvidenceDialog
+          key={active.id}
           clientId={clientId}
           charge={active}
           reports={reports}

@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+import { creditReports, deletionCharges, serviceEngagements } from '@/db/schema';
+import { encryptChargeCreditor } from '@/lib/db-encryption';
+import { maskAccountNumber } from '@/lib/account-mask';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
 const detectionMock = vi.hoisted(() => ({
@@ -35,8 +39,10 @@ describe('decideReview', () => {
 });
 
 const charge = (o: object = {}) => ({
-  id: 'dc1', clientId: 'c1', serviceEngagementId: 'e1', disputeRound: 1, status: 'detected', proofKind: 'report_absence',
-  proofReportId: 'r1', matchSignals: null, ...o,
+  id: 'dc1', clientId: 'c1', serviceEngagementId: 'e1', bureau: 'experian' as const,
+  creditorName: 'Midland Credit', accountNumberMasked: '****1234',
+  disputeRound: 1, status: 'detected', proofKind: 'report_absence',
+  proofReportId: 'r1', matchSignals: null, detectedAt: new Date('2024-02-01'), ...o,
 });
 const input = (o: object = {}) => ({
   chargeId: 'dc1', clientId: 'c1', action: 'verify' as const, reason: null, acknowledgedFlag: false, actorUserId: 'u1', ipAddress: '1.2.3.4', now, ...o,
@@ -50,26 +56,37 @@ describe('reviewCharge', () => {
     detectionMock.assertPayPerDeleteEngagement.mockResolvedValue({ ok: true, clientId: 'c1' });
   });
 
-  function arrange(row: object, update: unknown[] = [{ id: 'dc1' }], locksReport = true) {
+  function arrange(row: object, update: unknown[] = [{ id: 'dc1' }], locksReport = true, others: unknown[] = []) {
+    dbMock.select.mockReset();
     const reportLock = queryChain([{ id: 'r1' }]);
+    const engagementLock = queryChain([{ id: 'e1' }]);
     const chargeLock = queryChain([row]);
+    const othersQuery = queryChain(others);
     dbMock.select.mockReturnValueOnce(queryChain([row]));
-    if (locksReport) dbMock.select.mockReturnValueOnce(reportLock);
-    dbMock.select.mockReturnValueOnce(chargeLock).mockReturnValue(queryChain([]));
+    if (locksReport) {
+      dbMock.select.mockReturnValueOnce(reportLock);
+      dbMock.select.mockReturnValueOnce(engagementLock);
+    }
+    dbMock.select.mockReturnValueOnce(chargeLock);
+    if (locksReport) dbMock.select.mockReturnValueOnce(othersQuery);
+    dbMock.select.mockReturnValue(queryChain([]));
     const upd = queryChain(update);
     const ins = queryChain(undefined);
     dbMock.update.mockReturnValue(upd);
     dbMock.insert.mockReturnValue(ins);
-    return { reportLock, chargeLock, upd, ins };
+    return { reportLock, engagementLock, chargeLock, othersQuery, upd, ins };
   }
 
-  it('verifies, locks the report then the charge, and audits with actor and ip', async () => {
-    const { reportLock, chargeLock, upd, ins } = arrange(charge());
+  it('verifies, locks the report, client engagements, then the charge, and audits with actor and ip', async () => {
+    const { reportLock, engagementLock, chargeLock, upd, ins } = arrange(charge());
     const { reviewCharge } = await import('@/lib/deletion-charge-store');
     await expect(reviewCharge(input())).resolves.toMatchObject({ result: 'updated', status: 'verified' });
     expect(reportLock.for).toHaveBeenCalledWith('update');
+    expect(engagementLock.for).toHaveBeenCalledWith('update');
+    expect(engagementLock.orderBy).toHaveBeenCalled();
     expect(chargeLock.for).toHaveBeenCalledWith('update');
     expect(dbMock.select.mock.invocationCallOrder[1]).toBeLessThan(dbMock.select.mock.invocationCallOrder[2]);
+    expect(dbMock.select.mock.invocationCallOrder[2]).toBeLessThan(dbMock.select.mock.invocationCallOrder[3]);
     expect(detectionMock.assertProofReportApproved).toHaveBeenCalledWith(dbMock, 'dc1');
     expect(upd.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'verified', verifiedById: 'u1', verifiedAt: now }));
     const audit = ins.values.mock.calls[0][0];
@@ -200,6 +217,273 @@ describe('reviewCharge', () => {
     expect(detectionMock.assertProofReportApproved).not.toHaveBeenCalled();
     expect(upd.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'rejected', rejectedById: 'u1', rejectionReason: 'Creditor renamed' }));
     expect(ins.values.mock.calls[0][0]).toMatchObject({ action: 'deletion_charge_rejected', ipAddress: '1.2.3.4' });
+  });
+
+  describe('duplicate-charge guard', () => {
+    const existingDetectedAt = new Date('2024-01-15T10:00:00.000Z');
+    const existing = (o: object = {}) => ({
+      id: 'dc-prev',
+      clientId: 'c1',
+      serviceEngagementId: 'e1',
+      bureau: 'experian' as const,
+      status: 'invoiced' as const,
+      disputeRound: 1,
+      creditorName: encryptChargeCreditor('Midland Credit Management LLC'),
+      accountNumberMasked: '5555111122221234',
+      detectedAt: existingDetectedAt,
+      ...o,
+    });
+
+    it('refuses with 409 POSSIBLE_DUPLICATE_CHARGE, decrypts creditorName, and masks account numbers', async () => {
+      const target = charge({ creditorName: encryptChargeCreditor('MIDLAND CREDIT MGMT'), accountNumberMasked: '****1234' });
+      const { othersQuery } = arrange(target, [{ id: 'dc1' }], true, [existing()]);
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      const result = await reviewCharge(input());
+      expect(result).toMatchObject({
+        result: 'rejected',
+        status: 409,
+        code: 'POSSIBLE_DUPLICATE_CHARGE',
+        possibleDuplicates: [{
+          id: 'dc-prev',
+          round: 1,
+          status: 'invoiced',
+          creditorName: 'Midland Credit Management LLC',
+          accountNumberMasked: '****1234',
+          detectedAt: existingDetectedAt,
+        }],
+      });
+      expect(JSON.stringify(result)).not.toContain('5555111122221234');
+      expect(dbMock.update).not.toHaveBeenCalled();
+      expect(dbMock.insert).not.toHaveBeenCalled();
+
+      // Query scopes to the same client across all engagements (no service_engagement_id filter).
+      const whereExpr = othersQuery.where.mock.calls[0][0];
+      const { sql, params } = new PgDialect().sqlToQuery(whereExpr);
+      expect(sql).toContain('"deletion_charges"."client_id" = $');
+      expect(sql).not.toContain('service_engagement_id');
+      expect(params).toContain('c1');
+    });
+
+    it('warns that account numbers could not be compared when either side lacks usable digits', async () => {
+      arrange(charge({ accountNumberMasked: null }), [{ id: 'dc1' }], true, [existing({ accountNumberMasked: '****1234' })]);
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      const result = await reviewCharge(input());
+      expect(result).toMatchObject({ result: 'rejected', status: 409, code: 'POSSIBLE_DUPLICATE_CHARGE' });
+      if (result.result === 'rejected') {
+        expect(result.error).toMatch(/account numbers could not be compared/i);
+      }
+    });
+
+    it('counts a matching charge from another engagement of the same client', async () => {
+      arrange(charge({ serviceEngagementId: 'e2' }), [{ id: 'dc1' }], true, [existing({ serviceEngagementId: 'e1', status: 'waived' })]);
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      await expect(reviewCharge(input())).resolves.toMatchObject({
+        result: 'rejected',
+        status: 409,
+        code: 'POSSIBLE_DUPLICATE_CHARGE',
+        possibleDuplicates: [expect.objectContaining({ id: 'dc-prev', status: 'waived' })],
+      });
+    });
+
+    it('never counts another client’s charge as a duplicate', async () => {
+      arrange(charge(), [{ id: 'dc1' }], true, [existing({ clientId: 'other-client' })]);
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      await expect(reviewCharge(input())).resolves.toMatchObject({ result: 'updated', status: 'verified' });
+    });
+
+    it('verifies with confirmedDifferentAccount and records only ids in audit details, never names or digits', async () => {
+      const { ins } = arrange(charge({ creditorName: encryptChargeCreditor('MIDLAND CREDIT') }), [{ id: 'dc1' }], true, [existing()]);
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      await expect(reviewCharge(input({ confirmedDifferentAccount: true }))).resolves.toMatchObject({ result: 'updated', status: 'verified' });
+      const audit = ins.values.mock.calls[0][0];
+      expect(audit.action).toBe('deletion_charge_verified');
+      const details = JSON.parse(audit.details);
+      expect(details).toMatchObject({
+        deletion_charge_id: 'dc1',
+        confirmed_different_account: true,
+        possible_duplicate_charge_ids: ['dc-prev'],
+      });
+      expect(audit.details).not.toMatch(/midland|1234|5555/i);
+    });
+
+    it('does not record confirmed_different_account in audit details when no duplicate exists', async () => {
+      const { ins } = arrange(charge(), [{ id: 'dc1' }], true, []);
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      await expect(reviewCharge(input({ confirmedDifferentAccount: true }))).resolves.toMatchObject({ result: 'updated', status: 'verified' });
+      const details = JSON.parse(ins.values.mock.calls[0][0].details);
+      expect(details).not.toHaveProperty('confirmed_different_account');
+      expect(details).not.toHaveProperty('possible_duplicate_charge_ids');
+    });
+
+    it('scenario: undated account on two reports, a letter from each, then removed yields two charges and only the first verifies without confirmation', async () => {
+      const { planDetection } = await vi.importActual<typeof import('@/lib/deletion-detection')>('@/lib/deletion-detection');
+      const undatedRow = (id: string) => ({
+        id,
+        bureau: 'experian',
+        creditorName: 'MIDLAND CREDIT MGMT',
+        originalCreditor: null,
+        accountNumber: 'XXXX1234',
+        accountType: 'collection',
+        accountStatus: 'collection',
+        dateOpened: null,
+        balance: 50000,
+        isNegative: true,
+      });
+      const plan = planDetection({
+        proofReport: { id: 'rep-3', bureau: 'experian', parseStatus: 'completed', parserReviewStatus: 'approved', reportDate: new Date('2026-03-01') },
+        proofRows: [{
+          id: 'other-acct', bureau: 'experian', creditorName: 'CHASE', originalCreditor: null,
+          accountNumber: '****9999', accountType: 'credit_card', accountStatus: 'open',
+          dateOpened: new Date('2020-01-01'), balance: 1000, isNegative: false,
+        }],
+        candidates: [
+          {
+            negativeItemId: 'ni-1', disputeId: 'd-1', disputeRound: 1, bureau: 'experian', itemType: 'collection',
+            baselineReportId: 'rep-1', baseline: undatedRow('acct-1'), baselineReportDate: new Date('2026-01-01'),
+            disputeSentAt: new Date('2026-01-05'), disputeResponseReceivedAt: null,
+          },
+          {
+            negativeItemId: 'ni-2', disputeId: 'd-2', disputeRound: 2, bureau: 'experian', itemType: 'collection',
+            baselineReportId: 'rep-2', baseline: undatedRow('acct-2'), baselineReportDate: new Date('2026-02-01'),
+            disputeSentAt: new Date('2026-02-05'), disputeResponseReceivedAt: null,
+          },
+        ],
+        existingIdentities: new Set(),
+        prices: {
+          credit_audit: 0,
+          deletion: { collection: 10000, other: 10000 },
+        },
+        supersededBureaus: new Set(),
+        guards: { legacyCutoff: null, termsLockedAt: new Date('2025-12-01') },
+      });
+
+      expect(plan.charges).toHaveLength(2);
+      expect(plan.charges.map((c) => c.tradelineIdentity)).toEqual(['experian|item:ni-1', 'experian|item:ni-2']);
+
+      // Persist both planned charges into an in-memory table (as persistDetectionPlan would), plus an unrelated client's verified charge.
+      const storedCharges = [
+        ...plan.charges.map((c, idx) => ({
+          id: `dc-${idx + 1}`,
+          clientId: 'c1',
+          serviceEngagementId: 'e1',
+          bureau: c.bureau,
+          disputeRound: c.disputeRound,
+          status: c.status as string,
+          proofKind: 'report_absence' as const,
+          proofReportId: 'rep-3',
+          creditorName: encryptChargeCreditor(c.baseline.creditorName),
+          accountNumberMasked: maskAccountNumber(c.baseline.accountNumber),
+          matchSignals: c.matchSignals,
+          detectedAt: new Date(`2026-03-0${idx + 1}T12:00:00.000Z`),
+          invoiceLineItemId: null,
+          reinsertionFlaggedAt: null,
+        })),
+        {
+          id: 'dc-other-client',
+          clientId: 'c-other',
+          serviceEngagementId: 'e-other',
+          bureau: 'experian' as const,
+          disputeRound: 1,
+          status: 'verified',
+          proofKind: 'report_absence' as const,
+          proofReportId: 'rep-other',
+          creditorName: encryptChargeCreditor('MIDLAND CREDIT MGMT'),
+          accountNumberMasked: 'XXXX1234',
+          matchSignals: null,
+          detectedAt: new Date('2026-02-10T12:00:00.000Z'),
+          invoiceLineItemId: null,
+          reinsertionFlaggedAt: null,
+        },
+      ];
+
+      let activeChargeId = '';
+      const audits: Array<Record<string, unknown>> = [];
+      dbMock.select.mockImplementation((fields?: Record<string, unknown>) => {
+        let table: unknown;
+        const chain: Record<string, unknown> = {};
+        const resolve = () => {
+          if (table === creditReports) return [{ id: 'rep-3' }];
+          if (table === serviceEngagements) return [{ id: 'e1' }];
+          if (table === deletionCharges) {
+            const keys = Object.keys(fields ?? {});
+            // Duplicate-lookup query selects detectedAt alongside bureau/creditorName; peek/lock queries target activeChargeId.
+            if (keys.includes('detectedAt') && !keys.includes('matchSignals')) {
+              const target = storedCharges.find((row) => row.id === activeChargeId)!;
+              return storedCharges.filter((row) =>
+                row.clientId === target.clientId
+                && row.bureau === target.bureau
+                && row.id !== target.id
+                && ['verified', 'invoiced', 'waived'].includes(row.status),
+              );
+            }
+            if (keys.includes('disputeRound') && keys.includes('invoiceLineItemId')) {
+              return storedCharges.filter((row) => row.serviceEngagementId === 'e1');
+            }
+            return storedCharges.filter((row) => row.id === activeChargeId);
+          }
+          return [];
+        };
+        for (const method of ['from', 'innerJoin', 'leftJoin', 'where', 'orderBy', 'limit', 'offset', 'for']) {
+          chain[method] = vi.fn((arg: unknown) => {
+            if (method === 'from') table = arg;
+            return chain;
+          });
+        }
+        chain.then = (onFulfilled: (v: unknown) => unknown, onRejected: (e: unknown) => unknown) =>
+          Promise.resolve(resolve()).then(onFulfilled, onRejected);
+        return chain;
+      });
+      dbMock.update.mockImplementation(() => {
+        const chain = queryChain([{ id: activeChargeId }]);
+        chain.set = vi.fn((patch: { status?: string }) => {
+          const row = storedCharges.find((r) => r.id === activeChargeId);
+          if (row && patch.status) row.status = patch.status;
+          return chain;
+        });
+        return chain;
+      });
+      dbMock.insert.mockImplementation(() => {
+        const chain = queryChain(undefined);
+        chain.values = vi.fn((row: Record<string, unknown>) => {
+          audits.push(row);
+          return chain;
+        });
+        return chain;
+      });
+
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+
+      // 1. First charge verifies without confirmation (other client's verified charge does not interfere).
+      activeChargeId = 'dc-1';
+      await expect(reviewCharge(input({ chargeId: 'dc-1', acknowledgedFlag: true }))).resolves.toMatchObject({ result: 'updated', status: 'verified' });
+
+      // 2. Second charge is refused without confirmation and exposes the first charge for comparison.
+      activeChargeId = 'dc-2';
+      await expect(reviewCharge(input({ chargeId: 'dc-2', acknowledgedFlag: true }))).resolves.toMatchObject({
+        result: 'rejected',
+        status: 409,
+        code: 'POSSIBLE_DUPLICATE_CHARGE',
+        possibleDuplicates: [expect.objectContaining({
+          id: 'dc-1',
+          round: 1,
+          status: 'verified',
+          creditorName: 'MIDLAND CREDIT MGMT',
+          accountNumberMasked: 'XXXX1234',
+        })],
+      });
+
+      // 3. Second charge verifies only after confirming it is a different account, and logs the confirmation + id.
+      await expect(reviewCharge(input({ chargeId: 'dc-2', acknowledgedFlag: true, confirmedDifferentAccount: true }))).resolves.toMatchObject({
+        result: 'updated',
+        status: 'verified',
+      });
+      const secondAudit = JSON.parse(String(audits[1].details));
+      expect(secondAudit).toMatchObject({
+        deletion_charge_id: 'dc-2',
+        confirmed_different_account: true,
+        possible_duplicate_charge_ids: ['dc-1'],
+      });
+    });
   });
 });
 

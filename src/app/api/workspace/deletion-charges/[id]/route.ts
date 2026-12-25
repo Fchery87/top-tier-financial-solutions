@@ -14,6 +14,7 @@ const bodySchema = z.object({
   action: z.enum(['verify', 'reject']),
   reason: z.string().max(2000).nullish(),
   acknowledgedFlag: z.boolean().optional(),
+  confirmedDifferentAccount: z.boolean().optional(),
 });
 
 /** Refusals that just mean someone else already billed the round, or nothing is left to bill. */
@@ -35,11 +36,32 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     action: parsed.data.action,
     reason: parsed.data.reason ?? null,
     acknowledgedFlag: parsed.data.acknowledgedFlag === true,
+    confirmedDifferentAccount: parsed.data.confirmedDifferentAccount === true,
     actorUserId: user.id,
     ipAddress,
     now,
   });
-  if (outcome.result === 'rejected') return NextResponse.json({ code: outcome.code, error: outcome.error }, { status: outcome.status });
+  if (outcome.result === 'rejected') {
+    return NextResponse.json(
+      {
+        code: outcome.code,
+        error: outcome.error,
+        ...(outcome.possibleDuplicates
+          ? {
+            possible_duplicates: outcome.possibleDuplicates.map((dup) => ({
+              id: dup.id,
+              round: dup.round,
+              status: dup.status,
+              creditor_name: dup.creditorName,
+              account_number_masked: dup.accountNumberMasked,
+              detected_at: dup.detectedAt.toISOString(),
+            })),
+          }
+          : {}),
+      },
+      { status: outcome.status },
+    );
+  }
   if (!outcome.roundReady) return NextResponse.json({ status: outcome.status, draft_invoice_id: null });
 
   // roundReady is a hint; createRoundDraft re-reads the round under lock. The verify is already

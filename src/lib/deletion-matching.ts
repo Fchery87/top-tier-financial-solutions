@@ -10,7 +10,8 @@
  *   never `present` and never an ignored `gone`.
  * - `isNegative` must reflect whether the new row still carries a negative mark.
  */
-import { normalizeCreditor, tradelineMatchKey, type SpecificBureau } from '@/lib/tradeline-matching';
+import type { DeletionChargeStatus } from '@/db/schema';
+import { canonicalBureau, normalizeCreditor, tradelineMatchKey, type SpecificBureau } from '@/lib/tradeline-matching';
 
 export interface MatchRow {
   id: string;
@@ -68,6 +69,75 @@ function matchName(name: string): string {
   const full = normalizeCreditor(name);
   const kept = full.split(' ').filter((word) => word && !NOISE_WORDS.has(word)).join(' ');
   return kept || full;
+}
+
+/** True when two readable creditor names normalize to the same non-empty matching name. */
+export function sameCreditorName(a: string, b: string): boolean {
+  const left = matchName(a);
+  return Boolean(left) && left === matchName(b);
+}
+
+/** Statuses that count as an existing accepted deletion charge for the duplicate-charge guard. */
+export const DUPLICATE_GUARD_STATUSES = ['verified', 'invoiced', 'waived'] as const satisfies readonly DeletionChargeStatus[];
+
+export interface DuplicateChargeCandidate {
+  id: string;
+  clientId: string;
+  bureau: SpecificBureau;
+  status: DeletionChargeStatus;
+  disputeRound: number;
+  creditorName: string;
+  accountNumberMasked: string | null;
+  detectedAt: Date;
+}
+
+export interface DuplicateChargeMatch {
+  id: string;
+  round: number;
+  status: DeletionChargeStatus;
+  creditorName: string;
+  accountNumberMasked: string | null;
+  detectedAt: Date;
+  digits: 'agree' | 'unavailable';
+}
+
+/**
+ * Finds already-accepted charges of the same client at the same bureau that look like the same account.
+ * Callers must decrypt `creditorName` before calling; ciphertext must never be passed here.
+ */
+export function findPossibleDuplicateCharges(
+  target: Pick<DuplicateChargeCandidate, 'id' | 'clientId' | 'bureau' | 'creditorName' | 'accountNumberMasked'>,
+  others: readonly DuplicateChargeCandidate[],
+): DuplicateChargeMatch[] {
+  const targetBureau = canonicalBureau(target.bureau);
+  if (!targetBureau) return [];
+  const matches: DuplicateChargeMatch[] = [];
+  for (const other of others) {
+    if (other.id === target.id) continue;
+    if (other.clientId !== target.clientId) continue;
+    if (canonicalBureau(other.bureau) !== targetBureau) continue;
+    if (!(DUPLICATE_GUARD_STATUSES as readonly DeletionChargeStatus[]).includes(other.status)) continue;
+    if (!sameCreditorName(target.creditorName, other.creditorName)) continue;
+    const digits = compareMaskedDigits(target.accountNumberMasked, other.accountNumberMasked);
+    if (digits === 'disagree') continue;
+    matches.push({
+      id: other.id,
+      round: other.disputeRound,
+      status: other.status,
+      creditorName: other.creditorName,
+      accountNumberMasked: other.accountNumberMasked,
+      detectedAt: other.detectedAt,
+      digits,
+    });
+  }
+  return matches.sort((a, b) => Number(a.digits !== 'agree') - Number(b.digits !== 'agree'));
+}
+
+export function duplicateChargeMessage(matches: readonly DuplicateChargeMatch[]): string {
+  const digitsConfirmed = matches.some((match) => match.digits === 'agree');
+  return digitsConfirmed
+    ? 'This client already has a deletion charge for this account at this bureau. Check the existing charge below, or confirm this is a different account before verifying.'
+    : 'This client already has a deletion charge for this creditor at this bureau, and the account numbers could not be compared. Check the existing charge below, or confirm this is a different account before verifying.';
 }
 
 function names(row: MatchRow): string[] {

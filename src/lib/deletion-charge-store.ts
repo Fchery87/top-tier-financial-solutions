@@ -1,9 +1,9 @@
 import { encryptChargeCreditor, readableCharge } from '@/lib/db-encryption';
 import { lockBillingEvidence } from '@/lib/billing-evidence';
 import { randomUUID } from 'crypto';
-import { and, asc, eq, isNull, lte, or } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lte, ne, or } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { creditReports, deletionCharges, disputes, paymentAuditLog } from '@/db/schema';
+import { creditReports, deletionCharges, disputes, paymentAuditLog, serviceEngagements } from '@/db/schema';
 import type { DeletionChargeStatus, NegativeItemType } from '@/db/schema';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
 import { maskAccountNumber } from '@/lib/account-mask';
@@ -19,7 +19,17 @@ import {
   loadNewestCoveringReport,
   type DetectionCandidate,
 } from '@/lib/deletion-detection';
-import { candidateIdentity, classifyDeletion, compareLetters, letterOf, letterStanding, sentAfterRemoval } from '@/lib/deletion-matching';
+import {
+  DUPLICATE_GUARD_STATUSES,
+  candidateIdentity,
+  classifyDeletion,
+  compareLetters,
+  duplicateChargeMessage,
+  findPossibleDuplicateCharges,
+  letterOf,
+  letterStanding,
+  sentAfterRemoval,
+} from '@/lib/deletion-matching';
 import { validateProofFile } from '@/lib/deletion-proof-file';
 import { deletionPriceFor } from '@/lib/fee-terms';
 import { deleteFromR2, uploadToR2 } from '@/lib/r2-storage';
@@ -29,8 +39,24 @@ import { loadLiveInvoicedRounds } from '@/lib/round-invoice-rounds';
 import type { SpecificBureau } from '@/lib/tradeline-matching';
 import { Refused } from '@/lib/refused';
 
-type Refusal = { result: 'rejected'; status: 400 | 404 | 409; code: string; error: string };
-const refuse = (status: Refusal['status'], code: string, error: string): Refusal => ({ result: 'rejected', status, code, error });
+export interface PossibleDuplicateCharge {
+  id: string;
+  round: number;
+  status: DeletionChargeStatus;
+  creditorName: string;
+  accountNumberMasked: string | null;
+  detectedAt: Date;
+}
+
+type Refusal = {
+  result: 'rejected';
+  status: 400 | 404 | 409;
+  code: string;
+  error: string;
+  possibleDuplicates?: PossibleDuplicateCharge[];
+};
+const refuse = (status: Refusal['status'], code: string, error: string, possibleDuplicates?: PossibleDuplicateCharge[]): Refusal =>
+  possibleDuplicates ? { result: 'rejected', status, code, error, possibleDuplicates } : { result: 'rejected', status, code, error };
 
 export type ReviewDecision =
   | { ok: true; next: DeletionChargeStatus }
@@ -108,6 +134,7 @@ export async function reviewCharge(input: {
   action: 'verify' | 'reject';
   reason: string | null;
   acknowledgedFlag: boolean;
+  confirmedDifferentAccount?: boolean;
   actorUserId: string;
   ipAddress: string | null;
   now: Date;
@@ -125,15 +152,26 @@ export async function reviewCharge(input: {
         .limit(1);
       if (!peek || peek.clientId !== input.clientId) throw new Refused(notFound());
 
-      // Lock order matches parser review and detection: report row first, then charge rows.
+      // Global lock order: credit_reports -> service_engagements (ordered by id) -> deletion_charges.
       if (input.action === 'verify' && peek.proofKind === 'report_absence' && peek.proofReportId) {
         await tx.select({ id: creditReports.id }).from(creditReports).where(eq(creditReports.id, peek.proofReportId)).for('update').limit(1);
+      }
+      if (input.action === 'verify') {
+        await tx
+          .select({ id: serviceEngagements.id })
+          .from(serviceEngagements)
+          .where(eq(serviceEngagements.clientId, input.clientId))
+          .orderBy(asc(serviceEngagements.id))
+          .for('update');
       }
       const [charge] = await tx
         .select({
           id: deletionCharges.id,
           clientId: deletionCharges.clientId,
           serviceEngagementId: deletionCharges.serviceEngagementId,
+          bureau: deletionCharges.bureau,
+          creditorName: deletionCharges.creditorName,
+          accountNumberMasked: deletionCharges.accountNumberMasked,
           disputeRound: deletionCharges.disputeRound,
           status: deletionCharges.status,
           matchSignals: deletionCharges.matchSignals,
@@ -147,6 +185,7 @@ export async function reviewCharge(input: {
       const decision = decideReview({ status: charge.status, action: input.action, reason: input.reason, acknowledgedFlag: input.acknowledgedFlag });
       if (!decision.ok) throw new Refused(refuse(REVIEW_STATUS[decision.code], decision.code, decision.error));
 
+      let possibleDuplicateIds: string[] = [];
       if (input.action === 'verify') {
         const eligible = await assertPayPerDeleteEngagement(charge.serviceEngagementId, charge.clientId);
         if (!eligible.ok) {
@@ -162,6 +201,47 @@ export async function reviewCharge(input: {
         const flagged = parseSignals(charge.matchSignals)?.proofReportRejected === true;
         if (flagged && !input.acknowledgedFlag) {
           throw new Refused(refuse(400, 'ACKNOWLEDGEMENT_REQUIRED', 'The proof report was rejected; confirm you checked the flagged signal before verifying'));
+        }
+
+        // Read after locking the client's engagements so two concurrent verifications cannot both pass.
+        const otherRows = await tx
+          .select({
+            id: deletionCharges.id,
+            clientId: deletionCharges.clientId,
+            bureau: deletionCharges.bureau,
+            status: deletionCharges.status,
+            disputeRound: deletionCharges.disputeRound,
+            creditorName: deletionCharges.creditorName,
+            accountNumberMasked: deletionCharges.accountNumberMasked,
+            detectedAt: deletionCharges.detectedAt,
+          })
+          .from(deletionCharges)
+          .where(and(
+            eq(deletionCharges.clientId, charge.clientId),
+            eq(deletionCharges.bureau, charge.bureau),
+            ne(deletionCharges.id, charge.id),
+            inArray(deletionCharges.status, DUPLICATE_GUARD_STATUSES),
+          ))
+          .orderBy(asc(deletionCharges.disputeRound), asc(deletionCharges.detectedAt), asc(deletionCharges.id));
+        const readableTarget = readableCharge(charge);
+        const matches = findPossibleDuplicateCharges(readableTarget, otherRows.map(readableCharge));
+        if (matches.length > 0) {
+          if (!input.confirmedDifferentAccount) {
+            throw new Refused(refuse(
+              409,
+              'POSSIBLE_DUPLICATE_CHARGE',
+              duplicateChargeMessage(matches),
+              matches.map((match) => ({
+                id: match.id,
+                round: match.round,
+                status: match.status,
+                creditorName: match.creditorName,
+                accountNumberMasked: maskAccountNumber(match.accountNumberMasked),
+                detectedAt: match.detectedAt,
+              })),
+            ));
+          }
+          possibleDuplicateIds = matches.map((match) => match.id);
         }
       }
 
@@ -185,7 +265,14 @@ export async function reviewCharge(input: {
           deletion_charge_id: charge.id,
           from: charge.status,
           to: decision.next,
-          ...(verify ? { acknowledged_flag: input.acknowledgedFlag } : { reason: input.reason!.trim() }),
+          ...(verify
+            ? {
+              acknowledged_flag: input.acknowledgedFlag,
+              ...(possibleDuplicateIds.length > 0
+                ? { confirmed_different_account: true, possible_duplicate_charge_ids: possibleDuplicateIds }
+                : {}),
+            }
+            : { reason: input.reason!.trim() }),
         }),
         performedById: input.actorUserId,
         ipAddress: input.ipAddress,

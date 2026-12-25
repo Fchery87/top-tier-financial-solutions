@@ -4,12 +4,22 @@ import type { FeePrices } from '@/lib/fee-terms';
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; body: ApiErrorBody };
 
+export interface PossibleDuplicateCharge {
+  id: string;
+  round: number;
+  status: ChargeStatus;
+  creditor_name: string;
+  account_number_masked: string | null;
+  detected_at: string;
+}
+
 export interface ApiErrorBody {
   code?: string;
   error?: string;
   messages?: string[];
   invoice_id?: string;
   draft_error?: string;
+  possible_duplicates?: PossibleDuplicateCharge[];
 }
 
 async function call<T>(url: string, init?: RequestInit): Promise<ApiResult<T>> {
@@ -89,7 +99,16 @@ export const backfillDeletions = (clientId: string, engagementId: string) =>
     `/api/workspace/clients/${clientId}/deletion-charges/backfill`,
     json('POST', { engagementId }),
   );
-export const reviewCharge = (chargeId: string, body: { clientId: string; action: 'verify' | 'reject'; reason?: string; acknowledgedFlag?: boolean }) =>
+export const reviewCharge = (
+  chargeId: string,
+  body: {
+    clientId: string;
+    action: 'verify' | 'reject';
+    reason?: string;
+    acknowledgedFlag?: boolean;
+    confirmedDifferentAccount?: boolean;
+  },
+) =>
   call<{ status: string; draft_invoice_id: string | null; draft_error?: string }>(`/api/workspace/deletion-charges/${chargeId}`, json('PATCH', body));
 export const resolveReinsertion = (chargeId: string, body: { clientId: string; action: 'confirm' | 'dismiss' | 'settle_by_refund'; reason?: string; refundPaymentId?: string }) =>
   call<{ status: string }>(`/api/workspace/deletion-charges/${chargeId}/reinsertion`, json('POST', body));
@@ -192,6 +211,9 @@ const MESSAGES: Record<string, string> = {
 /** Plain-language text for a refused request. Never shows an internal code. */
 export function describeError(body: ApiErrorBody): string {
   if (body.messages?.length) return body.messages.join(' ');
+  if (body.code === 'POSSIBLE_DUPLICATE_CHARGE') {
+    return body.error || 'This client already has a deletion charge for this account at this bureau. Check the existing charge, or confirm this is a different account.';
+  }
   if (body.code === 'INVOICE_UNPAID_VOID_FIRST') {
     return `${body.error ?? 'This charge is on an unpaid invoice.'} If a credit from this charge was applied on another invoice, release that credit first.`;
   }
