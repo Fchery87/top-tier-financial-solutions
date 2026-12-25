@@ -72,6 +72,8 @@ describe('an inaccuracy claim in a goodwill letter', () => {
     'The balance is wrong on the statement.',
     'I provided proof of the incorrect balance.',
     'I noticed incorrect payment information.',
+    'I believe you provided incorrect payment information to the credit bureaus.',
+    'I know someone submitted incorrect payment information.',
   ];
   const ALLOWED = [
     'I made a mistake and paid late.',
@@ -89,6 +91,7 @@ describe('an inaccuracy claim in a goodwill letter', () => {
     'The late payment was a mistake on my part.',
     'I entered incorrect payment information when setting up autopay.',
     'I accidentally gave you the incorrect payment information.',
+    'I must have accidentally entered the incorrect payment information.',
   ];
 
   it.each(CLAIMS)('is refused: %s', (claim) => {

@@ -120,7 +120,7 @@ const NOT_A_CLAIM_PATTERN = /\b(?:not|never)\s+(?:\w+\s+){0,2}?(?:disput|claim|s
 /** Why a payment was late, such as an old address or what a representative said, says nothing about the reporting. */
 const HARDSHIP_PATTERN = /\b(?:address|phone|e-?mail|auto-?pay|bank|paperwork|routing|due\s+date|statements?|representative|agent|told|gave\s+me|sent\s+me)\b/i;
 /** "I entered incorrect payment information" admits the client's own slip. Tested on the words before the claim. */
-const OWN_SLIP_PATTERN = /\bI\s+(?:\w+\s+){0,2}?(?:entered|typed|gave|provided|submitted|used|wrote)\s+(?:(?:you|them|the|an?|my|some)\s+){0,3}$/i;
+const OWN_SLIP_PATTERN = /\bI\s+(?:(?:had|have|may|might|must|also|\w+ly)\s+){0,3}(?:entered|typed|gave|provided|submitted|used|wrote)\s+(?:(?:you|them|the|an?|my|some)\s+){0,3}$/i;
 const REPORTING_PATTERN = /\breport(?:ed|ing|s)?\b/i;
 const REPORTING_CONTEXT_PATTERN = /\b(?:account|report(?:ed|ing|s)?|entry|item|record|tradeline|bureau|credit|shown|listed)\b/i;
 
