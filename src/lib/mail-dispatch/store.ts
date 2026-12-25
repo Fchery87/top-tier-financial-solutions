@@ -2,6 +2,7 @@ import 'server-only';
 import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/db/client';
+import { lockClientDisputeHistory } from '@/lib/disputes/history-lock';
 import { clients, clientIdentityDocuments, disputes, disputeCycles, evidencePackets } from '@/db/schema';
 import { decryptClientData, decryptDisputeData, DECRYPTION_FAILED } from '@/lib/db-encryption';
 import { assertSubmissionAllowed, disputeRefusalResponse, refuseUnlessGateCleared } from '@/lib/disputes/create-and-submit';
@@ -117,6 +118,7 @@ function historyIssuesResponse(historyIssues: DraftHistoryIssue[]): Response | n
 
 async function recordReady(rows: Dispute[], engagementId: string, connectorId: string) {
   await db.transaction(async tx => {
+    await lockClientDisputeHistory(tx, rows[0].clientId);
     const refusal = await lockRestorationEngagementShared(tx, engagementId, rows[0].clientId);
     if (refusal) throw refusal;
     await refuseUnlessGateCleared(engagementId, tx);

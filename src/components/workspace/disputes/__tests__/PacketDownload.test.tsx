@@ -24,7 +24,7 @@ it.each([
 });
 
 it('shows the stale history answer message instead of generic letter fallback', async () => {
-  const staleMessage = 'A newer dispute was sent after this letter was written. Generate the letter again before sending it.';
+  const staleMessage = 'The dispute history this letter relies on has changed since it was written. Check the latest dispute of this item: record its response if one arrived, or wait for its deadline. Then generate the letter again.';
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
     dispute_id: 'd1',
     code: 'STALE_HISTORY_ANSWER',

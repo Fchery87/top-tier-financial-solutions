@@ -24,6 +24,7 @@ import {
   UnreadableLetterSnapshotError,
   type DraftHistoryRow,
 } from '@/lib/disputes/draft-history-freshness';
+import { lockClientDisputeHistory } from '@/lib/disputes/history-lock';
 import { createDatabaseLetterTransaction, saveDisputeLetterInTransaction, type SaveLetterInput, type SaveLetterResult } from '@/lib/dispute-letter-workflow';
 
 /** Refusal of a submission: the Compliance Gate is not cleared or the Cancellation Window is still open (HTTP 409). */
@@ -196,6 +197,7 @@ export async function submitDispute(input: SubmitDisputeInput): Promise<SubmitDi
     const engagementId = resolved.engagementId;
     await db.transaction(async (tx) => {
       await input.beforeLocks?.(tx);
+      await lockClientDisputeHistory(tx, dispute.clientId);
       const refusal = await lockRestorationEngagementShared(tx, engagementId, dispute.clientId);
       if (refusal) throw new DisputeEngagementRefusedError(refusal);
       const bind = dispute.serviceEngagementId ? {} : { serviceEngagementId: engagementId };
@@ -213,6 +215,8 @@ export async function submitDispute(input: SubmitDisputeInput): Promise<SubmitDi
   }
   const firstPackage = await db.transaction(async (tx) => {
     await input.beforeLocks?.(tx);
+    // Before the engagement lock: the history check below covers every engagement of the client.
+    await lockClientDisputeHistory(tx, dispute.clientId);
     // The helper locks the engagement (only the report locks of beforeLocks precede it): it re-checks it (active,
     // restoration, the client's own) and serialises concurrent sends, so only one writes the event. The gate is re-evaluated once it is held.
     const outcome = await recordFirstDisputePackage(tx, {

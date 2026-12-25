@@ -237,8 +237,8 @@ interface WizardContextValue {
   updateItemInstruction: (itemId: string, instructionType: 'preset' | 'custom', value: string) => void;
   updateItemCustomReasonCode: (itemId: string, reasonCode: string) => void;
   getInstructionText: (itemId: string) => string;
-  copyToClipboard: (content: string) => void;
-  downloadLetter: (content: string, filename: string) => void;
+  copyToClipboard: (content: string, disputeId: string) => Promise<void>;
+  downloadLetter: (content: string, filename: string, disputeId: string) => Promise<void>;
   buildStepStatuses: () => StepStatus[];
   handleStepClick: (stepId: number) => void;
   renderValidationMessages: () => React.ReactNode;

@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   sentDisputes: [] as Record<string, unknown>[],
   outcomes: [] as Record<string, unknown>[],
   updates: 0,
+  order: [] as string[],
 }));
 
 const authMock = vi.hoisted(() => ({ api: { getSession: vi.fn() } }));
@@ -24,7 +25,7 @@ function makeSelect(isTx: boolean) {
         if (table === disputes && fields && 'escalationHistory' in fields) {
           return {
             limit: () => ({
-              for: async () => (state.currentDispute ? [state.currentDispute] : []),
+              for: async () => { state.order.push('dispute'); return state.currentDispute ? [state.currentDispute] : []; },
             }),
           };
         }
@@ -70,6 +71,7 @@ vi.mock('@/db/client', () => ({
   },
 }));
 
+vi.mock('@/lib/disputes/history-lock', () => ({ lockClientDisputeHistory: async (_tx: unknown, clientId: string) => { state.order.push(`history:${clientId}`); } }));
 vi.mock('@/lib/disputes/first-dispute-package', () => ({ recordFirstDisputePackage: recordFirstMock }));
 vi.mock('@/lib/compliance-gate-sync', () => ({ syncComplianceGateStatus: gateMock }));
 vi.mock('@/lib/auth', () => ({ auth: authMock }));
@@ -145,11 +147,13 @@ beforeEach(() => {
   state.sentDisputes = [];
   state.outcomes = [];
   state.updates = 0;
+  state.order = [];
   authMock.api.getSession.mockResolvedValue({ user: { id: 'admin-1', email: 'admin@example.com' } });
   getUserRoleMock.mockResolvedValue('super_admin');
   findAwaitingMock.mockResolvedValue(false);
   gateMock.mockResolvedValue({ records: gateRecordsFor(), inCancellationWindow: false });
   recordFirstMock.mockImplementation(async (tx: unknown, input: { afterLock?: (t: unknown) => Promise<void> }) => {
+    state.order.push('engagement');
     if (input.afterLock) await input.afterLock(tx);
     return { kind: 'created', event: { id: 'event-1' } };
   });
@@ -177,7 +181,7 @@ describe('PUT /api/workspace/disputes/[id] send-time history freshness', () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({
       code: 'STALE_HISTORY_ANSWER',
-      error: 'A newer dispute was sent after this letter was written. Generate the letter again before sending it.',
+      error: 'The dispute history this letter relies on has changed since it was written. Check the latest dispute of this item: record its response if one arrived, or wait for its deadline. Then generate the letter again.',
     });
     expect(state.updates).toBe(0);
   });
@@ -198,7 +202,7 @@ describe('PUT /api/workspace/disputes/[id] send-time history freshness', () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({
       code: 'STALE_HISTORY_ANSWER',
-      error: 'A newer dispute was sent after this letter was written. Generate the letter again before sending it.',
+      error: 'The dispute history this letter relies on has changed since it was written. Check the latest dispute of this item: record its response if one arrived, or wait for its deadline. Then generate the letter again.',
     });
     expect(state.updates).toBe(0);
   });
@@ -245,5 +249,16 @@ describe('PUT /api/workspace/disputes/[id] send-time history freshness', () => {
 
     expect(response.status).toBe(200);
     expect(state.updates).toBe(1);
+    // One lock per client, taken first: a send on another engagement of the client waits, and nothing can deadlock.
+    expect(state.order).toEqual(['history:client-1', 'engagement', 'dispute']);
+  });
+
+  it('marks a letter ready under the client history lock, taken before the dispute lock', async () => {
+    const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+    state.currentDispute = draftWithAnswer('d-comb-1');
+    state.sentDisputes = [combinedSent('d-comb-1', '2026-10-01')];
+    const response = await PUT(new NextRequest('http://localhost/api/workspace/disputes/draft-1', { method: 'PUT', body: JSON.stringify({ status: 'ready' }) }), { params: Promise.resolve({ id: 'draft-1' }) });
+    expect(response.status).toBe(200);
+    expect(state.order).toEqual(['history:client-1', 'dispute']);
   });
 });

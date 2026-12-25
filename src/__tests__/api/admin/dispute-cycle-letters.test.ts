@@ -18,6 +18,7 @@ const storeMock = vi.hoisted(() => ({ loadDisputeCycle: vi.fn(), moveCycleToRead
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
 // The engagement lock + first-package event and the gate sync are covered in their own tests.
+vi.mock('@/lib/disputes/history-lock', () => ({ lockClientDisputeHistory: vi.fn() }));
 vi.mock('@/lib/disputes/first-dispute-package', () => ({ recordFirstDisputePackage: vi.fn(async () => ({ kind: 'created', event: { id: 'event-1' } })) }));
 vi.mock('@/lib/compliance-gate-sync', () => ({
   syncComplianceGateStatus: vi.fn(async () => ({ records: gateRecordsFor(), inCancellationWindow: false })),

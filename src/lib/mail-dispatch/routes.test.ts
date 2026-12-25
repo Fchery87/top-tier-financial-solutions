@@ -12,6 +12,7 @@ vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: mocks.audit 
 vi.mock('@/lib/r2-storage', () => ({ getFileFromR2: mocks.read }));
 vi.mock('@/lib/disputes/create-and-submit', () => ({ assertSubmissionAllowed: mocks.gate, refuseUnlessGateCleared: vi.fn(), disputeRefusalResponse: (e: unknown) => e instanceof Response ? e : null }));
 vi.mock('@/lib/engagement-active', () => ({ lockRestorationEngagementShared: vi.fn() }));
+vi.mock('@/lib/disputes/history-lock', () => ({ lockClientDisputeHistory: vi.fn() }));
 vi.mock('@/lib/dispute-evidence', () => ({ findAwaitingClientConfirmation: async () => false }));
 vi.mock('@/lib/db-encryption', () => ({ decryptClientData: (x: unknown) => x, decryptDisputeData: (x: unknown) => x, decryptSnapshotItem: (x: unknown) => x, DECRYPTION_FAILED: 'failed' }));
 vi.mock('@/db/client', () => {
@@ -112,8 +113,8 @@ it('refuses a final packet download with 409 STALE_HISTORY_ANSWER before reading
   expect(body).toMatchObject({
     code: 'STALE_HISTORY_ANSWER',
     dispute_id: 'b',
-    error: expect.stringMatching(/Generate the letter again before sending/i),
-    issues: [{ dispute_id: 'b', code: 'STALE_HISTORY_ANSWER', message: expect.stringMatching(/Generate the letter again before sending/i) }],
+    error: expect.stringMatching(/history this letter relies on has changed/i),
+    issues: [{ dispute_id: 'b', code: 'STALE_HISTORY_ANSWER', message: expect.stringMatching(/history this letter relies on has changed/i) }],
   });
   expect(mocks.read).not.toHaveBeenCalled();
   expect(mocks.write).not.toHaveBeenCalled();

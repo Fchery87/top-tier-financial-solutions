@@ -321,7 +321,10 @@ export async function loadBureauHistoryMatches(
     .filter(row => row.clientId === input.clientId && row.sentAt
       && row.bureau.toLowerCase() === bureau && isBureauDispute(row)
       && !input.excludeDisputeIds?.has(row.id))
-    .sort((a, b) => a.sentAt!.getTime() - b.sentAt!.getTime());
+    // Same-moment sends (a day entered by hand is stored as noon) still need one agreed latest dispute.
+    .sort((a, b) => a.sentAt!.getTime() - b.sentAt!.getTime()
+      || (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0)
+      || a.id.localeCompare(b.id));
   const outcomes = history.length > 0
     ? await reader.select().from(disputeOutcomes).where(inArray(disputeOutcomes.disputeId, history.map(row => row.id)))
     : [];

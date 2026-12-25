@@ -34,6 +34,7 @@ vi.mock('next/headers', () => ({
   headers: vi.fn().mockResolvedValue(new Headers()),
 }));
 
+vi.mock('@/lib/disputes/history-lock', () => ({ lockClientDisputeHistory: vi.fn() }));
 const chainMock = vi.hoisted(() => ({ loadDisputeChain: vi.fn() }));
 vi.mock('@/lib/dispute-escalation-decision', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/dispute-escalation-decision')>()),

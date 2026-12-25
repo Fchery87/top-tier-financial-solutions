@@ -11,10 +11,12 @@ const mocks = vi.hoisted(() => ({
   syncStatus: vi.fn(),
   recordFirst: vi.fn(),
   lockShared: vi.fn(),
+  lockHistory: vi.fn(),
 }));
 
 vi.mock('@/db/client', () => ({ db: { transaction: mocks.transaction } }));
 vi.mock('@/lib/compliance-gate-sync', () => ({ syncComplianceGateStatus: mocks.syncStatus }));
+vi.mock('@/lib/disputes/history-lock', () => ({ lockClientDisputeHistory: mocks.lockHistory }));
 vi.mock('@/lib/disputes/first-dispute-package', () => ({ recordFirstDisputePackage: mocks.recordFirst }));
 vi.mock('@/lib/engagement-active', () => ({
   ENGAGEMENT_NOT_ACTIVE_CODE: 'ENGAGEMENT_NOT_ACTIVE',
@@ -64,6 +66,8 @@ describe('submitDispute', () => {
       engagementId: 'eng-1', clientId: 'client-1', disputeId: 'dispute-1', occurredAt: sentAt, recordedById: 'staff-1', requireRestoration: true,
     }));
     expect(mocks.recordFirst.mock.invocationCallOrder[0]).toBeLessThan(mocks.update.mock.invocationCallOrder[0]);
+    expect(mocks.lockHistory).toHaveBeenCalledWith(expect.anything(), 'client-1');
+    expect(mocks.lockHistory.mock.invocationCallOrder[0]).toBeLessThan(mocks.recordFirst.mock.invocationCallOrder[0]);
   });
 
   it('a second send creates no second event (the helper reports the existing one) and still writes the dispute', async () => {

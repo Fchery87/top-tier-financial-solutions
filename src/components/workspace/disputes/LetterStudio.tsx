@@ -21,6 +21,7 @@ interface LetterLibraryInfo {
 interface LetterAggregate {
   content: string;
   contentUnreadable: boolean;
+  historyIssue: string | null;
   currentRevision: number;
   immutableReason: string | null;
   findings: LetterFinding[];
@@ -58,6 +59,7 @@ export function LetterStudio({ disputeId, initialLetter, readOnly = false, onSav
   const [error, setError] = React.useState('');
   const [loaded, setLoaded] = React.useState(false);
   const [contentUnreadable, setContentUnreadable] = React.useState(false);
+  const [historyIssue, setHistoryIssue] = React.useState<string | null>(null);
   const [revision, setRevision] = React.useState(0);
   const [immutableReason, setImmutableReason] = React.useState<string | null>(null);
   const [revisions, setRevisions] = React.useState<LetterRevisionSummary[]>([]);
@@ -72,6 +74,7 @@ export function LetterStudio({ disputeId, initialLetter, readOnly = false, onSav
     setLetter(aggregate.content);
     setSavedLetter(aggregate.content);
     setContentUnreadable(aggregate.contentUnreadable);
+    setHistoryIssue(aggregate.historyIssue);
     setRevision(aggregate.currentRevision);
     setImmutableReason(aggregate.immutableReason);
     setFindings(aggregate.findings);
@@ -263,8 +266,9 @@ export function LetterStudio({ disputeId, initialLetter, readOnly = false, onSav
 
   return (
     <section ref={rootRef} data-letter-studio className="space-y-4 border-b border-border pb-5">
-      <PacketDownload target={{ disputeId }} disabled={!loaded || saving || contentUnreadable || blocked || !letter.trim() || letter !== savedLetter} />
+      <PacketDownload target={{ disputeId }} disabled={!loaded || saving || contentUnreadable || historyIssue !== null || blocked || !letter.trim() || letter !== savedLetter} />
       {immutableReason && <div className="rounded-md border border-warning/40 bg-warning/5 p-3 text-xs text-warning"><AlertTriangle className="mr-2 inline h-4 w-4" />{immutableReason}</div>}
+      {historyIssue && <div role="status" className="rounded-md border border-warning/40 bg-warning/5 p-3 text-xs text-warning"><AlertTriangle className="mr-2 inline h-4 w-4" />{historyIssue}</div>}
       {contentUnreadable && <div role="status" className="rounded-md border border-warning/40 bg-warning/5 p-3 text-xs text-warning"><AlertTriangle className="mr-2 inline h-4 w-4" />{immutable ? 'This saved letter cannot be read.' : 'This saved letter cannot be read. Restore an earlier version, or write a full replacement and save it.'}</div>}
       <div className="flex items-start justify-between gap-3">
         <div><h3 className="text-sm font-semibold">Letter Studio</h3><p className="text-xs text-muted-foreground">Edit the saved letter or rewrite it with a deliberate voice.</p></div>
@@ -326,7 +330,7 @@ function parseAggregate(value: unknown): LetterAggregate | null {
   const library = isRecord(value.library) && typeof value.library.name === 'string' && typeof value.library.methodology === 'string'
     ? { name: value.library.name, methodology: value.library.methodology, rationale: isRecord(value.library.rationale) && Array.isArray(value.library.rationale.rationale) ? value.library.rationale.rationale.filter((item): item is string => typeof item === 'string') : [] }
     : null;
-  return { content: typeof value.content === 'string' ? value.content : '', contentUnreadable, currentRevision: value.current_revision, immutableReason: typeof value.immutable_reason === 'string' ? value.immutable_reason : null, findings: isLintResult(value.lint) ? value.lint.findings : [], revisions, library };
+  return { content: typeof value.content === 'string' ? value.content : '', contentUnreadable, historyIssue: typeof value.history_issue === 'string' ? value.history_issue : null, currentRevision: value.current_revision, immutableReason: typeof value.immutable_reason === 'string' ? value.immutable_reason : null, findings: isLintResult(value.lint) ? value.lint.findings : [], revisions, library };
 }
 
 function parseRevision(value: unknown): LetterRevisionSummary | null {

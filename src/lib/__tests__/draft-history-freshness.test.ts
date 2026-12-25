@@ -224,6 +224,32 @@ describe('checkDraftHistoryAnswers / assertDraftHistoryAnswersCurrent', () => {
     expect(await check(envelope.slice(0, -1))).toEqual([{ disputeId: 'draft-1', kind: 'unreadable' }]);
   });
 
+  it('does not refuse a letter over an unreadable name on an item that carries no answer', async () => {
+    const { checkDraftHistoryAnswers } = await import('@/lib/disputes/draft-history-freshness');
+    dbState.disputes = [combinedSent('d-comb-1', '2026-10-01')];
+    const other = { id: 'item-9', kind: 'tradeline', creditorName: DECRYPTION_FAILED };
+    expect(await checkDraftHistoryAnswers(makeReader() as never, [draftRow(JSON.stringify({ version: 1, items: [other] }))])).toEqual([]);
+
+    const answered = JSON.parse(snapshotWithItemFacts({ earlierResult: { disputeId: 'd-comb-1', result: 'verified' } }));
+    expect(await checkDraftHistoryAnswers(makeReader() as never, [draftRow(JSON.stringify({ ...answered, items: [...answered.items, other] }))])).toEqual([]);
+
+    // Facts that apply to the whole letter apply to that item too.
+    expect(await checkDraftHistoryAnswers(makeReader() as never, [draftRow(JSON.stringify({ items: [other], bureauTemplateFacts: { earlierResult: { disputeId: 'd-comb-1', result: 'verified' } } }))]))
+      .toEqual([{ disputeId: 'draft-1', kind: 'unreadable' }]);
+  });
+
+  it('agrees on the latest of two disputes sent at the same moment, whatever order they are read in', async () => {
+    const { checkDraftHistoryAnswers } = await import('@/lib/disputes/draft-history-freshness');
+    const first = combinedSent('d-b', '2026-10-01', { createdAt: new Date('2026-09-28T00:00:00.000Z') });
+    const second = combinedSent('d-a', '2026-10-01', { createdAt: new Date('2026-09-29T00:00:00.000Z') });
+    for (const order of [[first, second], [second, first]]) {
+      dbState.disputes = order;
+      const check = (disputeId: string) => checkDraftHistoryAnswers(makeReader() as never, [draftRow(snapshotWithItemFacts({ earlierResult: { disputeId, result: 'verified' } }))]);
+      expect(await check('d-a')).toEqual([]);
+      expect(await check('d-b')).toHaveLength(1);
+    }
+  });
+
   it('excludes the draft itself and other drafts sent in the same action from newer history', async () => {
     const { checkDraftHistoryAnswers } = await import('@/lib/disputes/draft-history-freshness');
     const prior = combinedSent('d-comb-1', '2026-10-01');

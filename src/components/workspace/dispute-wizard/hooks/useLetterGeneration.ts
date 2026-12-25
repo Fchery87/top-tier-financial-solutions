@@ -3,7 +3,11 @@ import type { GeneratedLetter } from '../types';
 import { letterGenerationNotice } from '@/lib/letter-generation-notice';
 import type { LetterGenerationRequestPlan } from '../types/letter-generation';
 import { HighRiskConfirmationRequiredError } from '../services/highRiskClaims';
+import { checkLetterHistory } from '@/components/workspace/disputes/letter-history-check';
 import { BureauHistoryRefusalError } from '../services/historyQuestions';
+
+/** A request body that carries a history answer (see `StaffFactsFields`). */
+const HISTORY_ANSWER = /"(?:earlierResult|differentItem)":/;
 
 interface GenerateLettersFromPlanOptions {
   onError?: (error: unknown, request: LetterGenerationRequestPlan) => void;
@@ -38,7 +42,12 @@ export function useLetterGeneration() {
       const signature = JSON.stringify(request.body);
       // The letter as it is now, so an edit made after the first run is kept.
       const saved = lettersRef.current.find(letter => letter.id === savedRef.current.get(signature));
-      if (saved) {
+      // A letter written from staff's history answers is reused only while that history holds. Otherwise it is asked
+      // for again, and the server says what to answer now. Copying and downloading check too (useLetterExportActions).
+      const history = saved && HISTORY_ANSWER.test(signature) ? await checkLetterHistory(saved.id) : null;
+      const outdated = history !== null && history.ok && history.issue !== null;
+      if (outdated) savedRef.current.delete(signature);
+      if (saved && !outdated) {
         letters.push(saved);
         completed++;
         setGenerationProgress(Math.round((completed / totalLetters) * 100));

@@ -19,7 +19,7 @@ import {
 
 export const STALE_HISTORY_ANSWER_CODE = 'STALE_HISTORY_ANSWER';
 export const STALE_HISTORY_ANSWER_MESSAGE =
-  'A newer dispute was sent after this letter was written. Generate the letter again before sending it.';
+  'The dispute history this letter relies on has changed since it was written. Check the latest dispute of this item: record its response if one arrived, or wait for its deadline. Then generate the letter again.';
 export const UNREADABLE_LETTER_SNAPSHOT_CODE = 'LETTER_OR_RECIPIENT_UNAVAILABLE';
 export const UNREADABLE_LETTER_SNAPSHOT_MESSAGE =
   "This letter's saved context could not be read. Generate the letter again before sending it.";
@@ -153,20 +153,22 @@ function extractDraftHistoryAnswers(row: DraftHistoryRow): SnapshotExtraction {
   const answers: StoredHistoryAnswer[] = [];
   const rawItems = parsed.items;
   if (rawItems !== undefined && !Array.isArray(rawItems)) return { kind: 'unreadable' };
-  const snapshotItems: Array<{ raw: Record<string, unknown>; item: BureauFactsItem | null }> = [];
+  const snapshotItems: Array<{ item: BureauFactsItem | null; nameUnreadable: boolean }> = [];
   if (Array.isArray(rawItems)) {
     for (const stored of rawItems) {
       if (!isRecord(stored)) return { kind: 'unreadable' };
       // The snapshot keeps names encrypted; history is matched on the readable name, as when the letter was written.
       const entry = decryptSnapshotItem(stored);
-      if (entry.creditorName === DECRYPTION_FAILED) return { kind: 'unreadable' };
-      const item = snapshotItemToFactsItem(entry, row);
-      snapshotItems.push({ raw: entry, item });
+      const nameUnreadable = entry.creditorName === DECRYPTION_FAILED;
+      const item = snapshotItemToFactsItem(nameUnreadable ? { ...entry, creditorName: undefined } : entry, row);
+      snapshotItems.push({ item, nameUnreadable });
       if (entry.bureauTemplateFacts !== undefined && entry.bureauTemplateFacts !== null) {
         const decoded = decodeFacts(entry.bureauTemplateFacts);
         if (!decoded) return { kind: 'unreadable' };
         const extracted = extractAnswerFields(decoded);
         if (extracted.hasEarlierResult || extracted.hasDifferentItem) {
+          // Only an item that carries an answer has to be matched, so only then does an unreadable name matter.
+          if (nameUnreadable) return { kind: 'unreadable' };
           answers.push({
             item,
             ...(extracted.hasEarlierResult ? { earlierResult: extracted.earlierResult } : {}),
@@ -183,6 +185,7 @@ function extractDraftHistoryAnswers(row: DraftHistoryRow): SnapshotExtraction {
 
     const extracted = extractAnswerFields(decoded);
     if (extracted.hasEarlierResult || extracted.hasDifferentItem) {
+      if (snapshotItems.some(entry => entry.nameUnreadable)) return { kind: 'unreadable' };
       const targetItems = snapshotItems.length > 0
         ? snapshotItems.map(entry => entry.item)
         : [fallbackItemForRow(row)];
@@ -202,8 +205,9 @@ function extractDraftHistoryAnswers(row: DraftHistoryRow): SnapshotExtraction {
         if (!decodedItem) return { kind: 'unreadable' };
         const itemExtracted = extractAnswerFields(decodedItem);
         if (itemExtracted.hasEarlierResult || itemExtracted.hasDifferentItem) {
-          const matchedSnapshotItem = snapshotItems.find(entry => entry.item?.id === itemId)?.item;
-          const item: BureauFactsItem = matchedSnapshotItem ?? {
+          const matched = snapshotItems.find(entry => entry.item?.id === itemId);
+          if (matched?.nameUnreadable) return { kind: 'unreadable' };
+          const item: BureauFactsItem = matched?.item ?? {
             id: itemId,
             kind: normalizeKind(row.itemKind),
             label: '',
@@ -306,6 +310,13 @@ export async function checkDraftHistoryAnswers(
   }
 
   return issues;
+}
+
+/** What to tell staff about a draft whose history answers no longer hold, or null when it can go out as written. */
+export async function draftHistoryIssueMessage(reader: BureauHistoryDbReader, row: DraftHistoryRow): Promise<string | null> {
+  const [issue] = await checkDraftHistoryAnswers(reader, [row]);
+  if (!issue) return null;
+  return issue.kind === 'stale' ? STALE_HISTORY_ANSWER_MESSAGE : UNREADABLE_LETTER_SNAPSHOT_MESSAGE;
 }
 
 /** Throws `UnreadableLetterSnapshotError` or `StaleHistoryAnswerError` when any draft cannot be sent as written. */

@@ -32,6 +32,37 @@ describe('retrying after a partial failure', () => {
     expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
+  describe('a saved letter that carries a history answer', () => {
+    const answered = { ...plan('a'), body: { id: 'a', staffFactsByItem: { 'item-1': { earlierResult: { disputeId: 'd-1', result: 'verified' } } } } } as unknown as LetterGenerationRequestPlan;
+    const history = (issue: string | null) => new Response(JSON.stringify({ history_issue: issue }), { status: 200 });
+    const failed = () => new Response(JSON.stringify({ error: 'no' }), { status: 500 });
+
+    async function retry(check: Response) {
+      const fetchMock = vi.fn().mockResolvedValueOnce(ok('a')).mockResolvedValueOnce(failed()).mockResolvedValueOnce(check).mockImplementation(async () => ok('new'));
+      vi.stubGlobal('fetch', fetchMock);
+      const { result } = renderHook(() => useLetterGeneration());
+      await act(async () => { await result.current.generateLettersFromPlan([answered, plan('b')]); });
+      act(() => result.current.setGeneratedLetters(letters => letters.map(letter => ({ ...letter, content: 'edited by staff' }))));
+      await act(async () => { await result.current.generateLettersFromPlan([answered, plan('b')]); });
+      expect(String(fetchMock.mock.calls[2][0])).toBe('/api/workspace/disputes/d-a/letter');
+      return result.current.generatedLetters;
+    }
+
+    it('is reused with staff edits while its history holds', async () => {
+      const letters = await retry(history(null));
+      expect(letters.map(letter => [letter.id, letter.content])).toEqual([['d-a', 'edited by staff'], ['d-new', 'letter new']]);
+    });
+
+    it('is asked for again once its history changed', async () => {
+      const letters = await retry(history('The dispute history changed.'));
+      expect(letters.map(letter => letter.content)).toEqual(['letter new', 'letter new']);
+    });
+
+    it('is kept when the check itself fails, since copying and downloading check again', async () => {
+      expect((await retry(failed()))[0].content).toBe('edited by staff');
+    });
+  });
+
   it('surfaces BureauHistoryRefusalError on 422 and reuses already-generated letters when the refused bureau is answered', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(ok('a'))

@@ -2,6 +2,7 @@ import { isBureauDispute, isCompanyDispute } from '@/lib/dispute-policy-decision
 import { NextRequest, NextResponse } from 'next/server';
 import { assertSubmissionAllowed, disputeRefusalResponse, submitDispute, type SubmissionPreflight } from '@/lib/disputes/create-and-submit';
 import { assertDraftHistoryAnswersCurrent } from '@/lib/disputes/draft-history-freshness';
+import { lockClientDisputeHistory } from '@/lib/disputes/history-lock';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
@@ -639,6 +640,11 @@ export async function PUT(
       });
     } else {
       await db.transaction(async (tx) => {
+        // Before the dispute lock, as in submitDispute: neither a send nor a recorded result may slip in between the
+        // history check of a letter being marked ready and its update.
+        if (markingReady || outcome !== undefined || responseReceivedAt !== undefined) {
+          await lockClientDisputeHistory(tx, currentDispute.clientId);
+        }
         await underDisputeLock(tx);
         await tx.update(disputes).set(updateData).where(eq(disputes.id, id));
       });
