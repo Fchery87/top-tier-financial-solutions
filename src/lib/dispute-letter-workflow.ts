@@ -3,8 +3,8 @@ import { desc, eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { readableCreditorName } from '@/lib/db-encryption';
 import { disputes, disputeLetterRevisions } from '@/db/schema';
-import { buildLetterLintContextForDispute } from '@/lib/letter-lint-context';
-import { lintGeneratedLetter, type LetterLintFinding } from '@/lib/letter-lint';
+import { checkSuppliedLetter } from '@/lib/letter-lint-context';
+import type { LetterLintFinding } from '@/lib/letter-lint';
 import type { LetterTone } from '@/lib/letter-rewriter';
 
 export type LetterRevisionSource = 'generated' | 'manual' | 'ai_rewrite' | 'ai_tone' | 'revert';
@@ -207,7 +207,7 @@ export async function saveDisputeLetterInTransaction(
         };
       }
 
-      const lint = lintGeneratedLetter(input.content, buildLetterLintContextForDispute({
+      const lint = checkSuppliedLetter(input.content, {
         reasonCodes: dispute.reasonCodes,
         storedCreditorName: dispute.storedCreditorName,
         creditorName: dispute.creditorName,
@@ -219,13 +219,8 @@ export async function saveDisputeLetterInTransaction(
         escalationPath: dispute.escalationPath,
         methodology: dispute.methodology,
         disputeType: dispute.disputeType,
-      }));
-      if (lint.blocked) return { kind: 'blocked', findings: lint.findings };
-
-      const warnings = lint.findings.filter((finding) => finding.severity === 'warn');
-      if (warnings.length > 0 && !input.acknowledgeWarnings) {
-        return { kind: 'warnings', findings: warnings };
-      }
+      }, Boolean(input.acknowledgeWarnings));
+      if (lint.kind !== 'accepted') return { kind: lint.kind, findings: lint.findings };
 
       const updatedAt = new Date();
       const revision = currentRevision + 1;
@@ -238,8 +233,8 @@ export async function saveDisputeLetterInTransaction(
         toneLabel: input.toneLabel || null,
         promptUsed: input.promptUsed || null,
         lintFindings: lint.findings,
-        warningsAcknowledged: warnings.length > 0,
-        acknowledgedBy: warnings.length > 0 ? input.actorUserId : null,
+        warningsAcknowledged: lint.warningsAcknowledged,
+        acknowledgedBy: lint.warningsAcknowledged ? input.actorUserId : null,
         createdBy: input.actorUserId,
         generationMetadata: input.generationMetadata || null,
         createdAt: updatedAt,

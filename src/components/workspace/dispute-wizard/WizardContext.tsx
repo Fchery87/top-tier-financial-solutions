@@ -208,7 +208,7 @@ interface WizardContextValue {
 
   fetchClients: () => void;
   fetchNegativeItems: (clientId: string) => Promise<boolean>;
-  keepLoadedItems: (ids: string[]) => string[];
+  keepLoadedItems: (ids: string[], kind?: 'account' | 'personal' | 'inquiry') => string[];
   fetchDiscrepancies: (clientId: string, reportId?: string | null) => Promise<void>;
   fetchTriage: (clientId: string) => Promise<void>;
   fetchEvidence: (clientId: string) => Promise<void>;

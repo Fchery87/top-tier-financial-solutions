@@ -4,6 +4,7 @@ import { lintRefusalBody } from '@/lib/letter-rendering/lint-refusal';
 import { isCompanyDispute, isGoodwillRequest } from '@/lib/dispute-policy-decision';
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
+import { checkSuppliedLetter } from '@/lib/letter-lint-context';
 import { db } from '@/db/client';
 import { disputes, clients, inquiryDisputes, personalInfoDisputes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
@@ -96,6 +97,7 @@ async function postHandler(request: NextRequest) {
       recipientAddress: inlineRecipientAddress,
       dunningNoticeDate,
       generationMethod,
+      acknowledgeWarnings,
     } = body;
 
     const canonicalItemKind = itemKind || 'tradeline';
@@ -349,6 +351,22 @@ async function postHandler(request: NextRequest) {
     // applied); an item without a linked account states none.
     const effectiveAccountNumber = canonicalItemKind === 'tradeline' ? await loadEffectiveAccountNumber(negativeItemId) : null;
 
+    // A supplied letter is checked as an edit to a saved one is, before anything is stored.
+    const supplied = manualLetterContent
+      ? checkSuppliedLetter(manualLetterContent, {
+        reasonCodes: letterReasonCodes,
+        creditorName: negativeItem?.creditorName || typedItemData?.creditorName,
+        originalCreditor: negativeItem?.originalCreditor,
+        accountNumber: effectiveAccountNumber,
+        bureau,
+        escalationPath: resolvedRecipient,
+        methodology,
+        disputeType,
+      }, acknowledgeWarnings === true)
+      : null;
+    if (supplied?.kind === 'blocked') return NextResponse.json({ error: 'Letter blocked', findings: supplied.findings }, { status: 422 });
+    if (supplied?.kind === 'warnings') return NextResponse.json({ error: 'needs_acknowledgement', findings: supplied.findings }, { status: 409 });
+
     // A bureau letter is written from the recorded history of the item; a refusal is raised before anything is generated.
     const letterItem = {
       kind: canonicalItemKind,
@@ -458,6 +476,8 @@ async function postHandler(request: NextRequest) {
         generatedByAi: generation?.source === 'ai',
         status: status || 'draft',
         revisionSource: letterContent ? 'manual' : 'generated',
+        lintFindings: supplied?.findings,
+        warningsAcknowledged: supplied?.warningsAcknowledged,
         creditorName: creditorNameValue,
         accountNumber: effectiveAccountNumber,
         dunningNoticeDate: parseDunningNoticeDate(dunningNoticeDate),
