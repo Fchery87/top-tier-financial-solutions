@@ -32,6 +32,8 @@ describe('copying and downloading a letter', () => {
 
   it.each([
     ['the history changed', new Response(JSON.stringify({ history_issue: 'The dispute history changed.' }), { status: 200 }), 'The dispute history changed.'],
+    ['the answer says nothing about the history', new Response('{}', { status: 200 }), 'This letter could not be checked. Try again.'],
+    ['the answer is not one it knows', new Response(JSON.stringify({ history_issue: false }), { status: 200 }), 'This letter could not be checked. Try again.'],
     ['the check fails', new Response('{}', { status: 500 }), 'This letter could not be checked. Try again.'],
   ])('is stopped with a reason when %s', async (_label, response, message) => {
     await exportBoth(response);
