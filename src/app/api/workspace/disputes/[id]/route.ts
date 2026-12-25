@@ -9,7 +9,7 @@ import { clients, disputes, negativeItems, disputeOutcomes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
-import { decryptNegativeItemData, DECRYPTION_FAILED, encryptCreditorName, readableCreditorName } from '@/lib/db-encryption';
+import { decryptNegativeItemData, DECRYPTION_FAILED, encryptCreditorName, readableCreditorName, readableLetterContent } from '@/lib/db-encryption';
 import { isAnnualDisclosureDispute, lockAnnualDisclosureForSend } from '@/lib/disputes/annual-disclosure';
 import { recordLibraryOutcome } from '@/lib/letter-library-effectiveness';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
@@ -152,7 +152,7 @@ export async function GET(
         })(),
         status: dispute.status,
         round: dispute.round,
-        letter_content: dispute.letterContent,
+        letter_content: readableLetterContent(dispute.letterContent),
         tracking_number: dispute.trackingNumber,
         sent_at: dispute.sentAt?.toISOString(),
         response_deadline: dispute.responseDeadline?.toISOString(),

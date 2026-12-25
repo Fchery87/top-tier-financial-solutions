@@ -124,6 +124,8 @@ async function recordReady(rows: Dispute[], engagementId: string, connectorId: s
     const historyRefusal = historyIssuesResponse(await checkDraftHistoryAnswers(tx, transitioning));
     if (historyRefusal) throw historyRefusal;
     for (const d of transitioning) {
+      // Compare against the exact stored value read in loadRound (ciphertext for encrypted rows,
+      // plaintext for legacy rows) without re-encrypting, so any concurrent edit triggers a 409.
       const [saved] = await tx.update(disputes).set({ mailConnectorId: connectorId, deliveryStatus: 'ready_to_mail' }).where(and(
         eq(disputes.id, d.id), eq(disputes.clientId, d.clientId), isNull(disputes.sentAt), isNull(disputes.deliveryStatus),
         eq(disputes.letterContent, d.letterContent!), isNull(disputes.externalMailId), inArray(disputes.status, ['draft','ready']),

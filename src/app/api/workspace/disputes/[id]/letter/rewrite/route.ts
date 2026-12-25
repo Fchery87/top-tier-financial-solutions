@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { disputes } from '@/db/schema';
+import { readableLetterContent } from '@/lib/db-encryption';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { buildLetterLintContextForDispute } from '@/lib/letter-lint-context';
@@ -102,7 +103,8 @@ async function postHandler(request: NextRequest, context: RouteContext) {
     if (!dispute) return NextResponse.json({ error: 'Dispute not found' }, { status: 404 });
     const archived = await clientArchivedResponse(dispute.clientId);
     if (archived) return archived;
-    if (!dispute.letterContent?.trim()) return NextResponse.json({ error: 'This dispute does not have a letter to rewrite' }, { status: 400 });
+    const currentLetter = readableLetterContent(dispute.letterContent);
+    if (!currentLetter?.trim()) return NextResponse.json({ error: 'This dispute does not have a letter to rewrite' }, { status: 400 });
     if (dispute.status === 'sent' || dispute.sentAt) {
       return NextResponse.json({ error: 'This letter has already been sent and cannot be rewritten. Start a new round instead.' }, { status: 409 });
     }
@@ -142,15 +144,15 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'selectionStart and selectionEnd must be provided together' }, { status: 400 });
     }
     if (selectedStart !== undefined && selectedEnd !== undefined) {
-      if (selectedStart < 0 || selectedEnd <= selectedStart || selectedEnd > dispute.letterContent.length) {
+      if (selectedStart < 0 || selectedEnd <= selectedStart || selectedEnd > currentLetter.length) {
         return NextResponse.json({ error: 'Invalid letter selection' }, { status: 400 });
       }
-      if (!expectedSelectedText || dispute.letterContent.slice(selectedStart, selectedEnd) !== expectedSelectedText) {
+      if (!expectedSelectedText || currentLetter.slice(selectedStart, selectedEnd) !== expectedSelectedText) {
         return NextResponse.json({ error: 'selection_conflict' }, { status: 409 });
       }
     } else if (selectedText) {
-      const firstIndex = dispute.letterContent.indexOf(selectedText);
-      const secondIndex = firstIndex < 0 ? -1 : dispute.letterContent.indexOf(selectedText, firstIndex + selectedText.length);
+      const firstIndex = currentLetter.indexOf(selectedText);
+      const secondIndex = firstIndex < 0 ? -1 : currentLetter.indexOf(selectedText, firstIndex + selectedText.length);
       if (firstIndex < 0 || secondIndex >= 0) return NextResponse.json({ error: 'selection_conflict' }, { status: 409 });
       selectedStart = firstIndex;
       selectedEnd = firstIndex + selectedText.length;
@@ -158,15 +160,15 @@ async function postHandler(request: NextRequest, context: RouteContext) {
 
     // The consumer header (address, DOB, SSN) is rendered by code and never
     // sent to the provider: rewrite only the body and keep the header as is.
-    const rendered = splitRenderedLetter(dispute.letterContent);
+    const rendered = splitRenderedLetter(currentLetter);
     const bodyStart = rendered ? rendered.header.length + 2 : 0;
     if (selectedStart !== undefined && selectedStart < bodyStart) {
       return NextResponse.json({ error: 'The letter header is rendered from the client profile and cannot be rewritten. Select text in the letter body.' }, { status: 400 });
     }
 
     const sourceText = selectedStart !== undefined && selectedEnd !== undefined
-      ? dispute.letterContent.slice(selectedStart, selectedEnd)
-      : rendered?.body ?? dispute.letterContent;
+      ? currentLetter.slice(selectedStart, selectedEnd)
+      : rendered?.body ?? currentLetter;
     const result = await rewriteLetter({
       currentLetter: sourceText,
       mode,
@@ -183,7 +185,7 @@ async function postHandler(request: NextRequest, context: RouteContext) {
     }
 
     const splicedLetter = selectedStart !== undefined && selectedEnd !== undefined
-      ? `${dispute.letterContent.slice(0, selectedStart)}${result.letter}${dispute.letterContent.slice(selectedEnd)}`
+      ? `${currentLetter.slice(0, selectedStart)}${result.letter}${currentLetter.slice(selectedEnd)}`
       : rendered ? `${rendered.header}\n\n${result.letter}` : result.letter;
     // The provider rewrote the signature when it rewrote the whole body or wrote a closing: it is signed once again.
     const resigned = selectedStart === undefined || hasSignOff(result.letter);
@@ -194,7 +196,7 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       const body = keepEnclosureList(signed, rendered!.body);
       if (body !== spliced.body) updatedLetter = `${spliced.header}\n\n${body}`;
     } else {
-      updatedLetter = keepEnclosureList(splicedLetter, dispute.letterContent);
+      updatedLetter = keepEnclosureList(splicedLetter, currentLetter);
     }
     if (rendered && lintContext.nonBureau) updatedLetter = dropPersonalIdentifiers(updatedLetter);
     const saveResult = await saveDisputeLetter({

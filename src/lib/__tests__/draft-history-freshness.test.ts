@@ -206,6 +206,24 @@ describe('checkDraftHistoryAnswers / assertDraftHistoryAnswersCurrent', () => {
     ])).toEqual([{ disputeId: 'draft-1', kind: 'stale' }]);
   });
 
+  it('matches history on the decrypted name, and reports a name it cannot read', async () => {
+    const { checkDraftHistoryAnswers } = await import('@/lib/disputes/draft-history-freshness');
+    const { encrypt } = await import('@/lib/encryption');
+    // Neither inquiry is stored any more, so only the name can link them.
+    dbState.disputes = [combinedSent('d-comb-1', '2026-10-01', {
+      itemKind: 'inquiry',
+      letterContextSnapshot: JSON.stringify({ items: [{ id: 'inq-old', kind: 'inquiry', creditorName: 'Alpha' }, { id: 'inq-x', kind: 'inquiry', creditorName: 'Beta' }] }),
+    })];
+    const check = (creditorName: string) => checkDraftHistoryAnswers(makeReader() as never, [draftRow(
+      snapshotWithItemFacts({ differentItem: { disputeIds: ['d-comb-1'] } }, { id: 'inq-1', kind: 'inquiry', creditorName }),
+      { negativeItemId: null, itemId: 'inq-1', itemKind: 'inquiry' },
+    )]);
+    const envelope = encrypt('Alpha')!;
+    expect(await check('Alpha')).toEqual([]);
+    expect(await check(envelope)).toEqual([]);
+    expect(await check(envelope.slice(0, -1))).toEqual([{ disputeId: 'draft-1', kind: 'unreadable' }]);
+  });
+
   it('excludes the draft itself and other drafts sent in the same action from newer history', async () => {
     const { checkDraftHistoryAnswers } = await import('@/lib/disputes/draft-history-freshness');
     const prior = combinedSent('d-comb-1', '2026-10-01');

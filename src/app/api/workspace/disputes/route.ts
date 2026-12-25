@@ -19,7 +19,7 @@ import { DOCUMENT_TYPE_LABELS } from '@/lib/dispute-evidence';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { sensitiveLimiter } from '@/lib/rate-limit';
-import { readableCreditorName, encryptDisputeData, decryptDisputeData, decryptClientData, decryptPersonalInfoDisputeData, readableDecryptedValue } from '@/lib/db-encryption';
+import { readableCreditorName, encryptDisputeData, decryptClientData, decryptPersonalInfoDisputeData, readableDecryptedValue, readableLetterContent, readableOptionalLetterContent } from '@/lib/db-encryption';
 import { PERSONAL_INFO_UNREADABLE_BODY } from '@/lib/disputes/personal-info-refusal';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
@@ -264,7 +264,9 @@ async function postHandler(request: NextRequest) {
         const [inquiry] = await db.select().from(inquiryDisputes)
           .where(and(eq(inquiryDisputes.clientId, clientId), eq(inquiryDisputes.id, canonicalItemId))).limit(1);
         if (!inquiry) return NextResponse.json({ error: 'Dispute item not found' }, { status: 404 });
-        typedItemData = { creditorName: String(decryptDisputeData({ creditorName: inquiry.creditorName }).creditorName || inquiry.creditorName), itemType: inquiry.inquiryType || 'inquiry', dateReported: inquiry.inquiryDate };
+        const inquiryCreditorName = readableCreditorName(inquiry.creditorName);
+        if (!inquiryCreditorName) return NextResponse.json({ error: 'The stored inquiry creditor cannot be read.' }, { status: 422 });
+        typedItemData = { creditorName: inquiryCreditorName, itemType: inquiry.inquiryType || 'inquiry', dateReported: inquiry.inquiryDate };
       }
     }
 
@@ -537,7 +539,7 @@ async function postHandler(request: NextRequest) {
       dispute_type: createdDispute.disputeType,
       status: createdDispute.status,
       round: createdDispute.round,
-      letter_content: createdDispute.letterContent,
+      letter_content: readableLetterContent(createdDispute.letterContent),
       tracking_number: createdDispute.trackingNumber,
       sent_at: createdDispute.sentAt?.toISOString(),
       response_deadline: createdDispute.responseDeadline?.toISOString(),
@@ -764,7 +766,7 @@ async function getHandler(request: NextRequest) {
           dispute_type: d.disputeType,
           status: d.status,
           round: d.round,
-          letter_content: d.letterContent,
+          letter_content: readableOptionalLetterContent(d.letterContent),
           tracking_number: d.trackingNumber,
           sent_at: d.sentAt?.toISOString(),
           response_deadline: d.responseDeadline?.toISOString(),

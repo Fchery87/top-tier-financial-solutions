@@ -6,9 +6,10 @@ import PortalLetterApprovals from '../PortalLetterApprovals';
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
-const letter = (id: string, sent: boolean, status = 'pending') => ({
+const letter = (id: string, sent: boolean, status = 'pending', overrides: Record<string, unknown> = {}) => ({
   approval_id: null, dispute_id: id, bureau: 'experian', round: 1, status, sent,
-  creditor_name: `Creditor ${id}`, letter_content: 'Letter text', created_at: null, approved_at: null, rejected_at: null,
+  creditor_name: `Creditor ${id}`, letter_content: 'Letter text', letter_unreadable: false, created_at: null, approved_at: null, rejected_at: null,
+  ...overrides,
 });
 
 function setup(letters: ReturnType<typeof letter>[]) {
@@ -86,5 +87,36 @@ describe('PortalLetterApprovals after a send', () => {
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
+  });
+
+  it('shows a plain message and no approve button when all letters are unreadable', async () => {
+    setup([letter('bad', false, 'pending', { letter_content: null, letter_unreadable: true })]);
+    expect(await screen.findByText(/This letter can't be shown right now\. We've been notified\./i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /approve/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/full name/i)).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /Creditor bad/ }));
+    const dialog = screen.getByRole('dialog', { name: 'Dispute Letter Preview' });
+    expect(dialog).toHaveTextContent(/This letter can't be shown right now\. We've been notified\./i);
+  });
+
+  it('keeps good letters readable and approvable while skipping an unreadable letter', async () => {
+    const fetchMock = setup([
+      letter('bad', false, 'pending', { letter_content: null, letter_unreadable: true }),
+      letter('good-1', false, 'pending'),
+      letter('good-2', false, 'pending'),
+    ]);
+    expect(await screen.findByText('Creditor good-1')).toBeInTheDocument();
+    expect(screen.getByText('Creditor good-2')).toBeInTheDocument();
+    expect(screen.getByText(/This letter can't be shown right now\. We've been notified\./i)).toBeInTheDocument();
+
+    await userEvent.type(screen.getByLabelText(/full name/i), 'Test Client');
+    await userEvent.click(screen.getByRole('button', { name: 'Approve letters not sent yet' }));
+    await waitFor(() => {
+      const posts = fetchMock.mock.calls.filter(([url]) => url === '/api/portal/letters/approve');
+      expect(posts).toHaveLength(2);
+      const ids = posts.map((call) => JSON.parse((call as unknown as [string, RequestInit])[1].body as string).dispute_id);
+      expect(ids).toEqual(['good-1', 'good-2']);
+    });
   });
 });

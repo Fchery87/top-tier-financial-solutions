@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { disputes, evidencePackets } from '@/db/schema';
+import { readableCitedFindings } from '@/lib/db-encryption';
 import { isBureauDispute } from '@/lib/dispute-policy-decision';
 import { collectItemFindings, isCitable } from '@/lib/letter-findings';
 
@@ -47,8 +48,10 @@ export function describeUnusedEvidence(packets: UnusedEvidencePacket[]): NewFact
 export function citedInChain(chain: Array<{ citedFindings: string | null }>): Set<string> {
   return new Set(chain.flatMap(entry => {
     if (!entry.citedFindings) return [];
+    const decrypted = readableCitedFindings(entry.citedFindings);
+    if (!decrypted) return [];
     try {
-      const parsed: unknown = JSON.parse(entry.citedFindings);
+      const parsed: unknown = JSON.parse(decrypted);
       return Array.isArray(parsed) ? parsed.filter((text): text is string => typeof text === 'string') : [];
     } catch {
       return [];

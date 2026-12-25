@@ -3,7 +3,11 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
-vi.mock('@/lib/db-encryption', () => ({ decryptCreditAccountData: (data: unknown) => data, decryptNegativeItemData: (data: unknown) => data }));
+vi.mock('@/lib/db-encryption', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/db-encryption')>()),
+  decryptCreditAccountData: (data: unknown) => data,
+  decryptNegativeItemData: (data: unknown) => data,
+}));
 vi.mock('@/lib/cross-bureau-loader', () => ({ loadItemCrossBureauFindings: vi.fn(async () => new Map()) }));
 vi.mock('@/lib/item-timeline-loader', () => ({ loadTimelineFindings: vi.fn(async () => []) }));
 
@@ -38,6 +42,26 @@ describe('collectItemFindings', () => {
     arrange([]);
     const { collectItemFindings } = await import('@/lib/letter-findings');
     await expect(collectItemFindings('c1', ['n1'])).resolves.toEqual([]);
+  });
+
+  it('uses the newest decision when two rows hold the same finding', async () => {
+    const { collectItemFindings } = await import('@/lib/letter-findings');
+    const arrangeReviews = (reviews: unknown[]) => dbMock.select
+      .mockReturnValueOnce(queryChain([item]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([{ ...account, accountStatus: 'charge_off', monthlyPayment: 4500 }]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain(reviews));
+    arrangeReviews([]);
+    const held = (await collectItemFindings('c1', ['n1'])).find((finding) => finding.tier === 'interpretive');
+    expect(held).toBeDefined();
+    const review = (decision: string, day: string) => ({ negativeItemId: 'n1', findingText: held!.text, findingTextHash: null, decision, decidedAt: new Date(`2026-12-${day}T00:00:00Z`) });
+    const older = review('approved', '01');
+    const newer = review('dropped', '02');
+    for (const rows of [[older, newer], [newer, older]]) {
+      arrangeReviews(rows);
+      expect((await collectItemFindings('c1', ['n1'])).find((finding) => finding.text === held!.text)?.review).toBe('dropped');
+    }
   });
 
   it('runs the single-tradeline checks on the staff-corrected values', async () => {

@@ -61,7 +61,7 @@ describe('persistGeneratedDisputeDraft', () => {
   });
 
   it('masks item account numbers and persists the first letter revision atomically', async () => {
-    const { buildLetterContextSnapshot, persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
 
     const result = await persistGeneratedDisputeDraft({
       clientId: 'client-1',
@@ -86,17 +86,23 @@ describe('persistGeneratedDisputeDraft', () => {
     expect(dbMock.transaction).toHaveBeenCalledTimes(1);
     expect(txMock.insert).toHaveBeenCalledTimes(2);
 
+    const { decryptSnapshotItem } = await import('@/lib/db-encryption');
     const disputeInsert = txMock.insert.mock.results[0]?.value;
     const disputeValues = disputeInsert.values.mock.calls[0]?.[0];
-    expect(disputeValues.letterContextSnapshot).toBe(buildLetterContextSnapshot({
+    expect(disputeValues.letterContextSnapshot).not.toContain('Example Bank');
+    expect(disputeValues.letterContextSnapshot).not.toContain('123456789');
+    const parsedSnapshot = JSON.parse(disputeValues.letterContextSnapshot);
+    expect(parsedSnapshot).toMatchObject({
+      version: 1,
       reasonCodes: ['verification_required'],
-      items: [{
-        kind: 'tradeline',
-        bureau: 'experian',
-        creditorName: 'Example Bank',
-        accountNumber: '123456789',
-      }],
-    }));
+      identityTheftFlag: false,
+    });
+    expect(decryptSnapshotItem(parsedSnapshot.items[0])).toEqual({
+      kind: 'tradeline',
+      bureau: 'experian',
+      creditorName: 'Example Bank',
+      accountNumber: '****6789',
+    });
     expect(disputeValues.accountNumber).toBe('****6789');
 
     const revisionInsert = txMock.insert.mock.results[1]?.value;
@@ -109,14 +115,17 @@ describe('persistGeneratedDisputeDraft', () => {
 
   it('does not expose full account values in generation metadata or snapshots', async () => {
     const { buildLetterContextSnapshot } = await import('@/lib/dispute-draft-generator');
+    const { decryptSnapshotItem } = await import('@/lib/db-encryption');
 
     const snapshot = buildLetterContextSnapshot({
       reasonCodes: ['identity_theft'],
       items: [{ kind: 'tradeline', accountNumber: '999988887777' }],
     });
 
-    expect(snapshot).toContain('****7777');
     expect(snapshot).not.toContain('999988887777');
+    expect(snapshot).not.toContain('****7777');
+    const parsed = JSON.parse(snapshot);
+    expect(decryptSnapshotItem(parsed.items[0]).accountNumber).toBe('****7777');
   });
 
   it('regenerates a supplied draft ID by appending one revision instead of inserting a duplicate dispute', async () => {

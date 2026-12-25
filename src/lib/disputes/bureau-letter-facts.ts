@@ -6,7 +6,7 @@
 import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditAccounts, disputeOutcomes, disputes, inquiryDisputes, negativeItems, personalInfoDisputes } from '@/db/schema';
-import { decryptPersonalInfoDisputeData, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
+import { decryptPersonalInfoDisputeData, decryptSnapshotItem, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
 import { matchAccount, matchNamedItem, type ClientAccounts, type ItemMatch, type NamedRow, type PriorItem } from '@/lib/disputes/earlier-dispute-match';
 import {
   chooseBureauLetterTemplate,
@@ -79,7 +79,9 @@ type SnapshotEntry = { id?: string; kind?: string; bureauTemplate?: string; cred
 
 function snapshotItems(row: DisputeRow): SnapshotEntry[] {
   const items = parseJson(row.letterContextSnapshot)?.items;
-  return Array.isArray(items) ? items.filter(item => item && typeof item === 'object') : [];
+  return Array.isArray(items)
+    ? items.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')).map(entry => decryptSnapshotItem(entry) as SnapshotEntry)
+    : [];
 }
 
 function covers(row: DisputeRow, item: BureauFactsItem): boolean {
@@ -93,8 +95,8 @@ function priorItems(row: DisputeRow): PriorItem[] {
   const entries: PriorItem[] = snapshotItems(row).map(entry => ({
     id: entry.id,
     kind: entry.kind === 'personal' ? 'personal_info' : entry.kind ?? 'tradeline',
-    creditorName: entry.creditorName,
-    accountNumber: entry.accountNumber,
+    creditorName: readableDecryptedValue(entry.creditorName) ?? undefined,
+    accountNumber: readableDecryptedValue(entry.accountNumber) ?? undefined,
     itemType: entry.itemType,
   }));
   const linked = row.negativeItemId ?? row.itemId;

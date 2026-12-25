@@ -1,6 +1,6 @@
 import { lintGeneratedLetter, type LetterLintContext, type LetterLintFinding } from '@/lib/letter-lint';
 import { quotedBureauWords } from '@/lib/bureau-letter-templates';
-import { DECRYPTION_FAILED, decryptDisputeData, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
+import { DECRYPTION_FAILED, decryptDisputeData, decryptSnapshotItem, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -25,7 +25,7 @@ function parseSnapshot(value: string | null | undefined): LetterLintContext | nu
     if (!isRecord(candidate) || !Array.isArray(candidate.reasonCodes) || !Array.isArray(candidate.items)) return null;
     if (!candidate.reasonCodes.every((code): code is string => typeof code === 'string')) return null;
 
-    const items = candidate.items.filter(isRecord).filter((item) => {
+    const items = candidate.items.filter(isRecord).map((rawItem) => decryptSnapshotItem(rawItem)).filter((item) => {
       const values = [item.creditorName, item.originalCreditor, item.accountNumber, item.bureau];
       return values.every((itemValue) => itemValue === undefined || itemValue === null || typeof itemValue === 'string')
         && (item.amount === undefined || item.amount === null || typeof item.amount === 'number');

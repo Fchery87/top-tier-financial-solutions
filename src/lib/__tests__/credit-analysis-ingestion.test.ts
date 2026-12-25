@@ -424,7 +424,11 @@ describe('analyzeCreditReport: persistence for both providers', () => {
     await analyzeCreditReport('rep-1');
     const inquiryRows = inserted(inquiryDisputes);
     expect(inquiryRows).toHaveLength(1);
-    expect(inquiryRows[0].values).toMatchObject({ creditorName: 'Capital One', bureau: 'experian', clientId: 'c-1', creditReportId: 'rep-1' });
+    const { decrypt } = await import('@/lib/encryption');
+    const inquiryValues = inquiryRows[0].values as { creditorName: string; bureau: string; clientId: string; creditReportId: string };
+    expect(inquiryValues).toMatchObject({ bureau: 'experian', clientId: 'c-1', creditReportId: 'rep-1' });
+    expect(inquiryValues.creditorName).not.toContain('Capital One');
+    expect(decrypt(inquiryValues.creditorName)).toBe('Capital One');
     const personal = inserted(personalInfoDisputes).map((c) => c.values as { type: string; bureau: string; value: string });
     expect(personal.map((row) => row.type).sort()).toEqual(['current_address', 'date_of_birth', 'employer', 'name']);
     // Values are stored encrypted, never in the clear.

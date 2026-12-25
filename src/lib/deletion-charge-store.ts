@@ -1,4 +1,4 @@
-import { encryptChargeCreditor, readableCharge } from '@/lib/db-encryption';
+import { encryptChargeCreditor, encryptMatchSignals, readableCharge, readableMatchSignals } from '@/lib/db-encryption';
 import { lockBillingEvidence } from '@/lib/billing-evidence';
 import { randomUUID } from 'crypto';
 import { and, asc, eq, inArray, isNull, lte, ne, or } from 'drizzle-orm';
@@ -84,8 +84,10 @@ export function decideReview(input: {
 
 function parseSignals(raw: string | null): Record<string, unknown> | null {
   if (!raw) return null;
+  const plain = readableMatchSignals(raw);
+  if (!plain) return null;
   try {
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(plain);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
   } catch {
     return null;
@@ -605,7 +607,7 @@ export async function recordLetterProof(input: {
           proofReportId: null,
           proofDocumentUrl: uploaded.key,
           proofDocumentName: input.file.name,
-          matchSignals: plan.matchSignals,
+          matchSignals: encryptMatchSignals(plan.matchSignals),
           detectedAt: input.now,
           createdAt: input.now,
           updatedAt: input.now,

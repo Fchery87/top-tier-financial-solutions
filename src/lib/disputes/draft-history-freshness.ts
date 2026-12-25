@@ -5,7 +5,7 @@
  * `bureau-letter-facts.ts`. Drafts with no history answers run zero extra queries.
  */
 import type { BureauItemKind } from '@/lib/bureau-letter-templates';
-import { DECRYPTION_FAILED, decryptDisputeData, readableCreditorName } from '@/lib/db-encryption';
+import { DECRYPTION_FAILED, decryptDisputeData, decryptSnapshotItem, readableCreditorName } from '@/lib/db-encryption';
 import { isBureauDispute } from '@/lib/dispute-policy-decision';
 import {
   isDifferentItemAnswerCurrent,
@@ -155,8 +155,11 @@ function extractDraftHistoryAnswers(row: DraftHistoryRow): SnapshotExtraction {
   if (rawItems !== undefined && !Array.isArray(rawItems)) return { kind: 'unreadable' };
   const snapshotItems: Array<{ raw: Record<string, unknown>; item: BureauFactsItem | null }> = [];
   if (Array.isArray(rawItems)) {
-    for (const entry of rawItems) {
-      if (!isRecord(entry)) return { kind: 'unreadable' };
+    for (const stored of rawItems) {
+      if (!isRecord(stored)) return { kind: 'unreadable' };
+      // The snapshot keeps names encrypted; history is matched on the readable name, as when the letter was written.
+      const entry = decryptSnapshotItem(stored);
+      if (entry.creditorName === DECRYPTION_FAILED) return { kind: 'unreadable' };
       const item = snapshotItemToFactsItem(entry, row);
       snapshotItems.push({ raw: entry, item });
       if (entry.bureauTemplateFacts !== undefined && entry.bureauTemplateFacts !== null) {

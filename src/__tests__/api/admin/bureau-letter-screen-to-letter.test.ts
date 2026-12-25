@@ -25,7 +25,7 @@ vi.mock('@/lib/rate-limit', () => ({ sensitiveLimiter: {} }));
 vi.mock('@/lib/db-encryption', () => {
   const same = (data: unknown) => data;
   const readable = (value: string | null | undefined) => (typeof value === 'string' && value.trim() && value.trim() !== '[decryption-failed]' ? value : null);
-  return { DECRYPTION_FAILED: '[decryption-failed]', readableCreditorName: readable, readableDecryptedValue: readable, decryptNegativeItemData: same, decryptCreditAccountData: same, decryptClientData: same, decryptDisputeData: decryptDisputeMock, decryptPersonalInfoDisputeData: same };
+  return { DECRYPTION_FAILED: '[decryption-failed]', readableCreditorName: readable, readableDecryptedValue: readable, decryptNegativeItemData: same, decryptCreditAccountData: same, decryptClientData: same, decryptDisputeData: decryptDisputeMock, decryptSnapshotItem: same, decryptPersonalInfoDisputeData: same };
 });
 vi.mock('@/lib/letter-findings', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/letter-findings')>()),

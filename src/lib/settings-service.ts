@@ -9,7 +9,7 @@ import { randomUUID } from 'crypto';
 import { db } from '@/db/client';
 import { systemSettings } from '@/db/schema';
 import { eq, type SQL } from 'drizzle-orm';
-import { decrypt, encrypt, isCiphertextValue } from '@/lib/encryption';
+import { classifyCiphertextValue, decrypt, encrypt } from '@/lib/encryption';
 import { LLM_API_KEY_SETTING, maskSecretSetting } from '@/lib/settings-masking';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -239,8 +239,20 @@ function decryptSecretValue(key: string, value: string | null): string | null {
     return null;
   }
 
-  if (!isCiphertextValue(value)) {
+  const classification = classifyCiphertextValue(value);
+  if (classification === 'plain') {
     return value;
+  }
+
+  if (classification === 'damaged') {
+    logServerEvent({
+      level: 'error',
+      event: 'server.lib.settings.secret_decrypt_failed',
+      resourceType: 'system_setting',
+      resourceId: key,
+      error: new Error('Damaged encryption envelope'),
+    });
+    return null;
   }
 
   try {

@@ -1,6 +1,8 @@
 vi.mock('@/lib/disputes/bureau-letter-facts', () => import('@/__tests__/fixtures/bureau-letter-no-history'));
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { readableLetterContent } from '@/lib/db-encryption';
+import { isCiphertextValue } from '@/lib/encryption';
 
 // Repro: letter routes printed encrypted client names and no address. The
 // route must decrypt the consumer identity, render it into the letter by code,
@@ -142,7 +144,9 @@ describe('POST /api/workspace/disputes/generate-letter consumer identity', () =>
     expect(result.body.generation_source).toBe('ai');
     expect(result.body.client_name).toBe('Jane Sample');
 
-    const letter = insertedDisputeValues()?.letterContent as string;
+    const storedLetter = insertedDisputeValues()?.letterContent as string;
+    expect(isCiphertextValue(storedLetter)).toBe(true);
+    const letter = readableLetterContent(storedLetter) as string;
     expect(letter.startsWith([
       'Jane Sample',
       '100 Main St',
@@ -173,7 +177,9 @@ describe('POST /api/workspace/disputes/generate-letter consumer identity', () =>
     });
 
     expect({ status: result.status, error: result.body.error }).toEqual({ status: 200, error: undefined });
-    const letter = insertedDisputeValues()?.letterContent as string;
+    const storedLetter = insertedDisputeValues()?.letterContent as string;
+    expect(isCiphertextValue(storedLetter)).toBe(true);
+    const letter = readableLetterContent(storedLetter) as string;
     expect(letter).toContain('I paid this.\nEnclosures: receipt');
     expect(letter).toContain('Beta Bank');
     expect(letter).toMatch(/Sincerely,[\s\S]*Jane Sample\n\nEnclosures:\n- Copy of government-issued identification\n- Proof of current address$/);

@@ -19,9 +19,18 @@ vi.mock('@/lib/admin-session', () => ({ requireCapability: vi.fn(async () => ({ 
 vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: recordSensitiveReadMock }));
 vi.mock('@/lib/rate-limit-middleware', () => ({ rateLimited: () => (handler: unknown) => handler }));
 vi.mock('@/lib/rate-limit', () => ({ sensitiveLimiter: {} }));
-vi.mock('@/lib/db-encryption', () => {
+vi.mock('@/lib/db-encryption', async (importOriginal) => {
   const same = (data: unknown) => data;
-  return { DECRYPTION_FAILED: '[decryption-failed]', readableDecryptedValue: (value: string | null | undefined) => (typeof value === 'string' && value.trim() && value.trim() !== '[decryption-failed]' ? value : null), decryptNegativeItemData: same, decryptCreditAccountData: same, decryptClientData: same, decryptDisputeData: decryptDisputeMock, decryptPersonalInfoDisputeData: same };
+  return {
+    ...(await importOriginal<typeof import('@/lib/db-encryption')>()),
+    DECRYPTION_FAILED: '[decryption-failed]',
+    readableDecryptedValue: (value: string | null | undefined) => (typeof value === 'string' && value.trim() && value.trim() !== '[decryption-failed]' ? value : null),
+    decryptNegativeItemData: same,
+    decryptCreditAccountData: same,
+    decryptClientData: same,
+    decryptDisputeData: decryptDisputeMock,
+    decryptPersonalInfoDisputeData: same,
+  };
 });
 vi.mock('@/lib/letter-findings', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/letter-findings')>()),

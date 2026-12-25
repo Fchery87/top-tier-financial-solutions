@@ -6,9 +6,24 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 // Stand-in for the real helpers: a stored 'enc:' marker decrypts to plaintext.
+const unwrapValue = (value: string | null | undefined) => (typeof value === 'string' ? value.replace(/^enc:/, '') : value ?? null);
 const unwrap = (data: Record<string, unknown>) => ({ ...data, creditorName: typeof data.creditorName === 'string' ? data.creditorName.replace(/^enc:/, '') : data.creditorName });
 const wrap = (data: Record<string, unknown>) => ({ ...data, creditorName: `enc:${data.creditorName}` });
-vi.mock('@/lib/db-encryption', () => ({ DECRYPTION_FAILED: '[decryption-failed]', decryptCreditAccountData: unwrap, decryptNegativeItemData: unwrap, encryptNegativeItemData: wrap }));
+const unwrapCorrection = <T extends { originalValue?: string | null; correctedValue?: string | null }>(row: T): T => ({
+  ...row,
+  ...(row.originalValue !== undefined ? { originalValue: unwrapValue(row.originalValue) } : {}),
+  ...(row.correctedValue !== undefined ? { correctedValue: unwrapValue(row.correctedValue) } : {}),
+});
+vi.mock('@/lib/db-encryption', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/db-encryption')>()),
+  DECRYPTION_FAILED: '[decryption-failed]',
+  decryptCreditAccountData: unwrap,
+  decryptNegativeItemData: unwrap,
+  encryptNegativeItemData: wrap,
+  encryptItemCorrectionValue: (value: string | null | undefined) => (value ? `enc:${value}` : value ?? null),
+  decryptItemCorrectionData: unwrapCorrection,
+  safeDecryptItemCorrectionData: unwrapCorrection,
+}));
 
 const now = new Date('2026-12-05T00:00:00Z');
 const base = { clientId: 'c1', creditReportId: 'r1', targetKind: 'credit_account' as const, targetId: 'a1', field: 'creditor_name', value: 'Midland Funding', reason: 'Parser misread', actorUserId: 'u1', now };
@@ -54,7 +69,7 @@ describe('corrections store', () => {
       expect(result).toMatchObject({ result: 'saved' });
       expect(dbMock.update).not.toHaveBeenCalled();
       const rows = insert.values.mock.calls.map((call) => call[0]);
-      expect(rows[0]).toMatchObject({ clientId: 'c1', creditReportId: 'r1', targetKind: 'credit_account', targetId: 'a1', field: 'creditor_name', originalValue: 'MIDLND', correctedValue: 'Midland Funding', createdById: 'u1' });
+      expect(rows[0]).toMatchObject({ clientId: 'c1', creditReportId: 'r1', targetKind: 'credit_account', targetId: 'a1', field: 'creditor_name', originalValue: 'enc:MIDLND', correctedValue: 'enc:Midland Funding', createdById: 'u1' });
       expect(activityOf(insert)).toMatchObject({ action: 'item_correction.saved', subjectType: 'credit_account', subjectId: 'a1', actorUserId: 'u1' });
       expect(JSON.parse(activityOf(insert).metadata)).toEqual({ field: 'creditor_name', creditReportId: 'r1' });
     });
@@ -68,7 +83,7 @@ describe('corrections store', () => {
       const { saveCorrection } = await import('@/lib/report-view/corrections-store');
       await expect(saveCorrection(base)).resolves.toMatchObject({ result: 'saved' });
       expect(update.set).toHaveBeenCalledWith({ supersededAt: now });
-      expect(insert.values.mock.calls[0][0]).toMatchObject({ originalValue: 'MIDLND', correctedValue: 'Midland Funding' });
+      expect(insert.values.mock.calls[0][0]).toMatchObject({ originalValue: 'enc:MIDLND', correctedValue: 'enc:Midland Funding' });
     });
 
     it('compares against the decrypted parsed value', async () => {
@@ -84,7 +99,7 @@ describe('corrections store', () => {
       dbMock.insert.mockReturnValue(insert);
       const { saveCorrection } = await import('@/lib/report-view/corrections-store');
       await expect(saveCorrection(base)).resolves.toMatchObject({ result: 'saved' });
-      expect(insert.values.mock.calls[0][0]).toMatchObject({ originalValue: 'MIDLND', correctedValue: 'Midland Funding' });
+      expect(insert.values.mock.calls[0][0]).toMatchObject({ originalValue: 'enc:MIDLND', correctedValue: 'enc:Midland Funding' });
     });
 
     it('refuses to record the unreadable marker as the original value', async () => {

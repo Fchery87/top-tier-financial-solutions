@@ -18,7 +18,10 @@ vi.mock('@/db/client', () => ({
 }));
 vi.mock('@/lib/portal/client', () => ({ findPortalClientId: vi.fn(async () => 'client-1') }));
 vi.mock('@/lib/portal-session', () => ({ getPortalSessionUser: vi.fn(async () => ({ id: 'user-1' })) }));
-vi.mock('@/lib/db-encryption', () => ({ readableCreditorName: (value: string | null) => value }));
+vi.mock('@/lib/db-encryption', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/db-encryption')>()),
+  readableCreditorName: (value: string | null) => value,
+}));
 vi.mock('@/lib/server-logger', () => ({ logServerEvent: vi.fn() }));
 
 import { GET } from '@/app/api/portal/letters/route';

@@ -1127,12 +1127,14 @@ export const findingReviews = pgTable('finding_reviews', {
   clientId: text('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
   negativeItemId: text('negative_item_id').notNull().references(() => negativeItems.id, { onDelete: 'cascade' }),
   findingText: text('finding_text').notNull(),
+  findingTextHash: text('finding_text_hash'),
   decision: text('decision').notNull(), // 'approved' | 'dropped'
   decidedById: text('decided_by_id').references(() => user.id, { onDelete: 'set null' }),
   decidedAt: timestamp('decided_at').defaultNow().notNull(),
 }, (table) => [
   index('finding_reviews_clientId_idx').on(table.clientId),
-  uniqueIndex('finding_reviews_item_text_idx').on(table.negativeItemId, table.findingText),
+  uniqueIndex('finding_reviews_item_text_idx').on(table.negativeItemId, table.findingText).where(sql`${table.findingTextHash} IS NULL`),
+  uniqueIndex('finding_reviews_item_hash_idx').on(table.negativeItemId, table.findingTextHash),
 ]);
 
 // Dispute letter library (methodology-specific templates with effectiveness tracking)

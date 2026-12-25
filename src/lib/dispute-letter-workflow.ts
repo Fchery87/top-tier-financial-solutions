@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { desc, eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { readableCreditorName } from '@/lib/db-encryption';
+import { encryptLetterContent, readableCreditorName, readableLetterContent } from '@/lib/db-encryption';
 import { disputes, disputeLetterRevisions } from '@/db/schema';
 import { checkSuppliedLetter } from '@/lib/letter-lint-context';
 import type { LetterLintFinding } from '@/lib/letter-lint';
@@ -108,7 +108,7 @@ function parseLockedDispute(value: unknown): DisputeWorkflowRow | null {
     id: value.id,
     status: getString(value.status),
     sentAt: getDate(value.sent_at),
-    letterContent: getString(value.letter_content),
+    letterContent: readableLetterContent(getString(value.letter_content)),
     reasonCodes: getReasonCodes(value.reason_codes),
     creditorName: readableCreditorName(getString(value.creditor_name)),
     storedCreditorName: getString(value.creditor_name),
@@ -161,7 +161,7 @@ export function createDatabaseLetterTransaction(tx: Parameters<Parameters<typeof
       async updateLetter(disputeId: string, content: string, updatedAt: Date) {
         await tx
           .update(disputes)
-          .set({ letterContent: content, updatedAt })
+          .set({ letterContent: encryptLetterContent(content), updatedAt })
           .where(eq(disputes.id, disputeId));
       },
       async insertRevision(input: DisputeWorkflowRevisionInput) {
@@ -169,7 +169,7 @@ export function createDatabaseLetterTransaction(tx: Parameters<Parameters<typeof
           id: randomUUID(),
           disputeId: input.disputeId,
           revision: input.revision,
-          content: input.content,
+          content: encryptLetterContent(input.content),
           source: input.source,
           toneLabel: input.toneLabel,
           promptUsed: input.promptUsed,

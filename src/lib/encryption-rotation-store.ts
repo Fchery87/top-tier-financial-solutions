@@ -1,9 +1,10 @@
-import { and, asc, eq, gt, or, type SQL } from 'drizzle-orm';
+import { and, asc, eq, gt, isNull, or, type SQL } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import type { db } from '@/db/client';
 import {
-  auditReports, bankAuthorizations, clients, consumerProfiles, creditAccounts, creditorAddresses, deletionCharges,
-  disputeOutcomes, disputes, negativeItems, personalInfoDisputes, publicRecords, systemSettings,
+  auditReports, bankAuthorizations, bureauDiscrepancies, clients, consumerProfiles, creditAccounts, creditorAddresses,
+  deletionCharges, disputeLetterRevisions, disputeOutcomes, disputes, findingReviews, inquiryDisputes, itemCorrections,
+  negativeItems, personalInfoDisputes, publicRecords, systemSettings,
 } from '@/db/schema';
 import type { EncryptionRotationRow, EncryptionRotationTable } from '@/lib/encryption-rotation';
 
@@ -39,7 +40,11 @@ export const ROTATION_SOURCES: Record<EncryptionRotationTable, RotationSource> =
   credit_accounts: {
     table: creditAccounts,
     id: creditAccounts.id,
-    columns: { creditorName: creditAccounts.creditorName, originalCreditor: creditAccounts.originalCreditor },
+    columns: {
+      creditorName: creditAccounts.creditorName,
+      originalCreditor: creditAccounts.originalCreditor,
+      remarks: creditAccounts.remarks,
+    },
   },
   negative_items: {
     table: negativeItems,
@@ -52,8 +57,49 @@ export const ROTATION_SOURCES: Record<EncryptionRotationTable, RotationSource> =
     columns: {
       creditorName: disputes.creditorName,
       disputedFields: disputes.disputedFields,
+      letterContent: disputes.letterContent,
       letterContextSnapshot: disputes.letterContextSnapshot,
+      citedFindings: disputes.citedFindings,
     },
+  },
+  dispute_letter_revisions: {
+    table: disputeLetterRevisions,
+    id: disputeLetterRevisions.id,
+    columns: { content: disputeLetterRevisions.content },
+  },
+  item_corrections: {
+    table: itemCorrections,
+    id: itemCorrections.id,
+    columns: {
+      originalValue: itemCorrections.originalValue,
+      correctedValue: itemCorrections.correctedValue,
+    },
+  },
+  finding_reviews: {
+    table: findingReviews,
+    id: findingReviews.id,
+    columns: {
+      findingText: findingReviews.findingText,
+      findingTextHash: findingReviews.findingTextHash,
+    },
+  },
+  bureau_discrepancies: {
+    table: bureauDiscrepancies,
+    id: bureauDiscrepancies.id,
+    columns: {
+      creditorName: bureauDiscrepancies.creditorName,
+      accountNumber: bureauDiscrepancies.accountNumber,
+      valueTransunion: bureauDiscrepancies.valueTransunion,
+      valueExperian: bureauDiscrepancies.valueExperian,
+      valueEquifax: bureauDiscrepancies.valueEquifax,
+      disputeRecommendation: bureauDiscrepancies.disputeRecommendation,
+      notes: bureauDiscrepancies.notes,
+    },
+  },
+  inquiry_disputes: {
+    table: inquiryDisputes,
+    id: inquiryDisputes.id,
+    columns: { creditorName: inquiryDisputes.creditorName },
   },
   bank_authorizations: {
     table: bankAuthorizations,
@@ -92,7 +138,10 @@ export const ROTATION_SOURCES: Record<EncryptionRotationTable, RotationSource> =
   deletion_charges: {
     table: deletionCharges,
     id: deletionCharges.id,
-    columns: { creditorName: deletionCharges.creditorName },
+    columns: {
+      creditorName: deletionCharges.creditorName,
+      matchSignals: deletionCharges.matchSignals,
+    },
   },
   creditor_addresses: {
     table: creditorAddresses,
@@ -139,13 +188,14 @@ export async function updateRotationRow(tx: Pick<Tx, 'update'>, input: {
   table: EncryptionRotationTable;
   rowId: string;
   values: Record<string, string>;
-  expected: Record<string, string>;
+  expected: Record<string, string | null>;
 }): Promise<boolean> {
   const source = ROTATION_SOURCES[input.table];
   const unchanged = Object.keys(input.values).map((field) => {
     const column = source.columns[field];
-    if (!column || input.expected[field] === undefined) throw new Error('Rotation wrote a column it did not read');
-    return eq(column, input.expected[field]);
+    const expectedValue = input.expected[field];
+    if (!column || expectedValue === undefined) throw new Error('Rotation wrote a column it did not read');
+    return expectedValue === null ? isNull(column) : eq(column, expectedValue);
   });
   const written = await tx
     .update(source.table)

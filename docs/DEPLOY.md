@@ -2,6 +2,8 @@
 
 The live app is the Next.js process. The database is Neon Postgres. Files are in Cloudflare R2. The FastAPI process under `api/` is not part of this deploy.
 
+Before the first release, work through [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md).
+
 ## Platform
 
 Pin production to one Vercel project and one Neon database.

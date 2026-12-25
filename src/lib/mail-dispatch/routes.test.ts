@@ -13,7 +13,7 @@ vi.mock('@/lib/r2-storage', () => ({ getFileFromR2: mocks.read }));
 vi.mock('@/lib/disputes/create-and-submit', () => ({ assertSubmissionAllowed: mocks.gate, refuseUnlessGateCleared: vi.fn(), disputeRefusalResponse: (e: unknown) => e instanceof Response ? e : null }));
 vi.mock('@/lib/engagement-active', () => ({ lockRestorationEngagementShared: vi.fn() }));
 vi.mock('@/lib/dispute-evidence', () => ({ findAwaitingClientConfirmation: async () => false }));
-vi.mock('@/lib/db-encryption', () => ({ decryptClientData: (x: unknown) => x, decryptDisputeData: (x: unknown) => x, DECRYPTION_FAILED: 'failed' }));
+vi.mock('@/lib/db-encryption', () => ({ decryptClientData: (x: unknown) => x, decryptDisputeData: (x: unknown) => x, decryptSnapshotItem: (x: unknown) => x, DECRYPTION_FAILED: 'failed' }));
 vi.mock('@/db/client', () => {
   const db = { select: mocks.select, transaction: (fn: (tx: unknown) => unknown) => fn(db), update: () => ({ set: mocks.write }) };
   return { db };
