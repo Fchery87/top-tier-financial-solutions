@@ -93,6 +93,14 @@ describe('reviewCharge', () => {
     expect(audit).toMatchObject({ clientId: 'c1', action: 'deletion_charge_verified', performedById: 'u1', ipAddress: '1.2.3.4' });
   });
 
+  it('refuses to verify a charge whose match evidence cannot be read, and writes nothing', async () => {
+    arrange(charge({ matchSignals: `v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}` }));
+    const { reviewCharge } = await import('@/lib/deletion-charge-store');
+    await expect(reviewCharge(input())).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'MATCH_EVIDENCE_UNREADABLE' });
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
   it('refuses to verify when the engagement is not pay-per-delete', async () => {
     arrange(charge());
     detectionMock.assertPayPerDeleteEngagement.mockResolvedValue({ ok: false, reason: 'not_pay_per_delete' });
@@ -805,6 +813,20 @@ describe('listCharges', () => {
     expect((await listCharges('c1')).map(row => row.creditorName)).toEqual(['Bank', 'Legacy']);
   });
   const RAW = '5555111122221234';
+
+  it('still lists the other charges when one charge\'s match evidence cannot be read', async () => {
+    const unreadable = `v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}`;
+    dbMock.select.mockReturnValueOnce(queryChain([
+      { id: 'dc1', creditorName: 'Bank', matchSignals: unreadable },
+      { id: 'dc2', creditorName: 'Other', matchSignals: JSON.stringify({ kind: 'gone' }) },
+    ]));
+    const { listCharges } = await import('@/lib/deletion-charge-store');
+    const listed = await listCharges('c1');
+    expect(listed[0]).toMatchObject({ id: 'dc1', matchSignals: null, matchSignalsUnreadable: true });
+    expect(listed[1]).toMatchObject({ id: 'dc2', matchSignals: { kind: 'gone' } });
+    expect(listed[1]).not.toHaveProperty('matchSignalsUnreadable');
+    expect(JSON.stringify(listed)).not.toContain(unreadable);
+  });
 
   it('never returns a raw account number', async () => {
     const row = {

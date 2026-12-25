@@ -367,7 +367,7 @@ describe('Issue #105 mail-dispatch & byte-identical letter round-trip', () => {
     ['truncated', (letter: string) => letter.slice(0, -1)],
     ['followed by a newline', (letter: string) => `${letter}\n`],
     ['wrapped in the middle', (letter: string) => `${letter.slice(0, 60)}\r\n${letter.slice(60)}`],
-  ])('refuses mail dispatch and workspace letter read for a v3 letter that is %s, while preserving plain prose "v3: see note"', async (_name, damage) => {
+  ])('refuses mail dispatch, and marks the letter unavailable to staff, for a v3 letter that is %s, while preserving plain prose "v3: see note"', async (_name, damage) => {
     const { downloadPackets } = await import('@/lib/mail-dispatch/store');
     const { GET: getLetter } = await import('@/app/api/workspace/disputes/[id]/letter/route');
 
@@ -401,8 +401,11 @@ describe('Issue #105 mail-dispatch & byte-identical letter round-trip', () => {
     const wsRes = await getLetter(new NextRequest('http://localhost/api/workspace/disputes/disp-trunc/letter'), {
       params: Promise.resolve({ id: 'disp-trunc' }),
     });
-    expect(wsRes.status).toBe(500);
-    expect(await wsRes.text()).not.toContain(truncatedV3.slice(0, 40));
+    // The staff view marks the letter unavailable, and never carries the stored bytes.
+    expect(wsRes.status).toBe(200);
+    const wsText = await wsRes.text();
+    expect(JSON.parse(wsText)).toMatchObject({ content: null, content_unreadable: true });
+    expect(wsText).not.toContain(truncatedV3.slice(0, 40));
 
     // Ordinary prose starting with "v3:" is preserved byte-for-byte in workspace and mail dispatch.
     const prose = 'v3: see note';

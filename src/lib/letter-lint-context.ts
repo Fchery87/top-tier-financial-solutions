@@ -85,11 +85,25 @@ export function buildLetterLintContextForDispute(input: {
       if (value?.trim() === DECRYPTION_FAILED) placeholder = true;
       return readableDecryptedValue(value) ?? undefined;
     };
-    const items = context.items.map((item) => ({ ...item, creditorName: readable(item.creditorName), originalCreditor: readable(item.originalCreditor) }));
+    // The dispute's own number stands in for an unreadable one only when the letter covers a single item.
+    const storedAccount = context.items.length === 1 ? readableDecryptedValue(input.accountNumber) ?? undefined : undefined;
+    let accountUnverifiable = false;
+    const account = (value: string | undefined) => {
+      if (value?.trim() !== DECRYPTION_FAILED) return value;
+      if (!storedAccount) accountUnverifiable = true;
+      return storedAccount;
+    };
+    const items = context.items.map((item) => ({
+      ...item,
+      creditorName: readable(item.creditorName),
+      originalCreditor: readable(item.originalCreditor),
+      accountNumber: account(item.accountNumber),
+    }));
+    const accountRules = accountUnverifiable ? { accountUnverifiable: true } : {};
     const unreadable = placeholder || Boolean(input.storedCreditorName && !storedName);
     return unreadable && !items.some((item) => item.creditorName || item.originalCreditor)
-      ? { ...context, items, ...recipientRules, creditorUnverifiable: true }
-      : { ...context, items, ...recipientRules };
+      ? { ...context, items, ...recipientRules, ...accountRules, creditorUnverifiable: true }
+      : { ...context, items, ...recipientRules, ...accountRules };
   };
 
   const snapshot = parseSnapshot(input.letterContextSnapshot);

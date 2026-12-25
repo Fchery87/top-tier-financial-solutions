@@ -12,6 +12,9 @@ vi.mock('@/lib/item-timeline', () => ({ findTimelineFindings: findings }));
 
 import { loadTimelineFindings } from '@/lib/item-timeline-loader';
 
+/** A whole envelope whose key is not available. */
+const UNREADABLE = `v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}`;
+
 const whereSql = (chain: ReturnType<typeof queryChain>) => new PgDialect().sqlToQuery(chain.where.mock.calls[0][0] as never);
 
 describe('loadTimelineFindings: which pulls it compares', () => {
@@ -44,6 +47,17 @@ describe('loadTimelineFindings: which pulls it compares', () => {
     await loadTimelineFindings('c1', 'r2');
     expect(findings.mock.calls[0][0].disputes).toEqual([expect.objectContaining({ creditAccountId: 'bureau' })]);
     expect(dbMock.select.mock.calls[3][0]).toHaveProperty('policyDecision');
+  });
+
+  it('marks remarks that cannot be read instead of reading them as no remarks', async () => {
+    const pull = (id: string) => ({ id, bureau: 'experian', reportDate: new Date('2026-10-01'), createdAt: new Date('2026-10-01') });
+    dbMock.select.mockReturnValueOnce(queryChain([{ serviceEngagementId: 'eng-1' }])).mockReturnValueOnce(queryChain([pull('r1'), pull('r2')]))
+      .mockReturnValueOnce(queryChain([{ id: 'a1', creditorName: 'Bank', remarks: UNREADABLE }, { id: 'a2', creditorName: 'Bank', remarks: null }]))
+      .mockReturnValueOnce(queryChain([]));
+    await loadTimelineFindings('c1', 'r2');
+    const rows = (findings.mock.calls[0][0] as unknown as { rows: Array<Record<string, unknown>> }).rows;
+    expect(rows[0]).toMatchObject({ remarks: null, remarksUnreadable: true });
+    expect(rows[1].remarksUnreadable).toBeUndefined();
   });
 
   it('keeps an unstamped anchor to unstamped reports only', async () => {

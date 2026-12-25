@@ -255,6 +255,16 @@ export function readableAccountRemarks(value: string | null | undefined): string
   return readableDecryptedValue(safeDecryptValue(value) as string | null | undefined);
 }
 
+/**
+ * An account row's remarks for the dispute-notation checks. `remarksUnreadable` keeps remarks that cannot be read apart
+ * from remarks the bureau never printed: only the second may become "not marked as disputed" in a letter.
+ */
+export function accountRemarksFields(value: string | null | undefined): { remarks: string | null; remarksUnreadable?: true } {
+  return value && safeDecryptValue(value) === DECRYPTION_FAILED
+    ? { remarks: null, remarksUnreadable: true }
+    : { remarks: readableAccountRemarks(value) };
+}
+
 export function encryptChargeCreditor(name: string): string {
   const ciphertext = encryptOnce(name);
   if (!ciphertext) throw new Error('Missing deletion charge creditor');

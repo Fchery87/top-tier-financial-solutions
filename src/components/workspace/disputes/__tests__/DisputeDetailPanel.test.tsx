@@ -163,6 +163,20 @@ describe('DisputeDetailPanel response review', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('says the review was saved when no next step could be worked out', async () => {
+    vi.mocked(global.fetch)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ documents: [{ id: 'doc-1', file_name: 'Bureau response.pdf', file_type: 'correspondence', created_at: '2026-02-01T00:00:00.000Z' }] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ next_cycle_recommendation: null, recommendation_note: 'The response was saved, but the next step could not be worked out.' }), { status: 200 }));
+    const { onResponseLogged } = renderPanel();
+    selectOutcome('verified');
+    fireEvent.change(await screen.findByLabelText('Response document *'), { target: { value: 'doc-1' } });
+    fireEvent.click(screen.getByRole('button', { name: /save response/i }));
+
+    expect(await screen.findByText(/The response was saved, but the next step/)).toBeInTheDocument();
+    expect(onResponseLogged).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /create recommended draft/i })).not.toBeInTheDocument();
+  });
+
   it('shows an API error returned while saving a response review', async () => {
     vi.mocked(global.fetch).mockResolvedValueOnce(new Response(
       JSON.stringify({

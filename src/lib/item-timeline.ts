@@ -22,6 +22,8 @@ export interface TimelineRow {
   accountStatus: string | null;
   paymentStatus: string | null;
   remarks: string | null;
+  /** The stored remarks cannot be read, so a missing dispute notation cannot be claimed. */
+  remarksUnreadable?: boolean;
 }
 
 /** A dispute outcome on the account behind a stored row. */
@@ -159,7 +161,7 @@ function changedAfterVerification(track: Track, disputes: TimelineDispute[]): Ti
       const afterDofd = monthOf(after.row.dateOfFirstDelinquency);
       if (beforeDofd !== null && afterDofd !== null && beforeDofd !== afterDofd) changes.push(`the date of first delinquency from ${display(before.row.dateOfFirstDelinquency!)} to ${display(after.row.dateOfFirstDelinquency!)}`);
       const disputedFlag = /disput/i;
-      const missingFlag = dispute.stillDisputed && !disputedFlag.test(after.row.remarks ?? '');
+      const missingFlag = dispute.stillDisputed && !after.row.remarksUnreadable && !disputedFlag.test(after.row.remarks ?? '');
 
       const findings: TimelineFinding[] = [];
       if (changes.length > 0) {

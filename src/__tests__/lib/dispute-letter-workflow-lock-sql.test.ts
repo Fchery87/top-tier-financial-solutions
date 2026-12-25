@@ -110,6 +110,22 @@ describe('saveDisputeLetter lockDispute SQL (Postgres 42702 / 0A000 regression)'
     expect(result.kind).toBe('saved');
   });
 
+  describe('a current letter that cannot be read', () => {
+    const unreadable = `v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}`;
+
+    it('can be replaced', async () => {
+      executeMock.mockResolvedValue({ rows: [lockRow({ letter_content: unreadable })] });
+      const result = await saveDisputeLetter(baseInput);
+      expect(result).toMatchObject({ kind: 'saved', content: baseInput.content, revision: 2 });
+    });
+
+    it('is not in a conflict answer, as text or as stored bytes', async () => {
+      executeMock.mockResolvedValue({ rows: [lockRow({ letter_content: unreadable })] });
+      expect(await saveDisputeLetter({ ...baseInput, expectedRevision: 0 })).toEqual({ kind: 'conflict', currentContent: null, currentRevision: 1 });
+      expect(tx.update).not.toHaveBeenCalled();
+    });
+  });
+
   it('returns immutable (route maps to 409) and writes nothing for a sent dispute', async () => {
     executeMock.mockResolvedValue({
       rows: [lockRow({ status: 'sent', sent_at: new Date('2026-01-01T00:00:00Z') })],

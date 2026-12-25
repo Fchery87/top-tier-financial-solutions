@@ -392,8 +392,8 @@ function isDamagedV3Envelope(parts: string[]): boolean {
   if (parts.length < 3) return false;
   const keyId = parts[1];
   if (!KEY_ID_PATTERN.test(keyId)) {
+    // A key id that is missing or not a valid one: only an otherwise whole envelope counts, never prose.
     return parts.length === 5
-      && keyId === ''
       && isExactHex(parts[2], GCM_IV_BYTES)
       && isExactHex(parts[3], GCM_TAG_BYTES)
       && isHexOrEmpty(parts[4]);

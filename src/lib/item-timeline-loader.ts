@@ -2,7 +2,7 @@ import { isBureauDispute } from '@/lib/dispute-policy-decision';
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditAccounts, creditReports, disputes, negativeItems } from '@/db/schema';
-import { decryptCreditAccountData, readableAccountRemarks, readableCreditorName } from '@/lib/db-encryption';
+import { decryptCreditAccountData, accountRemarksFields, readableCreditorName } from '@/lib/db-encryption';
 import { findTimelineFindings, type TimelineDispute, type TimelineFinding } from '@/lib/item-timeline';
 import { withLiveCorrections } from '@/lib/report-view/effective-items';
 
@@ -39,7 +39,7 @@ export async function loadTimelineFindings(clientId: string, anchorReportId: str
       ...row,
       creditorName: String(decryptCreditAccountData({ creditorName: row.creditorName }).creditorName),
       originalCreditor: readableCreditorName(row.originalCreditor),
-      ...(row.remarks !== undefined ? { remarks: readableAccountRemarks(row.remarks) } : {}),
+      ...(row.remarks !== undefined ? accountRemarksFields(row.remarks) : {}),
     })), reader);
 
   const disputeRows = await reader
