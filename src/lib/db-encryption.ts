@@ -32,9 +32,10 @@ export const ENCRYPTED_FIELDS = {
   creditAccounts: [
     'creditorName',
     'originalCreditor',
+    'remarks',
   ] as const,
 
-  deletionCharges: ['creditorName'] as const,
+  deletionCharges: ['creditorName', 'matchSignals'] as const,
   negativeItems: [
     'creditorName',
     'originalCreditor',
@@ -43,7 +44,23 @@ export const ENCRYPTED_FIELDS = {
   disputes: [
     'creditorName',
     'disputedFields',
+    'letterContent',
+    'citedFindings',
   ] as const,
+
+  disputeLetterRevisions: ['content'] as const,
+  itemCorrections: ['originalValue', 'correctedValue'] as const,
+  findingReviews: ['findingText'] as const,
+  bureauDiscrepancies: [
+    'creditorName',
+    'accountNumber',
+    'valueTransunion',
+    'valueExperian',
+    'valueEquifax',
+    'disputeRecommendation',
+    'notes',
+  ] as const,
+  inquiryDisputes: ['creditorName'] as const,
 
   consumerProfiles: [
     'firstName',
@@ -163,6 +180,21 @@ export function decryptClientData(data: Record<string, unknown>) {
   return decrypted;
 }
 
+function encryptOnce(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  if (value === '') return '';
+  return isCiphertextValue(value) ? value : encrypt(value);
+}
+
+function decryptStrictValue(value: string | null | undefined, label: string): string | null {
+  if (value === null || value === undefined) return null;
+  if (value === '') return '';
+  if (!isCiphertextValue(value)) return value;
+  const plaintext = decrypt(value);
+  if (plaintext === null) throw new Error(`Unreadable ${label}`);
+  return plaintext;
+}
+
 /**
  * Encrypt credit account data
  */
@@ -171,7 +203,8 @@ export function encryptCreditAccountData(data: Record<string, unknown>) {
 
   for (const field of ENCRYPTED_FIELDS.creditAccounts) {
     if (field in encrypted && encrypted[field]) {
-      encrypted[field] = encrypt(String(encrypted[field]));
+      const text = String(encrypted[field]);
+      encrypted[field] = isCiphertextValue(text) ? text : encrypt(text);
     }
   }
 
@@ -193,10 +226,27 @@ export function decryptCreditAccountData(data: Record<string, unknown>) {
   return decrypted;
 }
 
+/** Readable `credit_accounts.remarks`: decrypted (legacy plaintext passes through), null when unreadable. */
+export function readableAccountRemarks(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  if (value === '') return '';
+  return readableDecryptedValue(safeDecryptValue(value) as string | null | undefined);
+}
+
 export function encryptChargeCreditor(name: string): string {
-  const ciphertext = encrypt(name);
+  const ciphertext = isCiphertextValue(name) ? name : encrypt(name);
   if (!ciphertext) throw new Error('Missing deletion charge creditor');
   return ciphertext;
+}
+
+/** `deletion_charges.match_signals` for a write: encrypted once, null preserved. */
+export function encryptMatchSignals(signals: string | null | undefined): string | null {
+  return encryptOnce(signals);
+}
+
+/** `deletion_charges.match_signals` as read. Legacy rows hold plain JSON. Throws on undecryptable ciphertext. */
+export function readableMatchSignals(stored: string | null | undefined): string | null {
+  return decryptStrictValue(stored, 'deletion charge match signals');
 }
 
 /** Legacy charges contain plaintext. Refuse unreadable ciphertext rather than invoicing it. */
@@ -212,7 +262,8 @@ export function encryptNegativeItemData(data: Record<string, unknown>) {
 
   for (const field of ENCRYPTED_FIELDS.negativeItems) {
     if (field in encrypted && encrypted[field]) {
-      encrypted[field] = encrypt(String(encrypted[field]));
+      const text = String(encrypted[field]);
+      encrypted[field] = isCiphertextValue(text) ? text : encrypt(text);
     }
   }
 
@@ -242,11 +293,191 @@ export function encryptDisputeData(data: Record<string, unknown>) {
 
   for (const field of ENCRYPTED_FIELDS.disputes) {
     if (field in encrypted && encrypted[field]) {
-      encrypted[field] = encrypt(String(encrypted[field]));
+      const text = String(encrypted[field]);
+      encrypted[field] = isCiphertextValue(text) ? text : encrypt(text);
     }
   }
 
   return encrypted;
+}
+
+/** `disputes.letter_content` and `dispute_letter_revisions.content` for a write: encrypted once, byte-exact. */
+export function encryptLetterContent(content: string): string {
+  if (isCiphertextValue(content)) return content;
+  const ciphertext = encrypt(content);
+  if (!ciphertext) throw new Error('Refusing to store an empty letter');
+  return ciphertext;
+}
+
+/**
+ * `disputes.letter_content` / `dispute_letter_revisions.content` as read.
+ * Legacy plaintext (including prose starting with `v2:` or `v3:`) passes through byte-for-byte.
+ * Throws on undecryptable ciphertext so unreadable letters are never shown, mailed, or silently replaced.
+ */
+export function readableLetterContent(stored: string | null | undefined): string | null {
+  return decryptStrictValue(stored, 'letter content');
+}
+
+/** List-view helper for `disputes.letter_content`: returns null (logging without content) when undecryptable. */
+export function readableOptionalLetterContent(stored: string | null | undefined): string | null {
+  if (stored === null || stored === undefined) return null;
+  if (stored === '') return '';
+  if (!isCiphertextValue(stored)) return stored;
+  const result = safeDecryptValue(stored);
+  return typeof result === 'string' && result !== DECRYPTION_FAILED ? result : null;
+}
+
+/** `disputes.cited_findings` for a write: encrypted once, null preserved. */
+export function encryptCitedFindings(json: string | null | undefined): string | null {
+  return encryptOnce(json);
+}
+
+/** `disputes.cited_findings` as read. Legacy plain JSON passes through; throws on undecryptable ciphertext. */
+export function readableCitedFindings(stored: string | null | undefined): string | null {
+  return decryptStrictValue(stored, 'cited findings');
+}
+
+/** `finding_reviews.finding_text` for a write: encrypted once. */
+export function encryptFindingText(text: string): string {
+  if (isCiphertextValue(text)) return text;
+  const ciphertext = encrypt(text);
+  if (!ciphertext) throw new Error('Missing finding text');
+  return ciphertext;
+}
+
+/** `finding_reviews.finding_text` as read. Legacy plaintext passes through; throws on undecryptable ciphertext. */
+export function readableFindingText(stored: string): string {
+  const result = decryptStrictValue(stored, 'finding text');
+  if (result === null) throw new Error('Unreadable finding text');
+  return result;
+}
+
+/** `item_corrections.original_value` / `corrected_value` for a write: encrypted once, null preserved. */
+export function encryptItemCorrectionValue(value: string | null | undefined): string | null {
+  return encryptOnce(value);
+}
+
+/** `item_corrections` row as read for Effective Values or display: throws on undecryptable ciphertext. */
+export function decryptItemCorrectionData<T extends { originalValue?: string | null; correctedValue?: string | null }>(row: T): T {
+  return {
+    ...row,
+    ...(row.originalValue !== undefined ? { originalValue: decryptStrictValue(row.originalValue, 'item correction original value') } : {}),
+    ...(row.correctedValue !== undefined ? { correctedValue: decryptStrictValue(row.correctedValue, 'item correction corrected value') } : {}),
+  };
+}
+
+/** `item_corrections` row read for validation in `saveCorrection`: returns `DECRYPTION_FAILED` so callers map to 409. */
+export function safeDecryptItemCorrectionData<T extends { originalValue?: string | null; correctedValue?: string | null }>(row: T): T {
+  return {
+    ...row,
+    ...(row.originalValue !== undefined ? { originalValue: row.originalValue ? (safeDecryptValue(row.originalValue) as string | null) : row.originalValue } : {}),
+    ...(row.correctedValue !== undefined ? { correctedValue: row.correctedValue ? (safeDecryptValue(row.correctedValue) as string | null) : row.correctedValue } : {}),
+  };
+}
+
+/** Encrypt all sensitive text/value columns of a `bureau_discrepancies` row (nulls preserved, never double-encrypted). */
+export function encryptBureauDiscrepancyData<T extends Record<string, unknown>>(data: T): T {
+  const encrypted: Record<string, unknown> = { ...data };
+  for (const field of ENCRYPTED_FIELDS.bureauDiscrepancies) {
+    const value = encrypted[field];
+    if (typeof value === 'string' && value.length > 0) {
+      encrypted[field] = isCiphertextValue(value) ? value : encrypt(value);
+    }
+  }
+  return encrypted as T;
+}
+
+/** Decrypt all sensitive text/value columns of a `bureau_discrepancies` row; throws on undecryptable ciphertext. */
+export function decryptBureauDiscrepancyData<T extends Record<string, unknown>>(data: T): T {
+  const decrypted: Record<string, unknown> = { ...data };
+  for (const field of ENCRYPTED_FIELDS.bureauDiscrepancies) {
+    const value = decrypted[field];
+    if (typeof value === 'string' && value.length > 0) {
+      decrypted[field] = decryptStrictValue(value, `bureau discrepancy ${field}`);
+    }
+  }
+  return decrypted as T;
+}
+
+/** Encrypt `bureau_discrepancies.notes` (or other optional text column) once, preserving null. */
+export function encryptOptionalText(value: string | null | undefined): string | null {
+  return encryptOnce(value);
+}
+
+/** Encrypt `inquiry_disputes.creditor_name` before insert/update. */
+export function encryptInquiryDisputeData<T extends Record<string, unknown>>(data: T): T {
+  const encrypted: Record<string, unknown> = { ...data };
+  for (const field of ENCRYPTED_FIELDS.inquiryDisputes) {
+    const value = encrypted[field];
+    if (typeof value === 'string' && value.length > 0) {
+      encrypted[field] = isCiphertextValue(value) ? value : encrypt(value);
+    }
+  }
+  return encrypted as T;
+}
+
+/** Sensitive inner string fields of `disputes.letter_context_snapshot.items[*]`. Structural keys (`id`, `kind`, `bureau`, `itemType`, `bureauTemplate`) stay plain. */
+export const SNAPSHOT_SENSITIVE_STRING_FIELDS = [
+  'creditorName',
+  'originalCreditor',
+  'accountNumber',
+  'dateReported',
+  'remarks',
+  'disputedValue',
+] as const;
+
+/** Sensitive inner numeric-or-string fields of `disputes.letter_context_snapshot.items[*]`. */
+export const SNAPSHOT_SENSITIVE_NUMERIC_FIELDS = [
+  'amount',
+  'balance',
+] as const;
+
+/** Encrypt sensitive inner fields of a single `letter_context_snapshot.items[*]` entry; structural fields stay plain. */
+export function encryptSnapshotItem<T extends Record<string, unknown>>(item: T): T {
+  const encrypted: Record<string, unknown> = { ...item };
+  for (const field of SNAPSHOT_SENSITIVE_STRING_FIELDS) {
+    const value = encrypted[field];
+    if (typeof value === 'string' && value.length > 0) {
+      encrypted[field] = isCiphertextValue(value) ? value : encrypt(value);
+    }
+  }
+  for (const field of SNAPSHOT_SENSITIVE_NUMERIC_FIELDS) {
+    const value = encrypted[field];
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      encrypted[field] = encrypt(String(value));
+    } else if (typeof value === 'string' && value.length > 0) {
+      encrypted[field] = isCiphertextValue(value) ? value : encrypt(value);
+    }
+  }
+  return encrypted as T;
+}
+
+/**
+ * Decrypt sensitive inner fields of a single `letter_context_snapshot.items[*]` entry.
+ * Legacy plaintext values pass through. Unreadable ciphertext yields `DECRYPTION_FAILED` on string fields
+ * (so letter lint fails closed via `creditorUnverifiable: true`) and `undefined` on numeric fields.
+ */
+export function decryptSnapshotItem<T extends Record<string, unknown>>(item: T): T {
+  const decrypted: Record<string, unknown> = { ...item };
+  for (const field of SNAPSHOT_SENSITIVE_STRING_FIELDS) {
+    const value = decrypted[field];
+    if (typeof value === 'string' && value.length > 0) {
+      decrypted[field] = safeDecryptValue(value);
+    }
+  }
+  for (const field of SNAPSHOT_SENSITIVE_NUMERIC_FIELDS) {
+    const value = decrypted[field];
+    if (typeof value === 'string' && value.length > 0 && isCiphertextValue(value)) {
+      const plain = safeDecryptValue(value);
+      if (typeof plain === 'string' && plain !== DECRYPTION_FAILED) {
+        const numeric = Number(plain);
+        decrypted[field] = Number.isFinite(numeric) ? numeric : plain;
+      } else {
+        decrypted[field] = undefined;
+      }
+    }
+  }
+  return decrypted as T;
 }
 
 /** A creditor-name column for a write (disputes, dispute outcomes, original creditors): encrypted once, ciphertext is kept. */

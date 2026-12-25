@@ -9,6 +9,8 @@ const GCM_IV_BYTES = 12;
 const GCM_TAG_BYTES = 16;
 const KEY_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const KEY_PATTERN = /^[a-f0-9]{64}$/i;
+const BLIND_INDEX_HKDF_INFO = Buffer.from('toptier:blind-index:v1', 'utf8');
+const FINDING_TEXT_HASH_PURPOSE = 'finding_reviews.finding_text';
 
 type EncryptionKeyring = {
   activeKeyId: string;
@@ -105,6 +107,64 @@ export function generateEncryptionKey(): string {
 /** Returns the configured key ID used for newly encrypted values. */
 export function getActiveEncryptionKeyId(): string {
   return getEncryptionKeyring().activeKeyId;
+}
+
+/** Normalizes finding prose before hashing so equivalent representations produce the same blind index. */
+export function normalizeFindingText(value: string): string {
+  return value.normalize('NFC').trim();
+}
+
+/**
+ * Computes a domain-separated keyed HMAC for `finding_reviews.finding_text` under the active key.
+ * Format: `h1:<key-id>:<hmac-sha256-hex>` (key derived via HKDF-SHA256 from the active keyring entry).
+ */
+export function computeFindingTextHash(findingText: string): string {
+  const normalized = normalizeFindingText(findingText);
+  const keyring = getEncryptionKeyring();
+  const activeKey = keyring.keys.get(keyring.activeKeyId);
+  if (!activeKey) {
+    throw new Error('Active encryption key is not available');
+  }
+  return computeKeyedBlindIndex(keyring.activeKeyId, activeKey, FINDING_TEXT_HASH_PURPOSE, normalized);
+}
+
+/**
+ * Computes candidate blind-index hashes for `finding_reviews.finding_text` across every configured key
+ * (active key first, then retired keyring keys and legacy key), so lookups and upserts match rows written
+ * before a key rotation finishes.
+ */
+export function computeFindingTextHashes(findingText: string): string[] {
+  const normalized = normalizeFindingText(findingText);
+  const keyring = getEncryptionKeyring();
+  const hashes: string[] = [];
+  const seen = new Set<string>();
+  const add = (keyId: string, key: Buffer) => {
+    const hash = computeKeyedBlindIndex(keyId, key, FINDING_TEXT_HASH_PURPOSE, normalized);
+    if (!seen.has(hash)) {
+      seen.add(hash);
+      hashes.push(hash);
+    }
+  };
+  const activeKey = keyring.keys.get(keyring.activeKeyId);
+  if (activeKey) add(keyring.activeKeyId, activeKey);
+  for (const [keyId, key] of keyring.keys.entries()) {
+    if (keyId !== keyring.activeKeyId) add(keyId, key);
+  }
+  if (keyring.legacyKey && !keyring.keys.has('legacy')) {
+    add('legacy', keyring.legacyKey);
+  }
+  return hashes;
+}
+
+function computeKeyedBlindIndex(keyId: string, masterKey: Buffer, purpose: string, normalizedValue: string): string {
+  const subkey = Buffer.from(crypto.hkdfSync('sha256', masterKey, Buffer.alloc(0), BLIND_INDEX_HKDF_INFO, 32));
+  const mac = crypto
+    .createHmac('sha256', subkey)
+    .update(purpose, TEXT_ENCODING)
+    .update('\0', TEXT_ENCODING)
+    .update(normalizedValue, TEXT_ENCODING)
+    .digest(HEX_ENCODING);
+  return `h1:${keyId}:${mac}`;
 }
 
 export function encryptObject(
