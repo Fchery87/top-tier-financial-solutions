@@ -6,7 +6,13 @@ import { useWizardDraft, type DraftMetadata } from '@/hooks/useWizardDraft';
 import { type StepStatus } from '@/components/workspace/DisputeWizardProgressBar';
 import { useLetterGeneration } from './hooks/useLetterGeneration';
 import type { StaffFactTarget } from './services/buildLetterGenerationPayload';
-import type { StaffFactDraft } from './types/letter-generation';
+import type { StaffFactDraft, StaffFactQuestions } from './types/letter-generation';
+import {
+  applyHistoryQuestions,
+  clearHistoryAnswersFromDrafts,
+  pruneRecordByKeys,
+} from './services/historyQuestions';
+import type { HistoryQuestion } from '@/lib/bureau-letter-templates';
 import { useEvidenceSelection } from './hooks/useEvidenceSelection';
 import { useAIAnalysis } from './hooks/useAIAnalysis';
 import { useDisputeAutoSelection } from './hooks/useDisputeAutoSelection';
@@ -185,6 +191,7 @@ interface WizardContextValue {
   setRecipientAddress: React.Dispatch<React.SetStateAction<RecipientAddress | null>>;
   staffFacts: Record<string, StaffFactDraft>;
   setStaffFacts: React.Dispatch<React.SetStateAction<Record<string, StaffFactDraft>>>;
+  historyQuestions: Record<string, StaffFactQuestions>;
   staffFactTargets: StaffFactTarget[];
 
   generatedLetters: GeneratedLetter[];
@@ -230,8 +237,8 @@ interface WizardContextValue {
   updateItemInstruction: (itemId: string, instructionType: 'preset' | 'custom', value: string) => void;
   updateItemCustomReasonCode: (itemId: string, reasonCode: string) => void;
   getInstructionText: (itemId: string) => string;
-  copyToClipboard: (content: string) => void;
-  downloadLetter: (content: string, filename: string) => void;
+  copyToClipboard: (content: string, disputeId: string) => Promise<void>;
+  downloadLetter: (content: string, filename: string, disputeId: string) => Promise<void>;
   buildStepStatuses: () => StepStatus[];
   handleStepClick: (stepId: number) => void;
   renderValidationMessages: () => React.ReactNode;
@@ -314,6 +321,8 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     setRecipientAddress,
     staffFacts,
     setStaffFacts,
+    historyQuestions,
+    setHistoryQuestions,
     handleToggleBureau,
   } = useDisputeWizardOptions();
 
@@ -358,12 +367,43 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
   });
   // A collection notice date belongs to one debt; it never carries over to another client or selection.
   const selectionKey = selectedItems.join(',');
-  const personalSelectionKey = selectedPersonalItems.join(',');
-  const inquirySelectionKey = selectedInquiryItems.join(',');
   React.useEffect(() => { setDunningNoticeDate(''); }, [selectedClient?.id, selectionKey, setDunningNoticeDate]);
+
+  // Refusals open history questions per item and bureau, and clear stale answers when history changed.
+  const staffFactsRef = React.useRef(staffFacts);
+  const historyQuestionsRef = React.useRef(historyQuestions);
+  React.useEffect(() => { staffFactsRef.current = staffFacts; }, [staffFacts]);
+  React.useEffect(() => { historyQuestionsRef.current = historyQuestions; }, [historyQuestions]);
+
+  const handleHistoryRefusal = React.useCallback((incoming: HistoryQuestion[]) => {
+    const updated = applyHistoryQuestions(historyQuestionsRef.current, staffFactsRef.current, incoming);
+    historyQuestionsRef.current = updated.questions;
+    staffFactsRef.current = updated.drafts;
+    setHistoryQuestions(updated.questions);
+    setStaffFacts(updated.drafts);
+  }, [setHistoryQuestions, setStaffFacts]);
+
+  // Changing client or recipient clears all history questions and staff facts.
+  const prevClientIdRef = React.useRef(selectedClient?.id);
+  const prevRecipientRef = React.useRef(targetRecipient);
+  const prevRoundRef = React.useRef(disputeRound);
   React.useEffect(() => {
-    setStaffFacts({});
-  }, [selectedClient?.id, selectionKey, personalSelectionKey, inquirySelectionKey, setStaffFacts]);
+    if (prevClientIdRef.current !== selectedClient?.id || prevRecipientRef.current !== targetRecipient) {
+      prevClientIdRef.current = selectedClient?.id;
+      prevRecipientRef.current = targetRecipient;
+      setStaffFacts({});
+      setHistoryQuestions({});
+    }
+  }, [selectedClient?.id, targetRecipient, setStaffFacts, setHistoryQuestions]);
+
+  // Changing round clears open history questions and history answers.
+  React.useEffect(() => {
+    if (prevRoundRef.current !== disputeRound) {
+      prevRoundRef.current = disputeRound;
+      setHistoryQuestions({});
+      setStaffFacts(current => clearHistoryAnswersFromDrafts(current));
+    }
+  }, [disputeRound, setStaffFacts, setHistoryQuestions]);
 
   const getDisputeRoundForIntelligence = React.useCallback(() => disputeRound, [disputeRound]);
   const {
@@ -563,6 +603,8 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     disputeRound,
     customReason,
     staffFacts,
+    historyQuestions,
+    onHistoryRefusal: handleHistoryRefusal,
     combineItemsPerBureau,
     selectedEvidenceIds,
     requestManualReview,
@@ -578,6 +620,14 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     setCurrentStep,
     reviewStepId,
   });
+
+  // Changing selected items or bureaus clears only facts and questions that no longer apply.
+  const activeFactKeys = staffFactTargets.map(target => target.key).sort().join('|');
+  React.useEffect(() => {
+    const allowed = new Set(activeFactKeys ? activeFactKeys.split('|') : []);
+    setStaffFacts(current => pruneRecordByKeys(current, allowed));
+    setHistoryQuestions(current => pruneRecordByKeys(current, allowed));
+  }, [activeFactKeys, setStaffFacts, setHistoryQuestions]);
 
   const { copyToClipboard, downloadLetter } = useLetterExportActions();
   const {
@@ -739,7 +789,7 @@ export function WizardProvider({ children, prefill = null }: { children: React.R
     operationError, setOperationError, showErrorModal, setShowErrorModal,
     showDraftRecovery, setShowDraftRecovery, draftMetadata, setDraftMetadata,
      selectedReasonCodes, setSelectedReasonCodes, selectedDisputeType,
-     recipientAddress, setRecipientAddress, dunningNoticeDate, setDunningNoticeDate, staffFacts, setStaffFacts, staffFactTargets,
+     recipientAddress, setRecipientAddress, dunningNoticeDate, setDunningNoticeDate, staffFacts, setStaffFacts, historyQuestions, staffFactTargets,
     generatedLetters, setGeneratedLetters, generating, setGenerating, generationProgress, setGenerationProgress,
     trackingNumbersByLetter, setTrackingNumbersByLetter, submissionMethodsByLetter, setSubmissionMethodsByLetter, bulkSendDate, setBulkSendDate, markingAsSent, setMarkingAsSent, bulkSentSuccess, setBulkSentSuccess, sentLetterIds,
     fetchClients, fetchNegativeItems, keepLoadedItems, fetchDiscrepancies, fetchTriage, fetchEvidence, fetchMethodologies, fetchReasonCodes,

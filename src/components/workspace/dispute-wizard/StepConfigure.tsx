@@ -48,7 +48,7 @@ export function StepConfigure() {
     selectedClient,
     selectedBureaus, disputeRound, setDisputeRound, targetRecipient, setTargetRecipient, priorDisputeId, setPriorDisputeId,
     dunningNoticeDate, setDunningNoticeDate,
-    staffFacts, setStaffFacts, staffFactTargets,
+    staffFacts, setStaffFacts, historyQuestions, staffFactTargets,
     selectedMethodology, setSelectedMethodology, recommendedMethodology,
     methodologies, loadingMethodologies, methodologiesFailed, fetchMethodologies,
     negativeItems, personalInfoItems, inquiryItems,
@@ -460,6 +460,7 @@ export function StepConfigure() {
           targets={staffFactTargets ?? []}
           drafts={staffFacts ?? {}}
           setDrafts={setStaffFacts}
+          historyQuestions={historyQuestions ?? {}}
           withWrongField={generationMethod === 'template'}
         />
 

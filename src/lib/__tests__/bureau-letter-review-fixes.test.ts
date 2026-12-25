@@ -86,7 +86,7 @@ describe('earlier disputes after a new report import', () => {
   it('writes a first letter past an open possible match once staff say it is another item', async () => {
     reimported({ accountNumber: null, dateOpened: null });
     rows.set(disputes, [dispute({ sentAt: new Date('2026-12-10T12:00:00Z'), responseDeadline: new Date('2027-01-09T12:00:00Z') })]);
-    const prepared = await prepare({ round: 1, staffFacts: { 'new-1': { differentItem: true } } });
+    const prepared = await prepare({ round: 1, staffFacts: { 'new-1': { differentItem: { disputeIds: ['d1'] } } } });
     expect(prepared.templates['new-1']).toBe('first_dispute');
     expect(prepared.warnings.join(' ')).not.toMatch(/may be about/);
   });
@@ -94,7 +94,7 @@ describe('earlier disputes after a new report import', () => {
   it('never lets staff set aside a dispute that is certainly about the item', async () => {
     reimported();
     rows.set(disputes, [dispute({ sentAt: new Date('2026-12-10T12:00:00Z'), responseDeadline: new Date('2027-01-09T12:00:00Z') })]);
-    await expect(prepare({ staffFacts: { 'new-1': { differentItem: true } } })).rejects.toMatchObject({ missingFact: 'passed deadline' });
+    await expect(prepare({ staffFacts: { 'new-1': { differentItem: { disputeIds: ['d1'] } } } })).rejects.toMatchObject({ code: 'BUREAU_TEMPLATE_REFUSED' });
   });
 
   it('treats accounts of one company opened years apart as different', async () => {
@@ -181,13 +181,16 @@ describe('a combined earlier dispute', () => {
 
   it('writes the follow-up once staff give this item its own result', async () => {
     rows.set(disputes, [combined({ outcome: 'updated', responseReceivedAt: new Date('2026-10-20') })]);
-    expect((await prepare({ staffFacts: { 'new-1': { earlierResult: 'verified' } } })).templates['new-1']).toBe('method_of_verification');
-    expect((await prepare({ staffFacts: { 'new-1': { earlierResult: 'frivolous', frivolousReason: 'Too vague' } } })).templates['new-1']).toBe('frivolous_reply');
+    expect((await prepare({ staffFacts: { 'new-1': { earlierResult: { disputeId: 'd1', result: 'verified' } } } })).templates['new-1']).toBe('method_of_verification');
+    expect((await prepare({ staffFacts: { 'new-1': { earlierResult: { disputeId: 'd1', result: 'frivolous' }, frivolousReason: 'Too vague' } } })).templates['new-1']).toBe('frivolous_reply');
   });
 
-  it('keeps a result recorded for one item over what staff state', async () => {
+  it('refuses a staff earlierResult when the latest dispute is not a combined result', async () => {
     rows.set(disputes, [dispute({ negativeItemId: 'new-1', itemId: 'new-1', outcome: 'deleted' })]);
-    expect((await prepare({ staffFacts: { 'new-1': { earlierResult: 'verified' } } })).facts['new-1'].earlier[0].outcome).toBe('deleted');
+    await expect(prepare({ staffFacts: { 'new-1': { earlierResult: { disputeId: 'd1', result: 'verified' } } } })).rejects.toMatchObject({
+      code: 'BUREAU_TEMPLATE_REFUSED',
+      missingFact: 'response result',
+    });
   });
 
   it('applies a missed deadline to every item', async () => {
@@ -389,5 +392,35 @@ describe('saving a frivolous reply again', () => {
     const voice = (text: string) => lintGeneratedLetter(text, context).findings.filter(finding => finding.code === 'company_voice');
     expect(voice('You gave this reason: "It appears to be sent on behalf of the consumer by a third party".')).toEqual([]);
     expect(voice('I write on behalf of the consumer.')).toHaveLength(1);
+  });
+
+  it('still parses old stored facts without dispute ids and new stored facts with ids', async () => {
+    const { buildLetterContextSnapshot } = await import('@/lib/dispute-draft-generator');
+    const { buildLetterLintContextForDispute } = await import('@/lib/letter-lint-context');
+    const { encryptDisputeData } = await import('@/lib/db-encryption');
+    const oldFacts = encryptDisputeData({ disputedFields: JSON.stringify({ earlierResult: 'verified', differentItem: true, frivolousReason: 'Old bureau reason.' }) }).disputedFields;
+    const oldSnapshot = JSON.stringify({
+      version: 1,
+      reasonCodes: ['verification_required'],
+      items: [{ id: 'new-1', kind: 'tradeline', creditorName: 'Alpha Collections', bureauTemplateFacts: oldFacts }],
+    });
+    const oldContext = buildLetterLintContextForDispute({ reasonCodes: ['verification_required'], letterContextSnapshot: oldSnapshot });
+    expect(oldContext.quoted).toEqual(['Old bureau reason']);
+
+    const newSnapshot = buildLetterContextSnapshot({
+      reasonCodes: ['verification_required'],
+      items: [{
+        id: 'new-1',
+        kind: 'tradeline',
+        creditorName: 'Alpha Collections',
+        staffFacts: {
+          earlierResult: { disputeId: 'd1', result: 'frivolous' },
+          differentItem: { disputeIds: ['u1'] },
+          frivolousReason: 'New bureau reason.',
+        },
+      }],
+    });
+    const newContext = buildLetterLintContextForDispute({ reasonCodes: ['verification_required'], letterContextSnapshot: newSnapshot });
+    expect(newContext.quoted).toEqual(['New bureau reason']);
   });
 });

@@ -12,19 +12,24 @@ import {
   chooseBureauLetterTemplate,
   isBureauFollowUp,
   BureauTemplateRefusedError,
+  MAX_HISTORY_QUESTION_DISPUTE_IDS,
   type BureauItemKind,
   type BureauLetterFacts,
   type BureauLetterTemplate,
+  type BureauRefusalFact,
   type EarlierBureauDispute,
+  type HistoryDisputeRef,
+  type HistoryQuestion,
   type ReportingPeriod,
   type StaffItemFacts,
 } from '@/lib/bureau-letter-templates';
+import { EARLIER_ITEM_RESULTS } from '@/lib/earlier-item-results';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { factForLetter } from '@/lib/dispute-automation';
 import { DOCUMENT_TYPE_LABELS } from '@/lib/dispute-evidence';
 import { isBureauDispute } from '@/lib/dispute-policy-decision';
 import { getObsolescenceClock, daysUntilExpiration } from '@/lib/fcra-clock';
-import { businessDate } from '@/lib/letter-rendering/letter-dates';
+import { businessDate, formatCalendarDate } from '@/lib/letter-rendering/letter-dates';
 import { citedInChain, loadNewFacts } from '@/lib/new-facts';
 import { loadEffectiveNegativeItems } from '@/lib/report-view/effective-items';
 
@@ -116,18 +121,18 @@ function matchDispute(row: DisputeRow, item: BureauFactsItem, bureau: string, ac
   return accounts ? matchAccount(priorItems(row), item.id, bureau, accounts) : { level: null, priorIds: [] };
 }
 
-async function loadClientAccounts(clientId: string): Promise<ClientAccounts> {
+async function loadClientAccounts(reader: BureauHistoryDbReader, clientId: string): Promise<ClientAccounts> {
   const [items, accounts] = await Promise.all([
-    db.select().from(negativeItems).where(eq(negativeItems.clientId, clientId)),
-    db.select().from(creditAccounts).where(eq(creditAccounts.clientId, clientId)),
+    reader.select().from(negativeItems).where(eq(negativeItems.clientId, clientId)),
+    reader.select().from(creditAccounts).where(eq(creditAccounts.clientId, clientId)),
   ]);
   return { items: items.filter(row => row.clientId === clientId), accounts: accounts.filter(row => row.clientId === clientId) };
 }
 
-async function loadNamedRows(clientId: string): Promise<NamedRow[]> {
+async function loadNamedRows(reader: BureauHistoryDbReader, clientId: string): Promise<NamedRow[]> {
   const [inquiries, personal] = await Promise.all([
-    db.select().from(inquiryDisputes).where(eq(inquiryDisputes.clientId, clientId)),
-    db.select().from(personalInfoDisputes).where(eq(personalInfoDisputes.clientId, clientId)),
+    reader.select().from(inquiryDisputes).where(eq(inquiryDisputes.clientId, clientId)),
+    reader.select().from(personalInfoDisputes).where(eq(personalInfoDisputes.clientId, clientId)),
   ]);
   return [
     ...inquiries.map((row): NamedRow => ({
@@ -206,41 +211,296 @@ async function loadItemNewFacts(clientId: string, itemId: string, bureau: string
   return { statements, evidence };
 }
 
-export async function loadBureauLetterFacts(input: LoadBureauLetterFactsInput): Promise<{
-  facts: Record<string, BureauLetterFacts>;
-  evidence: Record<string, BureauEvidence>;
-}> {
+interface ItemHistoryRefs {
+  lastDispute?: HistoryDisputeRef;
+  uncertainDisputes: HistoryDisputeRef[];
+  basis: HistoryBasis;
+}
+
+interface PendingRefusal {
+  itemId: string;
+  missingFact: BureauRefusalFact;
+  message: string;
+  question?: HistoryQuestion;
+}
+
+function historyChangedMessage(itemLabel: string, dates: string[]): string {
+  const uniqueDates = [...new Set(dates.map(date => formatCalendarDate(date)))];
+  if (uniqueDates.length === 1) {
+    return `${itemLabel}'s dispute history changed since you answered. Check the dispute sent on ${uniqueDates[0]} and answer again.`;
+  }
+  if (uniqueDates.length > 1) {
+    return `${itemLabel}'s dispute history changed since you answered. Check the disputes sent on ${uniqueDates.join('; ')} and answer again.`;
+  }
+  return `${itemLabel}'s dispute history changed since you answered. Review its dispute history and try again.`;
+}
+
+export type BureauHistoryDbReader = Pick<typeof db, 'select'>;
+
+export interface MatchedItemHistory {
+  certainEntries: Array<{ row: DisputeRow; match: ItemMatch }>;
+  uncertainEntries: Array<{ row: DisputeRow; match: ItemMatch }>;
+  chain: DisputeRow[];
+  priorIds: string[];
+  earlier: EarlierBureauDispute[];
+  rawPossibleEarlier: EarlierBureauDispute[];
+  lastEntry: { row: DisputeRow; match: ItemMatch } | undefined;
+  last: EarlierBureauDispute | undefined;
+  lastDispute: HistoryDisputeRef | undefined;
+  uncertainDisputes: HistoryDisputeRef[];
+}
+
+/** The certain earlier disputes a letter was written from, kept with staff's answers so a later change is noticed. */
+export interface HistoryBasis {
+  disputeIds: string[];
+  /** The recorded result of the latest one, before any answer of staff's; null when there is none. */
+  lastOutcome: string | null;
+}
+
+export function historyBasisOf(matched: Pick<MatchedItemHistory, 'certainEntries' | 'last'>): HistoryBasis {
+  const outcome = matched.last?.outcome ?? null;
+  return {
+    disputeIds: matched.certainEntries.map(entry => entry.row.id),
+    // Recording that no response came says what the letter already says of an unanswered dispute.
+    lastOutcome: outcome === 'unanswered' ? 'no_response' : outcome,
+  };
+}
+
+/** True only when the item's certain history is still the one the letter was written from. */
+export function isHistoryBasisCurrent(raw: unknown, matched: Pick<MatchedItemHistory, 'certainEntries' | 'last'>): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const { disputeIds, lastOutcome } = raw as Partial<Record<keyof HistoryBasis, unknown>>;
+  if (!Array.isArray(disputeIds)) return false;
+  const current = historyBasisOf(matched);
+  return lastOutcome === current.lastOutcome
+    && disputeIds.length === current.disputeIds.length
+    && current.disputeIds.every((id, index) => disputeIds[index] === id);
+}
+
+export function parseDifferentItemIds(raw: unknown): Set<string> | null {
+  if (!raw || typeof raw !== 'object' || !('disputeIds' in raw)) return null;
+  const { disputeIds } = raw as { disputeIds?: unknown };
+  if (!Array.isArray(disputeIds) || disputeIds.length === 0) return null;
+  const trimmed: string[] = [];
+  for (const id of disputeIds) {
+    if (typeof id !== 'string' || id.trim().length === 0) return null;
+    trimmed.push(id.trim());
+  }
+  return new Set(trimmed);
+}
+
+export function parseEarlierResultAnswer(raw: unknown): { disputeId: string; result: (typeof EARLIER_ITEM_RESULTS)[number] } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { disputeId, result } = raw as { disputeId?: unknown; result?: unknown };
+  if (typeof disputeId !== 'string' || disputeId.trim().length === 0) return null;
+  if (typeof result !== 'string' || !EARLIER_ITEM_RESULTS.includes(result as (typeof EARLIER_ITEM_RESULTS)[number])) return null;
+  return { disputeId: disputeId.trim(), result: result as (typeof EARLIER_ITEM_RESULTS)[number] };
+}
+
+/** True only when the answer names the last certain earlier dispute and that dispute is still `combined_result`. */
+export function isEarlierResultAnswerCurrent(
+  raw: unknown,
+  matched: Pick<MatchedItemHistory, 'lastEntry' | 'last'>,
+): { current: true; result: (typeof EARLIER_ITEM_RESULTS)[number] } | { current: false } {
+  const answered = parseEarlierResultAnswer(raw);
+  if (
+    answered !== null
+    && matched.lastEntry !== undefined
+    && matched.last?.outcome === 'combined_result'
+    && answered.disputeId === matched.lastEntry.row.id
+  ) {
+    return { current: true, result: answered.result };
+  }
+  return { current: false };
+}
+
+/** True only when the answer's dispute ids match the current uncertain matches exactly. */
+export function isDifferentItemAnswerCurrent(
+  raw: unknown,
+  matched: Pick<MatchedItemHistory, 'uncertainDisputes'>,
+): { current: true } | { current: false; answeredIds: Set<string> | null } {
+  const answeredIds = parseDifferentItemIds(raw);
+  const currentUncertainIds = new Set(matched.uncertainDisputes.map(entry => entry.id));
+  const exactMatch = answeredIds !== null
+    && currentUncertainIds.size > 0
+    && answeredIds.size === currentUncertainIds.size
+    && [...answeredIds].every(id => currentUncertainIds.has(id));
+  return exactMatch ? { current: true } : { current: false, answeredIds };
+}
+
+/**
+ * Loads the client's current sent bureau disputes for one bureau and matches each item using the
+ * shared generate-time and send-time matching rules. Pass `excludeDisputeIds` so a draft being
+ * sent (and sibling drafts sent in the same action) never count as newer history.
+ */
+export async function loadBureauHistoryMatches(
+  reader: BureauHistoryDbReader,
+  input: {
+    clientId: string;
+    bureau: string;
+    items: BureauFactsItem[];
+    excludeDisputeIds?: ReadonlySet<string>;
+  },
+): Promise<Record<string, MatchedItemHistory>> {
   const bureau = input.bureau.trim().toLowerCase();
-  const sent = await db.select().from(disputes)
+  const sent = await reader.select().from(disputes)
     .where(and(eq(disputes.clientId, input.clientId), isNotNull(disputes.sentAt)));
   const history = sent
     .filter(row => row.clientId === input.clientId && row.sentAt
-      && row.bureau.toLowerCase() === bureau && isBureauDispute(row))
-    .sort((a, b) => a.sentAt!.getTime() - b.sentAt!.getTime());
+      && row.bureau.toLowerCase() === bureau && isBureauDispute(row)
+      && !input.excludeDisputeIds?.has(row.id))
+    // Same-moment sends (a day entered by hand is stored as noon) still need one agreed latest dispute.
+    .sort((a, b) => a.sentAt!.getTime() - b.sentAt!.getTime()
+      || (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0)
+      || a.id.localeCompare(b.id));
   const outcomes = history.length > 0
-    ? await db.select().from(disputeOutcomes).where(inArray(disputeOutcomes.disputeId, history.map(row => row.id)))
+    ? await reader.select().from(disputeOutcomes).where(inArray(disputeOutcomes.disputeId, history.map(row => row.id)))
     : [];
-  const periods = await loadReportingPeriods(input.clientId, input.items.filter(item => item.kind === 'tradeline').map(item => item.id), input.now);
 
   const needsAccounts = history.some(row => input.items.some(item => item.kind === 'tradeline' && !covers(row, item)));
-  const accounts = needsAccounts ? await loadClientAccounts(input.clientId) : null;
+  const accounts = needsAccounts ? await loadClientAccounts(reader, input.clientId) : null;
   const needsNamed = history.some(row => input.items.some(item => (item.kind === 'inquiry' || item.kind === 'personal_info') && !covers(row, item)));
-  const named = needsNamed ? await loadNamedRows(input.clientId) : [];
+  const named = needsNamed ? await loadNamedRows(reader, input.clientId) : [];
+
+  const matchedByItem: Record<string, MatchedItemHistory> = {};
+  for (const item of input.items) {
+    const matches = history.map(row => ({ row, match: matchDispute(row, item, bureau, accounts, named) }));
+    const certainEntries = matches.filter(entry => entry.match.level === 'certain');
+    const uncertainEntries = matches.filter(entry => entry.match.level === 'uncertain');
+    const chain = certainEntries.map(entry => entry.row);
+    const priorIds = [...new Set(certainEntries.flatMap(entry => entry.match.priorIds))];
+    const earlier = chain.map(row => earlierDispute(row, [item.id, ...priorIds], bureau, outcomes));
+    const rawPossibleEarlier = uncertainEntries.map(entry => earlierDispute(entry.row, [item.id], bureau, outcomes));
+    const uncertainDisputes: HistoryDisputeRef[] = uncertainEntries.map((entry, index) => ({
+      id: entry.row.id,
+      sentDate: rawPossibleEarlier[index].date,
+    }));
+    const lastEntry = certainEntries.at(-1);
+    const last = earlier.at(-1);
+    const lastDispute: HistoryDisputeRef | undefined = lastEntry && last
+      ? { id: lastEntry.row.id, sentDate: last.date }
+      : undefined;
+    matchedByItem[item.id] = {
+      certainEntries,
+      uncertainEntries,
+      chain,
+      priorIds,
+      earlier,
+      rawPossibleEarlier,
+      lastEntry,
+      last,
+      lastDispute,
+      uncertainDisputes,
+    };
+  }
+  return matchedByItem;
+}
+
+function mergeRefusalQuestions(refusals: PendingRefusal[]): HistoryQuestion[] {
+  const byKey = new Map<string, HistoryQuestion>();
+  for (const refusal of refusals) {
+    if (!refusal.question) continue;
+    const key = `${refusal.question.itemId}:${refusal.question.bureau}:${refusal.question.kind}`;
+    const existing = byKey.get(key);
+    if (!existing || (refusal.question.historyChanged && !existing.historyChanged)) {
+      byKey.set(key, refusal.question);
+    }
+  }
+  return [...byKey.values()];
+}
+
+async function loadBureauLetterFactsInternal(input: LoadBureauLetterFactsInput): Promise<{
+  bureau: string;
+  facts: Record<string, BureauLetterFacts>;
+  evidence: Record<string, BureauEvidence>;
+  historyRefs: Record<string, ItemHistoryRefs>;
+  staleRefusals: PendingRefusal[];
+}> {
+  const bureau = input.bureau.trim().toLowerCase();
+  const today = businessDate(input.now);
+  const matchedByItem = await loadBureauHistoryMatches(db, {
+    clientId: input.clientId,
+    bureau,
+    items: input.items,
+  });
+  const periods = await loadReportingPeriods(input.clientId, input.items.filter(item => item.kind === 'tradeline').map(item => item.id), input.now);
 
   const facts: Record<string, BureauLetterFacts> = {};
   const evidence: Record<string, BureauEvidence> = {};
+  const historyRefs: Record<string, ItemHistoryRefs> = {};
+  const staleRefusals: PendingRefusal[] = [];
+
   for (const item of input.items) {
-    const matches = history.map(row => ({ row, match: matchDispute(row, item, bureau, accounts, named) }));
+    const matched = matchedByItem[item.id];
     const staff = input.staffFacts?.[item.id] ?? {};
-    const chain = matches.filter(entry => entry.match.level === 'certain').map(entry => entry.row);
-    // Staff checked the possible matches and said they are about another item.
-    const possibleEarlier = staff.differentItem ? [] : matches.filter(entry => entry.match.level === 'uncertain')
-      .map(entry => earlierDispute(entry.row, [item.id], bureau, outcomes));
-    const priorIds = [...new Set(matches.filter(entry => entry.match.level === 'certain').flatMap(entry => entry.match.priorIds))];
-    const earlier = chain.map(row => earlierDispute(row, [item.id, ...priorIds], bureau, outcomes));
-    // One result was recorded for several items: staff read this item's own from the bureau's response.
-    const last = earlier.at(-1);
-    if (last?.outcome === 'combined_result' && staff.earlierResult) last.outcome = staff.earlierResult;
+    const { chain, priorIds, earlier, rawPossibleEarlier, last, lastDispute, uncertainDisputes } = matched;
+    historyRefs[item.id] = { lastDispute, uncertainDisputes, basis: historyBasisOf(matched) };
+
+    const obsoleteChosen = (input.reasonCodesByItem && Object.hasOwn(input.reasonCodesByItem, item.id) ? input.reasonCodesByItem[item.id] : input.reasonCodes).includes('obsolete');
+    const reportingPeriod = periods.get(item.id);
+    const findings = input.findingsByItem?.[item.id] ?? [];
+
+    // Validate differentItem against the current uncertain matches: every uncertain match must be named, and nothing else.
+    let possibleEarlier = rawPossibleEarlier;
+    if (staff.differentItem !== undefined) {
+      const check = isDifferentItemAnswerCurrent(staff.differentItem, matched);
+      if (check.current) {
+        possibleEarlier = [];
+      } else {
+        const uncovered = uncertainDisputes.filter(entry => !check.answeredIds?.has(entry.id));
+        const citedDates = (uncovered.length > 0 ? uncovered : uncertainDisputes).map(entry => entry.sentDate);
+        const rawChoice = chooseBureauLetterTemplate({
+          today,
+          earlier,
+          possibleEarlier: rawPossibleEarlier,
+          round: input.round,
+          requestedType: input.requestedDisputeType ?? undefined,
+          newFacts: [],
+          staff,
+          reportingPeriod,
+          obsoleteChosen,
+          findings,
+        }, item.label);
+        const stillNeedsDifferentItem = 'missingFact' in rawChoice && rawChoice.questionKind === 'different_item';
+        const answerableDisputes = stillNeedsDifferentItem && uncertainDisputes.length <= MAX_HISTORY_QUESTION_DISPUTE_IDS
+          ? uncertainDisputes
+          : [];
+        staleRefusals.push({
+          itemId: item.id,
+          missingFact: stillNeedsDifferentItem ? rawChoice.missingFact : 'response result',
+          message: historyChangedMessage(item.label, citedDates),
+          question: {
+            itemId: item.id,
+            bureau,
+            kind: 'different_item',
+            disputes: answerableDisputes,
+            historyChanged: true,
+          },
+        });
+      }
+    }
+
+    // Validate earlierResult against the LAST earlier dispute: its id must match and it must still be a combined result.
+    if (staff.earlierResult !== undefined) {
+      const check = isEarlierResultAnswerCurrent(staff.earlierResult, matched);
+      if (check.current && last) {
+        last.outcome = check.result;
+      } else {
+        staleRefusals.push({
+          itemId: item.id,
+          missingFact: 'response result',
+          message: historyChangedMessage(item.label, last ? [last.date] : []),
+          question: {
+            itemId: item.id,
+            bureau,
+            kind: 'earlier_result',
+            disputes: last?.outcome === 'combined_result' && lastDispute ? [lastDispute] : [],
+            historyChanged: true,
+          },
+        });
+      }
+    }
+
     let newFacts: string[] = [];
     if (item.kind === 'tradeline' && earlier.at(-1)?.outcome === 'verified') {
       const loaded = await loadItemNewFacts(input.clientId, item.id, bureau, chain, priorIds);
@@ -248,17 +508,32 @@ export async function loadBureauLetterFacts(input: LoadBureauLetterFactsInput): 
       evidence[item.id] = loaded.evidence;
     }
     facts[item.id] = {
-      today: businessDate(input.now),
+      today,
       earlier,
       possibleEarlier,
       round: input.round,
       requestedType: input.requestedDisputeType ?? undefined,
       newFacts,
       staff,
-      reportingPeriod: periods.get(item.id),
-      obsoleteChosen: (input.reasonCodesByItem && Object.hasOwn(input.reasonCodesByItem, item.id) ? input.reasonCodesByItem[item.id] : input.reasonCodes).includes('obsolete'),
-      findings: input.findingsByItem?.[item.id] ?? [],
+      reportingPeriod,
+      obsoleteChosen,
+      findings,
     };
+  }
+  return { bureau, facts, evidence, historyRefs, staleRefusals };
+}
+
+export async function loadBureauLetterFacts(input: LoadBureauLetterFactsInput): Promise<{
+  facts: Record<string, BureauLetterFacts>;
+  evidence: Record<string, BureauEvidence>;
+}> {
+  const { facts, evidence, staleRefusals } = await loadBureauLetterFactsInternal(input);
+  if (staleRefusals.length > 0) {
+    throw new BureauTemplateRefusedError(
+      staleRefusals[0].missingFact,
+      staleRefusals.map(refusal => refusal.message).join(' '),
+      mergeRefusalQuestions(staleRefusals),
+    );
   }
   return { facts, evidence };
 }
@@ -266,6 +541,8 @@ export async function loadBureauLetterFacts(input: LoadBureauLetterFactsInput): 
 export interface PreparedBureauLetter {
   facts: Record<string, BureauLetterFacts>;
   templates: Record<string, BureauLetterTemplate>;
+  /** Saved with a letter that carries staff's history answers. */
+  historyBasis: Record<string, HistoryBasis>;
   warnings: string[];
   /** True when any item's letter is more than a first dispute: the template writes it. */
   followUp: boolean;
@@ -277,12 +554,34 @@ export interface PreparedBureauLetter {
 
 /** Loads the facts and picks each item's template, or throws `BureauTemplateRefusedError` before anything is written. */
 export async function prepareBureauLetter(input: LoadBureauLetterFactsInput): Promise<PreparedBureauLetter> {
-  const { facts, evidence } = await loadBureauLetterFacts(input);
-  const prepared: PreparedBureauLetter = { facts, templates: {}, warnings: [], followUp: false, enclosures: [], documentIds: [], evidencePacketIds: [] };
+  const { bureau, facts, evidence, historyRefs, staleRefusals } = await loadBureauLetterFactsInternal(input);
+  const prepared: PreparedBureauLetter = { facts, templates: {}, historyBasis: {}, warnings: [], followUp: false, enclosures: [], documentIds: [], evidencePacketIds: [] };
+  const templateRefusals: PendingRefusal[] = [];
+
   for (const item of input.items) {
     const choice = chooseBureauLetterTemplate(facts[item.id], item.label);
-    if ('missingFact' in choice) throw new BureauTemplateRefusedError(choice.missingFact, choice.message);
+    if ('missingFact' in choice) {
+      const alreadyStale = choice.questionKind
+        ? staleRefusals.some(refusal => refusal.itemId === item.id && refusal.question?.kind === choice.questionKind)
+        : false;
+      if (!alreadyStale) {
+        const refs = historyRefs[item.id];
+        const tooManyUncertain = choice.questionKind === 'different_item'
+          && Boolean(refs && refs.uncertainDisputes.length > MAX_HISTORY_QUESTION_DISPUTE_IDS);
+        const question: HistoryQuestion | undefined = choice.questionKind === 'earlier_result' && refs?.lastDispute
+          ? { itemId: item.id, bureau, kind: 'earlier_result', disputes: [refs.lastDispute] }
+          : choice.questionKind === 'different_item' && refs && refs.uncertainDisputes.length > 0 && !tooManyUncertain
+            ? { itemId: item.id, bureau, kind: 'different_item', disputes: refs.uncertainDisputes }
+            : undefined;
+        const message = tooManyUncertain
+          ? `Too many earlier disputes (${refs!.uncertainDisputes.length}) may be about ${item.label}. Record responses on those earlier disputes before sending another.`
+          : choice.message;
+        templateRefusals.push({ itemId: item.id, missingFact: choice.missingFact, message, question });
+      }
+      continue;
+    }
     prepared.templates[item.id] = choice.template;
+    prepared.historyBasis[item.id] = historyRefs[item.id].basis;
     if (choice.warning) prepared.warnings.push(choice.warning);
     prepared.followUp ||= isBureauFollowUp(facts[item.id]);
     if (choice.template !== 'new_evidence') continue;
@@ -292,6 +591,15 @@ export async function prepareBureauLetter(input: LoadBureauLetterFactsInput): Pr
       prepared.enclosures.push({ documentType: document.documentType, documentName: document.documentName });
     }
     prepared.evidencePacketIds.push(...(evidence[item.id]?.packetIds ?? []));
+  }
+
+  const allRefusals = [...staleRefusals, ...templateRefusals];
+  if (allRefusals.length > 0) {
+    throw new BureauTemplateRefusedError(
+      allRefusals[0].missingFact,
+      allRefusals.map(refusal => refusal.message).join(' '),
+      mergeRefusalQuestions(allRefusals),
+    );
   }
   return prepared;
 }

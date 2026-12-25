@@ -27,6 +27,7 @@ vi.mock('@/db/client', () => ({
   db: dbMock,
 }));
 // The engagement lock + first-package event inside the mark-sent transaction is covered in first-dispute-package.test.ts.
+vi.mock('@/lib/disputes/history-lock', () => ({ lockClientDisputeHistory: vi.fn() }));
 vi.mock('@/lib/disputes/first-dispute-package', () => ({ recordFirstDisputePackage: recordFirstMock }));
 vi.mock('@/lib/compliance-gate-sync', () => ({ syncComplianceGateStatus: gateMock }));
 

@@ -116,6 +116,28 @@ describe('Letter Studio state routes', () => {
     expect(body.revisions[0].lint_findings).toEqual([{ code: 'threat_language', severity: 'warn' }]);
   });
 
+  it('tells staff when an unsent letter rests on history that changed, and checks no sent letter', async () => {
+    const facts = JSON.stringify({ earlierResult: { disputeId: 'old-1', result: 'verified' } });
+    const stale = {
+      ...dispute, clientId: 'client-1', letterTemplateId: null, itemKind: 'tradeline', escalationPath: 'bureau',
+      letterContextSnapshot: JSON.stringify({ version: 1, reasonCodes: ['verification_required'], items: [{ id: 'item-1', kind: 'tradeline', creditorName: 'Acme Bank', bureauTemplateFacts: facts }] }),
+    };
+    const get = async () => {
+      const { GET } = await import('@/app/api/workspace/disputes/[id]/letter/route');
+      const response = await GET(new NextRequest('http://localhost/api/workspace/disputes/dispute-1/letter'), { params: Promise.resolve({ id: 'dispute-1' }) });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    // The dispute the answer was about is no longer the client's history.
+    dbMock.select.mockReturnValueOnce(query([stale])).mockReturnValueOnce(query([])).mockReturnValueOnce({ from: () => ({ where: async () => [] }) });
+    expect((await get()).history_issue).toMatch(/history this letter relies on has changed/);
+
+    dbMock.select.mockReset();
+    dbMock.select.mockReturnValueOnce(query([{ ...stale, status: 'sent', sentAt: new Date('2026-12-01') }])).mockReturnValueOnce(query([]));
+    expect((await get()).history_issue).toBeNull();
+    expect(dbMock.select).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the revision history and number when the current letter cannot be read', async () => {
     const unreadable = `v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}`;
     dbMock.select

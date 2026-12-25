@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { useGenerateDisputeLetters } from '../useGenerateDisputeLetters';
+import { BureauHistoryRefusalError } from '../../services/historyQuestions';
 import type { LetterGenerationRequestPlan } from '../../types/letter-generation';
 
 const request = {
@@ -151,5 +152,24 @@ describe('useGenerateDisputeLetters', () => {
     await act(async () => { await result.current.generateLetters(); });
 
     expect(payloadInputs[0]).toMatchObject({ disputeCycleId: 'cycle-1', itemBureaus: { 'item-1': ['experian'] } });
+  });
+
+  it('forwards BureauHistoryRefusalError questions without clearing other bureaus', async () => {
+    const onHistoryRefusal = vi.fn();
+    const q1 = [{ itemId: 'item-1', bureau: 'experian', kind: 'earlier_result' as const, disputes: [{ id: 'd1', sentDate: '2026-10-01' }] }];
+    const q2 = [{ itemId: 'item-1', bureau: 'equifax', kind: 'different_item' as const, disputes: [{ id: 'u1', sentDate: '2026-10-05' }] }];
+    const generateLettersFromPlan = vi.fn(async (_requests, opts) => {
+      opts?.onError?.(new BureauHistoryRefusalError('Choose result', q1), { ...request, bureau: 'experian' });
+      opts?.onError?.(new BureauHistoryRefusalError('Confirm different item', q2), { ...request, bureau: 'equifax' });
+      return { letters: [] };
+    });
+    const { result } = renderHook(() => useGenerateDisputeLetters(options({ generateLettersFromPlan, onHistoryRefusal })));
+
+    await act(async () => { await result.current.generateLetters(); });
+
+    expect(onHistoryRefusal).toHaveBeenNthCalledWith(1, q1);
+    expect(onHistoryRefusal).toHaveBeenNthCalledWith(2, q2);
+    expect(result.current.generationFailure).toContain('experian');
+    expect(result.current.generationFailure).toContain('equifax');
   });
 });

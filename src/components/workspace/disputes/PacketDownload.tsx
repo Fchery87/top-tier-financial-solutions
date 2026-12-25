@@ -26,9 +26,16 @@ export function PacketDownload({ target, disabled }: { target: Target; disabled?
       if (!response.ok) {
         const data = await response.json();
         setPreview(data.code === 'CANCELLATION_WINDOW_OPEN');
-        const details = data.issues?.map((issue: { missing?: string; filename?: string; code: string }) =>
-          issue.filename ? `Unsupported file: ${issue.filename}` : issue.missing ? `Missing: ${issue.missing.replaceAll('_', ' ')}` : 'Check the saved letter and mailing address.');
-        const text = [data.error, ...(details ?? data.blocking_checks ?? [])].join(' ');
+        const details = data.issues?.map((issue: { missing?: string; filename?: string; message?: string; code: string }) =>
+          issue.filename
+            ? `Unsupported file: ${issue.filename}`
+            : issue.missing
+              ? `Missing: ${issue.missing.replaceAll('_', ' ')}`
+              : issue.message || 'Check the saved letter and mailing address.');
+        const uniqueDetails = details
+          ? [...new Set(details as string[])].filter(detail => detail !== data.error)
+          : (data.blocking_checks ?? []);
+        const text = [data.error, ...uniqueDetails].filter(Boolean).join(' ');
         setMessage(text);
         toast.error(text);
         return;

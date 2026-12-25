@@ -1,12 +1,14 @@
 import { isBureauDispute, isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { NextRequest, NextResponse } from 'next/server';
 import { assertSubmissionAllowed, disputeRefusalResponse, submitDispute, type SubmissionPreflight } from '@/lib/disputes/create-and-submit';
+import { assertDraftHistoryAnswersCurrent } from '@/lib/disputes/draft-history-freshness';
+import { lockClientDisputeHistory } from '@/lib/disputes/history-lock';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
 import { clients, disputes, negativeItems, disputeOutcomes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, notInArray, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { decryptNegativeItemData, DECRYPTION_FAILED, encryptCreditorName, readableCreditorName, readableLetterContent } from '@/lib/db-encryption';
 import { isAnnualDisclosureDispute, lockAnnualDisclosureForSend } from '@/lib/disputes/annual-disclosure';
@@ -329,6 +331,10 @@ export async function PUT(
     // a refused send leaves no letter revision behind.
     let preflight: SubmissionPreflight | undefined;
     if (sendingNow) preflight = await assertSubmissionAllowed(currentDispute);
+    const markingReady = !markingSent && isUnsent && status === 'ready';
+    if (markingReady && letterContent !== undefined) {
+      await assertDraftHistoryAnswersCurrent(db, [currentDispute]);
+    }
 
     if (letterContent !== undefined && !sendingNow) {
       const letterResult = await saveDisputeLetter({
@@ -518,6 +524,7 @@ export async function PUT(
           reasonCodes: disputes.reasonCodes,
           submissionMethod: disputes.submissionMethod,
           trackingNumber: disputes.trackingNumber,
+          letterContextSnapshot: disputes.letterContextSnapshot,
         })
         .from(disputes)
         .where(eq(disputes.id, id))
@@ -537,7 +544,18 @@ export async function PUT(
           || (locked.trackingNumber !== undefined && trackingNumber !== undefined && (trackingNumber || null) !== (locked.trackingNumber || null));
         if (differs) throw new DisputeChangedError();
       }
-      const latest = { ...currentDispute, ...locked };
+      const latest = {
+        ...currentDispute,
+        ...locked,
+        letterContextSnapshot: locked && locked.letterContextSnapshot !== undefined
+          ? locked.letterContextSnapshot
+          : currentDispute.letterContextSnapshot,
+      };
+      if (sendingNow && latest.letterContextSnapshot !== currentDispute.letterContextSnapshot) {
+        await assertDraftHistoryAnswersCurrent(tx, [latest]);
+      } else if (markingReady && !locked?.sentAt) {
+        await assertDraftHistoryAnswersCurrent(tx, [latest]);
+      }
       // The same checks as above, on the locked row: a response may have been recorded, or the deadline extended,
       // since. An annual-disclosure date computed above still counts when it is the later one.
       if (outcome === 'no_response') {
@@ -602,10 +620,8 @@ export async function PUT(
     if (markingSent) {
       await submitDispute({
         dispute: {
+          ...currentDispute,
           id,
-          clientId: currentDispute.clientId,
-          serviceEngagementId: currentDispute.serviceEngagementId,
-          sentAt: currentDispute.sentAt,
           alreadySent: !isUnsent,
         },
         updateData,
@@ -624,6 +640,11 @@ export async function PUT(
       });
     } else {
       await db.transaction(async (tx) => {
+        // Before the dispute lock, as in submitDispute: neither a send nor a recorded result may slip in between the
+        // history check of a letter being marked ready and its update.
+        if (markingReady || outcome !== undefined || responseReceivedAt !== undefined) {
+          await lockClientDisputeHistory(tx, currentDispute.clientId);
+        }
         await underDisputeLock(tx);
         await tx.update(disputes).set(updateData).where(eq(disputes.id, id));
       });
@@ -785,8 +806,12 @@ export async function DELETE(
       return NextResponse.json({ error: 'Sent or resolved disputes cannot be deleted' }, { status: 409 });
     }
 
-    await db.transaction(async (tx) => {
-      await tx.delete(disputes).where(eq(disputes.id, id));
+    const deleted = await db.transaction(async (tx) => {
+      // It may have been sent since it was read; a sent dispute is part of the client's history.
+      const [removed] = await tx.delete(disputes)
+        .where(and(eq(disputes.id, id), isNull(disputes.sentAt), or(isNull(disputes.status), notInArray(disputes.status, ['sent', 'resolved']))))
+        .returning({ id: disputes.id });
+      if (!removed) return false;
       await recordAdminActivity(tx, {
         actorUserId: adminUser.id,
         action: 'dispute.deleted',
@@ -794,7 +819,11 @@ export async function DELETE(
         subjectId: id,
         metadata: { clientId: dispute.clientId, status: dispute.status },
       });
+      return true;
     });
+    if (!deleted) {
+      return NextResponse.json({ error: 'This dispute was sent or removed while you were deleting it. Reload and check it.' }, { status: 409 });
+    }
 
     // Deleting the cycle's last unsent letter can complete the cycle (ready -> sent).
     await moveCycleAfterSentChange(dispute.disputeCycleId, adminUser.id);

@@ -11,10 +11,12 @@ const mocks = vi.hoisted(() => ({
   syncStatus: vi.fn(),
   recordFirst: vi.fn(),
   lockShared: vi.fn(),
+  lockHistory: vi.fn(),
 }));
 
 vi.mock('@/db/client', () => ({ db: { transaction: mocks.transaction } }));
 vi.mock('@/lib/compliance-gate-sync', () => ({ syncComplianceGateStatus: mocks.syncStatus }));
+vi.mock('@/lib/disputes/history-lock', () => ({ lockClientDisputeHistory: mocks.lockHistory }));
 vi.mock('@/lib/disputes/first-dispute-package', () => ({ recordFirstDisputePackage: mocks.recordFirst }));
 vi.mock('@/lib/engagement-active', () => ({
   ENGAGEMENT_NOT_ACTIVE_CODE: 'ENGAGEMENT_NOT_ACTIVE',
@@ -64,6 +66,8 @@ describe('submitDispute', () => {
       engagementId: 'eng-1', clientId: 'client-1', disputeId: 'dispute-1', occurredAt: sentAt, recordedById: 'staff-1', requireRestoration: true,
     }));
     expect(mocks.recordFirst.mock.invocationCallOrder[0]).toBeLessThan(mocks.update.mock.invocationCallOrder[0]);
+    expect(mocks.lockHistory).toHaveBeenCalledWith(expect.anything(), 'client-1');
+    expect(mocks.lockHistory.mock.invocationCallOrder[0]).toBeLessThan(mocks.recordFirst.mock.invocationCallOrder[0]);
   });
 
   it('a second send creates no second event (the helper reports the existing one) and still writes the dispute', async () => {
@@ -192,6 +196,35 @@ describe('submitDispute', () => {
       dispute: { ...dispute, sentAt: new Date('2026-03-01T00:00:00.000Z') }, updateData: {}, actorUserId: 'staff-1',
     }));
     expect(response.status).toBe(409);
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses 409 STALE_HISTORY_ANSWER inside afterLock before writing when a bureau draft history answer is stale', async () => {
+    const { STALE_HISTORY_ANSWER_CODE, STALE_HISTORY_ANSWER_MESSAGE } = await import('@/lib/disputes/draft-history-freshness');
+    const { submitDispute } = await import('@/lib/disputes/create-and-submit');
+    mocks.recordFirst.mockImplementation(async (tx: unknown, input: { afterLock: (t: unknown) => Promise<void> }) => {
+      await input.afterLock(tx);
+      return { kind: 'created', event: { id: 'event-1' } };
+    });
+    const staleSnapshot = JSON.stringify({
+      version: 1,
+      reasonCodes: ['wrong_balance'],
+      items: [{
+        id: 'item-1',
+        kind: 'tradeline',
+        bureau: 'experian',
+        creditorName: 'Alpha',
+        // Older stored answer without dispute id is always refused at send time.
+        bureauTemplateFacts: JSON.stringify({ earlierResult: 'verified' }),
+      }],
+    });
+    const response = await refusal(submitDispute({
+      dispute: { ...dispute, bureau: 'experian', letterContextSnapshot: staleSnapshot },
+      updateData: { status: 'sent', sentAt },
+      actorUserId: 'staff-1',
+    }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ code: STALE_HISTORY_ANSWER_CODE, error: STALE_HISTORY_ANSWER_MESSAGE });
     expect(mocks.update).not.toHaveBeenCalled();
   });
 });

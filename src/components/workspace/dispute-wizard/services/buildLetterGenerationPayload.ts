@@ -186,15 +186,21 @@ function staffFactsField(
 ): { staffFactsByItem?: Record<string, StaffItemFacts> } {
   if (input.targetRecipient !== 'bureau') return {};
   const facts = entries.flatMap((entry): Array<[string, StaffItemFacts]> => {
-    const draft = input.staffFacts?.[staffFactKey(entry.payload.id, bureau)];
+    const key = staffFactKey(entry.payload.id, bureau);
+    const draft = input.staffFacts?.[key];
     if (!draft) return [];
+    const questions = input.historyQuestions?.[key];
     // Only a template letter states a wrong field; the frivolous reason also decides whether a letter is allowed.
     const complete = input.generationMethod === 'template' && typed(draft.field) && typed(draft.reported) && typed(draft.accurate);
+    const earlierDisputeId = questions?.earlierResult?.disputes[0]?.id?.trim();
+    const differentItemIds = (questions?.differentItem?.disputes ?? [])
+      .map(dispute => dispute.id.trim())
+      .filter(Boolean);
     const item: StaffItemFacts = {
       ...(complete ? { wrongField: { field: typed(draft.field), reported: typed(draft.reported), accurate: typed(draft.accurate) } } : {}),
       ...(typed(draft.frivolousReason) ? { frivolousReason: typed(draft.frivolousReason) } : {}),
-      ...(draft.earlierResult ? { earlierResult: draft.earlierResult } : {}),
-      ...(draft.differentItem ? { differentItem: true as const } : {}),
+      ...(draft.earlierResult && earlierDisputeId ? { earlierResult: { disputeId: earlierDisputeId, result: draft.earlierResult } } : {}),
+      ...(draft.differentItem && differentItemIds.length > 0 ? { differentItem: { disputeIds: differentItemIds } } : {}),
     };
     return Object.keys(item).length > 0 ? [[entry.payload.id, item]] : [];
   });

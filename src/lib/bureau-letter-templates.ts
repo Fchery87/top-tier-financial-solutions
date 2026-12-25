@@ -24,14 +24,48 @@ export interface WrongField {
   accurate: string;
 }
 
+/** Staff's statement of one item's result from one specific combined earlier dispute. */
+export interface EarlierResultAnswer {
+  disputeId: string;
+  result: EarlierItemResult;
+}
+
+/** Staff's confirmation that specific possible earlier matches are about another item. */
+export interface DifferentItemAnswer {
+  disputeIds: string[];
+}
+
 /** What staff type for one item at one bureau. */
 export interface StaffItemFacts {
   wrongField?: WrongField;
   frivolousReason?: string;
   /** What the bureau's response said about this item, when the earlier dispute covered several. */
-  earlierResult?: EarlierItemResult;
+  earlierResult?: EarlierResultAnswer;
   /** Staff checked the disputes that may be about this item: they are about another one. */
-  differentItem?: true;
+  differentItem?: DifferentItemAnswer;
+}
+
+/** One earlier dispute referenced by an open history question returned on refusal. */
+export interface HistoryDisputeRef {
+  id: string;
+  /** Business calendar date (YYYY-MM-DD) when the dispute was sent. */
+  sentDate: string;
+}
+
+/** Upper bound shared between history-question responses and the request schema so every question is answerable. */
+export const MAX_HISTORY_QUESTION_DISPUTE_IDS = 100;
+
+export type HistoryQuestionKind = 'earlier_result' | 'different_item';
+
+/** An open history question (or cleared stale answer) returned when a bureau letter is refused. */
+export interface HistoryQuestion {
+  itemId: string;
+  bureau: string;
+  kind: HistoryQuestionKind;
+  /** Current matching disputes to answer about. Empty when a stale answer is no longer needed. */
+  disputes: HistoryDisputeRef[];
+  /** True when the submitted answer's dispute id(s) no longer match the current history. */
+  historyChanged?: boolean;
 }
 
 /** A sent dispute of one item with one bureau. Dates are business calendar dates (YYYY-MM-DD). */
@@ -76,15 +110,17 @@ export type BureauRefusalFact =
 
 export class BureauTemplateRefusedError extends Error {
   readonly code = 'BUREAU_TEMPLATE_REFUSED';
-  constructor(readonly missingFact: BureauRefusalFact, message: string) {
+  readonly questions: HistoryQuestion[];
+  constructor(readonly missingFact: BureauRefusalFact, message: string, questions: HistoryQuestion[] = []) {
     super(message);
     this.name = 'BureauTemplateRefusedError';
+    this.questions = questions;
   }
 }
 
 export type BureauTemplateChoice =
   | { template: BureauLetterTemplate; earlier?: EarlierBureauDispute; warning?: string }
-  | { missingFact: BureauRefusalFact; message: string };
+  | { missingFact: BureauRefusalFact; message: string; questionKind?: HistoryQuestionKind };
 
 export interface BureauLetterItem {
   kind?: BureauItemKind;
@@ -201,7 +237,8 @@ const OPEN_OUTCOMES = new Set<EarlierBureauDispute['outcome']>(['unanswered', 'n
 export function chooseBureauLetterTemplate(facts: BureauLetterFacts, itemLabel = 'this item'): BureauTemplateChoice {
   const earlier = facts.earlier.at(-1);
   const possible = facts.possibleEarlier ?? [];
-  const refuse = (missingFact: BureauRefusalFact, message: string) => ({ missingFact, message });
+  const refuse = (missingFact: BureauRefusalFact, message: string, questionKind?: HistoryQuestionKind) =>
+    ({ missingFact, message, ...(questionKind ? { questionKind } : {}) });
   // Passed only from the day after the deadline, on the business calendar.
   const stillOpen = (dispute: EarlierBureauDispute) => OPEN_OUTCOMES.has(dispute.outcome) && (!dispute.deadline || dispute.deadline >= facts.today);
 
@@ -212,7 +249,7 @@ export function chooseBureauLetterTemplate(facts: BureauLetterFacts, itemLabel =
   if (openPossible) {
     return refuse(openPossible.deadline ? 'passed deadline' : 'response deadline', several
       ? `${possible.length} earlier disputes may be about ${itemLabel}, sent on ${possibleDates.join('; ')}. The one sent on ${shown(openPossible.date)} is still awaiting a response. If every one of them is about a different item, confirm that in this item's facts in the dispute wizard. If not, record its response first.`
-      : `A dispute sent on ${shown(openPossible.date)} may be about ${itemLabel} and is still awaiting a response. If it is about a different item, confirm that in this item's facts in the dispute wizard. If not, record its response first.`);
+      : `A dispute sent on ${shown(openPossible.date)} may be about ${itemLabel} and is still awaiting a response. If it is about a different item, confirm that in this item's facts in the dispute wizard. If not, record its response first.`, 'different_item');
   }
   if (earlier?.outcome === 'result_not_recorded') {
     return refuse('response result', `A response to the earlier dispute of ${itemLabel} was received but its result is not recorded. Record the result first.`);
@@ -241,7 +278,7 @@ export function chooseBureauLetterTemplate(facts: BureauLetterFacts, itemLabel =
 
   switch (earlier.outcome) {
     case 'combined_result':
-      return refuse('response result', `The dispute sent on ${shown(earlier.date)} covered several items and its result is not recorded per item, so a letter cannot say what happened to ${itemLabel}. Read the bureau's response and choose this item's result in its facts in the dispute wizard.`);
+      return refuse('response result', `The dispute sent on ${shown(earlier.date)} covered several items and its result is not recorded per item, so a letter cannot say what happened to ${itemLabel}. Read the bureau's response and choose this item's result in its facts in the dispute wizard.`, 'earlier_result');
     case 'frivolous':
       return facts.staff.frivolousReason
         ? chosen('frivolous_reply')
@@ -250,7 +287,7 @@ export function chooseBureauLetterTemplate(facts: BureauLetterFacts, itemLabel =
     case 'no_response': {
       const answeredSince = possible.some(dispute => dispute.date > earlier.date && !OPEN_OUTCOMES.has(dispute.outcome));
       return answeredSince
-        ? refuse('response result', `A later dispute that may be about ${itemLabel} has a response, so the letter cannot say none was received. ${several ? `Disputes that may be about it were sent on ${possibleDates.join('; ')}. If every one of them` : 'If it'} is about a different item, confirm that in this item's facts in the dispute wizard.`)
+        ? refuse('response result', `A later dispute that may be about ${itemLabel} has a response, so the letter cannot say none was received. ${several ? `Disputes that may be about it were sent on ${possibleDates.join('; ')}. If every one of them` : 'If it'} is about a different item, confirm that in this item's facts in the dispute wizard.`, 'different_item')
         : chosen('missed_deadline');
     }
     case 'verified':

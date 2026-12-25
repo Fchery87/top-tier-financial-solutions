@@ -88,6 +88,15 @@ describe('LetterStudio', () => {
     await waitFor(() => expect(saves()).toHaveLength(1));
   });
 
+  it('says when the history a letter relies on changed, and stops the packet download', async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({
+      content: 'Original letter', current_revision: 1, immutable_reason: null, lint: { findings: [] }, revisions: [], library: null, history_issue: 'The dispute history this letter relies on has changed.',
+    }), { status: 200 })) as typeof fetch;
+    render(<LetterStudio disputeId="dispute-5" initialLetter="Original letter" />);
+    expect(await screen.findByText('The dispute history this letter relies on has changed.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download PDF Packet' })).toBeDisabled();
+  });
+
   it('keeps the current letter editable and marks a damaged old revision unavailable with no revert button', async () => {
     global.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);

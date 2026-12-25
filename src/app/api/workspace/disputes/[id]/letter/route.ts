@@ -5,6 +5,7 @@ import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { readableLetterContent } from '@/lib/db-encryption';
+import { draftHistoryIssueMessage } from '@/lib/disputes/draft-history-freshness';
 import { loadDisputeOriginalCreditor } from '@/lib/disputes/original-creditor';
 import { disputeLetterLibrary, disputeLetterRevisions, disputes } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
@@ -161,11 +162,15 @@ export async function GET(request: NextRequest, context: RouteContext) {
       disputeType: dispute.disputeType,
     }));
 
+    // A letter that has not gone out may rest on history that changed since: staff are told before they copy or send it.
+    const historyIssue = dispute.status === 'sent' || dispute.sentAt ? null : await draftHistoryIssueMessage(db, dispute);
+
     const latestRevision = decryptedRevisions[0] || null;
     return NextResponse.json({
       dispute_id: dispute.id,
       content: letterContent,
       content_unreadable: letterUnreadable,
+      history_issue: historyIssue,
       current_revision: latestRevision?.revision || 0,
       immutable_reason: dispute.status === 'sent' || dispute.sentAt
         ? 'This dispute has been sent and its letter is immutable.'

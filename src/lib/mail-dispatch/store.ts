@@ -2,9 +2,17 @@ import 'server-only';
 import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/db/client';
+import { lockClientDisputeHistory } from '@/lib/disputes/history-lock';
 import { clients, clientIdentityDocuments, disputes, disputeCycles, evidencePackets } from '@/db/schema';
 import { decryptClientData, decryptDisputeData, DECRYPTION_FAILED } from '@/lib/db-encryption';
 import { assertSubmissionAllowed, disputeRefusalResponse, refuseUnlessGateCleared } from '@/lib/disputes/create-and-submit';
+import {
+  checkDraftHistoryAnswers,
+  STALE_HISTORY_ANSWER_CODE,
+  STALE_HISTORY_ANSWER_MESSAGE,
+  UNREADABLE_LETTER_SNAPSHOT_CODE,
+  type DraftHistoryIssue,
+} from '@/lib/disputes/draft-history-freshness';
 import { lockRestorationEngagementShared } from '@/lib/engagement-active';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
 import { deriveTargetRecipient, isCompanyDispute } from '@/lib/dispute-policy-decision';
@@ -96,13 +104,43 @@ async function collect(rows: Dispute[], audit: Audit) {
   return { packets, issues };
 }
 
+function historyIssuesResponse(historyIssues: DraftHistoryIssue[]): Response | null {
+  if (historyIssues.length === 0) return null;
+  const issues: Issue[] = historyIssues.map((issue) => issue.kind === 'stale'
+    ? { dispute_id: issue.disputeId, code: STALE_HISTORY_ANSWER_CODE, message: STALE_HISTORY_ANSWER_MESSAGE }
+    : { dispute_id: issue.disputeId, code: UNREADABLE_LETTER_SNAPSHOT_CODE });
+  const first = issues[0];
+  const error = issues.every((issue) => issue.code === STALE_HISTORY_ANSWER_CODE)
+    ? STALE_HISTORY_ANSWER_MESSAGE
+    : 'Review the dispute packet before downloading.';
+  return Response.json({ ...first, error, issues }, { status: 409 });
+}
+
+const unsentLetters = (rows: Dispute[]) => rows.filter(d => !d.sentAt && (!d.status || d.status === 'draft' || d.status === 'ready'));
+
+const sameLetter = (read: Dispute, stored: Dispute | undefined) => stored !== undefined
+  && !stored.sentAt
+  && (['status', 'deliveryStatus', 'externalMailId', 'letterContent', 'letterContextSnapshot'] as const)
+    .every(key => (stored[key] ?? null) === (read[key] ?? null));
+
 async function recordReady(rows: Dispute[], engagementId: string, connectorId: string) {
   await db.transaction(async tx => {
+    await lockClientDisputeHistory(tx, rows[0].clientId);
     const refusal = await lockRestorationEngagementShared(tx, engagementId, rows[0].clientId);
     if (refusal) throw refusal;
     await refuseUnlessGateCleared(engagementId, tx);
-    for (const d of rows) {
-      if (d.sentAt || !['draft','ready'].includes(d.status ?? '') || d.deliveryStatus || d.externalMailId) continue;
+    // The packet was built from rows read before the lock. A letter sent since then is history for the others, so every
+    // letter still unsent then must be exactly as it was.
+    const unsent = unsentLetters(rows);
+    if (unsent.length > 0) {
+      const stored = new Map((await tx.select().from(disputes).where(inArray(disputes.id, unsent.map(d => d.id)))).map(d => [d.id, d]));
+      if (unsent.some(d => !sameLetter(d, stored.get(d.id)))) throw conflict('Dispute changed. Reload and retry.');
+    }
+    // Every unsent letter in the packet is checked, also one a first download already marked ready to mail.
+    const historyRefusal = historyIssuesResponse(await checkDraftHistoryAnswers(tx, unsent));
+    if (historyRefusal) throw historyRefusal;
+    const transitioning = rows.filter(d => !d.sentAt && ['draft','ready'].includes(d.status ?? '') && !d.deliveryStatus && !d.externalMailId);
+    for (const d of transitioning) {
       // Compare against the exact stored value read in loadRound (ciphertext for encrypted rows,
       // plaintext for legacy rows) without re-encrypting, so any concurrent edit triggers a 409.
       const [saved] = await tx.update(disputes).set({ mailConnectorId: connectorId, deliveryStatus: 'ready_to_mail' }).where(and(
@@ -131,6 +169,10 @@ export async function downloadPackets(selection: Selection, connector: MailDispa
   for (const d of rows) {
     await recordSensitiveRead(db, { ...audit, kind: 'dispute_letter', disputeId: d.id });
     if (!draft && await findAwaitingClientConfirmation(d.id)) return conflict('Client confirmation required');
+  }
+  if (!draft) {
+    const historyRefusal = historyIssuesResponse(await checkDraftHistoryAnswers(db, unsentLetters(rows)));
+    if (historyRefusal) return historyRefusal;
   }
   const collected = await collect(rows, audit);
   if (collected instanceof Response) return collected;

@@ -64,6 +64,11 @@ export function StepReview() {
           <div className="min-w-0 space-y-1">
             <p className="font-medium text-foreground">Some letters were not generated</p>
             <p className="whitespace-pre-line break-words text-muted-foreground">{generationFailure}</p>
+            {Object.keys(ctx.historyQuestions ?? {}).length > 0 && (
+              <Button variant="outline" size="sm" className="mt-2" onClick={() => ctx.setCurrentStep(3)}>
+                Answer in configuration
+              </Button>
+            )}
           </div>
         </div>
       )}
@@ -236,8 +241,8 @@ export function StepReview() {
                     )}
                   </div>
                   <div className="flex items-center gap-2">
-                    <Button variant="ghost" size="sm" onClick={() => copyToClipboard(letter.content)}><Copy className="w-4 h-4 mr-1" />Copy</Button>
-                    <Button variant="ghost" size="sm" onClick={() => downloadLetter(letter.content, letter.combined ? `dispute-${letter.bureau}-combined-${payloadItems.length}-items.txt` : `dispute-${letter.bureau}-${primaryItem?.creditorName || 'item'}.txt`)}><Download className="w-4 h-4 mr-1" />Download</Button>
+                    <Button variant="ghost" size="sm" onClick={() => void copyToClipboard(letter.content, letter.id)}><Copy className="w-4 h-4 mr-1" />Copy</Button>
+                    <Button variant="ghost" size="sm" onClick={() => void downloadLetter(letter.content, letter.combined ? `dispute-${letter.bureau}-combined-${payloadItems.length}-items.txt` : `dispute-${letter.bureau}-${primaryItem?.creditorName || 'item'}.txt`, letter.id)}><Download className="w-4 h-4 mr-1" />Download</Button>
                   </div>
                 </div>
                 {letter.generationNotice && (

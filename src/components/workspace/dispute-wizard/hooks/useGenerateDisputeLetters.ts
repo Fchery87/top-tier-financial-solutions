@@ -8,7 +8,9 @@ import {
   isClaimBlocked,
   itemKeyOfClaim,
 } from '../services/highRiskClaims';
+import { BureauHistoryRefusalError } from '../services/historyQuestions';
 import { useHighRiskConfirmations } from './useHighRiskConfirmations';
+import type { HistoryQuestion } from '@/lib/bureau-letter-templates';
 import type {
   AIAnalysisResult,
   AIAnalysisSummary,
@@ -21,7 +23,7 @@ import type {
   TargetRecipient,
   RecipientAddress,
 } from '../types';
-import type { LetterGenerationBuilderInput, LetterGenerationRequestPlan, StaffFactDraft } from '../types/letter-generation';
+import type { LetterGenerationBuilderInput, LetterGenerationRequestPlan, StaffFactDraft, StaffFactQuestions } from '../types/letter-generation';
 
 interface UseGenerateDisputeLettersOptions {
   selectedClient: Client | null;
@@ -58,6 +60,8 @@ interface UseGenerateDisputeLettersOptions {
   recipientAddress?: RecipientAddress | null;
   dunningNoticeDate?: string;
   staffFacts?: Record<string, StaffFactDraft>;
+  historyQuestions?: Record<string, StaffFactQuestions>;
+  onHistoryRefusal?: (questions: HistoryQuestion[]) => void;
   generateLettersFromPlan: (
     requests: LetterGenerationRequestPlan[],
     options?: { onError?: (error: unknown, request: LetterGenerationRequestPlan) => void },
@@ -105,6 +109,8 @@ export function useGenerateDisputeLetters({
   recipientAddress,
   dunningNoticeDate,
   staffFacts,
+  historyQuestions,
+  onHistoryRefusal,
   generateLettersFromPlan,
   setCurrentStep,
   reviewStepId,
@@ -114,6 +120,26 @@ export function useGenerateDisputeLetters({
   const [failure, setFailure] = React.useState<{ clientId: string | null; message: string } | null>(null);
   const generationFailure = failure && failure.clientId === clientId ? failure.message : null;
   const setGenerationFailure = React.useCallback((message: string | null) => setFailure(message === null ? null : { clientId, message }), [clientId]);
+
+  // Monotonic token incremented whenever the generation context changes, so late responses from an
+  // earlier client, recipient, round, item selection, or bureau selection are ignored.
+  const generationContextKey = React.useMemo(() => JSON.stringify([
+    clientId ?? '',
+    targetRecipient,
+    disputeRound,
+    [...selectedItems].sort(),
+    [...selectedPersonalItems].sort(),
+    [...selectedInquiryItems].sort(),
+    [...selectedBureaus].sort(),
+  ]), [clientId, targetRecipient, disputeRound, selectedItems, selectedPersonalItems, selectedInquiryItems, selectedBureaus]);
+  const contextTokenRef = React.useRef(0);
+  const lastContextKeyRef = React.useRef(generationContextKey);
+  React.useEffect(() => {
+    if (lastContextKeyRef.current !== generationContextKey) {
+      lastContextKeyRef.current = generationContextKey;
+      contextTokenRef.current += 1;
+    }
+  }, [generationContextKey]);
 
   const builderInput: LetterGenerationBuilderInput | null = React.useMemo(() => {
     if (!selectedClient) return null;
@@ -149,6 +175,7 @@ export function useGenerateDisputeLetters({
       recipientAddress,
       dunningNoticeDate,
       staffFacts,
+      historyQuestions,
     };
   }, [
     selectedClient,
@@ -182,6 +209,7 @@ export function useGenerateDisputeLetters({
     recipientAddress,
     dunningNoticeDate,
     staffFacts,
+    historyQuestions,
   ]);
 
   const highRiskTargets = React.useMemo(() => (builderInput ? highRiskClaimTargets(builderInput) : []), [builderInput]);
@@ -240,14 +268,25 @@ export function useGenerateDisputeLetters({
       return;
     }
 
+    const runToken = contextTokenRef.current;
+    const isCurrentRun = () => contextTokenRef.current === runToken;
     const failures: string[] = [];
     const { letters } = await generateLettersFromPlan(generationPlan.requests, {
       onError: (error, request) => {
+        if (!isCurrentRun()) return;
         if (error instanceof HighRiskConfirmationRequiredError) {
           const message = `Could not generate the ${request.bureau} letter. ${error.message}`;
           toast.error(message);
           failures.push(message);
           for (const item of request.items) refreshClientConfirmation({ itemKind: item.kind, itemId: item.id });
+          return;
+        }
+        if (error instanceof BureauHistoryRefusalError) {
+          onHistoryRefusal?.(error.questions);
+          const accountName = !request.combined && request.items[0]?.creditorName ? ` for ${request.items[0].creditorName}` : '';
+          const message = `Could not generate the ${request.bureau} letter${accountName}: ${error.message}`;
+          toast.error(message);
+          failures.push(message);
           return;
         }
         console.error(request.combined ? 'Error generating combined letter:' : 'Error generating letter:', error);
@@ -260,6 +299,7 @@ export function useGenerateDisputeLetters({
       },
     });
 
+    if (!isCurrentRun()) return;
     // Kept on screen after the toasts fade: a refused letter must not look like one that was never needed.
     if (failures.length > 0) setGenerationFailure([...new Set(failures)].join('\n'));
     // Nothing to review, so stay on the configure step where the failure is shown.
@@ -268,7 +308,7 @@ export function useGenerateDisputeLetters({
       return;
     }
     setCurrentStep(reviewStepId);
-  }, [builderInput, confirmationFor, generateLettersFromPlan, refreshClientConfirmation, setCurrentStep, setGenerationFailure, reviewStepId]);
+  }, [builderInput, confirmationFor, generateLettersFromPlan, onHistoryRefusal, refreshClientConfirmation, setCurrentStep, setGenerationFailure, reviewStepId]);
 
   const factTargets = React.useMemo(() => (builderInput ? staffFactTargets(builderInput) : []), [builderInput]);
 
