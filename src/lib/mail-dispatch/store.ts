@@ -118,14 +118,26 @@ function historyIssuesResponse(historyIssues: DraftHistoryIssue[]): Response | n
 
 const unsentLetters = (rows: Dispute[]) => rows.filter(d => !d.sentAt && (!d.status || d.status === 'draft' || d.status === 'ready'));
 
+const sameLetter = (read: Dispute, stored: Dispute | undefined) => stored !== undefined
+  && !stored.sentAt
+  && (['status', 'deliveryStatus', 'externalMailId', 'letterContent', 'letterContextSnapshot'] as const)
+    .every(key => (stored[key] ?? null) === (read[key] ?? null));
+
 async function recordReady(rows: Dispute[], engagementId: string, connectorId: string) {
   await db.transaction(async tx => {
     await lockClientDisputeHistory(tx, rows[0].clientId);
     const refusal = await lockRestorationEngagementShared(tx, engagementId, rows[0].clientId);
     if (refusal) throw refusal;
     await refuseUnlessGateCleared(engagementId, tx);
+    // The packet was built from rows read before the lock. A letter sent since then is history for the others, so every
+    // letter still unsent then must be exactly as it was.
+    const unsent = unsentLetters(rows);
+    if (unsent.length > 0) {
+      const stored = new Map((await tx.select().from(disputes).where(inArray(disputes.id, unsent.map(d => d.id)))).map(d => [d.id, d]));
+      if (unsent.some(d => !sameLetter(d, stored.get(d.id)))) throw conflict('Dispute changed. Reload and retry.');
+    }
     // Every unsent letter in the packet is checked, also one a first download already marked ready to mail.
-    const historyRefusal = historyIssuesResponse(await checkDraftHistoryAnswers(tx, unsentLetters(rows)));
+    const historyRefusal = historyIssuesResponse(await checkDraftHistoryAnswers(tx, unsent));
     if (historyRefusal) throw historyRefusal;
     const transitioning = rows.filter(d => !d.sentAt && ['draft','ready'].includes(d.status ?? '') && !d.deliveryStatus && !d.externalMailId);
     for (const d of transitioning) {

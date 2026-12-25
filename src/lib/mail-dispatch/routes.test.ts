@@ -65,6 +65,7 @@ it.each([true,false])('audits all protected reads and only records final packets
   rows([dispute]);
   enclosures();
   if (draft) mocks.gate.mockRejectedValue(Response.json({ code: 'CANCELLATION_WINDOW_OPEN' }, { status: 409 }));
+  else rows([dispute]); // reloaded under the lock
   const response = await GET(request(`?draft=${draft}`), ctx);
   expect(response.status).toBe(200);
   expect(response.headers.get('cache-control')).toContain('no-store');
@@ -75,6 +76,7 @@ it.each([true,false])('audits all protected reads and only records final packets
 it('leaves a company letter out of a round and says so', async () => {
   rows([{ clientId: 'c', serviceEngagementId: 'eng' }], [dispute, { ...dispute, id: 'b', escalationPath: 'collector', disputeType: 'debt_validation' }]);
   enclosures();
+  rows([dispute]); // reloaded under the lock
   const response = await bundle(request(), ctx);
   expect(response.status).toBe(200);
   expect(response.headers.get('x-company-letters-left-out')).toBe('1');
@@ -155,6 +157,21 @@ it('still allows watermarked draft downloads and already-sent packet downloads w
 });
 
 it.each([
+  ['was sent', { status: 'sent', sentAt: new Date('2026-12-01T12:00:00.000Z') }],
+  ['was edited', { letterContent: 'Another letter' }],
+  ['was deleted', null],
+])('refuses a repeat download when another letter in the packet %s while it was built', async (_label, change) => {
+  const ready = { ...dispute, status: 'ready', deliveryStatus: 'ready_to_mail' };
+  rows([{ clientId: 'c', serviceEngagementId: 'eng' }], [ready, { ...ready, id: 'b' }]);
+  enclosures();
+  rows(change ? [ready, { ...ready, id: 'b', ...change }] : [ready]);
+  const response = await bundle(request(), ctx);
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({ error: 'Dispute changed. Reload and retry.' });
+  expect(mocks.write).not.toHaveBeenCalled();
+});
+
+it.each([
   ['a first download', {}],
   ['a repeat download of a letter already ready to mail', { status: 'ready', deliveryStatus: 'ready_to_mail' }],
 ])('re-checks history freshness inside the recordReady transaction: %s', async (_label, state) => {
@@ -194,8 +211,8 @@ it.each([
   rows([combinedSent('d-comb-1', '2026-10-01')], []);
   // 3) collect() enclosures
   enclosures();
-  // 4) Inside recordReady transaction (after engagement lock): a newer dispute d-comb-2 committed in between!
-  rows([combinedSent('d-comb-1', '2026-10-01'), combinedSent('d-comb-2', '2026-11-05')], []);
+  // 4) Inside recordReady's transaction the letter is unchanged, but a newer dispute d-comb-2 committed in between!
+  rows([{ ...dispute, ...state, letterContextSnapshot: validSnapshot }], [combinedSent('d-comb-1', '2026-10-01'), combinedSent('d-comb-2', '2026-11-05')], []);
 
   const response = await GET(request(), ctx);
   expect(response.status).toBe(409);

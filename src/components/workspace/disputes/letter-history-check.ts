@@ -6,8 +6,9 @@ export async function checkLetterHistory(disputeId: string): Promise<LetterHisto
     const response = await fetch(`/api/workspace/disputes/${disputeId}/letter`);
     const value: unknown = await response.json();
     if (!response.ok || typeof value !== 'object' || value === null) return { ok: false };
-    const issue = 'history_issue' in value && typeof value.history_issue === 'string' ? value.history_issue : null;
-    return { ok: true, issue };
+    // Only an explicit answer clears the letter.
+    const issue = 'history_issue' in value ? value.history_issue : undefined;
+    return issue === null || typeof issue === 'string' ? { ok: true, issue } : { ok: false };
   } catch {
     return { ok: false };
   }
