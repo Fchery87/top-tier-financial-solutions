@@ -110,6 +110,16 @@ describe('saveDisputeLetter lockDispute SQL (Postgres 42702 / 0A000 regression)'
     expect(result.kind).toBe('saved');
   });
 
+  it('refuses replacement text shaped like a stored envelope, which would be saved as is and never open', async () => {
+    executeMock.mockResolvedValue({ rows: [lockRow()] });
+    const envelope = `v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}`;
+    for (const content of [envelope, envelope.slice(0, -1)]) {
+      expect(await saveDisputeLetter({ ...baseInput, content, acknowledgeWarnings: true })).toMatchObject({ kind: 'blocked', findings: [{ code: 'encrypted_text' }] });
+    }
+    expect(tx.update).not.toHaveBeenCalled();
+    expect(tx.insert).not.toHaveBeenCalled();
+  });
+
   describe('a current letter that cannot be read', () => {
     const unreadable = `v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}`;
 

@@ -405,7 +405,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
         {reviewable && !rejecting && (
           <>
             <Button variant="outline" className="text-destructive" onClick={() => { setRejecting(true); setError(null); }}>Reject</Button>
-            <Button onClick={verify} disabled={busy || !acknowledged || lacksProof(charge) || (duplicateCheckRequired && !confirmedDifferentAccount)}>
+            <Button onClick={verify} disabled={busy || !acknowledged || charge.matchSignalsUnreadable || lacksProof(charge) || (duplicateCheckRequired && !confirmedDifferentAccount)}>
               {busy && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
               Verify deletion
             </Button>
