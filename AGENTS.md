@@ -117,7 +117,7 @@ Follow the full Shipwright workflow from context-file and sharpen through write-
 - Autopilot: on
 - Autopilot cap: off
 - Parallel lanes: up to 3
-- Shipwright version: 0.4.0 <!-- which version of the skills this file matches; upgrade-project.sh updates it -->
+- Shipwright version: 0.5.0 <!-- which version of the skills this file matches; upgrade-project.sh updates it -->
 - Commits on ticket branches: no <!-- except under the Autopilot authorization below, which covers commits -->
 - Check command: `npm run validate`
 
