@@ -37,6 +37,19 @@ describe('ClientHeader actions', () => {
     expect(fetch).toHaveBeenCalledWith('/api/workspace/credit-reports/upload', expect.objectContaining({ method: 'POST' }));
   });
 
+  it('cannot be closed while a report uploads, and can again once the wait times out', async () => {
+    let stopWaiting: (error: DOMException) => void = () => {};
+    vi.mocked(fetch).mockReturnValueOnce(new Promise((_resolve, reject) => { stopWaiting = reject; }));
+    render(<ClientHeader clientId="c1" name="Jane Doe" hasAnalysis scores={scores} />);
+    fireEvent.click(screen.getByRole('button', { name: /Upload Report/ }));
+    fireEvent.change(document.getElementById('upload-file') as HTMLInputElement, { target: { files: [new File(['x'], 'r.pdf', { type: 'application/pdf' })] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(vi.mocked(fetch).mock.calls[0][1]!.signal).toBeInstanceOf(AbortSignal);
+    stopWaiting(new DOMException('timed out', 'TimeoutError'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled());
+  });
+
   it('sends the annual disclosure flag only when the box is checked', async () => {
     render(<ClientHeader clientId="c1" name="Jane Doe" hasAnalysis scores={scores} />);
     fireEvent.click(screen.getByRole('button', { name: /Upload Report/ }));

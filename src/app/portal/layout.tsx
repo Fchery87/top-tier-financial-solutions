@@ -11,6 +11,7 @@ import { MfaAdviceBanner } from '@/components/security/MfaAdviceBanner';
 import { isUserBanned } from '@/lib/user-ban';
 import { ACCOUNT_SUSPENDED_PATH } from '@/lib/ban-policy';
 import { isPortalAccountClosed } from '@/lib/portal-account';
+import { loadPortalGreetingName } from '@/lib/portal/greeting';
 import { PortalAccountClosed } from '@/components/portal/PortalAccountClosed';
 
 export default async function PortalLayout({ children }: { children: React.ReactNode }) {
@@ -27,10 +28,10 @@ export default async function PortalLayout({ children }: { children: React.React
   // Optional but strongly advised. Read from the database: the session cache can lag.
   const twoFactorEnabled = await getTwoFactorEnabled(session.user.id);
 
-  const name = session.user.name?.trim() || session.user.email?.split('@')[0] || 'Client';
+  const firstName = await loadPortalGreetingName(session.user.id);
   return (
     <div className="portal-shell min-h-screen">
-      <PortalHeader userName={name.split(' ')[0] || 'Client'} />
+      <PortalHeader userName={firstName} />
       <PortalNav />
       {shouldAdviseMfa(twoFactorEnabled) && <MfaAdviceBanner audience="client" />}
       {children}

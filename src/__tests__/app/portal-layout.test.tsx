@@ -4,6 +4,7 @@ vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers()) }));
 vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: vi.fn() } } }));
 vi.mock('@/lib/admin-auth', () => ({ getUserRole: vi.fn() }));
 vi.mock('@/lib/mfa-status', () => ({ getTwoFactorEnabled: vi.fn() }));
+vi.mock('@/lib/portal/greeting', () => ({ loadPortalGreetingName: vi.fn(async () => 'Client') }));
 vi.mock('@/components/portal/PortalHeader', () => ({ default: () => <div data-testid="portal-header" /> }));
 vi.mock('@/components/portal/PortalNav', () => ({ default: () => <div data-testid="portal-nav" /> }));
 

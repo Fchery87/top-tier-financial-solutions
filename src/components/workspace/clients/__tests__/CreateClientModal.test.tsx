@@ -8,11 +8,11 @@ vi.mock('sonner', () => ({ toast: toastMock }));
 
 const ok = (body: unknown = {}) => new Response(JSON.stringify(body), { status: 200 });
 
-async function fillAndAttach(container: HTMLElement) {
+async function fillAndAttach() {
   await userEvent.type(screen.getByPlaceholderText('John'), 'Jo');
   await userEvent.type(screen.getByPlaceholderText('Doe'), 'Doe');
   await userEvent.type(screen.getByPlaceholderText('john@example.com'), 'jo@example.com');
-  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+  const input = document.querySelector('input[type="file"]') as HTMLInputElement;
   await userEvent.upload(input, new File(['x'], 'id.png', { type: 'image/png' }));
 }
 
@@ -34,8 +34,8 @@ describe('CreateClientModal document uploads', () => {
     }) as never;
     const onClose = vi.fn();
     const onClientCreated = vi.fn();
-    const { container } = render(<CreateClientModal open onClose={onClose} onClientCreated={onClientCreated} />);
-    await fillAndAttach(container);
+    render(<CreateClientModal open onClose={onClose} onClientCreated={onClientCreated} />);
+    await fillAndAttach();
 
     await userEvent.click(screen.getByRole('button', { name: 'Add Client' }));
 
@@ -57,8 +57,8 @@ describe('CreateClientModal document uploads', () => {
       uploads += 1;
       return uploads === 1 ? new Response('{}', { status: 500 }) : ok();
     }) as never;
-    const { container } = render(<CreateClientModal open onClose={vi.fn()} onClientCreated={vi.fn()} />);
-    await fillAndAttach(container);
+    render(<CreateClientModal open onClose={vi.fn()} onClientCreated={vi.fn()} />);
+    await fillAndAttach();
     expect(screen.getByPlaceholderText('John')).toBeEnabled();
 
     await userEvent.click(screen.getByRole('button', { name: 'Add Client' }));
@@ -72,8 +72,8 @@ describe('CreateClientModal document uploads', () => {
   it('closes normally when every upload succeeds', async () => {
     global.fetch = vi.fn(async (url: string) => (url === '/api/workspace/clients' ? ok({ id: 'client-1' }) : ok())) as never;
     const onClose = vi.fn();
-    const { container } = render(<CreateClientModal open onClose={onClose} onClientCreated={vi.fn()} />);
-    await fillAndAttach(container);
+    render(<CreateClientModal open onClose={onClose} onClientCreated={vi.fn()} />);
+    await fillAndAttach();
 
     await userEvent.click(screen.getByRole('button', { name: 'Add Client' }));
 
