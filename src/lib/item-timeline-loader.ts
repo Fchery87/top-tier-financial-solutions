@@ -1,4 +1,4 @@
-import { isCompanyDispute } from '@/lib/dispute-policy-decision';
+import { isBureauDispute } from '@/lib/dispute-policy-decision';
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditAccounts, creditReports, disputes, negativeItems } from '@/db/schema';
@@ -48,6 +48,7 @@ export async function loadTimelineFindings(clientId: string, anchorReportId: str
       escalationPath: disputes.escalationPath,
       disputeType: disputes.disputeType,
       methodology: disputes.methodology,
+      policyDecision: disputes.policyDecision,
       creditAccountId: negativeItems.creditAccountId,
     })
     .from(disputes)
@@ -56,8 +57,8 @@ export async function loadTimelineFindings(clientId: string, anchorReportId: str
 
   const continued = new Set(disputeRows.map(row => row.priorDisputeId).filter((id): id is string => !!id));
   const timelineDisputes: TimelineDispute[] = disputeRows
-    // A company's answer is not the bureau's: its letter must not read as "the bureau verified this".
-    .filter(row => row.creditAccountId && !isCompanyDispute(row))
+    // An answer to a company letter or CFPB complaint is not the bureau's: it must not read as "the bureau verified this".
+    .filter(row => row.creditAccountId && isBureauDispute(row))
     .map(row => ({
       creditAccountId: row.creditAccountId as string,
       bureau: row.bureau,

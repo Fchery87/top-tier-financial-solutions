@@ -288,6 +288,7 @@ export async function addToNextRound(input: {
           escalationPath: disputes.escalationPath,
           disputeType: disputes.disputeType,
           methodology: disputes.methodology,
+          policyDecision: disputes.policyDecision,
         })
         .from(disputes)
         .where(and(eq(disputes.clientId, input.clientId), eq(disputes.negativeItemId, input.negativeItemId)));

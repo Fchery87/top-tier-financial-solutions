@@ -484,6 +484,8 @@ describe('next-round store', () => {
 
       arrange([{ negativeItemId: 'n1', bureau: 'experian', status: 'ready' }]);
       await expect(addToNextRound({ ...addInput, bureaus: ['experian'] })).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'OPEN_DISPUTE' });
+      // A CFPB complaint is told apart by its policy decision, so the query must read it.
+      expect(dbMock.select.mock.calls.some(([columns]) => columns && 'negativeItemId' in columns && 'policyDecision' in columns)).toBe(true);
     });
 
     it('refuses evidence that is not an accepted document of this client', async () => {

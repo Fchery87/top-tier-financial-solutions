@@ -36,6 +36,15 @@ describe('decideAddToRound', () => {
     expect(result).toMatchObject({ ok: true, added: ['transunion'] });
   });
 
+  it.each([
+    ['company letter', { escalationPath: 'creditor' }],
+    ['CFPB complaint', { escalationPath: 'cfpb' }],
+    ['CFPB complaint named only by its policy decision', { escalationPath: 'bureau', policyDecision: JSON.stringify({ targetRecipient: 'cfpb' }) }],
+  ])('does not let an open %s block a bureau round', (_label, recipient) => {
+    const result = decideAddToRound({ ...base, bureaus: ['experian'], openDisputes: [{ negativeItemId: 'n-1', bureau: 'experian', status: 'sent', ...recipient }] });
+    expect(result).toMatchObject({ ok: true, added: ['experian'], refused: [] });
+  });
+
   it('ignores open disputes on other items', () => {
     const result = decideAddToRound({ ...base, bureaus: ['transunion'], openDisputes: [{ negativeItemId: 'n-2', bureau: 'transunion', status: 'sent' }] });
     expect(result).toMatchObject({ ok: true, added: ['transunion'] });
