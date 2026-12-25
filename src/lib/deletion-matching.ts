@@ -154,8 +154,8 @@ export function findPossibleDuplicateCharges(
 export function duplicateChargeMessage(matches: readonly DuplicateChargeMatch[]): string {
   const digitsConfirmed = matches.some((match) => match.digits === 'agree');
   return digitsConfirmed
-    ? 'This client already has a deletion charge at this bureau with matching account digits. Check the existing charge below, or confirm this is a different account before verifying.'
-    : 'This client already has a deletion charge for this creditor at this bureau, and the account numbers could not be compared. Check the existing charge below, or confirm this is a different account before verifying.';
+    ? 'This client already has a deletion charge at this bureau with matching account digits. If this is the same account, reject this charge. If not, confirm it is a different account.'
+    : 'This client already has a deletion charge for this creditor at this bureau, and the account numbers could not be compared. If this is the same account, reject this charge. If not, confirm it is a different account.';
 }
 
 function names(row: MatchRow): string[] {
