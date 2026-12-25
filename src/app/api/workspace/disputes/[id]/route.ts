@@ -1,4 +1,4 @@
-import { isCompanyDispute } from '@/lib/dispute-policy-decision';
+import { isBureauDispute, isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { NextRequest, NextResponse } from 'next/server';
 import { assertSubmissionAllowed, disputeRefusalResponse, submitDispute, type SubmissionPreflight } from '@/lib/disputes/create-and-submit';
 import { requireCapability } from '@/lib/admin-session';
@@ -555,7 +555,8 @@ export async function PUT(
         id: randomUUID(),
         disputeId: currentDispute.id,
         clientId: currentDispute.clientId,
-        bureau: currentDispute.bureau,
+        // A company letter's or CFPB complaint's bureau is a placeholder: its result says nothing about that bureau.
+        bureau: isBureauDispute(currentDispute) ? currentDispute.bureau : null,
         round: currentDispute.round,
         outcome,
         responseType: responseType || status || currentDispute.status,

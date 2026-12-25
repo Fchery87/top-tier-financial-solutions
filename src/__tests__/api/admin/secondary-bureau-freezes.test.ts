@@ -86,6 +86,19 @@ describe('POST /api/workspace/clients/[id]/secondary-bureau-freezes', () => {
     expect((set.requestedAt as Date).getTime()).toBeGreaterThan(EXISTING.requestedAt.getTime());
   });
 
+  it.each([
+    ['a freeze recorded as active over an opt-out', { freezeStatus: 'not_requested', optOutRequested: true }, { freeze_status: 'active' }],
+    ['a freeze cleared while the opt-out stays', { freezeStatus: 'requested', optOutRequested: true }, { freeze_status: 'not_requested' }],
+  ])('keeps no date it cannot attribute: %s', async (_name, before, change) => {
+    rowsByTable.set(clientSecondaryBureauFreezes, [{ ...EXISTING, ...before }]);
+    expect((await save({ bureau: 'lexisnexis', ...change })).requestedAt).toBeNull();
+  });
+
+  it('keeps the freeze date when an opt-out is added', async () => {
+    rowsByTable.set(clientSecondaryBureauFreezes, [{ ...EXISTING, freezeStatus: 'lifted', optOutRequested: false }]);
+    expect((await save({ bureau: 'lexisnexis', opt_out_requested: true })).requestedAt).toEqual(EXISTING.requestedAt);
+  });
+
   it('refuses a save based on an older version', async () => {
     const { POST } = await import('@/app/api/workspace/clients/[id]/secondary-bureau-freezes/route');
     for (const expected_updated_at of ['2026-01-02T00:00:00.000Z', null]) {

@@ -40,12 +40,24 @@ describe('SecondaryBureausCard', () => {
     expect(ars.getByLabelText('Freeze status')).toHaveValue('active');
     expect(ars.getByLabelText('Opt-out requested')).toBeChecked();
     expect(ars.getByLabelText('Notes')).toHaveValue('Phoned');
-    expect(ars.getByText('Requested: Oct 1, 2026')).toBeInTheDocument();
-    expect(ars.getByText('Confirmed: Oct 9, 2026')).toBeInTheDocument();
+    expect(ars.getByText('Freeze requested: Oct 1, 2026')).toBeInTheDocument();
+    expect(ars.getByText('Freeze confirmed: Oct 9, 2026')).toBeInTheDocument();
     expect(row('ews').getByText('Requested: Not yet')).toBeInTheDocument();
     expect(row('ews').getByLabelText('Freeze status')).toHaveValue('not_requested');
     expect(ars.getByRole('link', { name: 'Start factual dispute with Agency ars' }))
       .toHaveAttribute('href', '/workspace/disputes/wizard?client=c-1&bureau=ars');
+  });
+
+  it('says an opt-out was requested, and that a date was not recorded', async () => {
+    fetchMock.mockResolvedValue(ok({ freezes: [
+      { ...saved, freeze_status: 'not_requested', opt_out_requested: true, requested_at: '2026-10-01T16:00:00.000Z', confirmed_at: null },
+      { ...saved, bureau: 'ews', freeze_status: 'requested', opt_out_requested: false, requested_at: null, confirmed_at: null },
+    ] }));
+    render(<SecondaryBureausCard clientId="c-1" bureaus={bureaus} canWrite />);
+    await screen.findAllByRole('listitem');
+
+    expect(row('ars').getByText('Opt-out requested: Oct 1, 2026')).toBeInTheDocument();
+    expect(row('ews').getByText('Freeze requested: Date not recorded')).toBeInTheDocument();
   });
 
   it('saves only what changed and locks the row while saving', async () => {
@@ -65,7 +77,7 @@ describe('SecondaryBureausCard', () => {
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ bureau: 'ews', freeze_status: 'requested', expected_updated_at: null });
     finish(ok({ freeze: { bureau: 'ews', freeze_status: 'requested', opt_out_requested: false, notes: null, requested_at: '2026-12-22T16:00:00.000Z', confirmed_at: null } }));
 
-    expect(await ews.findByText('Requested: Dec 22, 2026')).toBeInTheDocument();
+    expect(await ews.findByText('Freeze requested: Dec 22, 2026')).toBeInTheDocument();
     expect(ews.getByRole('button', { name: 'Save Agency ews' })).toBeDisabled();
   });
 

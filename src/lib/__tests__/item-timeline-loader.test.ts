@@ -7,6 +7,9 @@ const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/report-view/effective-items', () => ({ withLiveCorrections: vi.fn(async (_kind: string, rows: unknown[]) => rows) }));
 
+const findings = vi.hoisted(() => vi.fn((_input: { disputes: unknown[] }) => []));
+vi.mock('@/lib/item-timeline', () => ({ findTimelineFindings: findings }));
+
 import { loadTimelineFindings } from '@/lib/item-timeline-loader';
 
 const whereSql = (chain: ReturnType<typeof queryChain>) => new PgDialect().sqlToQuery(chain.where.mock.calls[0][0] as never);
@@ -24,6 +27,23 @@ describe('loadTimelineFindings: which pulls it compares', () => {
     expect(query.sql).toContain('"service_engagement_id" is null');
     expect(query.sql).toContain(' or ');
     expect(query.params).toContain('eng-1');
+  });
+
+  it('leaves answers to company letters and CFPB complaints out of what a bureau verified', async () => {
+    const pull = (id: string) => ({ id, bureau: 'experian', reportDate: new Date('2026-10-01'), createdAt: new Date('2026-10-01') });
+    const dispute = (creditAccountId: string, recipient: object) => ({
+      id: `d-${creditAccountId}`, negativeItemId: 'n1', priorDisputeId: null, bureau: 'experian', outcome: 'verified', responseReceivedAt: new Date('2026-11-01'), creditAccountId, escalationPath: 'bureau', ...recipient,
+    });
+    const letters = queryChain([
+      dispute('bureau', {}),
+      dispute('company', { escalationPath: 'creditor' }),
+      dispute('cfpb', { policyDecision: JSON.stringify({ targetRecipient: 'cfpb' }) }),
+    ]);
+    dbMock.select.mockReturnValueOnce(queryChain([{ serviceEngagementId: 'eng-1' }])).mockReturnValueOnce(queryChain([pull('r1'), pull('r2')]))
+      .mockReturnValueOnce(queryChain([])).mockReturnValueOnce(letters);
+    await loadTimelineFindings('c1', 'r2');
+    expect(findings.mock.calls[0][0].disputes).toEqual([expect.objectContaining({ creditAccountId: 'bureau' })]);
+    expect(dbMock.select.mock.calls[3][0]).toHaveProperty('policyDecision');
   });
 
   it('keeps an unstamped anchor to unstamped reports only', async () => {

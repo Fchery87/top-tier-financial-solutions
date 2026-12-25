@@ -102,6 +102,16 @@ export function isCompanyDispute(stored: {
   return recipient !== 'bureau' && recipient !== 'cfpb';
 }
 
+/**
+ * The sent letters that decide which round an engagement is on: its bureau letters. Company letters and CFPB
+ * complaints count only when it has no bureau letter, so such an engagement is still asked for the report that shows
+ * what they removed.
+ */
+export function roundLetters<T extends Parameters<typeof isBureauDispute>[0]>(rows: readonly T[]): T[] {
+  const bureau = rows.filter(row => isBureauDispute(row));
+  return bureau.length > 0 ? bureau : [...rows];
+}
+
 /** True when a stored dispute's letter went to a bureau: never a company letter or a CFPB complaint. */
 export function isBureauDispute(stored: {
   escalationPath?: string | null;
