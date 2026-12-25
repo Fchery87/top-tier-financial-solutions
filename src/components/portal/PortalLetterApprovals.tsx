@@ -18,7 +18,8 @@ export default function PortalLetterApprovals() {
   const [approving, setApproving] = React.useState(false);
   const [selected, setSelected] = React.useState<LetterForApproval | null>(null);
 
-  const unsent = React.useMemo(() => letters.filter((letter) => !letter.sent), [letters]);
+  const isUnreadable = (letter: LetterForApproval) => Boolean(letter.letter_unreadable) || letter.letter_content === null;
+  const unsent = React.useMemo(() => letters.filter((letter) => !letter.sent && !isUnreadable(letter)), [letters]);
   const pending = React.useMemo(() => unsent.filter((letter) => letter.status === 'pending'), [unsent]);
 
   const load = React.useCallback(async () => {

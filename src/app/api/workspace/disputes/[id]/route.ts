@@ -8,7 +8,7 @@ import { clients, disputes, negativeItems, disputeOutcomes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
-import { decryptNegativeItemData, DECRYPTION_FAILED, encryptCreditorName, readableCreditorName } from '@/lib/db-encryption';
+import { decryptNegativeItemData, DECRYPTION_FAILED, encryptCreditorName, readableCreditorName, readableLetterContent } from '@/lib/db-encryption';
 import { isAnnualDisclosureDispute, lockAnnualDisclosureForSend } from '@/lib/disputes/annual-disclosure';
 import { recordLibraryOutcome } from '@/lib/letter-library-effectiveness';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
@@ -135,6 +135,16 @@ export async function GET(
       ? (decryptNegativeItemData({ creditorName: negativeItem.creditorName }).creditorName as string | null)
       : null;
 
+    // An unreadable letter is reported as unavailable; the rest of the dispute still loads.
+    let letterContent: string | null = null;
+    let letterUnreadable = false;
+    try {
+      letterContent = readableLetterContent(dispute.letterContent);
+    } catch (error) {
+      letterUnreadable = true;
+      logServerEvent({ level: 'error', event: 'dispute-letter.current.unreadable', resourceType: 'dispute_letter', resourceId: dispute.id, actorUserId: adminUser.id, error });
+    }
+
     return NextResponse.json({
       dispute: {
         id: dispute.id,
@@ -151,7 +161,8 @@ export async function GET(
         })(),
         status: dispute.status,
         round: dispute.round,
-        letter_content: dispute.letterContent,
+        letter_content: letterContent,
+        letter_content_unreadable: letterUnreadable,
         tracking_number: dispute.trackingNumber,
         sent_at: dispute.sentAt?.toISOString(),
         response_deadline: dispute.responseDeadline?.toISOString(),
@@ -681,6 +692,31 @@ export async function PUT(
       logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.error', error: emailError });
     }
 
+    // The review is already saved, so a recommendation that cannot be worked out must not report the save as failed.
+    let recommendation: ReturnType<typeof getResponseReviewRecommendation> | null = null;
+    let recommendationNote: string | null = null;
+    if (outcome && isResponseReviewOutcome(outcome)) {
+      try {
+        recommendation = getResponseReviewRecommendation({
+          outcome,
+          currentRound: currentDispute.round || 1,
+          bureau: currentDispute.bureau,
+          companyLetter: isCompanyDispute(currentDispute),
+          newFacts: outcome === 'verified' && currentDispute.negativeItemId
+            ? (await loadNewFacts({
+              clientId: currentDispute.clientId,
+              negativeItemId: currentDispute.negativeItemId,
+              bureau: currentDispute.bureau,
+              cited: citedInChain(await loadDisputeChain(currentDispute.id)),
+            })).map(fact => fact.description)
+            : [],
+        });
+      } catch (recommendationError) {
+        recommendationNote = 'The response was saved, but the next step could not be worked out from this dispute\'s history. Review the earlier letters before drafting again.';
+        logServerEvent({ level: 'error', event: 'dispute.response_review.recommendation_failed', resourceType: 'dispute', resourceId: id, error: recommendationError });
+      }
+    }
+
     return NextResponse.json({
       dispute: {
         id: updatedDispute.id,
@@ -703,22 +739,8 @@ export async function PUT(
         updated_at: updatedDispute.updatedAt?.toISOString(),
       },
       next_round_dispute: null,
-      next_cycle_recommendation: outcome && isResponseReviewOutcome(outcome)
-        ? getResponseReviewRecommendation({
-          outcome,
-          currentRound: currentDispute.round || 1,
-          bureau: currentDispute.bureau,
-          companyLetter: isCompanyDispute(currentDispute),
-          newFacts: outcome === 'verified' && currentDispute.negativeItemId
-            ? (await loadNewFacts({
-              clientId: currentDispute.clientId,
-              negativeItemId: currentDispute.negativeItemId,
-              bureau: currentDispute.bureau,
-              cited: citedInChain(await loadDisputeChain(currentDispute.id)),
-            })).map(fact => fact.description)
-            : [],
-        })
-        : null,
+      next_cycle_recommendation: recommendation,
+      recommendation_note: recommendationNote,
       message: 'Dispute updated successfully',
     });
   } catch (error) {

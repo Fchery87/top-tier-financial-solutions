@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { disputeLetterRevisions } from '@/db/schema';
+import { readableLetterContent } from '@/lib/db-encryption';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
@@ -29,9 +30,23 @@ export async function POST(request: NextRequest, context: RouteContext) {
       ? rawBody.expectedRevision
       : undefined;
     const acknowledgeWarnings = isRecord(rawBody) && rawBody.acknowledgeWarnings === true;
+    let content: string | null;
+    try {
+      content = readableLetterContent(revision.content);
+    } catch (error) {
+      logServerEvent({
+        level: 'error',
+        event: 'server.app.api.admin.disputes.id.letter.revisions.revisionid.revert.unreadable',
+        resourceType: 'dispute_letter_revision',
+        resourceId: revision.id,
+        error,
+      });
+      return NextResponse.json({ error: 'Revision content is unavailable' }, { status: 422 });
+    }
+    if (!content) return NextResponse.json({ error: 'Revision content is unavailable' }, { status: 422 });
     const result = await saveDisputeLetter({
       disputeId: id,
-      content: revision.content,
+      content,
       source: 'revert',
       actorUserId: user.id,
       acknowledgeWarnings,

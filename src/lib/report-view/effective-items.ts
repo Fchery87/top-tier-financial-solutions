@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, isNull, type SQL } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditAccounts, itemCorrections, negativeItems, type CorrectionField } from '@/db/schema';
-import { decryptCreditAccountData, decryptNegativeItemData } from '@/lib/db-encryption';
+import { decryptCreditAccountData, decryptItemCorrectionData, decryptNegativeItemData, readableAccountRemarks } from '@/lib/db-encryption';
 import { columnFor } from '@/lib/report-view/correction-fields';
 import { applyCorrections, type CorrectionRecord } from '@/lib/report-view/corrections';
 
@@ -36,7 +36,7 @@ export async function loadLiveCorrections(targets: Target[], reader: Pick<typeof
     const key = targetKey(row.targetKind, row.targetId);
     if (!wanted.has(key)) continue;
     const list = byTarget.get(key) ?? [];
-    list.push(row);
+    list.push(decryptItemCorrectionData(row));
     byTarget.set(key, list);
   }
   return byTarget;
@@ -65,7 +65,10 @@ export async function withLiveCorrections<T extends { id: string }>(kind: Kind, 
 }
 
 const decryptItem = (row: NegativeItemRow) => decryptNegativeItemData(row as unknown as Record<string, unknown>) as unknown as NegativeItemRow;
-const decryptAccount = (row: CreditAccountRow) => decryptCreditAccountData(row as unknown as Record<string, unknown>) as unknown as CreditAccountRow;
+const decryptAccount = (row: CreditAccountRow) => {
+  const decrypted = decryptCreditAccountData(row as unknown as Record<string, unknown>) as unknown as CreditAccountRow;
+  return row.remarks !== undefined ? { ...decrypted, remarks: readableAccountRemarks(row.remarks) } : decrypted;
+};
 
 export type NegativeItemFilter = { ids: string[] } | { clientId: string; creditReportId?: string };
 

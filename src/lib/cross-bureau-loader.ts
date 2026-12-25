@@ -1,7 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditAccounts, creditReports } from '@/db/schema';
-import { decryptCreditAccountData, readableCreditorName } from '@/lib/db-encryption';
+import { decryptCreditAccountData, accountRemarksFields, readableCreditorName } from '@/lib/db-encryption';
 import { findCrossBureauMismatches, type CrossBureauFinding, type CrossBureauRow } from '@/lib/cross-bureau-findings';
 import { withLiveCorrections } from '@/lib/report-view/effective-items';
 
@@ -48,7 +48,12 @@ export async function loadComparableTradelines(clientId: string, anchorReportId:
     .from(creditAccounts)
     .where(and(eq(creditAccounts.clientId, clientId), inArray(creditAccounts.creditReportId, comparableReportIds(anchor, reports))));
   // Effective values: staff corrections apply to letter findings (deletion matching reads its own raw rows).
-  const effective = await withLiveCorrections('credit_account', rows.map(row => ({ ...row, creditorName: String(decryptCreditAccountData({ creditorName: row.creditorName }).creditorName), originalCreditor: readableCreditorName(row.originalCreditor) })), reader);
+  const effective = await withLiveCorrections('credit_account', rows.map(row => ({
+    ...row,
+    creditorName: String(decryptCreditAccountData({ creditorName: row.creditorName }).creditorName),
+    originalCreditor: readableCreditorName(row.originalCreditor),
+    ...(row.remarks !== undefined ? accountRemarksFields(row.remarks) : {}),
+  })), reader);
   return effective.map(({ correctedFields: _correctedFields, ...row }) => row);
 }
 

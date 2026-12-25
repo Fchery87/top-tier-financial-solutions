@@ -1,10 +1,10 @@
-import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { clients, findingReviews, negativeItems } from '@/db/schema';
+import { clients, negativeItems } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
+import { saveFindingReview } from '@/lib/finding-reviews-store';
 import { collectItemFindings } from '@/lib/letter-findings';
 import { loadEffectiveNegativeItems } from '@/lib/report-view/effective-items';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
@@ -79,13 +79,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (!held) return NextResponse.json({ error: 'That finding is not a current interpretive finding for this item' }, { status: 409 });
 
     const now = new Date();
-    await db
-      .insert(findingReviews)
-      .values({ id: randomUUID(), clientId, negativeItemId, findingText, decision, decidedById: adminUser.id, decidedAt: now })
-      .onConflictDoUpdate({
-        target: [findingReviews.negativeItemId, findingReviews.findingText],
-        set: { decision, decidedById: adminUser.id, decidedAt: now },
-      });
+    await saveFindingReview({
+      clientId,
+      negativeItemId,
+      findingText,
+      decision,
+      actorUserId: adminUser.id,
+      now,
+    });
 
     return NextResponse.json({ negative_item_id: negativeItemId, finding_text: findingText, review: decision });
   } catch (error) {

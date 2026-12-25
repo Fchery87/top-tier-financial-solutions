@@ -1,4 +1,4 @@
-import { encryptChargeCreditor, readableCharge } from '@/lib/db-encryption';
+import { encryptChargeCreditor, encryptMatchSignals, readableCharge, readableMatchSignals } from '@/lib/db-encryption';
 import { lockBillingEvidence } from '@/lib/billing-evidence';
 import { randomUUID } from 'crypto';
 import { and, asc, eq, inArray, isNull, lte, ne, or } from 'drizzle-orm';
@@ -84,8 +84,10 @@ export function decideReview(input: {
 
 function parseSignals(raw: string | null): Record<string, unknown> | null {
   if (!raw) return null;
+  const plain = readableMatchSignals(raw);
+  if (!plain) return null;
   try {
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(plain);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
   } catch {
     return null;
@@ -210,7 +212,14 @@ export async function reviewCharge(input: {
           }
           throw new Refused(refuse(409, proof.reason === 'charge_not_found' ? 'CHARGE_NOT_FOUND' : 'PROOF_REPORT_NOT_APPROVED', 'The report that proves this deletion is no longer approved'));
         }
-        const flagged = parseSignals(charge.matchSignals)?.proofReportRejected === true;
+        let evidence: Record<string, unknown> | null;
+        try {
+          evidence = parseSignals(charge.matchSignals);
+        } catch (error) {
+          logServerEvent({ level: 'error', event: 'deletion_charge.match_signals_unreadable', resourceType: 'deletion_charge', resourceId: charge.id, error });
+          throw new Refused(refuse(409, 'MATCH_EVIDENCE_UNREADABLE', 'The match evidence for this deletion cannot be read, so it cannot be verified. Reject it, or have the record repaired first'));
+        }
+        const flagged = evidence?.proofReportRejected === true;
         if (flagged && !input.acknowledgedFlag) {
           throw new Refused(refuse(400, 'ACKNOWLEDGEMENT_REQUIRED', 'The proof report was rejected; confirm you checked the flagged signal before verifying'));
         }
@@ -359,6 +368,8 @@ export interface ChargeView {
   proofKind: 'report_absence' | 'bureau_letter';
   matchConfidence: number | null;
   matchSignals: unknown;
+  /** The stored match evidence cannot be read. Verifying is refused until it can. */
+  matchSignalsUnreadable?: true;
   baselineReportId: string | null;
   proofReportId: string | null;
   proofDocumentName: string | null;
@@ -369,6 +380,16 @@ export interface ChargeView {
   refundPaymentId: string | null;
   disputeId: string | null;
   serviceEngagementId: string;
+}
+
+/** For the list only: one charge whose evidence cannot be read is marked, and the others still show. */
+function listedSignals(chargeId: string, raw: string | null): Pick<ChargeView, 'matchSignals' | 'matchSignalsUnreadable'> {
+  try {
+    return { matchSignals: publicMatchSignals(parseSignals(raw)) };
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'deletion_charge.match_signals_unreadable', resourceType: 'deletion_charge', resourceId: chargeId, error });
+    return { matchSignals: null, matchSignalsUnreadable: true };
+  }
 }
 
 export async function listCharges(clientId: string): Promise<ChargeView[]> {
@@ -402,7 +423,7 @@ export async function listCharges(clientId: string): Promise<ChargeView[]> {
   return rows.map((row) => ({
     ...readableCharge(row),
     accountNumberMasked: maskAccountNumber(row.accountNumberMasked),
-    matchSignals: publicMatchSignals(parseSignals(row.matchSignals)),
+    ...listedSignals(row.id, row.matchSignals),
   }));
 }
 
@@ -605,7 +626,7 @@ export async function recordLetterProof(input: {
           proofReportId: null,
           proofDocumentUrl: uploaded.key,
           proofDocumentName: input.file.name,
-          matchSignals: plan.matchSignals,
+          matchSignals: encryptMatchSignals(plan.matchSignals),
           detectedAt: input.now,
           createdAt: input.now,
           updatedAt: input.now,

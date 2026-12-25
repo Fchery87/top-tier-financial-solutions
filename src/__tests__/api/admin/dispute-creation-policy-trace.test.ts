@@ -49,7 +49,8 @@ vi.mock('@/lib/rate-limit', () => ({
   sensitiveLimiter: {},
 }));
 
-vi.mock('@/lib/db-encryption', () => ({
+vi.mock('@/lib/db-encryption', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/db-encryption')>()),
   DECRYPTION_FAILED: '[decryption-failed]',
   encryptCreditorName: (value: string | null | undefined) => value || null,
   readableCreditorName: (value: string | null | undefined) => value || null,
@@ -154,12 +155,14 @@ describe('POST /api/workspace/disputes policy traceability', () => {
     }));
     const body = await response.json();
 
+    const { decrypt } = await import('@/lib/encryption');
     expect(response.status).toBe(201);
     expect(insertedValues[0]).toMatchObject({
-      letterContent: 'Generated approved dispute letter',
       reasonCodes: JSON.stringify(['verification_required']),
       policyDecision: JSON.stringify(policyDecision),
     });
+    expect(String(insertedValues[0]?.letterContent)).not.toContain('Generated approved dispute letter');
+    expect(decrypt(String(insertedValues[0]?.letterContent))).toBe('Generated approved dispute letter');
     expect(insertedValues[1]).toMatchObject({
       disputeId: insertedValues[0]?.id,
       revision: 1,

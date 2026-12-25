@@ -137,15 +137,18 @@ describe('parser review store', () => {
     dbMock.insert.mockReturnValue(insert);
     const { reviewParserReport } = await import('@/lib/parser-review-store');
     await expect(reviewParserReport({ reportId: 'r1', decision: 'reject', actorUserId: 'u1', now })).resolves.toEqual({ result: 'updated', parserReviewStatus: 'rejected', transitioned: false, changed: true });
+    const { readableMatchSignals } = await import('@/lib/db-encryption');
     const sets = update.set.mock.calls.map((call) => call[0]);
     const chargeSet = sets.find((value) => value.status === 'needs_review');
     expect(chargeSet).toBeDefined();
-    expect(JSON.parse(chargeSet.matchSignals)).toMatchObject({ kind: 'gone', reviewReason: 'proof_report_rejected' });
-    expect(JSON.parse(chargeSet.matchSignals)).toMatchObject({ proofReportRejected: true });
+    expect(chargeSet.matchSignals).not.toContain('proof_report_rejected');
+    expect(JSON.parse(readableMatchSignals(chargeSet.matchSignals)!)).toMatchObject({ kind: 'gone', reviewReason: 'proof_report_rejected' });
+    expect(JSON.parse(readableMatchSignals(chargeSet.matchSignals)!)).toMatchObject({ proofReportRejected: true });
     expect(sets.filter((value) => value.status === 'needs_review')).toHaveLength(1);
     // The already-flagged-for-review charge keeps its own reason and gains the rejected-proof flag.
     const flagged = sets.find((value) => value.status === undefined && value.matchSignals);
-    expect(JSON.parse(flagged.matchSignals)).toMatchObject({ kind: 'uncertain', reason: 'possible_transfer', proofReportRejected: true });
+    expect(flagged.matchSignals).not.toContain('possible_transfer');
+    expect(JSON.parse(readableMatchSignals(flagged.matchSignals)!)).toMatchObject({ kind: 'uncertain', reason: 'possible_transfer', proofReportRejected: true });
     expect(sets).toContainEqual({ parserReviewStatus: 'rejected' });
     const actions = insert.values.mock.calls.map((call) => call[0].action);
     expect(actions).toEqual(expect.arrayContaining(['deletion_charge_needs_review', 'deletion_charge_proof_report_rejected', 'parser_review_rejected']));

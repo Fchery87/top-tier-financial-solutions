@@ -1,7 +1,16 @@
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import type { db } from '@/db/client';
 import { creditAccounts, negativeItems, disputes, disputeCycles, deletionCharges, findingReviews, itemCorrections, fcraComplianceItems, serviceEngagements, personalInfoDisputes, inquiryDisputes } from '@/db/schema';
-import { decryptCreditAccountData, decryptNegativeItemData, decryptPersonalInfoDisputeData, encryptCreditAccountData, encryptNegativeItemData, encryptPersonalInfoDisputeData, readableCreditorName } from '@/lib/db-encryption';
+import {
+  decryptCreditAccountData,
+  decryptNegativeItemData,
+  decryptPersonalInfoDisputeData,
+  encryptCreditAccountData,
+  encryptInquiryDisputeData,
+  encryptNegativeItemData,
+  encryptPersonalInfoDisputeData,
+  readableCreditorName,
+} from '@/lib/db-encryption';
 import { snapshotItemIds } from '@/lib/disputes/dunning-notice';
 import { parseSelection } from '@/lib/next-round';
 import { canonicalBureau, normalizeCreditor } from '@/lib/tradeline-matching';
@@ -223,10 +232,11 @@ export async function beginReparse(tx: Tx, reportId: string, clientId: string) {
       const ids: string[] = [];
       for (const [index, row] of rows.entries()) {
         const old = exact[index] ?? stored.take(row);
-        if (!old) await tx.insert(inquiryDisputes).values(row);
+        const encrypted = encryptInquiryDisputeData(row);
+        if (!old) await tx.insert(inquiryDisputes).values(encrypted);
         else {
           await tx.update(inquiryDisputes).set({
-            creditorName: row.creditorName, bureau: row.bureau ?? null, inquiryDate: row.inquiryDate ?? null,
+            creditorName: encrypted.creditorName, bureau: row.bureau ?? null, inquiryDate: row.inquiryDate ?? null,
             inquiryType: row.inquiryType ?? null, isPastFcraLimit: row.isPastFcraLimit, daysSinceInquiry: row.daysSinceInquiry ?? null,
           }).where(and(inquiryScope, eq(inquiryDisputes.id, old.id)));
         }

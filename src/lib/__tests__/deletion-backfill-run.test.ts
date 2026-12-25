@@ -89,9 +89,11 @@ describe('runBackfillDetection', () => {
     dbMock.insert.mockReturnValue(insert);
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
     await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 1, skipped: [] });
+    const { readableMatchSignals } = await import('@/lib/db-encryption');
     const writes = insert.values.mock.calls.map((call) => call[0]);
     expect(writes[0]).toMatchObject({ status: 'needs_review', proofKind: 'bureau_letter', proofReportId: null, amountCents: 15000, disputeId: 'd1' });
-    expect(JSON.parse(writes[0].matchSignals)).toMatchObject({ reason: 'backfill_without_report', source: 'backfill' });
+    expect(writes[0].matchSignals).not.toContain('backfill_without_report');
+    expect(JSON.parse(readableMatchSignals(writes[0].matchSignals)!)).toMatchObject({ reason: 'backfill_without_report', source: 'backfill' });
     expect(writes[1]).toMatchObject({ performedById: 'u1', ipAddress: '1.2.3.4' });
   });
 
@@ -190,9 +192,13 @@ describe('runBackfillDetection', () => {
     dbMock.insert.mockReturnValue(insert);
     const { runBackfillDetection } = await import('@/lib/deletion-detection');
     await expect(runBackfillDetection(input)).resolves.toMatchObject({ created: 1 });
+    const { readableMatchSignals } = await import('@/lib/db-encryption');
+    const { isCiphertextValue } = await import('@/lib/encryption');
     const charge = insert.values.mock.calls[0][0];
     expect(charge.accountNumberMasked).toContain('1234');
-    const signals = JSON.parse(charge.matchSignals);
+    // Random hex can contain "1234", so the check is that the value is encrypted, not that it lacks four digits.
+    expect(isCiphertextValue(charge.matchSignals)).toBe(true);
+    const signals = JSON.parse(readableMatchSignals(charge.matchSignals)!);
     expect(signals.accountNumberCompared).toBe('****1234');
     expect(signals.corrections).toEqual([{ field: 'account_number', original: '****1234', corrected: '****9876', reason: 'Misread', at: '2024-02-01T00:00:00.000Z' }]);
   });
@@ -266,9 +272,10 @@ describe('runBackfillDetection', () => {
       arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [[], candidateRows, [account], [], []], [], [round]);
       dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
       const { runBackfillDetection } = await import('@/lib/deletion-detection');
+      const { readableMatchSignals } = await import('@/lib/db-encryption');
       const result = await runBackfillDetection(input);
       expect(result).toMatchObject({ created: 1 });
-      expect(JSON.parse(dbMock.insert.mock.results[0].value.values.mock.calls[0][0].matchSignals).legacyInvoiceNumbers).toBeUndefined();
+      expect(JSON.parse(readableMatchSignals(dbMock.insert.mock.results[0].value.values.mock.calls[0][0].matchSignals)!).legacyInvoiceNumbers).toBeUndefined();
     });
 
     it('proceeds for a later response and records only invoice numbers on the charge', async () => {
@@ -280,8 +287,11 @@ describe('runBackfillDetection', () => {
       );
       dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
       const { runBackfillDetection } = await import('@/lib/deletion-detection');
+      const { readableMatchSignals } = await import('@/lib/db-encryption');
       await expect(runBackfillDetection(input)).resolves.toMatchObject({ created: 1, skipped: [] });
-      const signals = JSON.parse(dbMock.insert.mock.results[0].value.values.mock.calls[0][0].matchSignals);
+      const rawSignals = dbMock.insert.mock.results[0].value.values.mock.calls[0][0].matchSignals;
+      expect(rawSignals).not.toContain('INV-1');
+      const signals = JSON.parse(readableMatchSignals(rawSignals)!);
       expect(signals.legacyInvoiceNumbers).toEqual(['INV-1']);
       expect(JSON.stringify(signals)).not.toContain('i1');
     });

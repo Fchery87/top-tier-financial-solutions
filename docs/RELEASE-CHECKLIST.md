@@ -5,7 +5,8 @@ Work through this once, before the first real client. [DEPLOY.md](DEPLOY.md) cov
 ## Database (owner's yes needed for each step)
 
 - [ ] Take a Neon snapshot of `production`.
-- [ ] Rehearse migrations `0071` to `0075` on a fresh branch made from `production`, then apply them with `npm run db:migrate:verbose`. Production was at `0070` on 2026-12-19. The code on `main` needs all five.
+- [ ] Stop the old version first if it is running anywhere: the app, workers and cron jobs. The old and new versions must not run together once `0076` is applied.
+- [ ] Rehearse migrations `0071` to `0076` on a fresh branch made from `production`, then apply them with `npm run db:migrate:verbose`. Production was at `0070` on 2026-12-19. The code on `main` needs all six.
 - [ ] After the new code is serving traffic, dry-run and then run `npm run security:rotate-encryption`. A second dry run must report `rotated=0`. Order matters: see [DATABASE.md](DATABASE.md).
 - [ ] Do not roll the code back past that deploy once rows are encrypted. Fix forward or restore the snapshot.
 - [ ] Regenerate the four draft disputes in production, or delete them. Their wording is older than the current letter rules.

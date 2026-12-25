@@ -4,9 +4,26 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 const unwrap = (data: Record<string, unknown>) => ({ ...data, creditorName: typeof data.creditorName === 'string' ? data.creditorName.replace(/^enc:/, '') : data.creditorName });
-vi.mock('@/lib/db-encryption', () => ({ decryptCreditAccountData: unwrap, decryptNegativeItemData: unwrap, readableCreditorName: (value: string | null | undefined) => value?.replace(/^enc:/, '') ?? null }));
+vi.mock('@/lib/db-encryption', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/db-encryption')>()),
+  decryptCreditAccountData: unwrap,
+  decryptNegativeItemData: unwrap,
+  readableCreditorName: (value: string | null | undefined) => value?.replace(/^enc:/, '') ?? null,
+}));
 
 describe('loadComparableTradelines', () => {
+  it('marks remarks that cannot be read instead of reading them as no remarks', async () => {
+    const unreadable = `v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}`;
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'r1', bureau: 'combined', reportDate: new Date('2026-11-01'), createdAt: null }]))
+      .mockReturnValueOnce(queryChain([{ id: 'a1', creditorName: 'Bank', remarks: unreadable }, { id: 'a2', creditorName: 'Bank', remarks: null }]))
+      .mockReturnValueOnce(queryChain([]));
+    const { loadComparableTradelines } = await import('@/lib/cross-bureau-loader');
+    const rows = await loadComparableTradelines('c1', 'r1');
+    expect(rows[0]).toMatchObject({ remarks: null, remarksUnreadable: true });
+    expect(rows[1].remarksUnreadable).toBeUndefined();
+  });
+
   beforeEach(() => {
     vi.resetAllMocks();
   });

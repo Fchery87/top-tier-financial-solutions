@@ -35,30 +35,38 @@ export default function PortalLetterConsent({
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-2 max-h-[180px] overflow-y-auto">
-          {letters.map((letter, index) => (
-            <button
-              key={`${letter.dispute_id}-${letter.bureau || 'all'}-${letter.round ?? 1}-${index}`}
-              type="button"
-              onClick={() => onLetterClick(letter)}
-              className="w-full text-left p-3 rounded-lg border border-border/60 bg-muted/40 hover:bg-muted/60 transition-colors"
-            >
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-foreground truncate">{letter.creditor_name}</p>
-                  <p className="text-xs text-muted-foreground">
-                    Round {letter.round ?? 1} &bull; {(letter.bureau || 'all bureaus').toUpperCase()}
-                  </p>
+          {letters.map((letter, index) => {
+            const unreadable = Boolean(letter.letter_unreadable) || letter.letter_content === null;
+            return (
+              <button
+                key={`${letter.dispute_id}-${letter.bureau || 'all'}-${letter.round ?? 1}-${index}`}
+                type="button"
+                onClick={() => onLetterClick(letter)}
+                className="w-full text-left p-3 rounded-lg border border-border/60 bg-muted/40 hover:bg-muted/60 transition-colors"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-medium text-foreground truncate">{letter.creditor_name}</p>
+                    <p className="text-xs text-muted-foreground">
+                      Round {letter.round ?? 1} &bull; {(letter.bureau || 'all bureaus').toUpperCase()}
+                    </p>
+                    {unreadable && (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        This letter can&apos;t be shown right now. We&apos;ve been notified.
+                      </p>
+                    )}
+                  </div>
+                  <span className={`text-[11px] px-2 py-1 rounded-full border ${
+                    !unreadable && (letter.sent || letter.status === 'approved')
+                      ? 'bg-success/10 border-success/30 text-success'
+                      : 'border-border text-muted-foreground'
+                  }`}>
+                    {unreadable ? 'Unavailable' : letter.sent ? 'Sent' : letter.status === 'approved' ? 'Approved' : 'Not sent yet'}
+                  </span>
                 </div>
-                <span className={`text-[11px] px-2 py-1 rounded-full border ${
-                  letter.sent || letter.status === 'approved'
-                    ? 'bg-success/10 border-success/30 text-success'
-                    : 'border-border text-muted-foreground'
-                }`}>
-                  {letter.sent ? 'Sent' : letter.status === 'approved' ? 'Approved' : 'Not sent yet'}
-                </span>
-              </div>
-            </button>
-          ))}
+              </button>
+            );
+          })}
         </div>
         {pendingLetters.length > 0 && (
           <div className="space-y-2 pt-3 border-t border-border/60">

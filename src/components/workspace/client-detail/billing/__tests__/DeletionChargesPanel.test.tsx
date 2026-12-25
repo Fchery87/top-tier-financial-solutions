@@ -66,6 +66,17 @@ describe('DeletionChargesPanel', () => {
     expect(list).toHaveTextContent('Corrected by staff: Account number ****1234 → ****9876 (Misread)');
   });
 
+  it('says when the match evidence cannot be read, and offers only to reject', async () => {
+    render(<DeletionChargesPanel {...props} charges={[{ ...charges[0], matchSignals: null, matchSignalsUnreadable: true }] as never} />);
+    await userEvent.click(screen.getByRole('button', { name: /Review Midland Credit/ }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText(/match evidence for this deletion cannot be read/i)).toBeInTheDocument();
+    expect(dialog.queryByText(/possible match was found/i)).not.toBeInTheDocument();
+    await userEvent.click(dialog.getByRole('checkbox'));
+    expect(dialog.getByRole('button', { name: 'Verify deletion' })).toBeDisabled();
+    expect(dialog.getByRole('button', { name: 'Reject' })).toBeEnabled();
+  });
+
   it('explains why a manual item always needs review', async () => {
     const manual = { ...charges[1], matchSignals: { kind: 'gone', reviewReason: 'manual_item' } };
     render(<DeletionChargesPanel {...props} charges={[manual] as never} />);

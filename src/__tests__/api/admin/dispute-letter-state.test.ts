@@ -116,6 +116,20 @@ describe('Letter Studio state routes', () => {
     expect(body.revisions[0].lint_findings).toEqual([{ code: 'threat_language', severity: 'warn' }]);
   });
 
+  it('keeps the revision history and number when the current letter cannot be read', async () => {
+    const unreadable = `v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}`;
+    dbMock.select
+      .mockReturnValueOnce(query([{ ...dispute, letterContent: unreadable, letterTemplateId: null }]))
+      .mockReturnValueOnce(query([{ id: 'revision-1', revision: 1, source: 'generated', toneLabel: null, warningsAcknowledged: false, acknowledgedBy: null, createdBy: 'operator-1', createdAt: null, content: 'Earlier letter.', lintFindings: '[]', generationMetadata: null }]));
+    const { GET } = await import('@/app/api/workspace/disputes/[id]/letter/route');
+    const response = await GET(new NextRequest('http://localhost/api/workspace/disputes/dispute-1/letter'), { params: Promise.resolve({ id: 'dispute-1' }) });
+    const text = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(JSON.parse(text)).toMatchObject({ content: null, content_unreadable: true, current_revision: 1, revisions: [{ content: 'Earlier letter.' }] });
+    expect(text).not.toContain(unreadable);
+  });
+
   it('fails closed before returning letter content when the audit write fails', async () => {
     dbMock.select.mockReturnValueOnce(query([dispute]));
     recordSensitiveReadMock.mockRejectedValueOnce(new Error('audit unavailable'));

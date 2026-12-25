@@ -1,6 +1,7 @@
 import { lintGeneratedLetter, type LetterLintContext, type LetterLintFinding } from '@/lib/letter-lint';
 import { quotedBureauWords } from '@/lib/bureau-letter-templates';
-import { DECRYPTION_FAILED, decryptDisputeData, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
+import { classifyCiphertextValue } from '@/lib/encryption';
+import { DECRYPTION_FAILED, decryptDisputeData, decryptSnapshotItem, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -25,7 +26,7 @@ function parseSnapshot(value: string | null | undefined): LetterLintContext | nu
     if (!isRecord(candidate) || !Array.isArray(candidate.reasonCodes) || !Array.isArray(candidate.items)) return null;
     if (!candidate.reasonCodes.every((code): code is string => typeof code === 'string')) return null;
 
-    const items = candidate.items.filter(isRecord).filter((item) => {
+    const items = candidate.items.filter(isRecord).map((rawItem) => decryptSnapshotItem(rawItem)).filter((item) => {
       const values = [item.creditorName, item.originalCreditor, item.accountNumber, item.bureau];
       return values.every((itemValue) => itemValue === undefined || itemValue === null || typeof itemValue === 'string')
         && (item.amount === undefined || item.amount === null || typeof item.amount === 'number');
@@ -85,11 +86,25 @@ export function buildLetterLintContextForDispute(input: {
       if (value?.trim() === DECRYPTION_FAILED) placeholder = true;
       return readableDecryptedValue(value) ?? undefined;
     };
-    const items = context.items.map((item) => ({ ...item, creditorName: readable(item.creditorName), originalCreditor: readable(item.originalCreditor) }));
+    // The dispute's own number stands in for an unreadable one only when the letter covers a single item.
+    const storedAccount = context.items.length === 1 ? readableDecryptedValue(input.accountNumber) ?? undefined : undefined;
+    let accountUnverifiable = false;
+    const account = (value: string | undefined) => {
+      if (value?.trim() !== DECRYPTION_FAILED) return value;
+      if (!storedAccount) accountUnverifiable = true;
+      return storedAccount;
+    };
+    const items = context.items.map((item) => ({
+      ...item,
+      creditorName: readable(item.creditorName),
+      originalCreditor: readable(item.originalCreditor),
+      accountNumber: account(item.accountNumber),
+    }));
+    const accountRules = accountUnverifiable ? { accountUnverifiable: true } : {};
     const unreadable = placeholder || Boolean(input.storedCreditorName && !storedName);
     return unreadable && !items.some((item) => item.creditorName || item.originalCreditor)
-      ? { ...context, items, ...recipientRules, creditorUnverifiable: true }
-      : { ...context, items, ...recipientRules };
+      ? { ...context, items, ...recipientRules, ...accountRules, creditorUnverifiable: true }
+      : { ...context, items, ...recipientRules, ...accountRules };
   };
 
   const snapshot = parseSnapshot(input.letterContextSnapshot);
@@ -122,6 +137,14 @@ export function checkSuppliedLetter(
   input: Parameters<typeof buildLetterLintContextForDispute>[0],
   acknowledgeWarnings: boolean,
 ): { kind: 'blocked' | 'warnings' | 'accepted'; findings: LetterLintFinding[]; warningsAcknowledged: boolean } {
+  // Stored letters are encrypted once, so text shaped like a stored envelope would be saved as is and never open again.
+  if (classifyCiphertextValue(content) !== 'plain') {
+    return {
+      kind: 'blocked',
+      findings: [{ code: 'encrypted_text', severity: 'block', message: 'This is encrypted text, not a letter. Enter the letter itself.' }],
+      warningsAcknowledged: false,
+    };
+  }
   const lint = lintGeneratedLetter(content, buildLetterLintContextForDispute(input));
   const warnings = lint.findings.filter((finding) => finding.severity === 'warn');
   if (lint.blocked) return { kind: 'blocked', findings: lint.findings, warningsAcknowledged: false };

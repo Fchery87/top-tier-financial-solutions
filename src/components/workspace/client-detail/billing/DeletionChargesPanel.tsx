@@ -253,6 +253,7 @@ function ChargeRow({ charge, onReview }: { charge: Charge; onReview: () => void 
           {ITEM_TYPE_LABEL[charge.itemType]} · {bureauName(charge.bureau)} · Round {charge.disputeRound} · {formatCurrency(charge.amountCents)}
         </p>
         <div className="flex flex-wrap gap-1">
+          {charge.matchSignalsUnreadable && <Badge variant="danger">Match evidence unavailable</Badge>}
           {rejectedProof && <Badge variant="danger">Proof report rejected</Badge>}
           {!rejectedProof && charge.status === 'needs_review' && reason && REVIEW_REASON_LABEL[reason] && <Badge variant="warning">{REVIEW_REASON_LABEL[reason]}</Badge>}
           {!rejectedProof && charge.status === 'needs_review' && specificReasonOf(charge) && BACKFILL_SPECIFIC_TEXT[specificReasonOf(charge)!] && (

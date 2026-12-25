@@ -85,7 +85,8 @@ export interface LetterForApproval {
   /** True once the letter has gone out. */
   sent: boolean;
   creditor_name: string;
-  letter_content: string;
+  letter_content: string | null;
+  letter_unreadable?: boolean;
   created_at: string | null;
   approved_at: string | null;
   rejected_at: string | null;

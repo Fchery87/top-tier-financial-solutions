@@ -1,4 +1,5 @@
 vi.mock('@/lib/disputes/bureau-letter-facts', () => import('@/__tests__/fixtures/bureau-letter-no-history'));
+import { decrypt, isCiphertextValue } from '@/lib/encryption';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
@@ -144,7 +145,9 @@ describe('POST /api/workspace/disputes/drafts/generate', () => {
       generation_source: 'template_fallback',
       generation_failure_reason: 'truncated',
     });
-    expect(disputeValues).toMatchObject({ letterContent: 'Template fallback letter', generatedByAi: false });
+    expect(disputeValues).toMatchObject({ generatedByAi: false });
+    expect(isCiphertextValue(disputeValues.letterContent)).toBe(true);
+    expect(decrypt(disputeValues.letterContent)).toBe('Template fallback letter');
   });
 
   it('blocks CFPB generation when the predecessor ID is missing', async () => {

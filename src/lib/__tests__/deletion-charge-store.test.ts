@@ -93,6 +93,14 @@ describe('reviewCharge', () => {
     expect(audit).toMatchObject({ clientId: 'c1', action: 'deletion_charge_verified', performedById: 'u1', ipAddress: '1.2.3.4' });
   });
 
+  it('refuses to verify a charge whose match evidence cannot be read, and writes nothing', async () => {
+    arrange(charge({ matchSignals: `v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}` }));
+    const { reviewCharge } = await import('@/lib/deletion-charge-store');
+    await expect(reviewCharge(input())).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'MATCH_EVIDENCE_UNREADABLE' });
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
   it('refuses to verify when the engagement is not pay-per-delete', async () => {
     arrange(charge());
     detectionMock.assertPayPerDeleteEngagement.mockResolvedValue({ ok: false, reason: 'not_pay_per_delete' });
@@ -753,9 +761,11 @@ describe('recordLetterProof', () => {
     dbMock.insert.mockReturnValue(ins);
     const { recordLetterProof } = await import('@/lib/deletion-charge-store');
     await expect(recordLetterProof(base())).resolves.toMatchObject({ created: 1, needsReview: 1 });
+    const { readableMatchSignals } = await import('@/lib/db-encryption');
     const values = ins.values.mock.calls.map((call) => call[0]).find((v) => v.proofKind === 'bureau_letter');
     expect(values.status).toBe('needs_review');
-    expect(JSON.parse(values.matchSignals)).toMatchObject({ reviewReason: 'manual_item' });
+    expect(values.matchSignals).not.toContain('manual_item');
+    expect(JSON.parse(readableMatchSignals(values.matchSignals)!)).toMatchObject({ reviewReason: 'manual_item' });
   });
 
   it('flags needs_review when the newest approved report still shows the item', async () => {
@@ -765,9 +775,11 @@ describe('recordLetterProof', () => {
     dbMock.insert.mockReturnValue(ins);
     const { recordLetterProof } = await import('@/lib/deletion-charge-store');
     await expect(recordLetterProof(base())).resolves.toEqual({ result: 'created', created: 1, needsReview: 1, skipped: [] });
+    const { readableMatchSignals } = await import('@/lib/db-encryption');
     const values = ins.values.mock.calls.map((call) => call[0]).find((v) => v.proofKind === 'bureau_letter');
     expect(values.status).toBe('needs_review');
-    expect(JSON.parse(values.matchSignals)).toMatchObject({ reason: 'letter_contradicted_by_report', reviewReason: 'letter_contradicted_by_report', contradictingReportId: 'r9' });
+    expect(values.matchSignals).not.toContain('letter_contradicted_by_report');
+    expect(JSON.parse(readableMatchSignals(values.matchSignals)!)).toMatchObject({ reason: 'letter_contradicted_by_report', reviewReason: 'letter_contradicted_by_report', contradictingReportId: 'r9' });
   });
 
   it('keeps a doubtful price visible when the newer report also contradicts the letter', async () => {
@@ -778,8 +790,9 @@ describe('recordLetterProof', () => {
     dbMock.insert.mockReturnValue(ins);
     const { recordLetterProof } = await import('@/lib/deletion-charge-store');
     await recordLetterProof(base());
+    const { readableMatchSignals } = await import('@/lib/db-encryption');
     const values = ins.values.mock.calls.map((call) => call[0]).find((v) => v.proofKind === 'bureau_letter');
-    expect(JSON.parse(values.matchSignals)).toMatchObject({ reviewReason: 'letter_contradicted_by_report', priorReviewReason: 'item_types_disagree' });
+    expect(JSON.parse(readableMatchSignals(values.matchSignals)!)).toMatchObject({ reviewReason: 'letter_contradicted_by_report', priorReviewReason: 'item_types_disagree' });
   });
 
   it('ignores a covering report that is not newer than the baseline', async () => {
@@ -800,6 +813,20 @@ describe('listCharges', () => {
     expect((await listCharges('c1')).map(row => row.creditorName)).toEqual(['Bank', 'Legacy']);
   });
   const RAW = '5555111122221234';
+
+  it('still lists the other charges when one charge\'s match evidence cannot be read', async () => {
+    const unreadable = `v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}`;
+    dbMock.select.mockReturnValueOnce(queryChain([
+      { id: 'dc1', creditorName: 'Bank', matchSignals: unreadable },
+      { id: 'dc2', creditorName: 'Other', matchSignals: JSON.stringify({ kind: 'gone' }) },
+    ]));
+    const { listCharges } = await import('@/lib/deletion-charge-store');
+    const listed = await listCharges('c1');
+    expect(listed[0]).toMatchObject({ id: 'dc1', matchSignals: null, matchSignalsUnreadable: true });
+    expect(listed[1]).toMatchObject({ id: 'dc2', matchSignals: { kind: 'gone' } });
+    expect(listed[1]).not.toHaveProperty('matchSignalsUnreadable');
+    expect(JSON.stringify(listed)).not.toContain(unreadable);
+  });
 
   it('never returns a raw account number', async () => {
     const row = {

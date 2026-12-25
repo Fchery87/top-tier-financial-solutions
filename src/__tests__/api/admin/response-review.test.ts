@@ -34,6 +34,12 @@ vi.mock('next/headers', () => ({
   headers: vi.fn().mockResolvedValue(new Headers()),
 }));
 
+const chainMock = vi.hoisted(() => ({ loadDisputeChain: vi.fn() }));
+vi.mock('@/lib/dispute-escalation-decision', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/dispute-escalation-decision')>()),
+  loadDisputeChain: chainMock.loadDisputeChain,
+}));
+
 vi.mock('@/lib/email-service', () => ({
   triggerAutomation: vi.fn(),
 }));
@@ -255,6 +261,63 @@ describe('PUT /api/workspace/disputes/[id] response review intake', () => {
         disputeType: 'method_of_verification',
       },
     });
+  }, 30000);
+
+  it('reports the saved review as saved when an earlier letter\'s cited findings cannot be read', async () => {
+    chainMock.loadDisputeChain.mockResolvedValue([{ citedFindings: `v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}` }]);
+    const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+    const updatedDispute = {
+      id: 'dispute-1',
+      clientId: 'client-1',
+      negativeItemId: 'neg-1',
+      status: 'responded',
+      outcome: 'verified',
+      responseNotes: 'Verified by bureau.',
+      trackingNumber: null,
+      responseChannel: 'mail',
+      scoreImpact: null,
+      analysisConfidence: null,
+      autoSelected: false,
+      sentAt: new Date('2026-01-02T00:00:00.000Z'),
+      responseDeadline: new Date('2026-02-01T00:00:00.000Z'),
+      responseReceivedAt: new Date('2026-02-01T00:00:00.000Z'),
+      responseDocumentId: 'doc-1',
+      responseDocumentUrl: 'client-documents/user-1/evidence/response.pdf',
+      updatedAt: new Date('2026-02-01T00:00:00.000Z'),
+    };
+
+    dbMock.select
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'dispute-1', clientId: 'client-1', negativeItemId: 'neg-1', bureau: 'experian', round: 1, status: 'sent', sentAt: new Date('2026-01-02T00:00:00.000Z'), responseReceivedAt: null, responseChannel: 'mail', escalationHistory: null }]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'neg-1', clientId: 'client-1' }]) }) }) })
+      // client_identity_documents (the one documents table since the legacy table was retired).
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([{
+        id: 'doc-1', clientId: 'client-1', documentType: 'correspondence', evidenceType: null, fileName: 'response.pdf',
+        fileUrl: 'client-documents/user-1/evidence/response.pdf', fileSize: 1, uploadedByKind: 'staff', reviewStatus: 'accepted',
+        notes: null, createdAt: new Date('2026-02-01T00:00:00.000Z'),
+      }]) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([updatedDispute]) }) }) });
+    dbMock.update.mockReturnValue({ set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }) });
+    dbMock.insert.mockReturnValue({ values: vi.fn().mockResolvedValue(undefined) });
+
+    const response = await PUT(
+      new NextRequest('http://localhost/api/workspace/disputes/dispute-1', {
+        method: 'PUT',
+        body: JSON.stringify({
+          status: 'responded',
+          responseReceivedAt: '2026-02-01T00:00:00.000Z',
+          responseDocumentId: 'doc-1',
+          responseChannel: 'mail',
+          outcome: 'verified',
+          responseNotes: 'Verified by bureau.',
+        }),
+      }),
+      { params: Promise.resolve({ id: 'dispute-1' }) },
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.next_cycle_recommendation).toBeNull();
+    expect(body.recommendation_note).toMatch(/^The response was saved/);
   }, 30000);
 
   it('rejects an arbitrary response document URL for a new actual response review', async () => {

@@ -2,7 +2,7 @@
 
 import crypto from 'crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { decrypt, encrypt, isCiphertextValue } from '@/lib/encryption';
+import { classifyCiphertextValue, decrypt, encrypt, isCiphertextValue } from '@/lib/encryption';
 
 const ACTIVE_KEY = 'a'.repeat(64);
 const LEGACY_KEY = 'b'.repeat(64);
@@ -81,6 +81,52 @@ describe('versioned encryption', () => {
     expect(() => decrypt(`v3:retired_key:${'c'.repeat(24)}:${'d'.repeat(32)}:${'e'.repeat(32)}`)).toThrow(
       'Encryption key ID is not available',
     );
+  });
+
+  it('classifies valid ciphertext, damaged envelopes, and plain prose', () => {
+    const validV3 = encrypt('sensitive client value')!;
+    const validV2 = encryptLegacyGcm('legacy v2 value', LEGACY_KEY);
+    const validCbc = encryptLegacyCbc('legacy cbc value', LEGACY_KEY);
+
+    expect(classifyCiphertextValue(validV3)).toBe('ciphertext');
+    expect(classifyCiphertextValue(validV2)).toBe('ciphertext');
+    expect(classifyCiphertextValue(validCbc)).toBe('ciphertext');
+
+    // Damaged envelopes: truncated by 1 char, empty payload, truncated tag/IV, extra colon, non-hex tail.
+    expect(classifyCiphertextValue(validV3.slice(0, -1))).toBe('damaged');
+    expect(classifyCiphertextValue(`v3:current_2026:${'a'.repeat(24)}:${'b'.repeat(32)}:`)).toBe('damaged');
+    expect(classifyCiphertextValue(`v3:current_2026:${'a'.repeat(24)}:${'b'.repeat(16)}`)).toBe('damaged');
+    expect(classifyCiphertextValue(`v3:current_2026:${'a'.repeat(23)}:${'b'.repeat(32)}:${'c'.repeat(16)}`)).toBe('damaged');
+    expect(classifyCiphertextValue(`${validV3}:extra`)).toBe('damaged');
+    expect(classifyCiphertextValue(`v3:current_2026:${'a'.repeat(24)}:not-valid-hex`)).toBe('damaged');
+    expect(classifyCiphertextValue(validV2.slice(0, -1))).toBe('damaged');
+    expect(classifyCiphertextValue(`v2:${'a'.repeat(24)}:${'b'.repeat(32)}:`)).toBe('damaged');
+    expect(classifyCiphertextValue(validCbc.slice(0, -1))).toBe('damaged');
+    expect(classifyCiphertextValue(`${'a'.repeat(32)}:not-valid-ciphertext`)).toBe('damaged');
+
+    // A key id that is not a valid one does not turn an otherwise whole envelope into a readable letter.
+    for (const keyId of ['current.2026', 'bad key', '', 'current:2026', 'a:b:c', 'ke: y', ' a:\nb']) {
+      expect(classifyCiphertextValue(validV3.replace(/^v3:[^:]+:/, `v3:${keyId}:`))).toBe('damaged');
+    }
+
+    // Ordinary prose (even starting with v2:/v3:) stays plain.
+    for (const envelope of [validV3, validV2, validCbc]) {
+      const middle = Math.floor(envelope.length / 2);
+      expect(classifyCiphertextValue(`${envelope}\n`)).toBe('damaged');
+      expect(classifyCiphertextValue(` ${envelope}`)).toBe('damaged');
+      expect(classifyCiphertextValue(`${envelope.slice(0, middle)}\r\n${envelope.slice(middle)}`)).toBe('damaged');
+      expect(classifyCiphertextValue(`${envelope.slice(0, -1)}\n`)).toBe('damaged');
+    }
+    expect(classifyCiphertextValue('   ')).toBe('plain');
+    expect(classifyCiphertextValue('v3:note:final\n')).toBe('plain');
+    expect(classifyCiphertextValue('v3: see note')).toBe('plain');
+    expect(classifyCiphertextValue('v3: Dear Experian,\r\nPlease verify this account.')).toBe('plain');
+    expect(classifyCiphertextValue('v2: Follow-up letter\r\nLine 2.')).toBe('plain');
+    expect(classifyCiphertextValue('v3:draft')).toBe('plain');
+    expect(classifyCiphertextValue('v3:note:final')).toBe('plain');
+    expect(classifyCiphertextValue('zzzz:ffff')).toBe('plain');
+    expect(classifyCiphertextValue('Regular creditor name')).toBe('plain');
+    expect(classifyCiphertextValue(null)).toBe('plain');
   });
 });
 

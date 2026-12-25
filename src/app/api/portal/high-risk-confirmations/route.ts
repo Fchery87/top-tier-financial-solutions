@@ -3,7 +3,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { findPortalClientId } from '@/lib/portal/client';
 import { db } from '@/db/client';
 import { evidencePackets, inquiryDisputes, negativeItems, personalInfoDisputes } from '@/db/schema';
-import { decryptNegativeItemData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
+import { DECRYPTION_FAILED, decryptNegativeItemData, decryptPersonalInfoDisputeData, readableCreditorName } from '@/lib/db-encryption';
 import { fromStoredPacketItemKind, type DisputeItemKind } from '@/lib/high-risk-claim-registry';
 import { deriveEvidencePacketState, hasExplicitClientFactualConfirmation, HIGH_RISK_CLAIM_TYPES } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
@@ -48,9 +48,24 @@ function tradelineBureaus(row: { bureau: string | null; onTransunion: boolean | 
   return row.bureau && row.bureau !== 'combined' ? [row.bureau] : [];
 }
 
-/** Loads the client's own items that the packets are about, keyed by `${kind}:${id}`. */
-async function loadClaimItems(clientId: string, refs: { kind: DisputeItemKind; id: string }[]): Promise<Map<string, PortalClaimItem>> {
+type ClaimItemRef = { kind: DisputeItemKind; id: string };
+
+function claimItemRef(row: { itemKind: string | null; itemId: string | null }): ClaimItemRef | null {
+  const kind = fromStoredPacketItemKind(row.itemKind);
+  return kind && row.itemId ? { kind, id: row.itemId } : null;
+}
+
+/**
+ * Loads the client's own items that the packets are about, keyed by `${kind}:${id}`. An item whose name cannot be read
+ * is listed in `unreadable`: it is never named, and its claim cannot be confirmed.
+ */
+async function loadClaimItems(clientId: string, refs: ClaimItemRef[]): Promise<{ items: Map<string, PortalClaimItem>; unreadable: Set<string> }> {
   const items = new Map<string, PortalClaimItem>();
+  const unreadable = new Set<string>();
+  const markUnreadable = (kind: DisputeItemKind, id: string) => {
+    unreadable.add(`${kind}:${id}`);
+    logServerEvent({ level: 'error', event: 'portal.high_risk_confirmation.item_unreadable', resourceType: kind, resourceId: id });
+  };
   const idsOf = (kind: DisputeItemKind) => Array.from(new Set(refs.filter((ref) => ref.kind === kind).map((ref) => ref.id)));
 
   const tradelineIds = idsOf('tradeline');
@@ -70,6 +85,10 @@ async function loadClaimItems(clientId: string, refs: { kind: DisputeItemKind; i
     for (const row of rows) {
       if (row.clientId !== clientId) continue;
       const decrypted = decryptNegativeItemData({ creditorName: row.creditorName });
+      if (decrypted.creditorName === DECRYPTION_FAILED) {
+        markUnreadable('tradeline', row.id);
+        continue;
+      }
       items.set(`tradeline:${row.id}`, { kind: 'tradeline', name: String(decrypted.creditorName ?? ''), bureaus: tradelineBureaus(row) });
     }
   }
@@ -82,7 +101,12 @@ async function loadClaimItems(clientId: string, refs: { kind: DisputeItemKind; i
       .where(and(eq(inquiryDisputes.clientId, clientId), inArray(inquiryDisputes.id, inquiryIds)));
     for (const row of rows) {
       if (row.clientId !== clientId) continue;
-      items.set(`inquiry:${row.id}`, { kind: 'inquiry', name: row.creditorName, bureaus: row.bureau ? [row.bureau] : [] });
+      const name = readableCreditorName(row.creditorName);
+      if (!name) {
+        markUnreadable('inquiry', row.id);
+        continue;
+      }
+      items.set(`inquiry:${row.id}`, { kind: 'inquiry', name, bureaus: row.bureau ? [row.bureau] : [] });
     }
   }
 
@@ -95,11 +119,15 @@ async function loadClaimItems(clientId: string, refs: { kind: DisputeItemKind; i
     for (const stored of rows) {
       const row = decryptPersonalInfoDisputeData(stored);
       if (row.clientId !== clientId) continue;
+      if (row.value === DECRYPTION_FAILED) {
+        markUnreadable('personal_info', row.id);
+        continue;
+      }
       items.set(`personal_info:${row.id}`, { kind: 'personal_info', name: `${row.type.replaceAll('_', ' ')}: ${row.value}`, bureaus: [row.bureau] });
     }
   }
 
-  return items;
+  return { items, unreadable };
 }
 
 export async function GET() {
@@ -132,25 +160,23 @@ export async function GET() {
       claimType: row.claimType,
       confirmations: parseConfirmations(row.confirmations),
     }).kind === 'awaiting_client_confirmation');
-    const itemRef = (row: { itemKind: string | null; itemId: string | null }) => {
-      const kind = fromStoredPacketItemKind(row.itemKind);
-      return kind && row.itemId ? { kind, id: row.itemId } : null;
-    };
-    const items = await loadClaimItems(clientId, awaiting.flatMap((row) => {
-      const ref = itemRef(row);
+    const { items, unreadable } = await loadClaimItems(clientId, awaiting.flatMap((row) => {
+      const ref = claimItemRef(row);
       return ref ? [ref] : [];
     }));
 
-    const packets = awaiting.map((row) => ({
-      id: row.id,
-      claim_type: row.claimType,
-      dispute_id: row.disputeId,
-      item: (() => {
-        const ref = itemRef(row);
-        return ref ? items.get(`${ref.kind}:${ref.id}`) ?? null : null;
-      })(),
-      created_at: row.createdAt?.toISOString() ?? null,
-    }));
+    const packets = awaiting.map((row) => {
+      const ref = claimItemRef(row);
+      const key = ref ? `${ref.kind}:${ref.id}` : null;
+      return {
+        id: row.id,
+        claim_type: row.claimType,
+        dispute_id: row.disputeId,
+        item: key ? items.get(key) ?? null : null,
+        ...(key && unreadable.has(key) ? { item_unreadable: true } : {}),
+        created_at: row.createdAt?.toISOString() ?? null,
+      };
+    });
 
     return NextResponse.json({ packets });
   } catch (error) {
@@ -188,6 +214,8 @@ export async function POST(request: NextRequest) {
         id: evidencePackets.id,
         clientId: evidencePackets.clientId,
         claimType: evidencePackets.claimType,
+        itemKind: evidencePackets.itemKind,
+        itemId: evidencePackets.itemId,
         confirmations: evidencePackets.confirmations,
       })
       .from(evidencePackets)
@@ -203,6 +231,12 @@ export async function POST(request: NextRequest) {
 
     if (!HIGH_RISK_CLAIM_TYPES.has(packet.claimType)) {
       return NextResponse.json({ error: 'Evidence packet does not require high-risk factual confirmation' }, { status: 400 });
+    }
+
+    // A client cannot confirm a claim about an item nobody can name to them.
+    const ref = claimItemRef(packet);
+    if (ref && (await loadClaimItems(clientId, [ref])).unreadable.size > 0) {
+      return NextResponse.json({ error: 'We cannot show which item this claim is about right now, so it cannot be confirmed. Please contact your team.' }, { status: 409 });
     }
 
     const storedConfirmations = packet.confirmations ?? '[]';

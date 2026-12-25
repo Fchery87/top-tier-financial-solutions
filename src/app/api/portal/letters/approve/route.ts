@@ -6,12 +6,14 @@ import { headers } from 'next/headers';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
+import { readableLetterContent } from '@/lib/db-encryption';
 
 async function getAuthenticatedUser() {
   return getPortalSessionUser();
 }
 
 const NOT_APPROVABLE = 'This letter has already been sent or withdrawn, so it cannot be approved.';
+const UNREADABLE_LETTER = 'This letter cannot be shown right now, so it cannot be approved.';
 
 /** Approval only applies to a letter that is still waiting to be sent. */
 const AWAITING_SEND = ['draft', 'ready'];
@@ -45,7 +47,7 @@ export async function POST(request: NextRequest) {
 
     const disputeId = approval ? approval.disputeId : dispute_id;
     const [dispute] = disputeId
-      ? await db.select({ id: disputes.id, clientId: disputes.clientId, round: disputes.round, status: disputes.status })
+      ? await db.select({ id: disputes.id, clientId: disputes.clientId, round: disputes.round, status: disputes.status, letterContent: disputes.letterContent })
         .from(disputes)
         .where(eq(disputes.id, disputeId))
         .limit(1)
@@ -62,6 +64,25 @@ export async function POST(request: NextRequest) {
 
     if (!awaitingSend(dispute.status)) {
       return NextResponse.json({ error: NOT_APPROVABLE }, { status: 409 });
+    }
+
+    // Never allow a client to approve a letter whose stored text cannot be decrypted and read.
+    if (dispute.letterContent !== undefined) {
+      try {
+        const readable = readableLetterContent(dispute.letterContent);
+        if (!readable || !readable.trim()) {
+          return NextResponse.json({ error: UNREADABLE_LETTER }, { status: 409 });
+        }
+      } catch (error) {
+        logServerEvent({
+          level: 'error',
+          event: 'server.app.api.portal.letters.approve.letter_unreadable',
+          resourceType: 'dispute_letter',
+          resourceId: dispute.id,
+          error,
+        });
+        return NextResponse.json({ error: UNREADABLE_LETTER }, { status: 409 });
+      }
     }
 
     if (!approval) {

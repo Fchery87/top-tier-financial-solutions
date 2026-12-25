@@ -5,7 +5,7 @@ import { creditAccounts, creditReports, deletionCharges, disputeOutcomes, disput
 import { analyzeNegativeItem } from '@/lib/ai-letter-generator';
 import { loadComparableTradelines } from '@/lib/cross-bureau-loader';
 import { findCrossBureauMismatches } from '@/lib/cross-bureau-findings';
-import { decryptCreditAccountData, decryptNegativeItemData } from '@/lib/db-encryption';
+import { decryptCreditAccountData, decryptNegativeItemData, readableAccountRemarks } from '@/lib/db-encryption';
 import { loadTimelineFindings } from '@/lib/item-timeline-loader';
 import { loadClientResidenceState } from '@/lib/letter-consumer-identity';
 import { loadDraftCycle, roundEngagementFor } from '@/lib/next-round-store';
@@ -24,7 +24,10 @@ import type { CreditAccountRow, NegativeItemRow } from '@/lib/report-view/effect
 // Pure parts live in bureau-grid-model.ts so client components can import them without the database.
 export * from '@/lib/report-view/bureau-grid-model';
 
-const decryptAccount = (row: CreditAccountRow) => decryptCreditAccountData(row as unknown as Record<string, unknown>) as unknown as CreditAccountRow;
+const decryptAccount = (row: CreditAccountRow) => {
+  const decrypted = decryptCreditAccountData(row as unknown as Record<string, unknown>) as unknown as CreditAccountRow;
+  return row.remarks !== undefined ? { ...decrypted, remarks: readableAccountRemarks(row.remarks) } : decrypted;
+};
 const decryptItem = (row: NegativeItemRow) => decryptNegativeItemData(row as unknown as Record<string, unknown>) as unknown as NegativeItemRow;
 const iso = (date: Date | null) => date?.toISOString() ?? null;
 

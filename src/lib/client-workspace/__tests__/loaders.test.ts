@@ -17,7 +17,8 @@ vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: recordSensitiveReadMock }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/client-requests/store', () => ({ loadRequestFacts: requestFactsMock }));
-vi.mock('@/lib/db-encryption', () => ({
+vi.mock('@/lib/db-encryption', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/db-encryption')>()),
   decryptClientData: vi.fn(() => ({ firstName: 'Ada', lastName: 'Lovelace', phone: '555-0100' })),
   decryptCreditAccountData: vi.fn(() => ({ creditorName: 'Creditor' })),
   decryptNegativeItemData: vi.fn(() => ({ creditorName: 'Creditor' })),

@@ -285,6 +285,9 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
       {charge.status === 'needs_review' && specificReasonOf(charge) && BACKFILL_SPECIFIC_TEXT[specificReasonOf(charge)!] && (
         <Warning>{BACKFILL_SPECIFIC_TEXT[specificReasonOf(charge)!]}</Warning>
       )}
+      {charge.matchSignalsUnreadable && (
+        <Warning>The match evidence for this deletion cannot be read, so it cannot be verified. Reject it, or have the record repaired first.</Warning>
+      )}
       {legacyInvoiceNumbersOf(charge).length > 0 && (
         <Warning>{LEGACY_INVOICE_NOTICE} ({legacyInvoiceNumbersOf(charge).join(', ')}).</Warning>
       )}
@@ -315,7 +318,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
           ) : (
             <>
               <p className="text-muted-foreground">Report dated {reportDate(charge.proofReportId)}</p>
-              {charge.matchSignals?.kind === 'gone' ? <p>Not found on this report</p> : <p>A possible match was found on this report</p>}
+              {charge.matchSignalsUnreadable ? <p>Match evidence unavailable</p> : charge.matchSignals?.kind === 'gone' ? <p>Not found on this report</p> : <p>A possible match was found on this report</p>}
             </>
           )}
           {signals.length > 0 && (
@@ -402,7 +405,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
         {reviewable && !rejecting && (
           <>
             <Button variant="outline" className="text-destructive" onClick={() => { setRejecting(true); setError(null); }}>Reject</Button>
-            <Button onClick={verify} disabled={busy || !acknowledged || lacksProof(charge) || (duplicateCheckRequired && !confirmedDifferentAccount)}>
+            <Button onClick={verify} disabled={busy || !acknowledged || charge.matchSignalsUnreadable || lacksProof(charge) || (duplicateCheckRequired && !confirmedDifferentAccount)}>
               {busy && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
               Verify deletion
             </Button>
