@@ -28,7 +28,7 @@ import {
 } from '@/lib/client-workspace/stage-steps';
 import type { ChecklistCardsProps } from '@/lib/client-workspace/checklist-types';
 import { isSentDispute } from '@/lib/client-requests/sent-disputes';
-import { isCompanyDispute } from '@/lib/dispute-policy-decision';
+import { isBureauDispute, isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { scoreMarkers, type ScoreMarker } from '@/lib/manual-scores';
 import { listClientDocuments } from '@/lib/client-documents/store';
 import { loadNextRound } from '@/lib/next-round-store';
@@ -586,11 +586,17 @@ export const loadClientSummary = cache(async (clientId: string): Promise<ClientS
   const canManageEngagements = Boolean(await requireCapability('agreements:write'));
 
   const sentDisputes = await db
-    .select({ round: disputes.round, escalationPath: disputes.escalationPath, disputeType: disputes.disputeType, methodology: disputes.methodology })
+    .select({
+      round: disputes.round,
+      escalationPath: disputes.escalationPath,
+      disputeType: disputes.disputeType,
+      methodology: disputes.methodology,
+      policyDecision: disputes.policyDecision,
+    })
     .from(disputes)
     .where(and(eq(disputes.clientId, clientId), isNotNull(disputes.sentAt)));
-  // The bureau round: a company letter is not one.
-  const round = sentDisputes.filter(d => !isCompanyDispute(d)).reduce<number | null>((max, d) => (d.round != null && (max === null || d.round > max) ? d.round : max), null);
+  // The bureau round: a company letter or CFPB complaint is not one.
+  const round = sentDisputes.filter(d => isBureauDispute(d)).reduce<number | null>((max, d) => (d.round != null && (max === null || d.round > max) ? d.round : max), null);
 
   const pendingInvoices = await db
     .select({ id: invoices.id, amount: invoices.amount, status: invoices.status })
@@ -908,6 +914,7 @@ export const loadOverviewChecklists = cache(async (clientId: string): Promise<Ch
         serviceEngagementId: disputes.serviceEngagementId, round: disputes.round, status: disputes.status,
         sentAt: disputes.sentAt, responseReceivedAt: disputes.responseReceivedAt,
         escalationPath: disputes.escalationPath, disputeType: disputes.disputeType, methodology: disputes.methodology,
+        policyDecision: disputes.policyDecision,
       }).from(disputes).where(eq(disputes.clientId, clientId)),
     ]);
     const restorationCount = engagements.filter((item) => item.serviceType === 'credit_restoration').length;
@@ -956,13 +963,21 @@ export const loadOverviewChecklists = cache(async (clientId: string): Promise<Ch
 export const loadClientScoreMarkers = cache(async (clientId: string): Promise<ScoreMarker[]> => {
   await actorContext(`/workspace/clients/${clientId}/scores`);
   const sent = await db
-    .select({ round: disputes.round, sentAt: disputes.sentAt, status: disputes.status, escalationPath: disputes.escalationPath, disputeType: disputes.disputeType, methodology: disputes.methodology })
+    .select({
+      round: disputes.round,
+      sentAt: disputes.sentAt,
+      status: disputes.status,
+      escalationPath: disputes.escalationPath,
+      disputeType: disputes.disputeType,
+      methodology: disputes.methodology,
+      policyDecision: disputes.policyDecision,
+    })
     .from(disputes)
     .where(and(eq(disputes.clientId, clientId), isNotNull(disputes.sentAt)));
   const firstSent = new Map<number, Date>();
   for (const dispute of sent) {
-    // "Round N sent" marks a bureau round, so a company letter adds no marker.
-    if (isCompanyDispute(dispute) || !dispute.sentAt || !isSentDispute({ sentAt: dispute.sentAt, status: dispute.status })) continue;
+    // "Round N sent" marks a bureau round, so a company letter or CFPB complaint adds no marker.
+    if (!isBureauDispute(dispute) || !dispute.sentAt || !isSentDispute({ sentAt: dispute.sentAt, status: dispute.status })) continue;
     const round = dispute.round ?? 1;
     const current = firstSent.get(round);
     if (!current || dispute.sentAt < current) firstSent.set(round, dispute.sentAt);

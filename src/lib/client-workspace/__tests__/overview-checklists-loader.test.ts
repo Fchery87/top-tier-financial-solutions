@@ -99,6 +99,7 @@ describe('loadOverviewChecklists', () => {
       { serviceEngagementId: 'old', round: 3, status: 'sent', sentAt: sent, responseReceivedAt: null },
       { serviceEngagementId: 'r', round: 1, status: 'sent', sentAt: sent, responseReceivedAt: sent },
       { serviceEngagementId: null, round: 2, status: 'sent', sentAt: sent, responseReceivedAt: null },
+      { serviceEngagementId: 'r', round: 3, status: 'sent', sentAt: sent, responseReceivedAt: null, policyDecision: JSON.stringify({ targetRecipient: 'cfpb' }) },
     ];
     queue([engagement('r', 'credit_restoration', 1)], [], { disputes });
     const result = await loadOverviewChecklists('c1');

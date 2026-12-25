@@ -103,11 +103,12 @@ export function isCompanyDispute(stored: {
 }
 
 /**
- * The sent letters that decide which round an engagement is on: its bureau letters. Company letters count only when it
- * has no bureau letter, so such an engagement is still asked for the report that shows what they removed.
+ * The sent letters that decide which round an engagement is on: its bureau letters. Company letters and CFPB
+ * complaints count only when it has no bureau letter, so such an engagement is still asked for the report that shows
+ * what they removed.
  */
-export function roundLetters<T extends Parameters<typeof isCompanyDispute>[0]>(rows: readonly T[]): T[] {
-  const bureau = rows.filter(row => !isCompanyDispute(row));
+export function roundLetters<T extends Parameters<typeof isBureauDispute>[0]>(rows: readonly T[]): T[] {
+  const bureau = rows.filter(row => isBureauDispute(row));
   return bureau.length > 0 ? bureau : [...rows];
 }
 

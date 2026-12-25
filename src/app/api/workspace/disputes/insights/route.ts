@@ -6,7 +6,7 @@ import { readableCreditorName } from '@/lib/db-encryption';
 import { disputes, disputeOutcomes } from '@/db/schema';
 import { and, gte } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
-import { isCompanyDispute } from '@/lib/dispute-policy-decision';
+import { isBureauDispute } from '@/lib/dispute-policy-decision';
 
 function isMissingColumnError(error: unknown): boolean {
   const code = (error as { code?: string })?.code || (error as { cause?: { code?: string } })?.cause?.code;
@@ -55,10 +55,12 @@ export async function GET(request: NextRequest) {
       methodology?: string | null;
       escalationPath?: string | null;
       disputeType?: string | null;
+      policyDecision?: string | null;
       reasonCodes?: string | null;
       creditorName?: string | null;
     }>;
 
+    let usedFallbackQuery = false;
     try {
       allDisputes = await db
         .select()
@@ -70,6 +72,7 @@ export async function GET(request: NextRequest) {
       }
 
       // Backward compatibility for databases missing enhanced disputes columns.
+      usedFallbackQuery = true;
       allDisputes = await db
         .select({
           bureau: disputes.bureau,
@@ -223,29 +226,32 @@ export async function GET(request: NextRequest) {
       .sort((a, b) => b.deleted - a.deleted)
       .slice(0, 5);
 
-    // Bureau response patterns (keep using disputes for timing context)
+    // Bureau response patterns (keep using disputes for timing context).
+    // When the fallback query ran, recipient columns were unavailable so leave per-bureau numbers empty rather than wrong.
     const bureauStats: Record<string, { total: number; deleted: number; noResponse: number; responseDaysSum: number; responseCount: number; }> = {};
 
-    for (const d of allDisputes) {
-      // No bureau was written to: the column is a placeholder on a company letter.
-      if (isCompanyDispute(d)) continue;
-      const bureau = d.bureau || 'unknown';
-      if (!bureauStats[bureau]) {
-        bureauStats[bureau] = { total: 0, deleted: 0, noResponse: 0, responseDaysSum: 0, responseCount: 0 };
-      }
+    if (!usedFallbackQuery) {
+      for (const d of allDisputes) {
+        // No bureau was written to: the column is a placeholder on a company letter or CFPB complaint.
+        if (!isBureauDispute(d)) continue;
+        const bureau = d.bureau || 'unknown';
+        if (!bureauStats[bureau]) {
+          bureauStats[bureau] = { total: 0, deleted: 0, noResponse: 0, responseDaysSum: 0, responseCount: 0 };
+        }
 
-      const stats = bureauStats[bureau];
-      stats.total++;
-      if (d.outcome === 'deleted') stats.deleted++;
-      if (d.outcome === 'no_response') stats.noResponse++;
+        const stats = bureauStats[bureau];
+        stats.total++;
+        if (d.outcome === 'deleted') stats.deleted++;
+        if (d.outcome === 'no_response') stats.noResponse++;
 
-      const start = d.sentAt || d.createdAt;
-      const end = d.responseReceivedAt;
-      if (start && end) {
-        const diffDays = (end.getTime() - start.getTime()) / dayMs;
-        if (diffDays >= 0) {
-          stats.responseDaysSum += diffDays;
-          stats.responseCount++;
+        const start = d.sentAt || d.createdAt;
+        const end = d.responseReceivedAt;
+        if (start && end) {
+          const diffDays = (end.getTime() - start.getTime()) / dayMs;
+          if (diffDays >= 0) {
+            stats.responseDaysSum += diffDays;
+            stats.responseCount++;
+          }
         }
       }
     }

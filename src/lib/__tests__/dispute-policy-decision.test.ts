@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decideDisputePolicy, deriveTargetRecipient, evaluateDisputePolicy } from '@/lib/dispute-policy-decision';
+import { decideDisputePolicy, deriveTargetRecipient, evaluateDisputePolicy, roundLetters } from '@/lib/dispute-policy-decision';
 
 describe('evaluateDisputePolicy', () => {
   it('approves an ordinary verification dispute without AI policy decisions', () => {
@@ -141,5 +141,30 @@ describe('deriveTargetRecipient (ADR 0004: the default stays bureau)', () => {
     expect(decideDisputePolicy({ ...base, recipient: { targetRecipient: 'cfpb' } }).targetRecipient).toBe('cfpb');
     expect(decideDisputePolicy({ ...base, recipient: { disputeType: 'debt_validation' } }).targetRecipient).toBe('collector');
     expect(decideDisputePolicy({ ...base, recipient: { methodology: 'goodwill' } }).targetRecipient).toBe('furnisher');
+  });
+});
+
+describe('roundLetters', () => {
+  it('returns only bureau letters when mixed with company letters and CFPB complaints', () => {
+    const bureau = { round: 2, escalationPath: 'bureau' };
+    const unreadable = { round: 1, policyDecision: '{not-json' };
+    const cfpbPath = { round: 3, escalationPath: 'cfpb' };
+    const cfpbDecision = { round: 4, escalationPath: null, policyDecision: JSON.stringify({ targetRecipient: 'cfpb' }) };
+    const collector = { round: 5, escalationPath: 'collector' };
+    expect(roundLetters([bureau, unreadable, cfpbPath, cfpbDecision, collector])).toEqual([bureau, unreadable]);
+  });
+
+  it('falls back to all rows for CFPB-only and company-only histories', () => {
+    const cfpbOnly = [
+      { round: 1, escalationPath: 'cfpb' },
+      { round: 2, policyDecision: JSON.stringify({ targetRecipient: 'cfpb' }) },
+    ];
+    expect(roundLetters(cfpbOnly)).toEqual(cfpbOnly);
+
+    const companyOnly = [
+      { round: 1, escalationPath: 'collector' },
+      { round: 2, methodology: 'goodwill' },
+    ];
+    expect(roundLetters(companyOnly)).toEqual(companyOnly);
   });
 });

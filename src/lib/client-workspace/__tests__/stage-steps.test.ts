@@ -194,8 +194,8 @@ describe('staleRoundNeedsManualReimport', () => {
 });
 
 describe('latestRoundFacts and company letters', () => {
-  const sent = (round: number, escalationPath: string, day: string) => ({
-    round, escalationPath, status: 'sent', sentAt: new Date(`2026-10-${day}T00:00:00Z`), responseReceivedAt: null,
+  const sent = (round: number, escalationPath: string | null, day: string, policyDecision?: string | null) => ({
+    round, escalationPath, policyDecision, status: 'sent', sentAt: new Date(`2026-10-${day}T00:00:00Z`), responseReceivedAt: null,
   });
 
   it('takes the round from the bureau letters when a company letter has a higher number', () => {
@@ -203,7 +203,16 @@ describe('latestRoundFacts and company letters', () => {
       .toMatchObject({ roundsSent: 1, latestRoundFirstSentAt: new Date('2026-10-01T00:00:00Z') });
   });
 
-  it('still follows company letters when no bureau letter was sent', () => {
+  it('ignores CFPB complaints when bureau letters exist', () => {
+    expect(latestRoundFacts([
+      sent(2, 'bureau', '01'),
+      sent(3, 'cfpb', '15'),
+      sent(4, null, '20', JSON.stringify({ targetRecipient: 'cfpb' })),
+    ])).toMatchObject({ roundsSent: 2, latestRoundFirstSentAt: new Date('2026-10-01T00:00:00Z') });
+  });
+
+  it('still follows company letters or CFPB complaints when no bureau letter was sent', () => {
     expect(latestRoundFacts([sent(2, 'creditor', '05')])).toMatchObject({ roundsSent: 2 });
+    expect(latestRoundFacts([sent(3, 'cfpb', '10')])).toMatchObject({ roundsSent: 3 });
   });
 });

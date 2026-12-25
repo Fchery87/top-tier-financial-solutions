@@ -105,6 +105,23 @@ describe('reviewCharge', () => {
     await expect(reviewCharge(input())).resolves.toMatchObject({ status: 'verified', roundReady: true });
   });
 
+  it('does not wait for an unanswered CFPB complaint in the same round once all bureau answers are recorded', async () => {
+    arrange(charge());
+    const verified = { disputeRound: 1, status: 'verified', invoiceLineItemId: null, reinsertionFlaggedAt: null };
+    dbMock.select
+      .mockReturnValueOnce(queryChain([verified]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([
+        { responseReceivedAt: now, escalationPath: 'bureau' },
+        { responseReceivedAt: null, escalationPath: 'cfpb' },
+        { responseReceivedAt: null, escalationPath: null, policyDecision: JSON.stringify({ targetRecipient: 'cfpb' }) },
+      ]));
+    const { reviewCharge } = await import('@/lib/deletion-charge-store');
+    await expect(reviewCharge(input())).resolves.toMatchObject({ status: 'verified', roundReady: true });
+    const disputeFields = dbMock.select.mock.calls.map(call => Object.keys(call[0] ?? {})).find(keys => keys.includes('responseReceivedAt'));
+    expect(disputeFields).toContain('policyDecision');
+  });
+
   it('still waits for a bureau dispute without an answer', async () => {
     arrange(charge());
     const verified = { disputeRound: 1, status: 'verified', invoiceLineItemId: null, reinsertionFlaggedAt: null };

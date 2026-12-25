@@ -45,7 +45,9 @@ describe('GET /api/workspace/client-outcome-analytics', () => {
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ innerJoin: vi.fn().mockResolvedValue([
         { outcome: 'deleted', bureau: 'experian', scoreImpact: 12, escalationPath: 'bureau' },
         { outcome: 'updated', bureau: 'transunion', scoreImpact: null },
+        // CFPB complaints: their bureau column is a placeholder, so they count in totals but not per bureau.
         { outcome: 'verified', bureau: 'equifax', scoreImpact: -2, escalationPath: 'cfpb' },
+        { outcome: 'deleted', bureau: 'transunion', scoreImpact: 5, escalationPath: null, policyDecision: JSON.stringify({ targetRecipient: 'cfpb' }) },
         // A collector's answer: the bureau on its row is a placeholder.
         { outcome: 'deleted', bureau: 'equifax', scoreImpact: null, escalationPath: 'collector' },
       ]) }) })
@@ -60,12 +62,12 @@ describe('GET /api/workspace/client-outcome-analytics', () => {
     expect(response.status).toBe(200);
     expect(body.client_outcome_analytics).toEqual({
       outcomes: {
-        deleted: 2,
+        deleted: 3,
         updated: 1,
         verified: 1,
       },
       score_movement: {
-        total: 10,
+        total: 15,
       },
       new_negatives: {
         count: 2,
@@ -73,7 +75,7 @@ describe('GET /api/workspace/client-outcome-analytics', () => {
       bureau_progress: {
         experian: { deleted: 1, updated: 0, verified: 0, new_negatives: 1 },
         transunion: { deleted: 0, updated: 1, verified: 0, new_negatives: 1 },
-        equifax: { deleted: 0, updated: 0, verified: 1, new_negatives: 0 },
+        equifax: { deleted: 0, updated: 0, verified: 0, new_negatives: 0 },
       },
     });
     expect(JSON.stringify(body)).not.toContain('open_tasks');

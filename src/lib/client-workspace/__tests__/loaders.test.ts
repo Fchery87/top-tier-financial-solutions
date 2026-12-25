@@ -177,8 +177,15 @@ describe('loadClientSummary', () => {
       [{ assignedTo: 'staff-2' }],
       [{ id: 'staff-2', name: 'Sam Staff' }],
       [{ id: 'eng-1', serviceType: 'credit_restoration', lifecycleStage: 'active_dispute_cycle' }],
-      // Round 5 went to a collector, so it is no bureau round.
-      [{ round: 1 }, { round: 3 }, { round: 5, escalationPath: 'collector' }, { round: 2 }],
+      // Round 5 went to a collector and rounds 6-7 went to the CFPB, so none is a bureau round.
+      [
+        { round: 1 },
+        { round: 3 },
+        { round: 5, escalationPath: 'collector' },
+        { round: 6, escalationPath: 'cfpb' },
+        { round: 7, escalationPath: null, policyDecision: JSON.stringify({ targetRecipient: 'cfpb' }) },
+        { round: 2 },
+      ],
       [{ id: 'inv-1', amount: 10000, status: 'pending' }],
       [{ invoiceId: 'inv-1', kind: 'payment', amountCents: 2500, receivedAt: new Date() }],
       [{ id: 'dc-1' }, { id: 'dc-2' }],
@@ -224,6 +231,25 @@ describe('loadClientSummary', () => {
     queueSelects([clientRow], [], [], [], [], [{ status: 'signed' }], []);
     requestFactsMock.mockResolvedValue({ openRequests: 1, openDocumentRequests: 0, openReimportRequests: 1, rejectedDocuments: 0 });
     expect((await loadClientSummary('client-1'))?.nextAction?.label).toBe('New credit report due');
+  });
+
+  it('returns round null when only CFPB complaints or company letters were sent', async () => {
+    for (const history of [
+      [{ round: 2, escalationPath: 'cfpb' }, { round: 3, policyDecision: JSON.stringify({ targetRecipient: 'cfpb' }) }],
+      [{ round: 2, escalationPath: 'collector' }, { round: 3, methodology: 'goodwill' }],
+    ]) {
+      queueSelects(
+        [clientRow], [], [], [], [], [{ status: 'signed' }], [], [{ id: 'eng-1' }],
+        [{ assignedTo: null }],
+        [{ id: 'eng-1', serviceType: 'credit_restoration', lifecycleStage: 'active_dispute_cycle' }],
+        history,
+        [], [], [], [],
+      );
+      const summary = await loadClientSummary('client-1');
+      expect(summary?.engagement?.round).toBeNull();
+    }
+    const disputeFields = dbMock.select.mock.calls.map(call => Object.keys(call[0] ?? {})).find(keys => keys.includes('round'));
+    expect(disputeFields).toContain('policyDecision');
   });
 
   it('returns null for a missing client', async () => {

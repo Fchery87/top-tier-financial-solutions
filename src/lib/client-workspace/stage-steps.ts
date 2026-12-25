@@ -91,6 +91,7 @@ export function latestRoundFacts(disputes: Array<{
   escalationPath?: string | null;
   disputeType?: string | null;
   methodology?: string | null;
+  policyDecision?: string | null;
 }>): { roundsSent: number; latestRoundAllResponded: boolean; latestRoundFirstSentAt: Date | null } {
   const sent = roundLetters(disputes.filter(isSentDispute));
   if (sent.length === 0) return { roundsSent: 0, latestRoundAllResponded: false, latestRoundFirstSentAt: null };

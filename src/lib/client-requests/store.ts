@@ -492,19 +492,24 @@ export async function listReimportCandidates(input: { afterId: string | null; li
   };
   const clientIdsOnPage = [...new Set(engagements.map((engagement) => engagement.clientId))];
 
-  // Who each letter went to, so company letters can be told apart from bureau rounds.
-  const recipient = { escalationPath: disputes.escalationPath, disputeType: disputes.disputeType, methodology: disputes.methodology };
+  // Who each letter went to, so company letters and CFPB complaints can be told apart from bureau rounds.
+  const recipient = {
+    escalationPath: disputes.escalationPath,
+    disputeType: disputes.disputeType,
+    methodology: disputes.methodology,
+    policyDecision: disputes.policyDecision,
+  };
   const linked = await db
     .select({ engagementId: disputes.serviceEngagementId, round: roundColumn, ...recipient, ...stats })
     .from(disputes)
     .where(sentDisputes(inArray(disputes.serviceEngagementId, engagements.map((engagement) => engagement.id))))
-    .groupBy(disputes.serviceEngagementId, sql`coalesce(${disputes.round}, 1)`, disputes.escalationPath, disputes.disputeType, disputes.methodology);
+    .groupBy(disputes.serviceEngagementId, sql`coalesce(${disputes.round}, 1)`, disputes.escalationPath, disputes.disputeType, disputes.methodology, disputes.policyDecision);
 
   const unlinked = await db
     .select({ clientId: disputes.clientId, round: roundColumn, ...recipient, ...stats })
     .from(disputes)
     .where(sentDisputes(and(inArray(disputes.clientId, clientIdsOnPage), isNull(disputes.serviceEngagementId))))
-    .groupBy(disputes.clientId, sql`coalesce(${disputes.round}, 1)`, disputes.escalationPath, disputes.disputeType, disputes.methodology);
+    .groupBy(disputes.clientId, sql`coalesce(${disputes.round}, 1)`, disputes.escalationPath, disputes.disputeType, disputes.methodology, disputes.policyDecision);
 
   // Legacy disputes belong to the client's one active engagement. Count every active engagement, not just this page.
   const unlinkedClientIds = [...new Set(unlinked.map((row) => row.clientId))];

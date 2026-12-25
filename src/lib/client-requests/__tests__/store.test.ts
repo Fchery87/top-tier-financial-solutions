@@ -173,24 +173,38 @@ describe('loadRequestFacts', () => {
 });
 
 describe('listReimportCandidates and company letters', () => {
-  const row = (round: number, escalationPath: string, day: string) => ({
-    engagementId: 'eng-1', round, escalationPath, firstSentAt: new Date(`2026-10-${day}T00:00:00Z`), total: 1, responses: 0,
+  const row = (round: number, escalationPath: string | null, day: string, policyDecision?: string | null) => ({
+    engagementId: 'eng-1', round, escalationPath, policyDecision, firstSentAt: new Date(`2026-10-${day}T00:00:00Z`), total: 1, responses: 0,
   });
   const candidatesFor = async (...linked: unknown[]) => {
+    const linkedChain = queryChain(linked);
+    const unlinkedChain = queryChain([]);
     dbMock.select
       .mockReturnValueOnce(queryChain([{ id: 'eng-1', clientId: 'client-1' }]))
-      .mockReturnValueOnce(queryChain(linked))
-      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(linkedChain)
+      .mockReturnValueOnce(unlinkedChain)
       .mockReturnValueOnce(queryChain([]));
-    return (await listReimportCandidates({ afterId: null, limit: 10 })).candidates;
+    const { candidates } = await listReimportCandidates({ afterId: null, limit: 10 });
+    return { candidates, linkedChain, unlinkedChain };
   };
 
-  it('asks about the bureau round, not a company letter with a higher number', async () => {
-    expect(await candidatesFor(row(1, 'bureau', '01'), row(3, 'collector', '20')))
-      .toEqual([expect.objectContaining({ round: 1, disputesInRound: 1, firstSentAt: new Date('2026-10-01T00:00:00Z') })]);
+  it('asks about the bureau round, not a company letter or CFPB complaint with a higher number', async () => {
+    const { candidates, linkedChain, unlinkedChain } = await candidatesFor(
+      row(2, 'bureau', '01'),
+      row(3, 'collector', '15'),
+      row(4, 'cfpb', '20'),
+      row(5, null, '22', JSON.stringify({ targetRecipient: 'cfpb' })),
+    );
+    expect(candidates)
+      .toEqual([expect.objectContaining({ round: 2, disputesInRound: 1, firstSentAt: new Date('2026-10-01T00:00:00Z') })]);
+    const linkedFields = Object.keys(dbMock.select.mock.calls[1][0] ?? {});
+    expect(linkedFields).toContain('policyDecision');
+    expect(linkedChain.groupBy.mock.calls[0]).toHaveLength(6);
+    expect(unlinkedChain.groupBy.mock.calls[0]).toHaveLength(6);
   });
 
-  it('still asks after company letters when no bureau letter was sent', async () => {
-    expect(await candidatesFor(row(2, 'creditor', '05'))).toEqual([expect.objectContaining({ round: 2 })]);
+  it('still asks after company letters or CFPB complaints when no bureau letter was sent', async () => {
+    expect((await candidatesFor(row(2, 'creditor', '05'))).candidates).toEqual([expect.objectContaining({ round: 2 })]);
+    expect((await candidatesFor(row(3, 'cfpb', '08'))).candidates).toEqual([expect.objectContaining({ round: 3 })]);
   });
 });

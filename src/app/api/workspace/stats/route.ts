@@ -11,7 +11,7 @@ import {
   tasks
 } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
-import { isCompanyDispute } from '@/lib/dispute-policy-decision';
+import { isBureauDispute } from '@/lib/dispute-policy-decision';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { count, eq, and, or, desc, isNull, lt, gte, lte } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
@@ -110,7 +110,14 @@ export async function GET() {
       : 0;
 
     // Calculate success rate (disputes resolved as deleted / total resolved)
-    const resolvedDisputes = await db.select({ outcome: disputes.outcome, bureau: disputes.bureau, escalationPath: disputes.escalationPath, disputeType: disputes.disputeType, methodology: disputes.methodology })
+    const resolvedDisputes = await db.select({
+      outcome: disputes.outcome,
+      bureau: disputes.bureau,
+      escalationPath: disputes.escalationPath,
+      disputeType: disputes.disputeType,
+      methodology: disputes.methodology,
+      policyDecision: disputes.policyDecision,
+    })
       .from(disputes)
       .where(eq(disputes.status, 'resolved'));
     
@@ -121,8 +128,8 @@ export async function GET() {
     // Success rate by bureau
     const bureaus = ['transunion', 'experian', 'equifax'];
     const successByBureau = bureaus.reduce((acc, bureau) => {
-      // A company letter's bureau column is a placeholder.
-      const bureauDisputes = resolvedDisputes.filter(d => d.bureau === bureau && !isCompanyDispute(d));
+      // A company letter's or CFPB complaint's bureau column is a placeholder.
+      const bureauDisputes = resolvedDisputes.filter(d => d.bureau === bureau && isBureauDispute(d));
       const deleted = bureauDisputes.filter(d => d.outcome === 'deleted').length;
       acc[bureau] = {
         total: bureauDisputes.length,
