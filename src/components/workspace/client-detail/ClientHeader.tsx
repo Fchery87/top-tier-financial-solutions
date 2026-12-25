@@ -21,6 +21,9 @@ const ALLOWED_TYPES = ['application/pdf', 'text/html', 'text/plain'];
 /** Name plus the case-wide actions: refresh, audit report and credit report upload. Contact data lives in the sidebar. */
 export interface HeaderScores { transunion: number | null; experian: number | null; equifax: number | null }
 
+/** Long enough for a large PDF; the pop-up cannot be closed while an upload is pending. */
+const UPLOAD_TIMEOUT_MS = 180_000;
+
 export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
   clientId: string;
   name: string;
@@ -65,7 +68,7 @@ export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
       formData.append('bureau', bureau);
       if (reportDate) formData.append('report_date', reportDate);
       if (annualDisclosure) formData.append('is_annual_disclosure', 'true');
-      const response = await fetch('/api/workspace/credit-reports/upload', { method: 'POST', body: formData });
+      const response = await fetch('/api/workspace/credit-reports/upload', { method: 'POST', body: formData, signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
       if (response.ok) {
         setShowUpload(false);
         setFile(null);
@@ -77,8 +80,10 @@ export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
         const body = await response.json().catch(() => ({}));
         toast.error(body.error || 'Upload failed');
       }
-    } catch {
-      toast.error('Upload failed');
+    } catch (error) {
+      // The server may still finish a report the browser stopped waiting for.
+      const timedOut = error instanceof DOMException && error.name === 'TimeoutError';
+      toast.error(timedOut ? 'The upload took too long. Check the Reports tab before trying again.' : 'Upload failed');
     } finally {
       setUploading(false);
     }

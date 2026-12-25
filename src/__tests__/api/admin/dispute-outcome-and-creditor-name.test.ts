@@ -150,6 +150,16 @@ describe('PUT /api/workspace/disputes/[id] outcomes', () => {
     expect(dbMock.update).not.toHaveBeenCalled();
   });
 
+  it('accepts an edit that repeats the stored status of an older sent dispute', async () => {
+    dbMock.select.mockReturnValue(chain([{ ...dispute, status: 'ready', sentAt: new Date('2026-09-01T00:00:00.000Z') }]));
+    const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+    const response = await PUT(
+      new NextRequest('http://localhost/api/workspace/disputes/dispute-1', { method: 'PUT', body: JSON.stringify({ status: 'ready', responseNotes: 'Updated' }) }),
+      { params: Promise.resolve({ id: 'dispute-1' }) },
+    );
+    expect(response.status).toBe(200);
+  });
+
   it('refuses reasonCodes edits after the dispute was sent with 409', async () => {
     dbMock.select.mockReturnValue(chain([dispute]));
     const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
