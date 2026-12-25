@@ -3,7 +3,7 @@ import 'server-only';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { clients, clientIdentityDocuments, disputes, negativeItems } from '@/db/schema';
-import { DECRYPTION_FAILED, decryptClientData, decryptDisputeData, decryptNegativeItemData } from '@/lib/db-encryption';
+import { DECRYPTION_FAILED, decryptClientData, decryptNegativeItemData, readableLetterContent } from '@/lib/db-encryption';
 import { assertSubmissionAllowed } from '@/lib/disputes/create-and-submit';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { isControlledEvidenceDocumentKey } from '@/lib/evidence-documents';
@@ -111,7 +111,10 @@ export async function buildCfpbPacket(disputeId: string, audit: Audit, options: 
     files.push({ id, fileName, bytes: await getFileFromR2(key) });
   }
   // An unsent draft is not enclosed: the bundle would show a dispute the narrative says nothing about.
-  const letters = historyRows.filter(row => (row.sentAt || row.id === current.id) && typeof row.letterContent === 'string' && row.letterContent.trim()).map(row => ({ disputeId: row.id, text: decryptDisputeData(row).letterContent as string }));
+  // Decrypt strictly so an undecryptable letter fails closed and is never rendered into a regulator PDF.
+  const letters = historyRows
+    .filter(row => (row.sentAt || row.id === current.id) && typeof row.letterContent === 'string' && row.letterContent.trim())
+    .map(row => ({ disputeId: row.id, text: readableLetterContent(row.letterContent) ?? '' }));
   try {
     const pdf = await renderCfpbEvidenceBundle({ narrative: packet.narrative, letters, files });
     return { packet, pdf };

@@ -13,7 +13,7 @@ import {
 import { requireCapability } from '@/lib/admin-session';
 import type { Capability } from '@/lib/capabilities';
 import { decryptClientName } from '@/lib/client-display-identity';
-import { decryptClientData, decryptCreditAccountData, decryptPersonalInfoDisputeData, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
+import { decryptClientData, decryptCreditAccountData, decryptPersonalInfoDisputeData, readableAccountRemarks, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
 import { loadEffectiveNegativeItems, withLiveCorrections } from '@/lib/report-view/effective-items';
 import { wasMfaEnrollmentDenied } from '@/lib/capability-denial';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
@@ -307,7 +307,12 @@ export async function loadClientCreditDataFor(clientId: string) {
     .from(creditAccounts)
     .where(eq(creditAccounts.clientId, id))
     .orderBy(desc(creditAccounts.createdAt)))
-    .map(account => ({ ...account, creditorName: String(decryptCreditAccountData({ creditorName: account.creditorName }).creditorName ?? ''), originalCreditor: readableCreditorName(account.originalCreditor) })));
+    .map(account => ({
+      ...account,
+      creditorName: String(decryptCreditAccountData({ creditorName: account.creditorName }).creditorName ?? ''),
+      originalCreditor: readableCreditorName(account.originalCreditor),
+      remarks: readableAccountRemarks(account.remarks),
+    })));
 
   // Get negative items (full list, not-disputing included so the wizard can show them), effective values
   const negativeItemsResult = await loadEffectiveNegativeItems({ clientId: id }, { includeNotDisputing: true });
@@ -439,7 +444,7 @@ export async function loadClientCreditDataFor(clientId: string) {
     })),
     inquiry_disputes: inquiryDisputesResult.map(i => ({
       id: i.id,
-      creditor_name: i.creditorName,
+      creditor_name: readableCreditorName(i.creditorName) ?? '',
       bureau: i.bureau,
       inquiry_date: toISOStringSafe(i.inquiryDate),
       inquiry_type: i.inquiryType,

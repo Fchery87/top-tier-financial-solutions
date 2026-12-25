@@ -1,6 +1,8 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { findingReviews } from '@/db/schema';
+import { readableFindingText } from '@/lib/db-encryption';
+import { computeFindingTextHashes } from '@/lib/encryption';
 import { loadItemCrossBureauFindings } from '@/lib/cross-bureau-loader';
 import { loadEffectiveCreditAccounts, loadEffectiveCreditAccountsByTradelineKey, loadEffectiveNegativeItems } from '@/lib/report-view/effective-items';
 import { loadTimelineFindings } from '@/lib/item-timeline-loader';
@@ -106,12 +108,29 @@ export async function collectItemFindings(clientId: string, itemIds: string[], r
     }
   }
 
-  const reviews = await reader
-    .select({ negativeItemId: findingReviews.negativeItemId, findingText: findingReviews.findingText, decision: findingReviews.decision })
+  const reviews = (await reader
+    .select({
+      negativeItemId: findingReviews.negativeItemId,
+      findingText: findingReviews.findingText,
+      findingTextHash: findingReviews.findingTextHash,
+      decision: findingReviews.decision,
+    })
     .from(findingReviews)
-    .where(and(eq(findingReviews.clientId, clientId), inArray(findingReviews.negativeItemId, itemIds)));
+    .where(and(eq(findingReviews.clientId, clientId), inArray(findingReviews.negativeItemId, itemIds))))
+    .map(review => ({
+      ...review,
+      // Decrypt strictly so an undecryptable review fails closed instead of silently disappearing.
+      plainText: readableFindingText(review.findingText),
+    }));
   const decisionFor = (itemId: string, text: string) => {
-    const decision = reviews.find(review => review.negativeItemId === itemId && review.findingText === text)?.decision;
+    const candidateHashes = new Set(computeFindingTextHashes(text));
+    const decision = reviews.find(review =>
+      review.negativeItemId === itemId
+      && (
+        (typeof review.findingTextHash === 'string' && candidateHashes.has(review.findingTextHash))
+        || (!review.findingTextHash && review.plainText === text)
+      ),
+    )?.decision;
     return decision === 'approved' || decision === 'dropped' ? decision : null;
   };
 

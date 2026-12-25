@@ -3,6 +3,7 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
 import { bureauDiscrepancies, clients } from '@/db/schema';
+import { decryptBureauDiscrepancyData, encryptOptionalText } from '@/lib/db-encryption';
 import { eq, and, isNull } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -54,10 +55,11 @@ export async function GET(request: NextRequest) {
       conditions.push(eq(bureauDiscrepancies.creditReportId, reportId));
     }
 
-    const discrepancies = await db
+    const discrepancies = (await db
       .select()
       .from(bureauDiscrepancies)
-      .where(and(...conditions));
+      .where(and(...conditions)))
+      .map((row) => decryptBureauDiscrepancyData(row));
 
     // Enhance each discrepancy with dispute recommendations
     const enhancedDiscrepancies: DiscrepancyWithRecommendation[] = discrepancies.map(d => {
@@ -183,7 +185,7 @@ export async function POST(request: NextRequest) {
       .update(bureauDiscrepancies)
       .set({
         resolvedAt: new Date(),
-        notes: resolution || 'Resolved via dispute wizard',
+        notes: encryptOptionalText(resolution || 'Resolved via dispute wizard'),
       })
       .where(and(eq(bureauDiscrepancies.id, discrepancyId), eq(bureauDiscrepancies.clientId, clientId)));
 

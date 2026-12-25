@@ -4,6 +4,7 @@ import { readJsonBody } from '@/lib/request-validation';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
+import { readableLetterContent } from '@/lib/db-encryption';
 import { loadDisputeOriginalCreditor } from '@/lib/disputes/original-creditor';
 import { disputeLetterLibrary, disputeLetterRevisions, disputes } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
@@ -104,7 +105,12 @@ export async function GET(request: NextRequest, context: RouteContext) {
     const library = dispute.letterTemplateId
       ? (await db.select().from(disputeLetterLibrary).where(eq(disputeLetterLibrary.id, dispute.letterTemplateId)).limit(1))[0] || null
       : null;
-    const lint = lintGeneratedLetter(dispute.letterContent || '', buildLetterLintContextForDispute({
+    const letterContent = readableLetterContent(dispute.letterContent) || '';
+    const decryptedRevisions = revisions.map((revision) => ({
+      ...revision,
+      content: readableLetterContent(revision.content) ?? '',
+    }));
+    const lint = lintGeneratedLetter(letterContent, buildLetterLintContextForDispute({
       reasonCodes: parseReasonCodes(dispute.reasonCodes),
       storedCreditorName: dispute.creditorName,
       originalCreditor: await loadDisputeOriginalCreditor(dispute),
@@ -116,10 +122,10 @@ export async function GET(request: NextRequest, context: RouteContext) {
       disputeType: dispute.disputeType,
     }));
 
-    const latestRevision = revisions[0] || null;
+    const latestRevision = decryptedRevisions[0] || null;
     return NextResponse.json({
       dispute_id: dispute.id,
-      content: dispute.letterContent || '',
+      content: letterContent,
       current_revision: latestRevision?.revision || 0,
       immutable_reason: dispute.status === 'sent' || dispute.sentAt
         ? 'This dispute has been sent and its letter is immutable.'
@@ -132,7 +138,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         target_recipient: library.targetRecipient,
         rationale: parseJsonObject(latestRevision?.generationMetadata || null),
       } : null,
-      revisions: revisions.map((revision) => ({
+      revisions: decryptedRevisions.map((revision) => ({
         id: revision.id,
         revision: revision.revision,
         source: revision.source,

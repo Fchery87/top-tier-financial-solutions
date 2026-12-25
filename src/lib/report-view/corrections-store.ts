@@ -3,7 +3,15 @@ import { and, asc, eq, isNull } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditAccounts, creditReports, itemCorrections, negativeItems, type ItemCorrection } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
-import { DECRYPTION_FAILED, decryptCreditAccountData, decryptNegativeItemData, encryptNegativeItemData } from '@/lib/db-encryption';
+import {
+  DECRYPTION_FAILED,
+  decryptCreditAccountData,
+  decryptItemCorrectionData,
+  decryptNegativeItemData,
+  encryptItemCorrectionValue,
+  encryptNegativeItemData,
+  safeDecryptItemCorrectionData,
+} from '@/lib/db-encryption';
 import { isCorrectionField, readField } from '@/lib/report-view/correction-fields';
 import { decideCorrection, dispositionSchema, type ManualItemInput } from '@/lib/report-view/correction-rules';
 import { loadDraftCycle, lockRoundItem, roundEngagementFor } from '@/lib/next-round-store';
@@ -43,7 +51,7 @@ export async function saveCorrection(input: {
         .limit(1);
       if (!row) return refuse(404, 'NOT_FOUND', 'Item not found on this report');
 
-      const [live] = await tx
+      const [rawLive] = await tx
         .select()
         .from(itemCorrections)
         .where(and(
@@ -53,6 +61,7 @@ export async function saveCorrection(input: {
           isNull(itemCorrections.supersededAt),
         ))
         .limit(1);
+      const live = rawLive ? safeDecryptItemCorrectionData(rawLive) : undefined;
 
       // Encrypted columns must be compared in plaintext; plaintext rows pass through unchanged.
       const parsed = (input.targetKind === 'credit_account'
@@ -61,7 +70,10 @@ export async function saveCorrection(input: {
       const parsedValue = isCorrectionField(input.field) ? readField(input.targetKind, parsed, input.field) : null;
 
       // The original is the evidence a correction is measured against; never store the error marker as if the report said it.
-      if (!live && parsedValue === DECRYPTION_FAILED) {
+      if (
+        (!live && parsedValue === DECRYPTION_FAILED)
+        || (live && (live.originalValue === DECRYPTION_FAILED || live.correctedValue === DECRYPTION_FAILED))
+      ) {
         return refuse(409, 'VALUE_UNREADABLE', 'The stored value cannot be read, so it cannot be corrected until the record is repaired');
       }
 
@@ -86,8 +98,8 @@ export async function saveCorrection(input: {
         targetKind: input.targetKind,
         targetId: input.targetId,
         field: input.field as ItemCorrection['field'],
-        originalValue: live ? live.originalValue : parsedValue,
-        correctedValue: decision.value,
+        originalValue: encryptItemCorrectionValue(live ? live.originalValue : parsedValue),
+        correctedValue: encryptItemCorrectionValue(decision.value),
         reason: input.reason.trim(),
         createdById: input.actorUserId,
         createdAt: input.now,
@@ -206,9 +218,10 @@ export async function setDisposition(input: {
 }
 
 export async function loadCorrections(clientId: string, creditReportId: string): Promise<ItemCorrection[]> {
-  return db
+  const rows = await db
     .select()
     .from(itemCorrections)
     .where(and(eq(itemCorrections.creditReportId, creditReportId), eq(itemCorrections.clientId, clientId)))
     .orderBy(asc(itemCorrections.createdAt));
+  return rows.map((row) => decryptItemCorrectionData(row));
 }

@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { and, asc, eq, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditAnalyses, creditReports, deletionCharges, paymentAuditLog } from '@/db/schema';
+import { encryptMatchSignals, readableMatchSignals } from '@/lib/db-encryption';
 import { canTransition } from '@/lib/deletion-charge-status';
 import { APPROVAL_PENDING, BILLING_PENDING, claimReportForProcessing, isParseLockFresh, retryWork } from '@/lib/credit-report-claim';
 import { assertReplaceable, ReparseConflict } from '@/lib/report-reparse';
@@ -17,20 +18,23 @@ export type ParserReviewResult =
 const refuse = (status: 404 | 409, code: Extract<ParserReviewResult, { result: 'rejected' }>['code'], error: string): ParserReviewResult => ({ result: 'rejected', status, code, error });
 
 function flagProofRejected(matchSignals: string | null, setReason: boolean): string {
+  const plain = readableMatchSignals(matchSignals);
   let base: Record<string, unknown> = {};
   try {
-    const parsed: unknown = matchSignals ? JSON.parse(matchSignals) : {};
+    const parsed: unknown = plain ? JSON.parse(plain) : {};
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) base = parsed as Record<string, unknown>;
   } catch {
     base = {};
   }
   // A charge already in review keeps its own reviewReason; the flag makes both reasons visible.
-  return JSON.stringify({ ...base, ...(setReason ? { reviewReason: 'proof_report_rejected' } : {}), proofReportRejected: true });
+  const updated = JSON.stringify({ ...base, ...(setReason ? { reviewReason: 'proof_report_rejected' } : {}), proofReportRejected: true });
+  return encryptMatchSignals(updated) ?? updated;
 }
 
 function alreadyFlagged(matchSignals: string | null): boolean {
+  const plain = readableMatchSignals(matchSignals);
   try {
-    return (JSON.parse(matchSignals ?? '{}') as { proofReportRejected?: unknown }).proofReportRejected === true;
+    return (JSON.parse(plain ?? '{}') as { proofReportRejected?: unknown }).proofReportRejected === true;
   } catch {
     return false;
   }

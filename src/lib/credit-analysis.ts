@@ -48,7 +48,7 @@ import { recordAdminActivity } from '@/lib/admin-activity';
 import { extendDisputesForAnnualReport } from '@/lib/disputes/annual-disclosure';
 import { toNegativeItemType } from '@/lib/enum-precheck';
 import { onCreditReportImported } from '@/lib/client-requests/hooks';
-import { encryptConsumerProfileData } from '@/lib/db-encryption';
+import { encryptBureauDiscrepancyData, encryptConsumerProfileData } from '@/lib/db-encryption';
 import { buildPiiDiscrepancies } from '@/lib/credit-analysis-pii';
 import { buildPublicRecordRows, deriveReportDate, resolveInquiryDisputes, resolvePersonalInfoDisputes } from '@/lib/credit-analysis-persistence';
 import { BILLING_PENDING, claimReportForProcessing, releaseReportClaim, ReportBusyError } from '@/lib/credit-report-claim';
@@ -911,7 +911,7 @@ async function detectBureauDiscrepancies(db: IngestionTx, clientId: string, cred
     ...buildTimelineDiscrepancies(clientId, creditReportId, timelineFindings),
   ];
   if (accountDiscrepancies.length > 0) {
-    await db.insert(bureauDiscrepancies).values(accountDiscrepancies);
+    await db.insert(bureauDiscrepancies).values(accountDiscrepancies.map((row) => encryptBureauDiscrepancyData(row)));
   }
   await createReinsertionWorkItems(db, clientId, timelineFindings);
   await createHeldFindingWorkItems(db, clientId, creditReportId);
@@ -985,6 +985,6 @@ async function detectPiiDiscrepancies(
 ): Promise<void> {
   const rows = buildPiiDiscrepancies(clientId, creditReportId, profiles);
   if (rows.length > 0) {
-    await db.insert(bureauDiscrepancies).values(rows);
+    await db.insert(bureauDiscrepancies).values(rows.map((row) => encryptBureauDiscrepancyData(row)));
   }
 }

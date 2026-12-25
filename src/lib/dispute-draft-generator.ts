@@ -2,7 +2,13 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { db } from '@/db/client';
-import { encryptCreditorName } from '@/lib/db-encryption';
+import {
+  encryptCitedFindings,
+  encryptCreditorName,
+  encryptDisputeData,
+  encryptLetterContent,
+  encryptSnapshotItem,
+} from '@/lib/db-encryption';
 import { disputeLetterRevisions, disputes, evidencePackets } from '@/db/schema';
 import type { NextResponse } from 'next/server';
 import { lockRestorationEngagementShared, soleActiveRestorationEngagementId } from '@/lib/engagement-active';
@@ -10,7 +16,6 @@ import type { LetterLintFinding } from '@/lib/letter-lint';
 import type { Selection } from '@/lib/letter-library-selector';
 import type { LetterRevisionSource } from '@/lib/dispute-letter-workflow';
 import type { DisputePolicyDecision } from '@/lib/dispute-policy-decision';
-import { encryptDisputeData } from '@/lib/db-encryption';
 import type { BureauLetterTemplate, StaffItemFacts } from '@/lib/bureau-letter-templates';
 
 export interface DraftItemSnapshotInput {
@@ -112,7 +117,7 @@ export function buildLetterContextSnapshot(input: {
     version: 1,
     reasonCodes: input.reasonCodes,
     identityTheftFlag: input.reasonCodes.includes('identity_theft'),
-    items: input.items.map(item => ({
+    items: input.items.map(item => encryptSnapshotItem({
       id: item.id || undefined,
       kind: item.kind,
       bureau: item.bureau || undefined,
@@ -153,11 +158,11 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
     status: input.status || 'draft',
     round: input.round,
     reasonCodes: JSON.stringify(input.reasonCodes),
-    citedFindings: input.citedFindings && input.citedFindings.length > 0 ? JSON.stringify(input.citedFindings) : null,
+    citedFindings: input.citedFindings && input.citedFindings.length > 0 ? encryptCitedFindings(JSON.stringify(input.citedFindings)) : null,
     policyDecision: JSON.stringify(input.policyDecision),
     ...(input.enclosureIds && { evidenceDocumentIds: JSON.stringify(input.enclosureIds) }),
     escalationPath: input.escalationPath || null,
-    letterContent: input.letterContent,
+    letterContent: encryptLetterContent(input.letterContent),
     letterContextSnapshot: buildLetterContextSnapshot({
       reasonCodes: input.reasonCodes,
       items: input.items,
@@ -266,7 +271,7 @@ export async function persistGeneratedDisputeDraft(
       id: randomUUID(),
       disputeId,
       revision,
-      content: input.letterContent,
+      content: encryptLetterContent(input.letterContent),
       source: input.revisionSource || 'generated',
       lintFindings,
       generationMetadata,

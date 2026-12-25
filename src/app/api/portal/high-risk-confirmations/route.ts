@@ -3,7 +3,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { findPortalClientId } from '@/lib/portal/client';
 import { db } from '@/db/client';
 import { evidencePackets, inquiryDisputes, negativeItems, personalInfoDisputes } from '@/db/schema';
-import { decryptNegativeItemData, decryptPersonalInfoDisputeData } from '@/lib/db-encryption';
+import { decryptNegativeItemData, decryptPersonalInfoDisputeData, readableCreditorName } from '@/lib/db-encryption';
 import { fromStoredPacketItemKind, type DisputeItemKind } from '@/lib/high-risk-claim-registry';
 import { deriveEvidencePacketState, hasExplicitClientFactualConfirmation, HIGH_RISK_CLAIM_TYPES } from '@/lib/dispute-evidence';
 import { logServerEvent } from '@/lib/server-logger';
@@ -82,7 +82,9 @@ async function loadClaimItems(clientId: string, refs: { kind: DisputeItemKind; i
       .where(and(eq(inquiryDisputes.clientId, clientId), inArray(inquiryDisputes.id, inquiryIds)));
     for (const row of rows) {
       if (row.clientId !== clientId) continue;
-      items.set(`inquiry:${row.id}`, { kind: 'inquiry', name: row.creditorName, bureaus: row.bureau ? [row.bureau] : [] });
+      const name = readableCreditorName(row.creditorName);
+      if (!name) throw new Error('Unreadable inquiry creditor name');
+      items.set(`inquiry:${row.id}`, { kind: 'inquiry', name, bureaus: row.bureau ? [row.bureau] : [] });
     }
   }
 

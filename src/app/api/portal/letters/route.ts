@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { readableCreditorName } from '@/lib/db-encryption';
+import { readableCreditorName, readableLetterContent } from '@/lib/db-encryption';
 import { findPortalClientId } from '@/lib/portal/client';
 import { NOT_SENT_STATUSES } from '@/lib/client-requests/sent-disputes';
 import { disputes, letterApprovals } from '@/db/schema';
@@ -76,7 +76,7 @@ export async function GET() {
         status: approval?.status || 'pending',
         sent: !NOT_SENT_STATUSES.includes(d.status || 'draft'),
         creditor_name: readableCreditorName(d.creditorName) || 'Item under dispute',
-        letter_content: d.letterContent,
+        letter_content: readableLetterContent(d.letterContent),
         created_at: d.createdAt?.toISOString() || null,
         approved_at: approval?.approvedAt?.toISOString() || null,
         rejected_at: approval?.rejectedAt?.toISOString() || null,

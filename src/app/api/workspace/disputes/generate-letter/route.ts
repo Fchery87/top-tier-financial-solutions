@@ -34,7 +34,7 @@ import { letterIdentityIncompleteBody, tryLoadLetterConsumerIdentity } from '@/l
 import { loadDisputeCycle, moveCycleToReady, type DisputeCycleDetail } from '@/lib/next-round-store';
 import { buildCfpbPacket } from '@/lib/cfpb-packets/store';
 import { cfpbRefusalResponse } from '@/lib/cfpb-packets/refusal';
-import { decryptDisputeData, decryptPersonalInfoDisputeData, readableDecryptedValue } from '@/lib/db-encryption';
+import { decryptPersonalInfoDisputeData, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
 import { PERSONAL_INFO_UNREADABLE_BODY } from '@/lib/disputes/personal-info-refusal';
 import { isInvalidDunningNoticeDate, parseDunningNoticeDate, type RecipientAddress } from '@/lib/non-bureau-dispute';
 import { RECIPIENT_NAME_MISMATCH_BODY, recipientNameMismatch, recipientAddressRequired, recipientNeedsAddress, resolveRecipientAddress } from '@/lib/recipient-address';
@@ -812,8 +812,9 @@ async function postHandler(request: NextRequest) {
       } else if (itemPayload.kind === 'inquiry') {
         const [row] = await db.select().from(inquiryDisputes).where(eq(inquiryDisputes.id, itemPayload.id)).limit(1);
         if (row && row.clientId === clientId) {
-          const inquiry = decryptDisputeData({ creditorName: row.creditorName });
-          itemPayload = { ...itemPayload, creditorName: String(inquiry.creditorName || row.creditorName), itemType: row.inquiryType || 'inquiry', inquiryDate: row.inquiryDate?.toISOString() };
+          const creditorName = readableCreditorName(row.creditorName);
+          if (!creditorName) return NextResponse.json({ error: 'The stored inquiry creditor cannot be read.' }, { status: 422 });
+          itemPayload = { ...itemPayload, creditorName, itemType: row.inquiryType || 'inquiry', inquiryDate: row.inquiryDate?.toISOString() };
         }
       }
     } else if (negativeItemId) {

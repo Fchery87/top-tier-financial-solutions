@@ -6,7 +6,7 @@ import type { NegativeItemType } from '@/db/schema';
 import { maskAccountNumber } from '@/lib/account-mask';
 import { CLIENT_CANCELLATION_CLOSURE_REASON } from '@/lib/billing-readiness';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
-import { encryptChargeCreditor } from '@/lib/db-encryption';
+import { encryptChargeCreditor, encryptMatchSignals } from '@/lib/db-encryption';
 import { snapshotItemIds } from '@/lib/disputes/dunning-notice';
 import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { isHeldReparse } from '@/lib/report-hold';
@@ -795,7 +795,7 @@ export async function persistDetectionPlan(input: {
           baselineReportId: charge.baselineReportId,
           proofReportId: input.proofReportId,
           matchConfidence: Math.round(charge.matchConfidence),
-          matchSignals: charge.matchSignals,
+          matchSignals: encryptMatchSignals(charge.matchSignals),
           detectedAt: input.now,
           createdAt: input.now,
           updatedAt: input.now,
@@ -1031,7 +1031,7 @@ export async function persistBackfillCharges(input: {
           baselineReportId: charge.baselineReportId,
           proofReportId: charge.proofReportId,
           matchConfidence: charge.proofReportId ? Math.round(charge.matchConfidence) : null,
-          matchSignals: charge.matchSignals,
+          matchSignals: encryptMatchSignals(charge.matchSignals),
           detectedAt: input.now,
           createdAt: input.now,
           updatedAt: input.now,
