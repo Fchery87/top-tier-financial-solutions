@@ -30,7 +30,19 @@ export async function POST(request: NextRequest, context: RouteContext) {
       ? rawBody.expectedRevision
       : undefined;
     const acknowledgeWarnings = isRecord(rawBody) && rawBody.acknowledgeWarnings === true;
-    const content = readableLetterContent(revision.content);
+    let content: string | null;
+    try {
+      content = readableLetterContent(revision.content);
+    } catch (error) {
+      logServerEvent({
+        level: 'error',
+        event: 'server.app.api.admin.disputes.id.letter.revisions.revisionid.revert.unreadable',
+        resourceType: 'dispute_letter_revision',
+        resourceId: revision.id,
+        error,
+      });
+      return NextResponse.json({ error: 'Revision content is unavailable' }, { status: 422 });
+    }
     if (!content) return NextResponse.json({ error: 'Revision content is unavailable' }, { status: 422 });
     const result = await saveDisputeLetter({
       disputeId: id,

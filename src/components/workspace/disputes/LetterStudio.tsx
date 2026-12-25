@@ -210,7 +210,7 @@ export function LetterStudio({ disputeId, initialLetter, readOnly = false, onSav
   }, [applySavedState, disputeId, instruction, letter, mode, revision, saving, selectedText, selectionEnd, selectionStart, tone]);
 
   const revert = React.useCallback(async (selected: LetterRevisionSummary, acknowledge = false) => {
-    if (savingRef.current) return;
+    if (savingRef.current || selected.contentUnreadable || selected.content === null) return;
     savingRef.current = true;
     setSaving(true);
     setError('');
@@ -297,7 +297,7 @@ export function LetterStudio({ disputeId, initialLetter, readOnly = false, onSav
           <LetterCompliancePanel findings={findings} loading={linting} acknowledged={acknowledgeWarnings} onAcknowledge={setAcknowledgeWarnings} />
           {library && <div className="rounded-lg border border-border p-3 text-xs"><h4 className="font-semibold">Attributed strategy</h4><p className="mt-1 font-medium">{library.name}</p><p className="text-muted-foreground">{library.methodology}</p>{library.rationale.length > 0 && <ul className="mt-2 list-disc space-y-1 pl-4 text-muted-foreground">{library.rationale.map(item => <li key={item}>{item}</li>)}</ul>}</div>}
           <LetterRevisionHistory revisions={revisions} selectedRevisionId={selectedRevision?.id || null} immutable={immutable} onSelect={setSelectedRevision} onRevert={selected => void revert(selected)} />
-          {selectedRevision && <div className="space-y-2"><h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Diff against revision {selectedRevision.revision}</h4><LetterDiffView before={selectedRevision.content} after={letter} /></div>}
+          {selectedRevision && !selectedRevision.contentUnreadable && selectedRevision.content !== null && <div className="space-y-2"><h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Diff against revision {selectedRevision.revision}</h4><LetterDiffView before={selectedRevision.content} after={letter} /></div>}
         </aside>
       </div>
       {error && <p className="text-xs text-destructive">{error}</p>}
@@ -321,7 +321,10 @@ function parseAggregate(value: unknown): LetterAggregate | null {
 }
 
 function parseRevision(value: unknown): LetterRevisionSummary | null {
-  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.revision !== 'number' || typeof value.source !== 'string' || typeof value.content !== 'string') return null;
+  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.revision !== 'number' || typeof value.source !== 'string') return null;
+  const contentUnreadable = value.content_unreadable === true || value.content === null;
+  if (!contentUnreadable && typeof value.content !== 'string') return null;
+  if (contentUnreadable && value.content !== null && typeof value.content !== 'string') return null;
   if (value.tone_label !== null && typeof value.tone_label !== 'string') return null;
   if (value.warnings_acknowledged !== null && typeof value.warnings_acknowledged !== 'boolean') return null;
   if (value.created_by !== null && typeof value.created_by !== 'string') return null;
@@ -334,7 +337,8 @@ function parseRevision(value: unknown): LetterRevisionSummary | null {
     warningsAcknowledged: value.warnings_acknowledged === true,
     createdBy: value.created_by,
     createdAt: value.created_at,
-    content: value.content,
+    content: contentUnreadable ? null : value.content as string,
+    contentUnreadable,
   };
 }
 

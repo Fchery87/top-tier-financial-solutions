@@ -24,6 +24,7 @@ export interface DiscrepancyWithRecommendation {
   /** Null when the finding is not a mismatch and no dispute is recommended. */
   suggestedReasonCode: string | null;
   legalBasis: string;
+  unreadable: boolean;
 }
 
 // GET /api/workspace/disputes/discrepancies?clientId=xxx
@@ -55,14 +56,45 @@ export async function GET(request: NextRequest) {
       conditions.push(eq(bureauDiscrepancies.creditReportId, reportId));
     }
 
-    const discrepancies = (await db
+    const rawDiscrepancies = await db
       .select()
       .from(bureauDiscrepancies)
-      .where(and(...conditions)))
-      .map((row) => decryptBureauDiscrepancyData(row));
+      .where(and(...conditions));
 
-    // Enhance each discrepancy with dispute recommendations
-    const enhancedDiscrepancies: DiscrepancyWithRecommendation[] = discrepancies.map(d => {
+    // Enhance each discrepancy with dispute recommendations; isolate any unreadable row so one damaged record
+    // does not hide the rest of the client's discrepancies.
+    const enhancedDiscrepancies: DiscrepancyWithRecommendation[] = rawDiscrepancies.map((raw) => {
+      let d: typeof raw;
+      try {
+        d = decryptBureauDiscrepancyData(raw);
+      } catch (error) {
+        logServerEvent({
+          level: 'error',
+          event: 'server.app.api.admin.disputes.discrepancies.row_unreadable',
+          resourceType: 'bureau_discrepancy',
+          resourceId: raw.id,
+          error,
+        });
+        return {
+          id: raw.id,
+          discrepancyType: raw.discrepancyType,
+          field: raw.field,
+          creditorName: null,
+          accountNumber: null,
+          creditReportId: raw.creditReportId,
+          valueTransunion: null,
+          valueExperian: null,
+          valueEquifax: null,
+          severity: raw.severity || 'medium',
+          isDisputable: false,
+          disputeRecommendation: null,
+          bureausAffected: [],
+          suggestedReasonCode: null,
+          legalBasis: 'This discrepancy cannot be shown right now.',
+          unreadable: true,
+        };
+      }
+
       const bureausAffected: string[] = [];
       if (d.discrepancyType !== 'account_missing') {
         if (d.valueTransunion) bureausAffected.push('transunion');
@@ -120,6 +152,7 @@ export async function GET(request: NextRequest) {
         bureausAffected,
         suggestedReasonCode,
         legalBasis,
+        unreadable: false,
       };
     });
 

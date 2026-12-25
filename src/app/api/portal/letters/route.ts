@@ -67,6 +67,20 @@ export async function GET() {
 
     const letters = relevantDisputes.map((d) => {
       const approval = approvalsByDisputeId.get(d.id);
+      let letterContent: string | null = null;
+      let letterUnreadable = false;
+      try {
+        letterContent = readableLetterContent(d.letterContent);
+      } catch (error) {
+        letterUnreadable = true;
+        logServerEvent({
+          level: 'error',
+          event: 'server.app.api.portal.letters.letter_unreadable',
+          resourceType: 'dispute_letter',
+          resourceId: d.id,
+          error,
+        });
+      }
 
       return {
         approval_id: approval?.id || null,
@@ -76,7 +90,8 @@ export async function GET() {
         status: approval?.status || 'pending',
         sent: !NOT_SENT_STATUSES.includes(d.status || 'draft'),
         creditor_name: readableCreditorName(d.creditorName) || 'Item under dispute',
-        letter_content: readableLetterContent(d.letterContent),
+        letter_content: letterContent,
+        letter_unreadable: letterUnreadable,
         created_at: d.createdAt?.toISOString() || null,
         approved_at: approval?.approvedAt?.toISOString() || null,
         rejected_at: approval?.rejectedAt?.toISOString() || null,

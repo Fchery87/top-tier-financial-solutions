@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import { and, isNull, sql } from 'drizzle-orm';
 import {
   bureauDiscrepancies,
@@ -199,12 +199,18 @@ describe('Issue #105 column encryption (a)-(h)', () => {
         }],
       });
 
-      // Sensitive text must NOT appear in plaintext in the stored JSON string.
-      expect(raw).not.toContain('Secret Creditor');
-      expect(raw).not.toContain('Original Lender');
-      expect(raw).not.toContain('9876');
-      expect(raw).not.toContain('1450');
-      expect(raw).not.toContain('2026-10-15');
+      // Sensitive inner fields must be encrypted (assert ciphertext shape + decrypted equality, never random hex substring checks).
+      const parsedRaw = JSON.parse(raw);
+      expect(isCiphertextValue(parsedRaw.items[0].creditorName)).toBe(true);
+      expect(isCiphertextValue(parsedRaw.items[0].originalCreditor)).toBe(true);
+      expect(isCiphertextValue(parsedRaw.items[0].accountNumber)).toBe(true);
+      expect(isCiphertextValue(parsedRaw.items[0].amount)).toBe(true);
+      expect(isCiphertextValue(parsedRaw.items[0].dateReported)).toBe(true);
+      expect(decrypt(parsedRaw.items[0].creditorName)).toBe('Secret Creditor LLC');
+      expect(decrypt(parsedRaw.items[0].originalCreditor)).toBe('Original Lender Inc');
+      expect(decrypt(parsedRaw.items[0].accountNumber)).toBe('****9876');
+      expect(decrypt(parsedRaw.items[0].amount)).toBe('1450');
+      expect(decrypt(parsedRaw.items[0].dateReported)).toBe('2026-10-15T00:00:00.000Z');
 
       // Non-sensitive structure and SQL strpos pattern `"id":"<uuid>"` MUST remain plain and searchable.
       expect(raw).toContain('"id":"item-uuid-1234"');
@@ -286,25 +292,106 @@ describe('Issue #105 column encryption (a)-(h)', () => {
       expect(readableLetterContent(null)).toBeNull();
     });
 
-    it('fails closed on portal letters when letter_content cannot be decrypted', async () => {
+    it('treats a truncated v3 envelope as unreadable across readers and refuses to re-encrypt it', async () => {
+      const {
+        encryptLetterContent,
+        readableLetterContent,
+        readableOptionalLetterContent,
+        readableFindingText,
+        readableMatchSignals,
+        readableAccountRemarks,
+        readableCharge,
+        readableCreditorName,
+        readableReportHtml,
+        decryptSnapshotItem,
+        DECRYPTION_FAILED,
+      } = await import('@/lib/db-encryption');
+
+      const truncatedV3 = encrypt('Secret letter text')!.slice(0, -1);
+      const prose = 'v3: see note';
+
+      expect(readableLetterContent(prose)).toBe(prose);
+      expect(readableOptionalLetterContent(prose)).toBe(prose);
+      expect(readableFindingText(prose)).toBe(prose);
+
+      expect(() => readableLetterContent(truncatedV3)).toThrow();
+      expect(readableOptionalLetterContent(truncatedV3)).toBeNull();
+      expect(() => readableFindingText(truncatedV3)).toThrow();
+      expect(() => readableMatchSignals(truncatedV3)).toThrow();
+      expect(readableAccountRemarks(truncatedV3)).toBeNull();
+      expect(() => readableCharge({ creditorName: truncatedV3 })).toThrow();
+      expect(readableCreditorName(truncatedV3)).toBeNull();
+      expect(() => readableReportHtml(truncatedV3)).toThrow();
+      expect(decryptSnapshotItem({ creditorName: truncatedV3, amount: truncatedV3 })).toEqual({
+        creditorName: DECRYPTION_FAILED,
+        amount: undefined,
+      });
+      expect(() => encryptLetterContent(truncatedV3)).toThrow();
+    });
+
+    it('isolates an unreadable letter on GET /api/portal/letters so healthy letters still load and refuses approving the bad one', async () => {
       const store = createTableDb();
       holder.db = store.db;
-      store.tables.set(disputes, [{
-        id: 'disp-bad',
-        clientId: 'client-1',
-        bureau: 'experian',
-        round: 1,
-        status: 'draft',
-        creditorName: encrypt('Acme Bank'),
-        letterContent: UNREADABLE_V3,
-        createdAt: new Date(),
-      }]);
+      const truncatedV3 = encrypt('Damaged letter body')!.slice(0, -1);
+      const goodLetter1 = encrypt('Dear Experian, please verify Account One.')!;
+      const goodLetter2 = 'v3: see note';
+      store.tables.set(disputes, [
+        {
+          id: 'disp-bad',
+          clientId: 'client-1',
+          bureau: 'experian',
+          round: 1,
+          status: 'draft',
+          creditorName: encrypt('Acme Bank'),
+          letterContent: truncatedV3,
+          createdAt: new Date('2026-12-20T00:00:00Z'),
+        },
+        {
+          id: 'disp-good-1',
+          clientId: 'client-1',
+          bureau: 'equifax',
+          round: 1,
+          status: 'draft',
+          creditorName: encrypt('Good Bank 1'),
+          letterContent: goodLetter1,
+          createdAt: new Date('2026-12-20T01:00:00Z'),
+        },
+        {
+          id: 'disp-good-2',
+          clientId: 'client-1',
+          bureau: 'transunion',
+          round: 1,
+          status: 'draft',
+          creditorName: encrypt('Good Bank 2'),
+          letterContent: goodLetter2,
+          createdAt: new Date('2026-12-20T02:00:00Z'),
+        },
+      ]);
       const { GET } = await import('@/app/api/portal/letters/route');
       const res = await GET();
-      expect(res.status).toBe(500);
-      const text = await res.text();
-      expect(text).not.toContain('v3:');
-      expect(text).not.toContain('decryption-failed');
+      expect(res.status).toBe(200);
+      const rawText = await res.text();
+      expect(rawText).not.toContain(truncatedV3);
+      expect(rawText).not.toContain('decryption-failed');
+      const body = JSON.parse(rawText);
+      expect(body.letters).toHaveLength(3);
+      const bad = body.letters.find((l: { dispute_id: string }) => l.dispute_id === 'disp-bad');
+      const g1 = body.letters.find((l: { dispute_id: string }) => l.dispute_id === 'disp-good-1');
+      const g2 = body.letters.find((l: { dispute_id: string }) => l.dispute_id === 'disp-good-2');
+      expect(bad).toMatchObject({ dispute_id: 'disp-bad', letter_content: null, letter_unreadable: true });
+      expect(g1).toMatchObject({ dispute_id: 'disp-good-1', letter_content: 'Dear Experian, please verify Account One.', letter_unreadable: false });
+      expect(g2).toMatchObject({ dispute_id: 'disp-good-2', letter_content: 'v3: see note', letter_unreadable: false });
+
+      // Refuses approval of the unreadable letter on the server without writing anything.
+      const { POST: approvePost } = await import('@/app/api/portal/letters/approve/route');
+      const approveRes = await approvePost(new NextRequest('http://localhost/api/portal/letters/approve', {
+        method: 'POST',
+        body: JSON.stringify({ dispute_id: 'disp-bad', signature_text: 'Pat Client' }),
+      }));
+      expect(approveRes.status).toBe(409);
+      const approveBody = await approveRes.json();
+      expect(approveBody.error).toMatch(/cannot be approved/i);
+      expect(store.updates).toHaveLength(0);
     });
   });
 
@@ -324,6 +411,18 @@ describe('Issue #105 column encryption (a)-(h)', () => {
 
       expect(citedInChain([{ citedFindings: encrypted }])).toEqual(citedInChain([{ citedFindings: plainJson }]));
       expect(() => citedInChain([{ citedFindings: UNREADABLE_V3 }])).toThrow();
+      expect(() => citedInChain([{ citedFindings: encrypted!.slice(0, -1) }])).toThrow();
+    });
+
+    it('declares finding_reviews_item_text_idx as a partial unique index for unhashed rows only', () => {
+      const config = getTableConfig(findingReviews);
+      const textIdx = config.indexes.find((idx) => idx.config.name === 'finding_reviews_item_text_idx');
+      const hashIdx = config.indexes.find((idx) => idx.config.name === 'finding_reviews_item_hash_idx');
+      expect(textIdx?.config.unique).toBe(true);
+      expect(textIdx?.config.where).toBeDefined();
+      const whereSql = new PgDialect().sqlToQuery(textIdx!.config.where!).sql;
+      expect(whereSql.toLowerCase()).toBe('"finding_reviews"."finding_text_hash" is null');
+      expect(hashIdx?.config.unique).toBe(true);
     });
 
     it('matches finding_reviews across legacy plain rows, active-key rows, and old-key rows without duplicates', async () => {
@@ -444,13 +543,19 @@ describe('Issue #105 column encryption (a)-(h)', () => {
         resolvedAt: null,
       };
       const encrypted = encryptBureauDiscrepancyData(plain);
-      expect(String(encrypted.creditorName)).not.toContain('Capital Bank');
-      expect(String(encrypted.accountNumber)).not.toContain('4444');
-      expect(String(encrypted.valueTransunion)).not.toContain('500');
-      expect(String(encrypted.valueExperian)).not.toContain('900');
+      expect(isCiphertextValue(encrypted.creditorName)).toBe(true);
+      expect(decrypt(String(encrypted.creditorName))).toBe('Capital Bank');
+      expect(isCiphertextValue(encrypted.accountNumber)).toBe(true);
+      expect(decrypt(String(encrypted.accountNumber))).toBe('****4444');
+      expect(isCiphertextValue(encrypted.valueTransunion)).toBe(true);
+      expect(decrypt(String(encrypted.valueTransunion))).toBe('$500.00');
+      expect(isCiphertextValue(encrypted.valueExperian)).toBe(true);
+      expect(decrypt(String(encrypted.valueExperian))).toBe('$900.00');
       expect(encrypted.valueEquifax).toBeNull();
-      expect(String(encrypted.disputeRecommendation)).not.toContain('TransUnion');
-      expect(String(encrypted.notes)).not.toContain('specialist');
+      expect(isCiphertextValue(encrypted.disputeRecommendation)).toBe(true);
+      expect(decrypt(String(encrypted.disputeRecommendation))).toBe(plain.disputeRecommendation);
+      expect(isCiphertextValue(encrypted.notes)).toBe(true);
+      expect(decrypt(String(encrypted.notes))).toBe('Reviewed by specialist');
 
       // Double-encryption is prevented.
       expect(encryptBureauDiscrepancyData(encrypted)).toEqual(encrypted);
@@ -487,10 +592,29 @@ describe('Issue #105 column encryption (a)-(h)', () => {
       expect(String(store.updates[0].values.notes)).not.toContain('Confirmed balance');
       expect(decrypt(String(store.updates[0].values.notes))).toBe('Confirmed balance with client');
 
-      // Undecryptable discrepancy fails closed with 500.
-      store.tables.set(bureauDiscrepancies, [{ ...encrypted, valueTransunion: UNREADABLE_V3 }]);
-      const badRes = await GET(new NextRequest('http://localhost/api/workspace/disputes/discrepancies?clientId=client-1'));
-      expect(badRes.status).toBe(500);
+      // One damaged discrepancy row is isolated instead of taking down the whole discrepancy list.
+      const truncated = String(encrypted.valueTransunion).slice(0, -1);
+      store.tables.set(bureauDiscrepancies, [
+        encrypted,
+        { ...encrypted, id: 'disc-bad', valueTransunion: truncated },
+      ]);
+      const isolatedRes = await GET(new NextRequest('http://localhost/api/workspace/disputes/discrepancies?clientId=client-1'));
+      expect(isolatedRes.status).toBe(200);
+      const isolatedText = await isolatedRes.text();
+      expect(isolatedText).not.toContain(truncated);
+      const isolatedBody = JSON.parse(isolatedText);
+      expect(isolatedBody.discrepancies).toHaveLength(2);
+      const goodRow = isolatedBody.discrepancies.find((d: { id: string }) => d.id === 'disc-1');
+      const badRow = isolatedBody.discrepancies.find((d: { id: string }) => d.id === 'disc-bad');
+      expect(goodRow).toMatchObject({ id: 'disc-1', creditorName: 'Capital Bank', unreadable: false });
+      expect(badRow).toMatchObject({
+        id: 'disc-bad',
+        creditorName: null,
+        valueTransunion: null,
+        isDisputable: false,
+        suggestedReasonCode: null,
+        unreadable: true,
+      });
     });
   });
 
@@ -577,9 +701,8 @@ describe('Issue #105 column encryption (a)-(h)', () => {
         proofReportRejected: true,
       });
       const encryptedSignals = encryptMatchSignals(signalsJson);
-      expect(encryptedSignals).not.toContain('9999');
-      expect(encryptedSignals).not.toContain('proofReportRejected');
       expect(isCiphertextValue(encryptedSignals)).toBe(true);
+      expect(decrypt(encryptedSignals)).toBe(signalsJson);
       expect(encryptMatchSignals(encryptedSignals)).toBe(encryptedSignals);
 
       const baseCharge = {

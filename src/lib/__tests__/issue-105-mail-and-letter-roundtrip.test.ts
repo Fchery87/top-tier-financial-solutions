@@ -362,4 +362,136 @@ describe('Issue #105 mail-dispatch & byte-identical letter round-trip', () => {
     expect(body.issues).toEqual([{ dispute_id: 'disp-corrupt', code: 'LETTER_OR_RECIPIENT_UNAVAILABLE' }]);
     expect(state.disputes[0].deliveryStatus).toBeNull();
   });
+
+  it('refuses mail dispatch and workspace letter read for a truncated v3 letter, while preserving plain prose "v3: see note"', async () => {
+    const { downloadPackets } = await import('@/lib/mail-dispatch/store');
+    const { GET: getLetter } = await import('@/app/api/workspace/disputes/[id]/letter/route');
+
+    const truncatedV3 = encrypt('Dear Experian, please verify Example Bank.')!.slice(0, -1);
+    state.disputes.push({
+      id: 'disp-trunc',
+      clientId: 'client-1',
+      serviceEngagementId: 'eng-1',
+      disputeCycleId: null,
+      round: 1,
+      bureau: 'experian',
+      status: 'draft',
+      sentAt: null,
+      deliveryStatus: null,
+      externalMailId: null,
+      escalationPath: 'bureau',
+      letterContent: truncatedV3,
+    });
+
+    const dispatchSpy = vi.fn(async (packets: Array<{ letter: string }>) => {
+      expect(packets).toEqual([]);
+      return { bytes: new Uint8Array([1, 2, 3]) };
+    });
+    const mailRes = await downloadPackets({ ids: ['disp-trunc'] }, { id: 'manual_pdf', dispatch: dispatchSpy }, false, {
+      actorUserId: 'staff-1', route: '/packet', requestId: 'req-trunc',
+    });
+    expect(mailRes.status).toBe(409);
+    expect((await mailRes.json()).issues).toEqual([{ dispute_id: 'disp-trunc', code: 'LETTER_OR_RECIPIENT_UNAVAILABLE' }]);
+    expect(state.disputes[0].deliveryStatus).toBeNull();
+
+    const wsRes = await getLetter(new NextRequest('http://localhost/api/workspace/disputes/disp-trunc/letter'), {
+      params: Promise.resolve({ id: 'disp-trunc' }),
+    });
+    expect(wsRes.status).toBe(500);
+    expect(await wsRes.text()).not.toContain(truncatedV3);
+
+    // Ordinary prose starting with "v3:" is preserved byte-for-byte in workspace and mail dispatch.
+    const prose = 'v3: see note';
+    state.disputes[0].letterContent = prose;
+    let dispatched = '';
+    const proseMail = await downloadPackets({ ids: ['disp-trunc'] }, {
+      id: 'manual_pdf',
+      async dispatch(packets: Array<{ letter: string }>) {
+        dispatched = packets[0].letter;
+        return { bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]) };
+      },
+    }, true, { actorUserId: 'staff-1', route: '/packet', requestId: 'req-prose' });
+    expect(proseMail.status).toBe(200);
+    expect(dispatched).toBe(prose);
+
+    const proseWs = await getLetter(new NextRequest('http://localhost/api/workspace/disputes/disp-trunc/letter'), {
+      params: Promise.resolve({ id: 'disp-trunc' }),
+    });
+    expect(proseWs.status).toBe(200);
+    expect((await proseWs.json()).content).toBe(prose);
+  });
+
+  it('isolates a damaged old revision on GET /letter while blocking revert to it', async () => {
+    const { GET: getLetter } = await import('@/app/api/workspace/disputes/[id]/letter/route');
+    const { POST: revertRevision } = await import('@/app/api/workspace/disputes/[id]/letter/revisions/[revisionId]/revert/route');
+
+    const healthyLetter = 'Dear Experian,\r\nCurrent healthy letter text.';
+    const truncatedRev1 = encrypt('Old damaged revision text')!.slice(0, -1);
+
+    state.disputes.push({
+      id: 'disp-rev-iso',
+      clientId: 'client-1',
+      bureau: 'experian',
+      round: 1,
+      status: 'draft',
+      sentAt: null,
+      creditorName: encrypt('Example Bank'),
+      letterContent: encrypt(healthyLetter),
+      reasonCodes: '["verification_required"]',
+    });
+    state.revisions.push(
+      {
+        id: 'rev-1-bad',
+        disputeId: 'disp-rev-iso',
+        revision: 1,
+        source: 'generated',
+        content: truncatedRev1,
+        toneLabel: null,
+        warningsAcknowledged: false,
+        acknowledgedBy: null,
+        createdBy: 'staff-1',
+        createdAt: new Date('2026-12-19T00:00:00Z'),
+        lintFindings: null,
+        generationMetadata: null,
+      },
+      {
+        id: 'rev-2-good',
+        disputeId: 'disp-rev-iso',
+        revision: 2,
+        source: 'manual',
+        content: encrypt(healthyLetter),
+        toneLabel: null,
+        warningsAcknowledged: false,
+        acknowledgedBy: null,
+        createdBy: 'staff-1',
+        createdAt: new Date('2026-12-20T00:00:00Z'),
+        lintFindings: null,
+        generationMetadata: null,
+      },
+    );
+
+    const res = await getLetter(new NextRequest('http://localhost/api/workspace/disputes/disp-rev-iso/letter'), {
+      params: Promise.resolve({ id: 'disp-rev-iso' }),
+    });
+    expect(res.status).toBe(200);
+    const raw = await res.text();
+    expect(raw).not.toContain(truncatedRev1);
+    const body = JSON.parse(raw);
+    expect(body.content).toBe(healthyLetter);
+    expect(body.revisions).toHaveLength(2);
+    const rev1 = body.revisions.find((r: { id: string }) => r.id === 'rev-1-bad');
+    const rev2 = body.revisions.find((r: { id: string }) => r.id === 'rev-2-good');
+    expect(rev1).toMatchObject({ id: 'rev-1-bad', content: null, content_unreadable: true });
+    expect(rev2).toMatchObject({ id: 'rev-2-good', content: healthyLetter, content_unreadable: false });
+
+    const revertRes = await revertRevision(
+      new NextRequest('http://localhost/api/workspace/disputes/disp-rev-iso/letter/revisions/rev-1-bad/revert', {
+        method: 'POST',
+        body: JSON.stringify({ expectedRevision: 2, acknowledgeWarnings: true }),
+      }),
+      { params: Promise.resolve({ id: 'disp-rev-iso', revisionId: 'rev-1-bad' }) },
+    );
+    expect(revertRes.status).toBe(422);
+    expect(decrypt(String(state.disputes[0].letterContent))).toBe(healthyLetter);
+  });
 });

@@ -62,4 +62,32 @@ describe('LetterStudio', () => {
     expect(await screen.findByText(/has been sent and its letter is immutable/i)).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Dispute letter content' })).toBeDisabled();
   });
+
+  it('keeps the current letter editable and marks a damaged old revision unavailable with no revert button', async () => {
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/letter')) {
+        return new Response(JSON.stringify({
+          content: 'Current healthy letter',
+          current_revision: 2,
+          immutable_reason: null,
+          lint: { findings: [], blocked: false },
+          library: null,
+          revisions: [
+            { id: 'rev-2', revision: 2, source: 'manual', tone_label: null, warnings_acknowledged: false, created_by: 'admin-1', created_at: '2026-08-03T00:00:00.000Z', content: 'Current healthy letter', content_unreadable: false },
+            { id: 'rev-1', revision: 1, source: 'generated', tone_label: null, warnings_acknowledged: false, created_by: 'admin-1', created_at: '2026-08-02T00:00:00.000Z', content: null, content_unreadable: true },
+          ],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ findings: [] }), { status: 200 });
+    }) as typeof fetch;
+
+    render(<LetterStudio disputeId="dispute-3" initialLetter="" />);
+
+    expect(await screen.findByDisplayValue('Current healthy letter')).toBeInTheDocument();
+    expect(screen.getByText(/revision 1/i)).toBeInTheDocument();
+    expect(screen.getByText(/unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /revert to revision 1/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /revert to revision 2/i })).toBeInTheDocument();
+  });
 });

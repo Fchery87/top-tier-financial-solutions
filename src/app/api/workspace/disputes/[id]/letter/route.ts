@@ -106,10 +106,32 @@ export async function GET(request: NextRequest, context: RouteContext) {
       ? (await db.select().from(disputeLetterLibrary).where(eq(disputeLetterLibrary.id, dispute.letterTemplateId)).limit(1))[0] || null
       : null;
     const letterContent = readableLetterContent(dispute.letterContent) || '';
-    const decryptedRevisions = revisions.map((revision) => ({
-      ...revision,
-      content: readableLetterContent(revision.content) ?? '',
-    }));
+    const decryptedRevisions = revisions.map((revision) => {
+      try {
+        return {
+          ...revision,
+          content: readableLetterContent(revision.content) ?? '',
+          contentUnreadable: false,
+        };
+      } catch (error) {
+        logServerEvent({
+          level: 'error',
+          event: 'dispute-letter.revision.unreadable',
+          requestId: request.headers.get('x-request-id') ?? 'unavailable',
+          route: request.nextUrl.pathname,
+          method: request.method,
+          actorUserId: user.id,
+          resourceType: 'dispute_letter_revision',
+          resourceId: revision.id,
+          error,
+        });
+        return {
+          ...revision,
+          content: null as string | null,
+          contentUnreadable: true,
+        };
+      }
+    });
     const lint = lintGeneratedLetter(letterContent, buildLetterLintContextForDispute({
       reasonCodes: parseReasonCodes(dispute.reasonCodes),
       storedCreditorName: dispute.creditorName,
@@ -148,6 +170,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         created_by: revision.createdBy,
         created_at: revision.createdAt?.toISOString() || null,
         content: revision.content,
+        content_unreadable: revision.contentUnreadable,
         lint_findings: parseJsonObject(revision.lintFindings),
         generation_metadata: parseJsonObject(revision.generationMetadata),
       })),
