@@ -10,7 +10,7 @@ import { ITEM_TYPE_LABEL } from '@/lib/fee-terms';
 import { bureauName } from '@/lib/item-timeline';
 import { Dialog } from './Dialog';
 import { hasOpenCredit, isOpenReinsertionFlag } from './flags';
-import { describeError, resolveReinsertion, reviewCharge, type Charge } from './api';
+import { describeError, resolveReinsertion, reviewCharge, type Charge, type PossibleDuplicateCharge } from './api';
 
 export interface ReportRef { id: string; report_date: string | null }
 export interface InvoiceRef { id: string; invoice_number: string }
@@ -136,6 +136,16 @@ export function signalLines(charge: Charge): string[] {
   return lines;
 }
 
+const CHARGE_STATUS_LABEL: Record<string, string> = {
+  detected: 'Detected',
+  needs_review: 'Needs review',
+  verified: 'Verified',
+  invoiced: 'Invoiced',
+  waived: 'Waived',
+  rejected: 'Rejected',
+  reversed: 'Reversed',
+};
+
 export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, refunds, onClose, onChanged }: {
   clientId: string;
   charge: Charge;
@@ -146,6 +156,8 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
   onChanged: () => void | Promise<void>;
 }) {
   const [acknowledged, setAcknowledged] = React.useState(false);
+  const [possibleDuplicates, setPossibleDuplicates] = React.useState<PossibleDuplicateCharge[] | null>(null);
+  const [confirmedDifferentAccount, setConfirmedDifferentAccount] = React.useState(false);
   const [rejecting, setRejecting] = React.useState(false);
   const [dismissing, setDismissing] = React.useState(false);
   const [reason, setReason] = React.useState('');
@@ -154,18 +166,34 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
   const [error, setError] = React.useState<string | null>(null);
   const [voidInvoiceId, setVoidInvoiceId] = React.useState<string | null>(null);
 
+  React.useEffect(() => {
+    setAcknowledged(false);
+    setPossibleDuplicates(null);
+    setConfirmedDifferentAccount(false);
+    setRejecting(false);
+    setDismissing(false);
+    setReason('');
+    setRefundId('');
+    setError(null);
+    setVoidInvoiceId(null);
+  }, [charge.id]);
+
   const reportDate = (id: string | null) => {
     const found = id ? reports.find((report) => report.id === id) : undefined;
     return found?.report_date ? formatDate(found.report_date) : 'date unknown';
   };
   const reviewable = charge.status === 'detected' || charge.status === 'needs_review';
+  const duplicateCheckRequired = possibleDuplicates !== null;
   const reasonKey = reviewReasonOf(charge);
   const rejectedProof = isProofReportRejected(charge);
   const flagged = isOpenReinsertionFlag(charge);
   const signals = signalLines(charge);
   const corrections = correctionsOf(charge);
 
-  const submit = async (request: () => Promise<{ ok: true; message: string } | { ok: false; message: string; refresh: boolean; voidInvoiceId?: string }>) => {
+  const submit = async (request: () => Promise<
+    | { ok: true; message: string }
+    | { ok: false; message: string; refresh: boolean; voidInvoiceId?: string; possibleDuplicates?: PossibleDuplicateCharge[] }
+  >) => {
     setBusy(true);
     setError(null);
     setVoidInvoiceId(null);
@@ -174,6 +202,13 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
       if (!outcome.ok) {
         setError(outcome.message);
         setVoidInvoiceId(outcome.voidInvoiceId ?? null);
+        if (outcome.possibleDuplicates !== undefined) {
+          setPossibleDuplicates(outcome.possibleDuplicates);
+          setConfirmedDifferentAccount(false);
+        } else if (outcome.refresh) {
+          setPossibleDuplicates(null);
+          setConfirmedDifferentAccount(false);
+        }
         if (outcome.refresh) await onChanged();
         return;
       }
@@ -186,8 +221,20 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
   };
 
   const verify = () => submit(async () => {
-    const result = await reviewCharge(charge.id, { clientId, action: 'verify', acknowledgedFlag: acknowledged });
-    if (!result.ok) return { ok: false, message: describeError(result.body), refresh: ['STATUS_CHANGED', 'INVALID_TRANSITION'].includes(result.body.code ?? '') };
+    const result = await reviewCharge(charge.id, {
+      clientId,
+      action: 'verify',
+      acknowledgedFlag: acknowledged,
+      ...(confirmedDifferentAccount && possibleDuplicates ? { confirmedDifferentFrom: possibleDuplicates.map((dup) => dup.id) } : {}),
+    });
+    if (!result.ok) {
+      return {
+        ok: false,
+        message: describeError(result.body),
+        refresh: ['STATUS_CHANGED', 'INVALID_TRANSITION'].includes(result.body.code ?? ''),
+        possibleDuplicates: result.body.code === 'POSSIBLE_DUPLICATE_CHARGE' ? (result.body.possible_duplicates ?? []) : undefined,
+      };
+    }
     if (result.data.draft_error) toast.warning('Deletion verified, but the round invoice could not be drafted automatically. Use "Bill round" to try again.');
     return { ok: true, message: result.data.draft_invoice_id ? 'Deletion verified and the round invoice draft is ready' : 'Deletion verified' };
   });
@@ -286,6 +333,37 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
         </label>
       )}
 
+      {reviewable && !rejecting && duplicateCheckRequired && (
+        <div className="space-y-3 rounded-md border border-warning/30 bg-warning/10 p-3 text-sm">
+          {possibleDuplicates.length > 0 && (
+            <ul className="space-y-1 text-foreground" aria-label="Existing matching charges">
+              {possibleDuplicates.map((dup) => (
+                <li key={dup.id}>
+                  <span className="font-medium">{dup.creditor_name}</span>
+                  {' · '}
+                  <span className="font-mono text-xs">{dup.account_number_masked ?? 'No account number'}</span>
+                  {' · '}
+                  Round {dup.round}
+                  {' · '}
+                  {CHARGE_STATUS_LABEL[dup.status] ?? dup.status}
+                  {' · '}
+                  Detected {formatDate(dup.detected_at)}
+                </li>
+              ))}
+            </ul>
+          )}
+          <label className="flex items-start gap-2 text-sm text-foreground">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={confirmedDifferentAccount}
+              onChange={(event) => setConfirmedDifferentAccount(event.target.checked)}
+            />
+            <span>This is a different account</span>
+          </label>
+        </div>
+      )}
+
       {(rejecting || dismissing) && (
         <div className="space-y-1">
           <label htmlFor="evidence-reason" className="text-sm font-medium">{rejecting ? 'Why is this not a deletion?' : 'Why is the report wrong?'}</label>
@@ -324,7 +402,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
         {reviewable && !rejecting && (
           <>
             <Button variant="outline" className="text-destructive" onClick={() => { setRejecting(true); setError(null); }}>Reject</Button>
-            <Button onClick={verify} disabled={busy || !acknowledged || lacksProof(charge)}>
+            <Button onClick={verify} disabled={busy || !acknowledged || lacksProof(charge) || (duplicateCheckRequired && !confirmedDifferentAccount)}>
               {busy && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
               Verify deletion
             </Button>

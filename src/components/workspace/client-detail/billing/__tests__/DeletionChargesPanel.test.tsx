@@ -184,6 +184,91 @@ describe('DeletionChargesPanel', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/Confirm you checked the flagged signal/);
   });
 
+  it('on POSSIBLE_DUPLICATE_CHARGE shows existing charge details, requires confirming different account, then verifies with confirmation', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        code: 'POSSIBLE_DUPLICATE_CHARGE',
+        error: 'This client already has a deletion charge for this account at this bureau.',
+        possible_duplicates: [{
+          id: 'c-old',
+          round: 1,
+          status: 'invoiced',
+          creditor_name: 'Midland Credit',
+          account_number_masked: '****1234',
+          detected_at: '2026-02-15T12:00:00.000Z',
+        }],
+      }), { status: 409 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'verified', draft_invoice_id: null }), { status: 200 }));
+    global.fetch = fetchMock as never;
+
+    render(<DeletionChargesPanel {...props} charges={charges as never} />);
+    await userEvent.click(screen.getByRole('button', { name: /Review Midland Credit/ }));
+    const dialog = screen.getByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: /I checked/ }));
+    const verify = within(dialog).getByRole('button', { name: 'Verify deletion' });
+    await userEvent.click(verify);
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/already has a deletion charge for this account/i);
+    const list = within(dialog).getByRole('list', { name: /Existing matching charges/i });
+    expect(list).toHaveTextContent('Midland Credit');
+    expect(list).toHaveTextContent('****1234');
+    expect(list).toHaveTextContent(/Round 1/);
+    expect(list).toHaveTextContent(/Invoiced/);
+    expect(list).toHaveTextContent(/Feb 15, 2026/);
+
+    const confirmBox = within(dialog).getByRole('checkbox', { name: 'This is a different account' });
+    expect(confirmBox).not.toBeChecked();
+    expect(verify).toBeDisabled();
+
+    await userEvent.click(confirmBox);
+    expect(verify).toBeEnabled();
+
+    await userEvent.click(verify);
+    await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
+    const [, secondInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(JSON.parse(secondInit.body as string)).toMatchObject({
+      clientId: 'client-1',
+      action: 'verify',
+      acknowledgedFlag: true,
+      confirmedDifferentFrom: ['c-old'],
+    });
+  });
+
+  it('resets the different-account confirmation when another charge is opened', async () => {
+    const twoDetected = [
+      charges[0],
+      { ...charges[0], id: 'c-other', creditorName: 'Chase Bank', accountNumberMasked: '****9999' },
+    ];
+    global.fetch = respond(409, {
+      code: 'POSSIBLE_DUPLICATE_CHARGE',
+      error: 'Account numbers could not be compared.',
+      possible_duplicates: [{
+        id: 'c-old',
+        round: 1,
+        status: 'verified',
+        creditor_name: 'Midland Credit',
+        account_number_masked: null,
+        detected_at: '2026-02-15T12:00:00.000Z',
+      }],
+    }) as never;
+
+    render(<DeletionChargesPanel {...props} charges={twoDetected as never} />);
+    await userEvent.click(screen.getByRole('button', { name: /Review Midland Credit/ }));
+    const firstDialog = screen.getByRole('dialog');
+    await userEvent.click(within(firstDialog).getByRole('checkbox', { name: /I checked/ }));
+    await userEvent.click(within(firstDialog).getByRole('button', { name: 'Verify deletion' }));
+    const confirmBox = await within(firstDialog).findByRole('checkbox', { name: 'This is a different account' });
+    await userEvent.click(confirmBox);
+    expect(confirmBox).toBeChecked();
+
+    await userEvent.click(within(firstDialog).getByRole('button', { name: 'Close' }));
+    await userEvent.click(screen.getByRole('button', { name: /Review Chase Bank/ }));
+    const secondDialog = screen.getByRole('dialog');
+    expect(within(secondDialog).queryByRole('checkbox', { name: 'This is a different account' })).not.toBeInTheDocument();
+    expect(within(secondDialog).queryByRole('alert')).not.toBeInTheDocument();
+    expect(within(secondDialog).getByRole('checkbox', { name: /I checked/ })).not.toBeChecked();
+  });
+
   it('sends only one request when Verify is clicked twice', async () => {
     let release: (response: Response) => void = () => {};
     global.fetch = vi.fn(() => new Promise<Response>((resolve) => { release = resolve; })) as never;

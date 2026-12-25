@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { MATCH_THRESHOLDS, classifyDeletion, compareMaskedDigits, scoreCandidate, tradelineIdentity, type MatchRow } from '@/lib/deletion-matching';
+import {
+  MATCH_THRESHOLDS,
+  classifyDeletion,
+  compareMaskedDigits,
+  duplicateChargeMessage,
+  findPossibleDuplicateCharges,
+  sameCreditorName,
+  scoreCandidate,
+  tradelineIdentity,
+  type DuplicateChargeCandidate,
+  type MatchRow,
+} from '@/lib/deletion-matching';
 
 const base: MatchRow = {
   id: 'old-1', bureau: 'experian', creditorName: 'MIDLAND CREDIT MGMT', originalCreditor: 'CAPITAL ONE',
@@ -195,6 +206,107 @@ describe('N1 transfers without lineage or balance carry-over', () => {
       const result = classifyDeletion({ baseline: base, bureau: 'experian', newRows: [row({ bureau: label, accountNumber: '****1234' })] });
       expect(result).toMatchObject({ kind: 'uncertain', reason: 'weak_candidate' });
     }
+  });
+});
+
+describe('findPossibleDuplicateCharges', () => {
+  const detectedAt = new Date('2026-03-01T12:00:00.000Z');
+  const target = {
+    id: 'dc-new',
+    clientId: 'client-1',
+    bureau: 'experian' as const,
+    creditorName: 'MIDLAND CREDIT MGMT',
+    accountNumberMasked: '****1234',
+  };
+  const other = (overrides: Partial<DuplicateChargeCandidate> = {}): DuplicateChargeCandidate => ({
+    id: 'dc-existing',
+    clientId: 'client-1',
+    bureau: 'experian',
+    status: 'verified',
+    disputeRound: 1,
+    creditorName: 'Midland Credit Management LLC',
+    accountNumberMasked: 'XXXX1234',
+    detectedAt,
+    ...overrides,
+  });
+
+  it('matches normalized creditor names and rejects empty names', () => {
+    expect(sameCreditorName('MIDLAND CREDIT MGMT', 'Midland Credit Management LLC')).toBe(true);
+    expect(sameCreditorName('Capital One Bank', 'CAPITAL ONE')).toBe(true);
+    expect(sameCreditorName('Midland', 'LVNV Funding')).toBe(false);
+    expect(sameCreditorName('', '')).toBe(false);
+    expect(sameCreditorName('   ', '---')).toBe(false);
+  });
+
+  it('flags a possible duplicate when creditor and visible digits agree', () => {
+    const matches = findPossibleDuplicateCharges(target, [other()]);
+    expect(matches).toEqual([{
+      id: 'dc-existing',
+      round: 1,
+      status: 'verified',
+      creditorName: 'Midland Credit Management LLC',
+      accountNumberMasked: 'XXXX1234',
+      detectedAt,
+      digits: 'agree',
+    }]);
+    expect(duplicateChargeMessage(matches)).toMatch(/matching account digits/i);
+    expect(duplicateChargeMessage(matches)).not.toMatch(/could not be compared/i);
+  });
+
+  it('allows verification when both charges have digits and they differ', () => {
+    expect(findPossibleDuplicateCharges(target, [other({ accountNumberMasked: '****5678' })])).toEqual([]);
+  });
+
+  it('flags a possible duplicate with missing-digits wording when either side has no usable digits', () => {
+    for (const pair of [
+      { targetNum: null, otherNum: '****1234' },
+      { targetNum: '****1234', otherNum: null },
+      { targetNum: null, otherNum: null },
+      { targetNum: '****', otherNum: '****1234' },
+      { targetNum: '****1234', otherNum: '****' },
+    ]) {
+      const matches = findPossibleDuplicateCharges(
+        { ...target, accountNumberMasked: pair.targetNum },
+        [other({ accountNumberMasked: pair.otherNum })],
+      );
+      expect(matches).toHaveLength(1);
+      expect(matches[0].digits).toBe('unavailable');
+      expect(duplicateChargeMessage(matches)).toMatch(/account numbers could not be compared/i);
+    }
+  });
+
+  it('flags matching digits even when the collector reports under another name', () => {
+    expect(findPossibleDuplicateCharges({ ...target, creditorName: 'MIDLAND FUNDING LLC' }, [other()])).toHaveLength(1);
+    expect(findPossibleDuplicateCharges(target, [other({ creditorName: 'LVNV Funding' })])).toHaveLength(1);
+  });
+
+  it('flags a related collector name when the digits cannot be compared', () => {
+    expect(findPossibleDuplicateCharges({ ...target, creditorName: 'MIDLAND FUNDING LLC', accountNumberMasked: null }, [other()])).toEqual([expect.objectContaining({ digits: 'unavailable' })]);
+  });
+
+  it('compares the last four digits when only the mask layouts differ', () => {
+    expect(findPossibleDuplicateCharges({ ...target, accountNumberMasked: 'XXXX-1234' }, [other({ accountNumberMasked: '****5678' })])).toEqual([]);
+    expect(findPossibleDuplicateCharges({ ...target, accountNumberMasked: 'XXXX-1234' }, [other()])).toEqual([expect.objectContaining({ digits: 'agree' })]);
+  });
+
+  it('does not flag a different creditor with no digits, a different bureau, another client, or itself', () => {
+    expect(findPossibleDuplicateCharges(target, [other({ creditorName: 'LVNV Funding', accountNumberMasked: null })])).toEqual([]);
+    expect(findPossibleDuplicateCharges(target, [other({ bureau: 'equifax' })])).toEqual([]);
+    expect(findPossibleDuplicateCharges(target, [other({ clientId: 'client-2' })])).toEqual([]);
+    expect(findPossibleDuplicateCharges(target, [other({ id: target.id })])).toEqual([]);
+  });
+
+  it.each([
+    ['verified', true],
+    ['invoiced', true],
+    ['waived', true],
+    ['detected', false],
+    ['needs_review', false],
+    ['rejected', false],
+    ['reversed', false],
+  ] as const)('status %s counts as duplicate: %s', (status, shouldMatch) => {
+    const matches = findPossibleDuplicateCharges(target, [other({ status })]);
+    expect(matches.length > 0).toBe(shouldMatch);
   });
 });
 

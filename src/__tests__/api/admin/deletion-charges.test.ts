@@ -8,6 +8,8 @@ vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock
 vi.mock('@/lib/deletion-charge-store', () => storeMock);
 const roundStoreMock = vi.hoisted(() => ({ createRoundDraft: vi.fn() }));
 vi.mock('@/lib/round-invoice-store', () => roundStoreMock);
+const sensitiveReadMock = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: sensitiveReadMock }));
 
 const clientContext = { params: Promise.resolve({ id: 'client-1' }) };
 const chargeContext = { params: Promise.resolve({ id: 'dc1' }) };
@@ -56,11 +58,51 @@ describe('deletion charge routes', () => {
     storeMock.reviewCharge.mockResolvedValue({ result: 'updated', status: 'verified', roundReady: true, engagementId: 'e1', round: 1 });
     roundStoreMock.createRoundDraft.mockResolvedValue({ result: 'created', invoiceId: 'inv-1', totalCents: 100 });
     const { PATCH } = await import('@/app/api/workspace/deletion-charges/[id]/route');
-    const response = await PATCH(json('PATCH', { clientId: 'client-1', action: 'verify', acknowledgedFlag: true }), chargeContext);
+    const response = await PATCH(json('PATCH', { clientId: 'client-1', action: 'verify', acknowledgedFlag: true, confirmedDifferentFrom: ['dc-prev'] }), chargeContext);
     expect(storeMock.reviewCharge).toHaveBeenCalledWith(expect.objectContaining({
-      chargeId: 'dc1', clientId: 'client-1', action: 'verify', acknowledgedFlag: true, actorUserId: adminUser.id, ipAddress: '9.9.9.9',
+      chargeId: 'dc1', clientId: 'client-1', action: 'verify', acknowledgedFlag: true, confirmedDifferentFrom: ['dc-prev'], actorUserId: adminUser.id, ipAddress: '9.9.9.9',
     }));
     await expect(response.json()).resolves.toEqual({ status: 'verified', draft_invoice_id: 'inv-1' });
+  });
+
+  it('PATCH returns 409 POSSIBLE_DUPLICATE_CHARGE with the other charge details in snake_case', async () => {
+    const detectedAt = new Date('2026-03-01T12:00:00.000Z');
+    storeMock.reviewCharge.mockResolvedValue({
+      result: 'rejected',
+      status: 409,
+      code: 'POSSIBLE_DUPLICATE_CHARGE',
+      error: 'This client already has a deletion charge for this account at this bureau.',
+      possibleDuplicates: [{
+        id: 'dc-prev',
+        round: 1,
+        status: 'invoiced',
+        creditorName: 'Midland Credit',
+        accountNumberMasked: '****1234',
+        detectedAt,
+      }],
+    });
+    const { PATCH } = await import('@/app/api/workspace/deletion-charges/[id]/route');
+    const response = await PATCH(json('PATCH', { clientId: 'client-1', action: 'verify', acknowledgedFlag: true }), chargeContext);
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      code: 'POSSIBLE_DUPLICATE_CHARGE',
+      error: 'This client already has a deletion charge for this account at this bureau.',
+      possible_duplicates: [{
+        id: 'dc-prev',
+        round: 1,
+        status: 'invoiced',
+        creditor_name: 'Midland Credit',
+        account_number_masked: '****1234',
+        detected_at: detectedAt.toISOString(),
+      }],
+    });
+    expect(sensitiveReadMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'client_record', clientId: 'client-1', actorUserId: adminUser.id }));
+
+    // No audit entry, no details.
+    sensitiveReadMock.mockRejectedValueOnce(new Error('audit down'));
+    const failed = await PATCH(json('PATCH', { clientId: 'client-1', action: 'verify', acknowledgedFlag: true }), chargeContext);
+    expect(failed.status).toBe(500);
+    expect(JSON.stringify(await failed.json())).not.toMatch(/Midland|1234|audit down/);
   });
 
   it.each([
