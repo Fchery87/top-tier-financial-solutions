@@ -138,6 +138,18 @@ describe('PUT /api/workspace/disputes/[id] outcomes', () => {
     expect(outcomeRows()[0].values.outcome).toBe('deleted');
   });
 
+  it.each(['draft', 'ready'])('refuses to take a sent dispute back to %s with 409', async (status) => {
+    dbMock.select.mockReturnValue(chain([{ ...dispute, sentAt: new Date('2026-09-01T00:00:00.000Z') }]));
+    const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+    const response = await PUT(
+      new NextRequest('http://localhost/api/workspace/disputes/dispute-1', { method: 'PUT', body: JSON.stringify({ status }) }),
+      { params: Promise.resolve({ id: 'dispute-1' }) },
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'A sent dispute cannot go back to draft or ready' });
+    expect(dbMock.update).not.toHaveBeenCalled();
+  });
+
   it('refuses reasonCodes edits after the dispute was sent with 409', async () => {
     dbMock.select.mockReturnValue(chain([dispute]));
     const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');

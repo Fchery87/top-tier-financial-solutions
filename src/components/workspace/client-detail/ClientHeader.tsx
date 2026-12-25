@@ -124,7 +124,7 @@ export function ClientHeader({ clientId, name, hasAnalysis, scores }: {
         description="Upload a PDF or HTML credit report file."
         footer={
           <>
-            <Button variant="outline" onClick={() => setShowUpload(false)}>Cancel</Button>
+            <Button variant="outline" disabled={uploading} onClick={() => setShowUpload(false)}>Cancel</Button>
             <Button onClick={handleUpload} disabled={!file || uploading}>
               {uploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}
               Upload

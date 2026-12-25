@@ -522,6 +522,7 @@ export default function AgreementsPage() {
             </Button>
             <Button 
               variant="outline"
+              disabled={saving}
               onClick={() => {
                 let content = formData.content;
                 content = content.replace(/\{\{client_name\}\}/g, 'John Doe');
