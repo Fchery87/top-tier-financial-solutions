@@ -5,6 +5,7 @@
 const REASONS: Record<string, string> = {
   company_voice: 'A letter is the client\'s own. It may not name the company or speak for the client, as in "my client", "on behalf of the client" or "our firm".',
   staff_warning: 'The text carries a warning meant for staff. Remove it.',
+  goodwill_inaccuracy_claim: 'A goodwill letter concedes the reporting is accurate. Remove the wording that says it is wrong or disputes it, or choose a dispute strategy.',
   bureau_demand_to_non_bureau: 'A letter to a creditor or collector may not carry credit bureau demands, such as asking it to investigate, verify, delete or remove, or citing FCRA 611 or 623.',
   validation_window_claim: 'A debt validation letter may not say or suggest whether the 30-day validation window is open or has passed.',
   ownership_denial: 'The text denies owning the account, which needs an approved ownership reason code.',

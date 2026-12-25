@@ -1,4 +1,4 @@
-import type { LetterLintContext } from '@/lib/letter-lint';
+import { lintGeneratedLetter, type LetterLintContext, type LetterLintFinding } from '@/lib/letter-lint';
 import { quotedBureauWords } from '@/lib/bureau-letter-templates';
 import { DECRYPTION_FAILED, decryptDisputeData, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
 
@@ -71,8 +71,12 @@ export function buildLetterLintContextForDispute(input: {
   disputeType?: string | null;
 }): LetterLintContext {
   const storedName = readableCreditorName(input.storedCreditorName);
-  const recipientRules = ['creditor', 'collector', 'furnisher'].includes(input.escalationPath ?? '') ? { nonBureau: true, ...([input.methodology, input.disputeType].includes('debt_validation') ? { debtValidation: true } : {}) }
-    : {};
+  const follows = (strategy: string) => [input.methodology, input.disputeType].includes(strategy);
+  const recipientRules = {
+    ...(['creditor', 'collector', 'furnisher'].includes(input.escalationPath ?? '')
+      ? { nonBureau: true, ...(follows('debt_validation') ? { debtValidation: true } : {}), ...(follows('goodwill') ? { goodwill: true } : {}) }
+      : {}),
+  };
   // Fails closed: with an unreadable creditor and no other one, the lint's allowlist would be empty and check nothing.
   // The decryption placeholder in a snapshot or item name is such an unreadable creditor, never a creditor to match.
   const checked = (context: LetterLintContext): LetterLintContext => {
@@ -107,4 +111,20 @@ export function buildLetterLintContextForDispute(input: {
     }],
     identityTheftFlag: input.identityTheftFlag ?? input.reasonCodes.includes('identity_theft'),
   });
+}
+
+/**
+ * The check on a letter staff supply, shared by every route that stores one: a block refuses it, and a warning must be
+ * acknowledged first.
+ */
+export function checkSuppliedLetter(
+  content: string,
+  input: Parameters<typeof buildLetterLintContextForDispute>[0],
+  acknowledgeWarnings: boolean,
+): { kind: 'blocked' | 'warnings' | 'accepted'; findings: LetterLintFinding[]; warningsAcknowledged: boolean } {
+  const lint = lintGeneratedLetter(content, buildLetterLintContextForDispute(input));
+  const warnings = lint.findings.filter((finding) => finding.severity === 'warn');
+  if (lint.blocked) return { kind: 'blocked', findings: lint.findings, warningsAcknowledged: false };
+  if (warnings.length > 0 && !acknowledgeWarnings) return { kind: 'warnings', findings: warnings, warningsAcknowledged: false };
+  return { kind: 'accepted', findings: lint.findings, warningsAcknowledged: warnings.length > 0 };
 }
