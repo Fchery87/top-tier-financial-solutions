@@ -61,7 +61,12 @@ Owner-run order, each step against the target `DATABASE_URL`:
 4. `npm run db:migrate:verbose`. Expect "Migrations applied: 5".
 5. The rotation writes a row only while it still holds the values it read, and reads the row again when someone edited it in between, so no maintenance window is needed. If a row keeps changing the run stops with `failure=rotation_failed`; continue it with `--execute --resume <uuid>`. Run `npm run security:rotate-encryption` (dry run), then `npm run security:rotate-encryption -- --execute --run-id <uuid>`. This encrypts the `consumer_profiles` values that `0066` converted to text. A second dry run must report `rotated=0`.
 
-   Order matters for the columns added after the first run (`original_creditor`, `dispute_outcomes`, `audit_reports`): deploy the code that reads encrypted values first, then rotate, then run the second dry run. Do not roll the code back past that deploy once rows are encrypted: older code shows and prints the ciphertext. Fix forward, or restore the snapshot from step 1.
+   Order matters for the columns added after the first run (`original_creditor`, `dispute_outcomes`, `audit_reports`, and issue #105: `item_corrections.original_value`/`corrected_value`, sensitive inner fields of `disputes.letter_context_snapshot`, `disputes.letter_content`, `dispute_letter_revisions.content`, `disputes.cited_findings`, `finding_reviews.finding_text` + `finding_text_hash`, `bureau_discrepancies` text/value columns, `inquiry_disputes.creditor_name`, `deletion_charges.match_signals`, and `credit_accounts.remarks`):
+   1. Deploy the code that reads both plain and encrypted values first (for issue #105, apply additive migration `0076` — `finding_reviews.finding_text_hash` and its unique index — alongside the deploy so the new column exists before traffic reads `finding_reviews`).
+   2. With the owner's explicit yes before rotating stored production rows, run `npm run security:rotate-encryption` (dry run), then `npm run security:rotate-encryption -- --execute --run-id <uuid>` to encrypt existing plain rows and fill `finding_reviews.finding_text_hash`.
+   3. Run a second dry run and confirm `rotated=0`.
+
+   Do not roll the code back past that deploy once rows are encrypted: older code shows and prints the ciphertext. Fix forward, or restore the snapshot from step 1.
 6. Smoke-check the app: client list, a client's reports and the audit report.
 
 Rehearsed end to end on a production copy on 2026-12-19: 3 renames, 5 migrations, and the rotation rewrote 174 of the 178 values it scanned (the other 4 needed no change); every rerun was a no-op.

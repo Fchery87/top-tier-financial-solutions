@@ -3,7 +3,11 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
-vi.mock('@/lib/db-encryption', () => ({ decryptCreditAccountData: (data: unknown) => data, decryptNegativeItemData: (data: unknown) => data }));
+vi.mock('@/lib/db-encryption', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/db-encryption')>()),
+  decryptCreditAccountData: (data: unknown) => data,
+  decryptNegativeItemData: (data: unknown) => data,
+}));
 vi.mock('@/lib/cross-bureau-loader', () => ({ loadItemCrossBureauFindings: vi.fn(async () => new Map()) }));
 vi.mock('@/lib/item-timeline-loader', () => ({ loadTimelineFindings: vi.fn(async () => []) }));
 

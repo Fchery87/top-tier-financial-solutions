@@ -20,7 +20,11 @@ vi.mock('@/lib/item-timeline-loader', () => ({ loadTimelineFindings: loaders.loa
 vi.mock('@/lib/letter-consumer-identity', () => ({ loadClientResidenceState: loaders.loadClientResidenceState }));
 // Stand-in for the real helpers: a stored 'enc:' marker decrypts to plaintext.
 const unwrap = (data: Record<string, unknown>) => ({ ...data, creditorName: typeof data.creditorName === 'string' ? data.creditorName.replace(/^enc:/, '') : data.creditorName });
-vi.mock('@/lib/db-encryption', () => ({ decryptCreditAccountData: unwrap, decryptNegativeItemData: unwrap }));
+vi.mock('@/lib/db-encryption', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/db-encryption')>()),
+  decryptCreditAccountData: unwrap,
+  decryptNegativeItemData: unwrap,
+}));
 
 describe('loadBureauGrid', () => {
   beforeEach(() => {

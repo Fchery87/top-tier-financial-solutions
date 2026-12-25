@@ -2,7 +2,7 @@ import { config } from 'dotenv';
 import { eq } from 'drizzle-orm';
 
 import { encryptionRotationRuns } from '../db/schema';
-import { decrypt, encrypt, getActiveEncryptionKeyId, isCiphertextValue } from '../src/lib/encryption';
+import { computeFindingTextHash, decrypt, encrypt, getActiveEncryptionKeyId, isCiphertextValue } from '../src/lib/encryption';
 import {
   ENCRYPTION_ROTATION_TABLES,
   formatEncryptionRotationSummary,
@@ -271,6 +271,7 @@ async function main(): Promise<void> {
       },
       decrypt: (value) => decrypt(value) ?? '',
       isCiphertext: isCiphertextValue,
+      hashFindingText: computeFindingTextHash,
     },
     execute: options.execute,
     runId: options.runId,

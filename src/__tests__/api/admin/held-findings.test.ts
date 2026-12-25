@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { encryptNegativeItemData } from '@/lib/db-encryption';
+import { computeFindingTextHash, decrypt } from '@/lib/encryption';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
-const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn() }));
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const collectItemFindingsMock = vi.hoisted(() => vi.fn());
 const recordSensitiveReadMock = vi.hoisted(() => vi.fn());
@@ -51,7 +52,11 @@ describe('held findings', () => {
 
   it('records an approval for a finding the server produced', async () => {
     const { POST } = await import('@/app/api/workspace/clients/[id]/held-findings/route');
-    dbMock.select.mockReturnValueOnce(selectResult([{ id: 'item-1' }]));
+    dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => Promise<unknown>) => callback(dbMock));
+    dbMock.select
+      .mockReturnValueOnce(selectResult([{ id: 'item-1' }]))
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ for: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'item-1' }]) }) }) }) })
+      .mockReturnValueOnce(selectResult([]));
     const onConflictDoUpdate = vi.fn().mockResolvedValue(undefined);
     const values = vi.fn().mockReturnValue({ onConflictDoUpdate });
     dbMock.insert.mockReturnValue({ values });
@@ -59,7 +64,16 @@ describe('held findings', () => {
     const response = await POST(post({ negative_item_id: 'item-1', finding_text: HELD, decision: 'approved' }), { params: Promise.resolve({ id: 'client-1' }) });
 
     expect(response.status).toBe(200);
-    expect(values).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'client-1', negativeItemId: 'item-1', findingText: HELD, decision: 'approved', decidedById: 'staff-1' }));
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({
+      clientId: 'client-1',
+      negativeItemId: 'item-1',
+      findingTextHash: computeFindingTextHash(HELD),
+      decision: 'approved',
+      decidedById: 'staff-1',
+    }));
+    const storedText = String(values.mock.calls[0][0].findingText);
+    expect(storedText).not.toContain('$45.00');
+    expect(decrypt(storedText)).toBe(HELD);
   });
 
   it('refuses to approve text the server did not produce', async () => {

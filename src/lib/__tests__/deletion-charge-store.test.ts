@@ -728,9 +728,11 @@ describe('recordLetterProof', () => {
     dbMock.insert.mockReturnValue(ins);
     const { recordLetterProof } = await import('@/lib/deletion-charge-store');
     await expect(recordLetterProof(base())).resolves.toMatchObject({ created: 1, needsReview: 1 });
+    const { readableMatchSignals } = await import('@/lib/db-encryption');
     const values = ins.values.mock.calls.map((call) => call[0]).find((v) => v.proofKind === 'bureau_letter');
     expect(values.status).toBe('needs_review');
-    expect(JSON.parse(values.matchSignals)).toMatchObject({ reviewReason: 'manual_item' });
+    expect(values.matchSignals).not.toContain('manual_item');
+    expect(JSON.parse(readableMatchSignals(values.matchSignals)!)).toMatchObject({ reviewReason: 'manual_item' });
   });
 
   it('flags needs_review when the newest approved report still shows the item', async () => {
@@ -740,9 +742,11 @@ describe('recordLetterProof', () => {
     dbMock.insert.mockReturnValue(ins);
     const { recordLetterProof } = await import('@/lib/deletion-charge-store');
     await expect(recordLetterProof(base())).resolves.toEqual({ result: 'created', created: 1, needsReview: 1, skipped: [] });
+    const { readableMatchSignals } = await import('@/lib/db-encryption');
     const values = ins.values.mock.calls.map((call) => call[0]).find((v) => v.proofKind === 'bureau_letter');
     expect(values.status).toBe('needs_review');
-    expect(JSON.parse(values.matchSignals)).toMatchObject({ reason: 'letter_contradicted_by_report', reviewReason: 'letter_contradicted_by_report', contradictingReportId: 'r9' });
+    expect(values.matchSignals).not.toContain('letter_contradicted_by_report');
+    expect(JSON.parse(readableMatchSignals(values.matchSignals)!)).toMatchObject({ reason: 'letter_contradicted_by_report', reviewReason: 'letter_contradicted_by_report', contradictingReportId: 'r9' });
   });
 
   it('keeps a doubtful price visible when the newer report also contradicts the letter', async () => {
@@ -753,8 +757,9 @@ describe('recordLetterProof', () => {
     dbMock.insert.mockReturnValue(ins);
     const { recordLetterProof } = await import('@/lib/deletion-charge-store');
     await recordLetterProof(base());
+    const { readableMatchSignals } = await import('@/lib/db-encryption');
     const values = ins.values.mock.calls.map((call) => call[0]).find((v) => v.proofKind === 'bureau_letter');
-    expect(JSON.parse(values.matchSignals)).toMatchObject({ reviewReason: 'letter_contradicted_by_report', priorReviewReason: 'item_types_disagree' });
+    expect(JSON.parse(readableMatchSignals(values.matchSignals)!)).toMatchObject({ reviewReason: 'letter_contradicted_by_report', priorReviewReason: 'item_types_disagree' });
   });
 
   it('ignores a covering report that is not newer than the baseline', async () => {

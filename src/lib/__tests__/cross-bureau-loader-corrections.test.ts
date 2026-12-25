@@ -4,7 +4,12 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
 const unwrap = (data: Record<string, unknown>) => ({ ...data, creditorName: typeof data.creditorName === 'string' ? data.creditorName.replace(/^enc:/, '') : data.creditorName });
-vi.mock('@/lib/db-encryption', () => ({ decryptCreditAccountData: unwrap, decryptNegativeItemData: unwrap, readableCreditorName: (value: string | null | undefined) => value?.replace(/^enc:/, '') ?? null }));
+vi.mock('@/lib/db-encryption', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/db-encryption')>()),
+  decryptCreditAccountData: unwrap,
+  decryptNegativeItemData: unwrap,
+  readableCreditorName: (value: string | null | undefined) => value?.replace(/^enc:/, '') ?? null,
+}));
 
 describe('loadComparableTradelines', () => {
   beforeEach(() => {

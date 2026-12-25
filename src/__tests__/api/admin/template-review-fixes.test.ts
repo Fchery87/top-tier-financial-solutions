@@ -15,9 +15,19 @@ vi.mock('@/lib/admin-session', () => ({ requireCapability: vi.fn(async () => ({ 
 vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: vi.fn() }));
 vi.mock('@/lib/rate-limit-middleware', () => ({ rateLimited: () => (handler: unknown) => handler }));
 vi.mock('@/lib/rate-limit', () => ({ sensitiveLimiter: {} }));
-vi.mock('@/lib/db-encryption', () => {
+vi.mock('@/lib/db-encryption', async (importOriginal) => {
   const same = (data: unknown) => data;
-  return { DECRYPTION_FAILED: '[decryption-failed]', readableCreditorName: (value: string) => value || null, readableDecryptedValue: (value: string | null | undefined) => value || null, decryptNegativeItemData: same, decryptCreditAccountData: same, decryptClientData: same, decryptDisputeData: same, decryptPersonalInfoDisputeData: same };
+  return {
+    ...(await importOriginal<typeof import('@/lib/db-encryption')>()),
+    DECRYPTION_FAILED: '[decryption-failed]',
+    readableCreditorName: (value: string) => value || null,
+    readableDecryptedValue: (value: string | null | undefined) => value || null,
+    decryptNegativeItemData: same,
+    decryptCreditAccountData: same,
+    decryptClientData: same,
+    decryptDisputeData: same,
+    decryptPersonalInfoDisputeData: same,
+  };
 });
 vi.mock('@/lib/disputes/bureau-letter-reasons', () => ({
   bureauLetterReasons: async ({ reasonCodes }: { reasonCodes: string[] }) => ({

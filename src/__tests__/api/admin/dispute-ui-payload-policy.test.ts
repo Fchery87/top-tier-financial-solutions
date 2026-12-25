@@ -41,7 +41,8 @@ vi.mock('@/lib/letter-generation-library', () => ({ selectLibraryForGeneration: 
 vi.mock('@/lib/parser-review-gate', () => ({ requireLatestApprovedReportForClient: requireLatestApprovedReportForClientMock }));
 vi.mock('@/lib/rate-limit-middleware', () => ({ rateLimited: () => (handler: unknown) => handler }));
 vi.mock('@/lib/rate-limit', () => ({ sensitiveLimiter: {} }));
-vi.mock('@/lib/db-encryption', () => ({
+vi.mock('@/lib/db-encryption', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/db-encryption')>()),
   DECRYPTION_FAILED: '[decryption-failed]',
   encryptCreditorName: (value: string | null | undefined) => value || null,
   readableCreditorName: (value: string | null | undefined) => value || null,
