@@ -363,11 +363,15 @@ describe('Issue #105 mail-dispatch & byte-identical letter round-trip', () => {
     expect(state.disputes[0].deliveryStatus).toBeNull();
   });
 
-  it('refuses mail dispatch and workspace letter read for a truncated v3 letter, while preserving plain prose "v3: see note"', async () => {
+  it.each([
+    ['truncated', (letter: string) => letter.slice(0, -1)],
+    ['followed by a newline', (letter: string) => `${letter}\n`],
+    ['wrapped in the middle', (letter: string) => `${letter.slice(0, 60)}\r\n${letter.slice(60)}`],
+  ])('refuses mail dispatch and workspace letter read for a v3 letter that is %s, while preserving plain prose "v3: see note"', async (_name, damage) => {
     const { downloadPackets } = await import('@/lib/mail-dispatch/store');
     const { GET: getLetter } = await import('@/app/api/workspace/disputes/[id]/letter/route');
 
-    const truncatedV3 = encrypt('Dear Experian, please verify Example Bank.')!.slice(0, -1);
+    const truncatedV3 = damage(encrypt('Dear Experian, please verify Example Bank.')!);
     state.disputes.push({
       id: 'disp-trunc',
       clientId: 'client-1',
@@ -398,7 +402,7 @@ describe('Issue #105 mail-dispatch & byte-identical letter round-trip', () => {
       params: Promise.resolve({ id: 'disp-trunc' }),
     });
     expect(wsRes.status).toBe(500);
-    expect(await wsRes.text()).not.toContain(truncatedV3);
+    expect(await wsRes.text()).not.toContain(truncatedV3.slice(0, 40));
 
     // Ordinary prose starting with "v3:" is preserved byte-for-byte in workspace and mail dispatch.
     const prose = 'v3: see note';

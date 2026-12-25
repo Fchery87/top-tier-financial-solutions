@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, or } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { findingReviews, negativeItems } from '@/db/schema';
 import { computeFindingTextHash, computeFindingTextHashes } from '@/lib/encryption';
@@ -17,6 +17,7 @@ export interface SaveFindingReviewInput {
 /**
  * Records or updates a staff decision on an Interpretive Finding without creating duplicates across
  * legacy plain rows (`finding_text_hash IS NULL`), rows hashed with a retired key, and active-key rows.
+ * If several rows already hold the same finding, the new decision replaces them all.
  */
 export async function saveFindingReview(input: SaveFindingReviewInput): Promise<void> {
   const activeHash = computeFindingTextHash(input.findingText);
@@ -33,7 +34,7 @@ export async function saveFindingReview(input: SaveFindingReviewInput): Promise<
       .for('update')
       .limit(1);
 
-    const [existing] = await tx
+    const [existing, ...duplicates] = await tx
       .select({ id: findingReviews.id })
       .from(findingReviews)
       .where(and(
@@ -43,9 +44,13 @@ export async function saveFindingReview(input: SaveFindingReviewInput): Promise<
           and(isNull(findingReviews.findingTextHash), eq(findingReviews.findingText, input.findingText)),
         ),
       ))
-      .limit(1);
+      .orderBy(desc(findingReviews.decidedAt));
 
     if (existing) {
+      // Remove duplicates first: one of them may already hold the active hash the update is about to write.
+      if (duplicates.length > 0) {
+        await tx.delete(findingReviews).where(inArray(findingReviews.id, duplicates.map((row) => row.id)));
+      }
       await tx
         .update(findingReviews)
         .set({

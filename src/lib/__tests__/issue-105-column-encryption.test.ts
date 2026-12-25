@@ -521,6 +521,45 @@ describe('Issue #105 column encryption (a)-(h)', () => {
     });
   });
 
+  it('replaces every duplicate of a finding, removing the others before writing the active hash', async () => {
+    setKeyring('k2', { k1: KEY_1, k2: KEY_2 });
+    const { computeFindingTextHashes } = await import('@/lib/encryption');
+    const { saveFindingReview } = await import('@/lib/finding-reviews-store');
+    const findingText = 'The account shows a scheduled payment.';
+    const [activeHash, retiredHash] = computeFindingTextHashes(findingText);
+    const rows: Array<Record<string, unknown>> = [
+      { id: 'legacy', findingText, findingTextHash: null, decision: 'approved' },
+      { id: 'active', findingText: encrypt(findingText), findingTextHash: activeHash, decision: 'dropped' },
+      { id: 'retired', findingText: encrypt(findingText), findingTextHash: retiredHash, decision: 'approved' },
+      { id: 'other', findingText: 'Another finding.', findingTextHash: null, decision: 'approved' },
+    ].map((row) => ({ ...row, clientId: 'client-1', negativeItemId: 'item-1' }));
+    const store = createTableDb((table, tableRows, where) => {
+      if (table !== findingReviews) return tableRows;
+      if (where.sql.startsWith('"finding_reviews"."id" =')) return tableRows.filter((row) => row.id === where.params[0]);
+      return tableRows.filter((row) => (row.findingTextHash === null ? where.params.includes(row.findingText) : where.params.includes(row.findingTextHash)));
+    });
+    store.tables.set(negativeItems, [{ id: 'item-1', clientId: 'client-1' }]);
+    store.tables.set(findingReviews, rows);
+    const order: string[] = [];
+    const update = store.db.update;
+    holder.db = Object.assign(store.db, {
+      update: (table: unknown) => { order.push('update'); return update(table); },
+      delete: () => ({
+        where: async (condition: Parameters<PgDialect['sqlToQuery']>[0]) => {
+          order.push('delete');
+          const { params } = new PgDialect().sqlToQuery(condition);
+          store.tables.set(findingReviews, store.tables.get(findingReviews)!.filter((row) => !params.includes(row.id)));
+        },
+      }),
+    });
+
+    await saveFindingReview({ clientId: 'client-1', negativeItemId: 'item-1', findingText, decision: 'dropped', actorUserId: 'staff-1', now: new Date('2026-12-25T00:00:00Z') });
+
+    expect(order).toEqual(['delete', 'update']);
+    expect(store.tables.get(findingReviews)!.map((row) => [row.id, row.decision])).toEqual([['legacy', 'dropped'], ['other', 'approved']]);
+    expect(store.tables.get(findingReviews)![0].findingTextHash).toBe(activeHash);
+  });
+
   // (e) bureau_discrepancies text/value columns
   describe('(e) bureau_discrepancies', () => {
     it('encrypts all text/value columns on write and reads plain and encrypted rows identically', async () => {

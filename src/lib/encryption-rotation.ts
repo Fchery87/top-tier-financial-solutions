@@ -347,7 +347,8 @@ function rotateRow(input: {
 
 function rotateLetterContextSnapshot(value: string, cryptography: EncryptionRotationCryptography): string {
   let parsed: unknown;
-  try { parsed = JSON.parse(value); } catch { return value; }
+  // Stop instead of skipping, so a finished run and "rotated=0" never hide a snapshot that is still plain text.
+  try { parsed = JSON.parse(value); } catch { throw new Error('Letter context snapshot is not valid JSON'); }
   if (!parsed || typeof parsed !== 'object') return value;
   const root = parsed as { bureauTemplateFacts?: unknown; items?: unknown };
   let changed = false;

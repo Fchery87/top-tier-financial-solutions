@@ -56,7 +56,7 @@ describe('held findings', () => {
     dbMock.select
       .mockReturnValueOnce(selectResult([{ id: 'item-1' }]))
       .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ for: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ id: 'item-1' }]) }) }) }) })
-      .mockReturnValueOnce(selectResult([]));
+      .mockReturnValueOnce(queryChain([]));
     const onConflictDoUpdate = vi.fn().mockResolvedValue(undefined);
     const values = vi.fn().mockReturnValue({ onConflictDoUpdate });
     dbMock.insert.mockReturnValue({ values });

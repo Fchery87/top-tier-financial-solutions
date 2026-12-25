@@ -11,6 +11,8 @@ const KEY_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const KEY_PATTERN = /^[a-f0-9]{64}$/i;
 const HEX_PATTERN = /^[a-f0-9]+$/i;
 const WHITESPACE_PATTERN = /\s/;
+/** The fixed-length opening of an envelope (version, key ID and IV). Prose never has this shape, even with its spaces removed. */
+const ENVELOPE_OPENING_PATTERN = /^(?:v3:[^:]*:[0-9a-f]{24}:|v2:[0-9a-f]{24}:|[0-9a-f]{32}:)/i;
 const BLIND_INDEX_HKDF_INFO = Buffer.from('toptier:blind-index:v1', 'utf8');
 const FINDING_TEXT_HASH_PURPOSE = 'finding_reviews.finding_text';
 
@@ -114,9 +116,16 @@ function isStrictCiphertextString(value: string): boolean {
 export function classifyCiphertextValue(value: unknown): CiphertextClassification {
   if (typeof value !== 'string') return 'plain';
   if (isStrictCiphertextString(value)) return 'ciphertext';
-  if (value.length === 0 || WHITESPACE_PATTERN.test(value)) return 'plain';
 
-  const parts = value.split(':');
+  // An envelope that picked up whitespace (a trailing newline, a wrapped line) is damaged, never prose.
+  const trimmed = value.trim();
+  if (WHITESPACE_PATTERN.test(value)) {
+    const compact = value.replace(/\s+/g, '');
+    if (isStrictCiphertextString(compact) || ENVELOPE_OPENING_PATTERN.test(compact)) return 'damaged';
+  }
+  if (trimmed.length === 0 || WHITESPACE_PATTERN.test(trimmed)) return 'plain';
+
+  const parts = trimmed.split(':');
   if (parts[0] === 'v3') {
     return isDamagedV3Envelope(parts) ? 'damaged' : 'plain';
   }
@@ -138,23 +147,19 @@ export function getActiveEncryptionKeyId(): string {
   return getEncryptionKeyring().activeKeyId;
 }
 
-/** Normalizes finding prose before hashing so equivalent representations produce the same blind index. */
-export function normalizeFindingText(value: string): string {
-  return value.normalize('NFC').trim();
-}
-
 /**
  * Computes a domain-separated keyed HMAC for `finding_reviews.finding_text` under the active key.
+ * The exact text is hashed, so two rows share a hash only when the old unique text index would also have
+ * refused them; the backfill can therefore never collide on rows that index allowed.
  * Format: `h1:<key-id>:<hmac-sha256-hex>` (key derived via HKDF-SHA256 from the active keyring entry).
  */
 export function computeFindingTextHash(findingText: string): string {
-  const normalized = normalizeFindingText(findingText);
   const keyring = getEncryptionKeyring();
   const activeKey = keyring.keys.get(keyring.activeKeyId);
   if (!activeKey) {
     throw new Error('Active encryption key is not available');
   }
-  return computeKeyedBlindIndex(keyring.activeKeyId, activeKey, FINDING_TEXT_HASH_PURPOSE, normalized);
+  return computeKeyedBlindIndex(keyring.activeKeyId, activeKey, FINDING_TEXT_HASH_PURPOSE, findingText);
 }
 
 /**
@@ -163,12 +168,11 @@ export function computeFindingTextHash(findingText: string): string {
  * before a key rotation finishes.
  */
 export function computeFindingTextHashes(findingText: string): string[] {
-  const normalized = normalizeFindingText(findingText);
   const keyring = getEncryptionKeyring();
   const hashes: string[] = [];
   const seen = new Set<string>();
   const add = (keyId: string, key: Buffer) => {
-    const hash = computeKeyedBlindIndex(keyId, key, FINDING_TEXT_HASH_PURPOSE, normalized);
+    const hash = computeKeyedBlindIndex(keyId, key, FINDING_TEXT_HASH_PURPOSE, findingText);
     if (!seen.has(hash)) {
       seen.add(hash);
       hashes.push(hash);
@@ -185,13 +189,13 @@ export function computeFindingTextHashes(findingText: string): string[] {
   return hashes;
 }
 
-function computeKeyedBlindIndex(keyId: string, masterKey: Buffer, purpose: string, normalizedValue: string): string {
+function computeKeyedBlindIndex(keyId: string, masterKey: Buffer, purpose: string, value: string): string {
   const subkey = Buffer.from(crypto.hkdfSync('sha256', masterKey, Buffer.alloc(0), BLIND_INDEX_HKDF_INFO, 32));
   const mac = crypto
     .createHmac('sha256', subkey)
     .update(purpose, TEXT_ENCODING)
     .update('\0', TEXT_ENCODING)
-    .update(normalizedValue, TEXT_ENCODING)
+    .update(value, TEXT_ENCODING)
     .digest(HEX_ENCODING);
   return `h1:${keyId}:${mac}`;
 }

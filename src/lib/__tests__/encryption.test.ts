@@ -105,6 +105,15 @@ describe('versioned encryption', () => {
     expect(classifyCiphertextValue(`${'a'.repeat(32)}:not-valid-ciphertext`)).toBe('damaged');
 
     // Ordinary prose (even starting with v2:/v3:) stays plain.
+    for (const envelope of [validV3, validV2, validCbc]) {
+      const middle = Math.floor(envelope.length / 2);
+      expect(classifyCiphertextValue(`${envelope}\n`)).toBe('damaged');
+      expect(classifyCiphertextValue(` ${envelope}`)).toBe('damaged');
+      expect(classifyCiphertextValue(`${envelope.slice(0, middle)}\r\n${envelope.slice(middle)}`)).toBe('damaged');
+      expect(classifyCiphertextValue(`${envelope.slice(0, -1)}\n`)).toBe('damaged');
+    }
+    expect(classifyCiphertextValue('   ')).toBe('plain');
+    expect(classifyCiphertextValue('v3:note:final\n')).toBe('plain');
     expect(classifyCiphertextValue('v3: see note')).toBe('plain');
     expect(classifyCiphertextValue('v3: Dear Experian,\r\nPlease verify this account.')).toBe('plain');
     expect(classifyCiphertextValue('v2: Follow-up letter\r\nLine 2.')).toBe('plain');

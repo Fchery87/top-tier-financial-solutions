@@ -114,6 +114,7 @@ export async function collectItemFindings(clientId: string, itemIds: string[], r
       findingText: findingReviews.findingText,
       findingTextHash: findingReviews.findingTextHash,
       decision: findingReviews.decision,
+      decidedAt: findingReviews.decidedAt,
     })
     .from(findingReviews)
     .where(and(eq(findingReviews.clientId, clientId), inArray(findingReviews.negativeItemId, itemIds))))
@@ -124,13 +125,14 @@ export async function collectItemFindings(clientId: string, itemIds: string[], r
     }));
   const decisionFor = (itemId: string, text: string) => {
     const candidateHashes = new Set(computeFindingTextHashes(text));
-    const decision = reviews.find(review =>
+    // The newest decision wins if more than one row holds this finding.
+    const decision = reviews.filter(review =>
       review.negativeItemId === itemId
       && (
         (typeof review.findingTextHash === 'string' && candidateHashes.has(review.findingTextHash))
         || (!review.findingTextHash && review.plainText === text)
       ),
-    )?.decision;
+    ).reduce<(typeof reviews)[number] | null>((newest, review) => (newest && newest.decidedAt >= review.decidedAt ? newest : review), null)?.decision;
     return decision === 'approved' || decision === 'dropped' ? decision : null;
   };
 

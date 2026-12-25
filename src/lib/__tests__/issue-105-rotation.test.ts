@@ -333,6 +333,26 @@ describe('Issue #105 encryption rotation coverage', () => {
     expect(ivRepo.rows.get('disputes')![0].values.letterContent).toBe(truncatedIv);
   });
 
+  it('stops on an envelope with stray whitespace and on a snapshot that is not valid JSON', async () => {
+    const envelope = encrypt('Dear Equifax, please verify.')!;
+    const cases: Array<Record<string, string>> = [
+      { letterContent: `${envelope}\n` },
+      { letterContent: `${envelope.slice(0, 50)} ${envelope.slice(50)}` },
+      { letterContextSnapshot: '{"items":[{"creditorName":"Example Bank"' },
+    ];
+    for (const values of cases) {
+      const repo = new MemoryRotationRepository('disputes', [{ id: 'd-bad', values: { ...values } }]);
+      const res = await runEncryptionRotation({ repository: repo, cryptography: realCrypto(), execute: true, runId: 'run-bad' });
+      expect(res.status).toBe('failed');
+      expect(repo.rows.get('disputes')![0].values).toEqual(values);
+    }
+  });
+
+  it('gives legacy findings that differ only in spacing or Unicode form their own hashes, as the old text index did', () => {
+    const texts = ['Caf\u00e9 balance', 'Cafe\u0301 balance', 'Caf\u00e9 balance '];
+    expect(new Set(texts.map(computeFindingTextHash)).size).toBe(3);
+  });
+
   it('authenticates values already under the active key in both dry run and execute and fails on tampered auth tags', async () => {
     const valid = encrypt('Dear Experian, please verify.')!;
     const tampered = `${valid.slice(0, -1)}${valid.endsWith('0') ? '1' : '0'}`;
