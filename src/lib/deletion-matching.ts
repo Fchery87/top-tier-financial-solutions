@@ -77,6 +77,22 @@ export function sameCreditorName(a: string, b: string): boolean {
   return Boolean(left) && left === matchName(b);
 }
 
+/** Loosely the same creditor: the same name, or the same leading word ("Midland Funding" and "Midland Credit Management"). */
+function relatedCreditorName(a: string, b: string): boolean {
+  const lead = (name: string) => matchName(name).split(' ')[0];
+  return sameCreditorName(a, b) || (lead(a).length >= 4 && lead(a) === lead(b));
+}
+
+/** Compares as deletion matching does, then falls back to the last four digits when only the mask layouts differ. */
+function compareGuardDigits(a: string | null, b: string | null): DigitComparison {
+  const compared = compareMaskedDigits(a, b);
+  if (compared !== 'unavailable') return compared;
+  const lastFour = (value: string | null) => /\d{4}$/.exec((value ?? '').replace(/[\s-]/g, ''))?.[0];
+  const [left, right] = [lastFour(a), lastFour(b)];
+  if (!left || !right) return 'unavailable';
+  return left === right ? 'agree' : 'disagree';
+}
+
 /** Statuses that count as an existing accepted deletion charge for the duplicate-charge guard. */
 export const DUPLICATE_GUARD_STATUSES = ['verified', 'invoiced', 'waived'] as const satisfies readonly DeletionChargeStatus[];
 
@@ -102,7 +118,9 @@ export interface DuplicateChargeMatch {
 }
 
 /**
- * Finds already-accepted charges of the same client at the same bureau that look like the same account.
+ * Finds already-accepted charges of the same client at the same bureau that look like the same account: matching
+ * digits under any creditor name (a debt buyer reports under several), or a related name when digits can't be compared.
+ * A wrong match only asks staff to confirm; a missed one could charge the client twice.
  * Callers must decrypt `creditorName` before calling; ciphertext must never be passed here.
  */
 export function findPossibleDuplicateCharges(
@@ -117,9 +135,9 @@ export function findPossibleDuplicateCharges(
     if (other.clientId !== target.clientId) continue;
     if (canonicalBureau(other.bureau) !== targetBureau) continue;
     if (!(DUPLICATE_GUARD_STATUSES as readonly DeletionChargeStatus[]).includes(other.status)) continue;
-    if (!sameCreditorName(target.creditorName, other.creditorName)) continue;
-    const digits = compareMaskedDigits(target.accountNumberMasked, other.accountNumberMasked);
+    const digits = compareGuardDigits(target.accountNumberMasked, other.accountNumberMasked);
     if (digits === 'disagree') continue;
+    if (digits === 'unavailable' && !relatedCreditorName(target.creditorName, other.creditorName)) continue;
     matches.push({
       id: other.id,
       round: other.disputeRound,
@@ -136,7 +154,7 @@ export function findPossibleDuplicateCharges(
 export function duplicateChargeMessage(matches: readonly DuplicateChargeMatch[]): string {
   const digitsConfirmed = matches.some((match) => match.digits === 'agree');
   return digitsConfirmed
-    ? 'This client already has a deletion charge for this account at this bureau. Check the existing charge below, or confirm this is a different account before verifying.'
+    ? 'This client already has a deletion charge at this bureau with matching account digits. Check the existing charge below, or confirm this is a different account before verifying.'
     : 'This client already has a deletion charge for this creditor at this bureau, and the account numbers could not be compared. Check the existing charge below, or confirm this is a different account before verifying.';
 }
 

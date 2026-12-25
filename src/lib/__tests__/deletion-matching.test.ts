@@ -249,7 +249,7 @@ describe('findPossibleDuplicateCharges', () => {
       detectedAt,
       digits: 'agree',
     }]);
-    expect(duplicateChargeMessage(matches)).toMatch(/already has a deletion charge for this account/i);
+    expect(duplicateChargeMessage(matches)).toMatch(/matching account digits/i);
     expect(duplicateChargeMessage(matches)).not.toMatch(/could not be compared/i);
   });
 
@@ -275,8 +275,22 @@ describe('findPossibleDuplicateCharges', () => {
     }
   });
 
-  it('does not flag a different creditor, a different bureau, another client, or itself', () => {
-    expect(findPossibleDuplicateCharges(target, [other({ creditorName: 'LVNV Funding' })])).toEqual([]);
+  it('flags matching digits even when the collector reports under another name', () => {
+    expect(findPossibleDuplicateCharges({ ...target, creditorName: 'MIDLAND FUNDING LLC' }, [other()])).toHaveLength(1);
+    expect(findPossibleDuplicateCharges(target, [other({ creditorName: 'LVNV Funding' })])).toHaveLength(1);
+  });
+
+  it('flags a related collector name when the digits cannot be compared', () => {
+    expect(findPossibleDuplicateCharges({ ...target, creditorName: 'MIDLAND FUNDING LLC', accountNumberMasked: null }, [other()])).toEqual([expect.objectContaining({ digits: 'unavailable' })]);
+  });
+
+  it('compares the last four digits when only the mask layouts differ', () => {
+    expect(findPossibleDuplicateCharges({ ...target, accountNumberMasked: 'XXXX-1234' }, [other({ accountNumberMasked: '****5678' })])).toEqual([]);
+    expect(findPossibleDuplicateCharges({ ...target, accountNumberMasked: 'XXXX-1234' }, [other()])).toEqual([expect.objectContaining({ digits: 'agree' })]);
+  });
+
+  it('does not flag a different creditor with no digits, a different bureau, another client, or itself', () => {
+    expect(findPossibleDuplicateCharges(target, [other({ creditorName: 'LVNV Funding', accountNumberMasked: null })])).toEqual([]);
     expect(findPossibleDuplicateCharges(target, [other({ bureau: 'equifax' })])).toEqual([]);
     expect(findPossibleDuplicateCharges(target, [other({ clientId: 'client-2' })])).toEqual([]);
     expect(findPossibleDuplicateCharges(target, [other({ id: target.id })])).toEqual([]);
