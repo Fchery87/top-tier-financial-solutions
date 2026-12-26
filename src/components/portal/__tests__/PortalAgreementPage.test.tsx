@@ -41,6 +41,22 @@ describe('/portal/agreement signing', () => {
     for (const checkbox of screen.getAllByRole('checkbox', { name: /cancel within|guaranteed/ })) expect(checkbox).not.toBeChecked();
     expect(screen.getByRole('button', { name: /Sign Agreement/ })).toBeDisabled();
   });
+
+  it('shows "Set when you sign" for every occurrence of signature_date and cancellation_deadline while pending', async () => {
+    const pendingWithDates = {
+      ...pending,
+      content: '<p>Signed: {{signature_date}} / Copy: {{signature_date}}</p><p>Cancel: {{cancellation_deadline}} / Again: {{cancellation_deadline}}</p><p>Sig: {{client_signature}} / {{client_signature}}</p>',
+    };
+    vi.stubGlobal('fetch', vi.fn(() => json({ agreement: pendingWithDates })));
+    render(<AgreementPage />);
+
+    const setWhenSignNodes = await screen.findAllByText('Set when you sign');
+    expect(setWhenSignNodes).toHaveLength(4);
+    expect(screen.getAllByText('Sign below')).toHaveLength(2);
+    expect(document.body.textContent).not.toContain('{{signature_date}}');
+    expect(document.body.textContent).not.toContain('{{cancellation_deadline}}');
+    expect(document.body.textContent).not.toContain('{{client_signature}}');
+  });
 });
 
 describe('/portal/agreement cancellation', () => {

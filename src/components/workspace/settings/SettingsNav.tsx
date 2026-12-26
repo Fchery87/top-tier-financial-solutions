@@ -14,6 +14,7 @@ interface SettingsLink {
 
 export const SETTINGS_LINKS: SettingsLink[] = [
   { name: 'System', href: '/workspace/settings' },
+  { name: 'Company Details', href: '/workspace/settings/company' },
   { name: 'Fee Schedules', href: '/workspace/settings/fee-schedules' },
   { name: 'Letter Library', href: '/workspace/settings/letter-library' },
   { name: 'Creditor Addresses', href: '/workspace/settings/creditor-addresses' },

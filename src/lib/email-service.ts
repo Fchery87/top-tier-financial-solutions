@@ -10,6 +10,7 @@
  */
 
 import { COMPANY_NAME } from '@/lib/company';
+import { getCompanyDetails } from '@/lib/company-details';
 import { db } from '@/db/client';
 import { 
   emailTemplates, 
@@ -116,6 +117,8 @@ export const HTML_ESCAPED_VARIABLES: ReadonlySet<string> = new Set([
   'request_label',
   'client_first_name',
   'client_name',
+  'company_address',
+  'company_phone',
 ]);
 
 export function renderTemplate(
@@ -357,8 +360,21 @@ export async function sendAutomatedEmail(
     return { success: false, logId: '', error: `No active template found for trigger: ${triggerType}` };
   }
   
+  // Load company address and phone from settings (falling back to env vars on error without failing the email)
+  let companyOverrides: Pick<EmailVariables, 'company_address' | 'company_phone'> = {};
+  try {
+    const companyDetails = await getCompanyDetails();
+    companyOverrides = {
+      company_address: companyDetails.address,
+      company_phone: companyDetails.phone,
+    };
+  } catch (error) {
+    logServerEvent({ level: 'error', event: 'email.company_details.load_failed', error });
+  }
+
   // Build variables
   const variables: EmailVariables = {
+    ...companyOverrides,
     client_name: decryptClientName(client.firstName, client.lastName).fullName,
     client_first_name: decryptClientName(client.firstName, client.lastName).firstName,
     client_email: client.email,

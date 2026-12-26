@@ -16,6 +16,14 @@ export const AGREEMENT_INITIAL_FIELDS = [
   'initial_payment_auth',
 ] as const;
 
+/** Every placeholder filled at signing time (left unfilled when the agreement is sent). */
+export const AGREEMENT_SIGNING_PLACEHOLDERS = [
+  'client_signature',
+  'signature_date',
+  'cancellation_deadline',
+  ...AGREEMENT_INITIAL_FIELDS,
+] as const;
+
 // NY GBL Article 28-BB Compliant Service Agreement Template
 // This template complies with New York General Business Law Article 28-BB (Credit Services Business)
 // and the federal Credit Repair Organizations Act (CROA)
@@ -50,8 +58,6 @@ export const NY_SERVICE_AGREEMENT_TEMPLATE = `
       <p style="margin: 3px 0;">{{client_address}}</p>
       <p style="margin: 3px 0;">Email: {{client_email}}</p>
       <p style="margin: 3px 0;">Phone: {{client_phone}}</p>
-      <p style="margin: 3px 0;">Date of Birth: {{client_dob}}</p>
-      <p style="margin: 3px 0;">SSN (Last 4): XXX-XX-{{client_ssn_last4}}</p>
     </div>
   </div>
 

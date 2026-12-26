@@ -114,6 +114,7 @@ service-engagements/[id]/compliance-gate/route.ts
 service-engagements/route.ts
 services-rendered-events/route.ts
 set-role/route.ts
+settings/company/route.ts
 settings/llm/route.ts
 settings/llm/test/route.ts
 settings/route.ts

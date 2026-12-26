@@ -13,6 +13,7 @@ import { motion } from 'framer-motion';
 import { GradientOrbs, AnimatedGrid, NoiseOverlay } from '@/components/ui/AnimatedBackground';
 import { sanitizeHtml } from '@/lib/safe-html';
 import { AGREEMENT_INITIAL_FIELDS } from '@/lib/service-agreement-template';
+import { isTypedSignatureValid } from '@/lib/typed-signature';
 
 interface DisclosureItem {
   id: string;
@@ -261,7 +262,7 @@ export default function AgreementPage() {
 
   const allInitialsComplete = initialFields.every(field => initials[field]?.length >= 2);
   const allDisclosuresAcknowledged = agreement?.disclosures?.every(d => acknowledgedDisclosures.has(d.id));
-  const hasValidSignature = signatureType === 'typed' ? typedSignature.trim().length >= 3 : hasDrawnSignature;
+  const hasValidSignature = signatureType === 'typed' ? isTypedSignatureValid(typedSignature) : hasDrawnSignature;
   const canSign = allInitialsComplete && allDisclosuresAcknowledged && hasValidSignature && agreedToTerms;
 
   const handleSign = async () => {
@@ -322,14 +323,16 @@ export default function AgreementPage() {
       content = content.replaceAll(placeholder, () => initialHtml);
     });
 
-    // Replace signature placeholder
+    // Replace signing-time placeholders in every location they appear while pending
     if (agreement.status === 'signed' && agreement.signed_at) {
-      content = content.replace(
+      content = content.replaceAll(
         '{{client_signature}}',
-        `<em style="font-family: 'Brush Script MT', cursive; font-size: 24px;">Signed Electronically</em>`
+        () => `<em style="font-family: 'Brush Script MT', cursive; font-size: 24px;">Signed Electronically</em>`
       );
     } else {
-      content = content.replace('{{client_signature}}', '<em style="color: #999;">Sign below</em>');
+      content = content.replaceAll('{{client_signature}}', () => '<em style="color: #999;">Sign below</em>');
+      content = content.replaceAll('{{signature_date}}', () => '<em style="color: #999;">Set when you sign</em>');
+      content = content.replaceAll('{{cancellation_deadline}}', () => '<em style="color: #999;">Set when you sign</em>');
     }
 
     return content;

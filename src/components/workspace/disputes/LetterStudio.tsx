@@ -305,7 +305,7 @@ export function LetterStudio({ disputeId, initialLetter, readOnly = false, onSav
         </div>
 
         <aside className="space-y-4">
-          <LetterCompliancePanel findings={findings} loading={linting} acknowledged={acknowledgeWarnings} onAcknowledge={setAcknowledgeWarnings} />
+          <LetterCompliancePanel findings={findings} loading={linting} unavailable={contentUnreadable} acknowledged={acknowledgeWarnings} onAcknowledge={setAcknowledgeWarnings} />
           {library && <div className="rounded-lg border border-border p-3 text-xs"><h4 className="font-semibold">Attributed strategy</h4><p className="mt-1 font-medium">{library.name}</p><p className="text-muted-foreground">{library.methodology}</p>{library.rationale.length > 0 && <ul className="mt-2 list-disc space-y-1 pl-4 text-muted-foreground">{library.rationale.map(item => <li key={item}>{item}</li>)}</ul>}</div>}
           <LetterRevisionHistory revisions={revisions} selectedRevisionId={selectedRevision?.id || null} immutable={immutable} onSelect={setSelectedRevision} onRevert={selected => void revert(selected)} />
           {selectedRevision && !selectedRevision.contentUnreadable && selectedRevision.content !== null && !(contentUnreadable && !letter) && <div className="space-y-2"><h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Diff against revision {selectedRevision.revision}</h4><LetterDiffView before={selectedRevision.content} after={letter} /></div>}
