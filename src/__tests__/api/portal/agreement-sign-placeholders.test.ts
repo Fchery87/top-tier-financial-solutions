@@ -184,6 +184,29 @@ describe('POST /api/portal/agreement/sign placeholder enforcement and completion
     expect(logged).not.toContain('Secret');
   });
 
+  it('records only a disclosure ticked with exactly true, and asks the database for false or missing ticks', async () => {
+    const unacknowledgedSelect = queryChain([{ disclosureType: 'right_to_cancel' }]);
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'client-1', email: 'jo@example.com', firstName: 'Jo', lastName: 'Client' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'agr-1', clientId: 'client-1', status: 'pending', content: '<p>{{client_signature}}</p>', expiresAt: null }]))
+      .mockReturnValueOnce(unacknowledgedSelect);
+    const disclosureUpdate = queryChain(undefined);
+    dbMock.update.mockReturnValue(disclosureUpdate);
+
+    const res = await postSign({
+      disclosureAcknowledgments: [
+        { id: 'disc-1', acknowledged: true }, { id: 'disc-2', acknowledged: 'false' }, { id: 'disc-3', acknowledged: 1 }, { id: 'disc-4', acknowledged: false },
+      ],
+    });
+
+    expect(res.status).toBe(400);
+    expect(dbMock.update).toHaveBeenCalledTimes(1);
+    expect(dialect.sqlToQuery(disclosureUpdate.where.mock.calls[0][0] as SQL).params).toEqual(['agr-1', 'disc-1']);
+    const remaining = dialect.sqlToQuery(unacknowledgedSelect.where.mock.calls[0][0] as SQL);
+    expect(remaining.sql).toContain('"acknowledged" = $2 or "disclosure_acknowledgments"."acknowledged" is null');
+    expect(remaining.params).toEqual(['agr-1', false]);
+  });
+
   it('rolls back disclosure acknowledgments inside the single transaction when unacknowledged disclosures remain', async () => {
     let rolledBack = false;
     dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => {
