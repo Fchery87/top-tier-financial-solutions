@@ -88,7 +88,8 @@ export function extractAgreementPlaceholders(template: string): string[] {
 const DOUBLE_BRACE = /\{\{|\}\}/;
 
 function stripAllowedRawTokens(html: string, allowed: ReadonlySet<string>): string {
-  return html.replace(/\{\{(\w+)\}\}/g, (full, key: string) => (allowed.has(key) ? ' ' : full));
+  // A token touching another brace, as in `{{{client_name}}}`, would print stray braces, so it is left for the check to refuse.
+  return html.replace(/(?<!\{)\{\{(\w+)\}\}(?!\})/g, (full, key: string) => (allowed.has(key) ? ' ' : full));
 }
 
 function renderAgreementPlainText(html: string, decodeEntities: boolean): string {

@@ -13,6 +13,7 @@ import { motion } from 'framer-motion';
 import { GradientOrbs, AnimatedGrid, NoiseOverlay } from '@/components/ui/AnimatedBackground';
 import { sanitizeHtml } from '@/lib/safe-html';
 import { AGREEMENT_INITIAL_FIELDS } from '@/lib/service-agreement-template';
+import { isTypedSignatureValid } from '@/lib/typed-signature';
 
 interface DisclosureItem {
   id: string;
@@ -261,7 +262,7 @@ export default function AgreementPage() {
 
   const allInitialsComplete = initialFields.every(field => initials[field]?.length >= 2);
   const allDisclosuresAcknowledged = agreement?.disclosures?.every(d => acknowledgedDisclosures.has(d.id));
-  const hasValidSignature = signatureType === 'typed' ? typedSignature.trim().length >= 3 : hasDrawnSignature;
+  const hasValidSignature = signatureType === 'typed' ? isTypedSignatureValid(typedSignature) : hasDrawnSignature;
   const canSign = allInitialsComplete && allDisclosuresAcknowledged && hasValidSignature && agreedToTerms;
 
   const handleSign = async () => {

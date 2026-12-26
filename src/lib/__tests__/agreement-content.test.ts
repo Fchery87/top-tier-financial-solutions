@@ -137,6 +137,10 @@ describe('fillAgreementTemplate', () => {
     expect(unclosed.ok).toBe(false);
     expect(unclosed.hasMalformed).toBe(true);
 
+    expect(inspectTemplatePlaceholders('<p>{{{client_name}}}</p>').ok).toBe(false);
+    expect(inspectTemplatePlaceholders('<p>{{client_name}}}</p>').ok).toBe(false);
+    expect(inspectTemplatePlaceholders('<p>{{client_name}}{{date}}</p>').ok).toBe(true);
+
     const unopened = inspectTemplatePlaceholders('<p>unfinished}} {{client_name}}</p>');
     expect(unopened.ok).toBe(false);
     expect(unopened.hasMalformed).toBe(true);
@@ -145,6 +149,7 @@ describe('fillAgreementTemplate', () => {
   it('allows escaped entities at signing time while catching raw, tag-split, and unbalanced placeholders', () => {
     expect(hasUnfilledAgreementPlaceholders('<p>Suite &#123;&#123;unknown&#125;&#125;</p><p>{{client_signature}}</p>')).toBe(false);
     expect(hasUnfilledAgreementPlaceholders('<p>{<span>{company_address}</span>}</p><p>{{client_signature}}</p>')).toBe(true);
+    expect(hasUnfilledAgreementPlaceholders('<p>{{{client_signature}}}</p>')).toBe(true);
     expect(hasUnfilledAgreementPlaceholders('<p>{{unfinished</p><p>{{client_signature}}</p>')).toBe(true);
     expect(hasUnfilledAgreementPlaceholders('<p>unfinished}}</p><p>{{client_signature}}</p>')).toBe(true);
     expect(hasUnfilledAgreementPlaceholders('<p>{{company_address}}</p><p>{{client_signature}}</p>')).toBe(true);

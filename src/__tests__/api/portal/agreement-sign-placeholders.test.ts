@@ -124,7 +124,7 @@ describe('POST /api/portal/agreement/sign placeholder enforcement and completion
     expect(res.status).toBe(200);
   });
 
-  it.each(['   ', '\t\n ', 'ab', '  a  '])('refuses blank or too-short typed signature %j with 400 before any DB access', async (signatureData) => {
+  it.each(['   ', '\t\n ', 'ab', '  a  ', '\u200B\u200B\u200B', '\u3164\u3164\u3164', '\u2800\u2800\u2800', 'a\u200Db'])('refuses blank or too-short typed signature %j with 400 before any DB access', async (signatureData) => {
     const res = await postSign({ signatureType: 'typed', signatureData });
     expect(res.status).toBe(400);
     expect(dbMock.select).not.toHaveBeenCalled();

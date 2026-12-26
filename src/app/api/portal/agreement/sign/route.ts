@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { findPortalClientId } from '@/lib/portal/client';
 import { clientAgreements, disclosureAcknowledgments, clients, tasks } from '@/db/schema';
-import { and, eq, ilike, or } from 'drizzle-orm';
+import { and, eq, ilike, isNull, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { getPortalSessionUser } from '@/lib/portal-session';
 import { headers } from 'next/headers';
@@ -19,12 +19,12 @@ import {
 } from '@/lib/agreement-content';
 import { computeCancellationDeadline, formatCancellationDeadline } from '@/lib/client-agreements/business-days';
 import { AGREEMENT_INITIAL_FIELDS } from '@/lib/service-agreement-template';
+import { isTypedSignatureValid } from '@/lib/typed-signature';
 
 const ALLOWED_INITIAL_FIELDS: ReadonlySet<string> = new Set(AGREEMENT_INITIAL_FIELDS);
 const INITIALS_KEY_PATTERN = /^[a-z0-9_]{1,64}$/;
 const INITIALS_VALUE_PATTERN = /^[A-Za-z]{1,6}$/;
 const DRAWN_SIGNATURE_PATTERN = /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/;
-const MIN_TYPED_SIGNATURE_LENGTH = 3;
 const MAX_TYPED_SIGNATURE_LENGTH = 200;
 const MAX_DRAWN_SIGNATURE_LENGTH = 1_000_000;
 const DRAWN_SIGNATURE_TEXT = 'Signed electronically (drawn signature)';
@@ -77,8 +77,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid drawn signature' }, { status: 400 });
     }
     const normalizedSignatureData = signatureType === 'typed' ? signatureData.trim() : signatureData;
-    if (signatureType === 'typed' && normalizedSignatureData.length < MIN_TYPED_SIGNATURE_LENGTH) {
-      return NextResponse.json({ error: 'Typed signature must be at least 3 characters' }, { status: 400 });
+    if (signatureType === 'typed' && !isTypedSignatureValid(normalizedSignatureData)) {
+      return NextResponse.json({ error: 'Typed signature must have at least 3 visible characters' }, { status: 400 });
     }
 
     const validatedInitials: Array<[string, string]> = [];
@@ -209,7 +209,7 @@ export async function POST(request: NextRequest) {
         // Update disclosure acknowledgments inside the transaction.
         if (disclosures && Array.isArray(disclosures)) {
           for (const disclosure of disclosures) {
-            if (disclosure && typeof disclosure === 'object' && disclosure.acknowledged && typeof disclosure.id === 'string') {
+            if (disclosure && typeof disclosure === 'object' && disclosure.acknowledged === true && typeof disclosure.id === 'string') {
               await tx
                 .update(disclosureAcknowledgments)
                 .set({
@@ -234,7 +234,7 @@ export async function POST(request: NextRequest) {
           .where(
             and(
               eq(disclosureAcknowledgments.agreementId, agreementId),
-              eq(disclosureAcknowledgments.acknowledged, false),
+              or(eq(disclosureAcknowledgments.acknowledged, false), isNull(disclosureAcknowledgments.acknowledged)),
             ),
           );
 
