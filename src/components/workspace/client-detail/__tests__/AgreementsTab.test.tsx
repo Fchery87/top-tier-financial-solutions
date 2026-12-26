@@ -150,4 +150,31 @@ describe('AgreementsTab', () => {
     render(<AgreementsTab clientId="c-1" canSend canInvite />);
     expect(await screen.findByRole('link', { name: 'Agreement templates' })).toHaveAttribute('href', '/workspace/agreements');
   });
+
+  it('links COMPANY_DETAILS_REQUIRED refusal to /workspace/settings/company', async () => {
+    routeFetch({ send: json({ error: 'Set your company address in Company Details before sending this agreement.', code: 'COMPANY_DETAILS_REQUIRED' }, 409) });
+    render(<AgreementsTab clientId="c-1" canSend canInvite />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Send agreement' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/company address/i);
+    expect(screen.getByRole('link', { name: /company details/i })).toHaveAttribute('href', '/workspace/settings/company');
+  });
+
+  it('links CLIENT_ADDRESS_REQUIRED refusal to the client Overview tab where address is edited', async () => {
+    routeFetch({ send: json({ error: "Complete the client's mailing address before sending this agreement.", code: 'CLIENT_ADDRESS_REQUIRED' }, 409) });
+    render(<AgreementsTab clientId="c-1" canSend canInvite />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Send agreement' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/mailing address/i);
+    expect(screen.getByRole('link', { name: /overview tab/i })).toHaveAttribute('href', '/workspace/clients/c-1/overview');
+  });
+
+  it('links AGREEMENT_PLACEHOLDER_UNKNOWN refusal to /workspace/agreements', async () => {
+    routeFetch({ send: json({ error: 'This agreement template has unsupported placeholders: {{client_dob}}.', code: 'AGREEMENT_PLACEHOLDER_UNKNOWN' }, 409) });
+    render(<AgreementsTab clientId="c-1" canSend canInvite />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Send agreement' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/client_dob/);
+    expect(screen.getByRole('link', { name: /agreement templates/i })).toHaveAttribute('href', '/workspace/agreements');
+  });
 });

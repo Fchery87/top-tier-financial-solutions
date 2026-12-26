@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+import { sanitizeHtml } from '@/lib/safe-html';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn(), insert: vi.fn(), transaction: vi.fn() }));
 const lockMock = vi.hoisted(() => vi.fn());
@@ -84,25 +85,31 @@ describe('POST /api/portal/agreement/sign input hardening', () => {
   });
 
   it('replaces initials placeholders literally and escapes every interpolated value', async () => {
-    const signUpdate = arrange('<p>{{initial_documents}} and {{initial_documents}} {{a.b}} {{client_signature}}</p>');
+    const signUpdate = arrange('<p>{{initial_documents}} and {{initial_documents}} a.b {{client_signature}}</p>');
     const response = await sign({ initials: { initial_documents: 'AB' }, signatureData: '<script>alert(1)</script> $& $\'' });
     expect(response.status).toBe(200);
 
     const saved = signUpdate.set.mock.calls[0][0] as { content: string };
     expect(saved.content).not.toContain('{{initial_documents}}');
     expect(saved.content.match(/>AB<\/span>/g)).toHaveLength(2);
-    expect(saved.content).toContain('{{a.b}}'); // unrelated placeholders stay untouched
+    expect(saved.content).toContain('a.b');
     expect(saved.content).not.toMatch(/<script|<img src=x|<b>1\.2\.3\.4/);
     expect(saved.content).toContain('&lt;script&gt;alert(1)&lt;/script&gt; $&amp; $&#39;'); // literal, no $-pattern expansion
     expect(saved.content).toContain('&lt;img src=x onerror=alert(1)&gt;Jo');
     expect(saved.content).toContain('&quot;&gt;&lt;script&gt;ua()');
   });
 
-  it('accepts a valid drawn PNG signature', async () => {
+  it('accepts a valid drawn PNG signature, preserves the image in stored content, and keeps visible text after portal sanitization', async () => {
     const signUpdate = arrange('<p>{{client_signature}}</p>');
     const response = await sign({ signatureType: 'drawn', signatureData: PNG });
     expect(response.status).toBe(200);
-    expect((signUpdate.set.mock.calls[0][0] as { content: string }).content).toContain(`<img src="${PNG}"`);
+    const storedContent = (signUpdate.set.mock.calls[0][0] as { content: string }).content;
+    expect(storedContent.match(new RegExp(`<img src="${PNG.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`, 'g'))).toHaveLength(2);
+    expect(storedContent.match(/Signed electronically \(drawn signature\)/g)).toHaveLength(2);
+
+    const displayed = sanitizeHtml(storedContent);
+    expect(displayed).not.toContain('<img');
+    expect(displayed.match(/Signed electronically \(drawn signature\)/g)).toHaveLength(2);
   });
 
   it('accepts a valid JPEG drawn signature', async () => {

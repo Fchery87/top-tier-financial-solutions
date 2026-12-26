@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lastFour, maskAccountNumber } from '@/lib/account-mask';
+import { isAlreadyMaskedAccount, lastFour, maskAccountNumber } from '@/lib/account-mask';
 
 describe('maskAccountNumber', () => {
   it.each(['XXXX1234', '****7890', 'xxxx-xxxx-1234', '••••1234'])('passes %s through', (value) => {
@@ -18,6 +18,37 @@ describe('maskAccountNumber', () => {
     expect(maskAccountNumber('ab')).toBe('****');
     expect(maskAccountNumber('')).toBeNull();
     expect(maskAccountNumber(null)).toBeNull();
+  });
+});
+
+describe('isAlreadyMaskedAccount', () => {
+  it.each(['XXXX1234', '****7890', 'xxxx-xxxx-1234', '••••1234', '****A1B2'])('accepts masked value %s with four visible chars', (value) => {
+    expect(isAlreadyMaskedAccount(value)).toBe(true);
+    expect(isAlreadyMaskedAccount(value, { requireFourVisible: true })).toBe(true);
+  });
+
+  it.each(['XXXX', '****', 'xxxx-xxxx', '••••', '****12', 'XXXX-123'])('accepts all-mask or short-tail %s generally, but rejects when four visible chars are required', (value) => {
+    expect(isAlreadyMaskedAccount(value)).toBe(true);
+    expect(isAlreadyMaskedAccount(value, { requireFourVisible: true })).toBe(false);
+  });
+
+  it.each([
+    'ABX12345678',
+    'XYZ4417123456789',
+    '4417-X-123456789',
+    '1234-XXXX-5678',
+    'ACCT98765432',
+    '4111222233334444',
+    'X1234',
+    '****12345',
+    '--1234',
+    '  1234',
+    '',
+    null,
+    undefined,
+  ])('rejects unmasked or partially masked value %j', (value) => {
+    expect(isAlreadyMaskedAccount(value)).toBe(false);
+    expect(isAlreadyMaskedAccount(value, { requireFourVisible: true })).toBe(false);
   });
 });
 

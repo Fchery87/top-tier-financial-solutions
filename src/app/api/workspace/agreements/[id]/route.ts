@@ -1,15 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db/client';
 import { agreementStatusEnum, agreementTemplates, clientAgreements, disclosureAcknowledgments } from '@/db/schema';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { onAgreementCancelled, onAgreementExpired } from '@/lib/client-requests/hooks';
 
+type AgreementStatus = (typeof agreementStatusEnum.enumValues)[number];
 const AGREEMENT_STATUSES: ReadonlySet<string> = new Set(agreementStatusEnum.enumValues);
 const PROTECTED_AGREEMENT_STATUSES: ReadonlySet<string> = new Set(['signed', 'cancelled']);
+const ALLOWED_FROM_STATUSES: Readonly<Partial<Record<AgreementStatus, ReadonlyArray<AgreementStatus>>>> = {
+  cancelled: ['pending', 'signed', 'expired'],
+  expired: ['pending'],
+};
 
 function isForeignKeyViolation(error: unknown): boolean {
   const seen = new Set<unknown>();
@@ -112,42 +117,72 @@ export async function PUT(
 
       return NextResponse.json({ message: 'Template updated successfully' });
     } else {
-      // Update client agreement status (e.g., cancel)
+      // Update client agreement status (e.g., cancel or expire)
       const { status, cancellationReason } = body;
-      if (status !== undefined && status !== null && status !== '' && (typeof status !== 'string' || !AGREEMENT_STATUSES.has(status))) {
-        return NextResponse.json({ error: 'Invalid agreement status' }, { status: 400 });
-      }
       if (status === 'signed') {
         return NextResponse.json({
           error: "Staff cannot mark an agreement signed. Signing happens only through the client's portal signing flow, which records the signed date and cancellation deadline.",
         }, { status: 400 });
+      }
+      if (typeof status !== 'string' || !AGREEMENT_STATUSES.has(status)) {
+        return NextResponse.json({ error: 'Invalid agreement status' }, { status: 400 });
       }
       if (cancellationReason !== undefined && cancellationReason !== null
         && (typeof cancellationReason !== 'string' || cancellationReason.length > 1000)) {
         return NextResponse.json({ error: 'Invalid cancellation reason' }, { status: 400 });
       }
 
-      const updateData: Record<string, unknown> = {
-        updatedAt: new Date(),
-      };
-
-      if (status) {
-        updateData.status = status;
-        if (status === 'cancelled') {
-          updateData.cancelledAt = new Date();
-          updateData.cancellationReason = cancellationReason || 'Cancelled by admin';
+      const targetStatus = status as AgreementStatus;
+      const allowedFrom = ALLOWED_FROM_STATUSES[targetStatus];
+      if (!allowedFrom || allowedFrom.length === 0) {
+        const [existing] = await db
+          .select({ id: clientAgreements.id })
+          .from(clientAgreements)
+          .where(eq(clientAgreements.id, id))
+          .limit(1);
+        if (!existing) {
+          return NextResponse.json({ error: 'Agreement not found' }, { status: 404 });
         }
+        return NextResponse.json({
+          error: 'This agreement cannot be moved to that status. Send a new agreement instead.',
+          code: 'AGREEMENT_STATUS_LOCKED',
+        }, { status: 409 });
+      }
+
+      const now = new Date();
+      const updateData: Record<string, unknown> = {
+        status: targetStatus,
+        updatedAt: now,
+      };
+      if (targetStatus === 'cancelled') {
+        updateData.cancelledAt = now;
+        updateData.cancellationReason = cancellationReason || 'Cancelled by admin';
       }
 
       const [updated] = await db
         .update(clientAgreements)
         .set(updateData)
-        .where(eq(clientAgreements.id, id))
+        .where(and(eq(clientAgreements.id, id), inArray(clientAgreements.status, [...allowedFrom])))
         .returning({ clientId: clientAgreements.clientId });
 
+      if (!updated) {
+        const [existing] = await db
+          .select({ id: clientAgreements.id })
+          .from(clientAgreements)
+          .where(eq(clientAgreements.id, id))
+          .limit(1);
+        if (!existing) {
+          return NextResponse.json({ error: 'Agreement not found' }, { status: 404 });
+        }
+        return NextResponse.json({
+          error: 'This agreement status cannot be changed as requested.',
+          code: 'AGREEMENT_STATUS_LOCKED',
+        }, { status: 409 });
+      }
+
       // After the write; the hooks log their own failures and never fail the update.
-      if (updated && status === 'cancelled') await onAgreementCancelled(updated.clientId, new Date());
-      if (updated && status === 'expired') await onAgreementExpired(updated.clientId, new Date());
+      if (targetStatus === 'cancelled') await onAgreementCancelled(updated.clientId, now);
+      if (targetStatus === 'expired') await onAgreementExpired(updated.clientId, now);
 
       return NextResponse.json({ message: 'Agreement updated successfully' });
     }

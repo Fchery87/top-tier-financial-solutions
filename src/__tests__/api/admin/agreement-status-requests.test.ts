@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import { adminUser } from '@/__tests__/fixtures/capability';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
-const dbMock = vi.hoisted(() => ({ update: vi.fn() }));
+const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn() }));
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
 const requestHooksMock = vi.hoisted(() => ({ onAgreementCancelled: vi.fn(), onAgreementExpired: vi.fn(), onAgreementSigned: vi.fn() }));
 
@@ -16,27 +18,75 @@ import { PUT } from '@/app/api/workspace/agreements/[id]/route';
 
 const context = { params: Promise.resolve({ id: 'agr-1' }) };
 const put = (body: unknown) => PUT(new NextRequest('http://localhost/api/workspace/agreements/agr-1', { method: 'PUT', body: JSON.stringify(body) }), context);
+const dialect = new PgDialect();
 
-describe('PUT /api/workspace/agreements/[id] closes the signature request', () => {
+describe('PUT /api/workspace/agreements/[id] status transitions and request hooks', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     requireCapabilityMock.mockResolvedValue(adminUser);
   });
 
-  it('cancels the request after an agreement is cancelled', async () => {
+  it('cancels an agreement only from pending/signed/expired in the UPDATE where clause and runs hook', async () => {
     const update = queryChain([{ clientId: 'client-1' }]);
     dbMock.update.mockReturnValue(update);
     const response = await put({ type: 'agreement', status: 'cancelled' });
     expect(response.status).toBe(200);
     expect(update.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'cancelled' }));
+    const whereSql = dialect.sqlToQuery(update.where.mock.calls[0][0] as SQL);
+    expect(whereSql.params).toEqual(['agr-1', 'pending', 'signed', 'expired']);
     expect(requestHooksMock.onAgreementCancelled).toHaveBeenCalledWith('client-1', expect.any(Date));
     expect(requestHooksMock.onAgreementExpired).not.toHaveBeenCalled();
   });
 
-  it('closes the request when staff mark an agreement expired', async () => {
-    dbMock.update.mockReturnValue(queryChain([{ clientId: 'client-1' }]));
-    await put({ type: 'agreement', status: 'expired' });
+  it('marks an agreement expired only from pending in the UPDATE where clause and runs hook', async () => {
+    const update = queryChain([{ clientId: 'client-1' }]);
+    dbMock.update.mockReturnValue(update);
+    const response = await put({ type: 'agreement', status: 'expired' });
+    expect(response.status).toBe(200);
+    const whereSql = dialect.sqlToQuery(update.where.mock.calls[0][0] as SQL);
+    expect(whereSql.params).toEqual(['agr-1', 'pending']);
     expect(requestHooksMock.onAgreementExpired).toHaveBeenCalledWith('client-1', expect.any(Date));
+    expect(requestHooksMock.onAgreementCancelled).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 and runs no hooks when the agreement does not exist', async () => {
+    dbMock.update.mockReturnValue(queryChain([]));
+    dbMock.select.mockReturnValue(queryChain([]));
+
+    const response = await put({ type: 'agreement', status: 'cancelled' });
+    expect(response.status).toBe(404);
+    expect(requestHooksMock.onAgreementCancelled).not.toHaveBeenCalled();
+    expect(requestHooksMock.onAgreementExpired).not.toHaveBeenCalled();
+  });
+
+  it('returns 409 AGREEMENT_STATUS_LOCKED and runs no hooks when an existing agreement is not in an allowed source status', async () => {
+    dbMock.update.mockReturnValue(queryChain([]));
+    dbMock.select.mockReturnValue(queryChain([{ id: 'agr-1' }]));
+
+    const response = await put({ type: 'agreement', status: 'expired' });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'AGREEMENT_STATUS_LOCKED' });
+    expect(requestHooksMock.onAgreementExpired).not.toHaveBeenCalled();
+    expect(requestHooksMock.onAgreementCancelled).not.toHaveBeenCalled();
+  });
+
+  it.each(['pending', 'draft'] as const)('never reopens or moves an existing agreement to %s (409 AGREEMENT_STATUS_LOCKED, no update)', async (status) => {
+    dbMock.select.mockReturnValue(queryChain([{ id: 'agr-1' }]));
+
+    const response = await put({ type: 'agreement', status });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'AGREEMENT_STATUS_LOCKED' });
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(requestHooksMock.onAgreementCancelled).not.toHaveBeenCalled();
+    expect(requestHooksMock.onAgreementExpired).not.toHaveBeenCalled();
+  });
+
+  it.each(['pending', 'draft'] as const)('returns 404 when moving a missing agreement to %s', async (status) => {
+    dbMock.select.mockReturnValue(queryChain([]));
+
+    const response = await put({ type: 'agreement', status });
+    expect(response.status).toBe(404);
+    expect(dbMock.update).not.toHaveBeenCalled();
   });
 
   it('refuses to mark an agreement signed: signing happens only in the client portal', async () => {
@@ -47,7 +97,7 @@ describe('PUT /api/workspace/agreements/[id] closes the signature request', () =
     expect(requestHooksMock.onAgreementSigned).not.toHaveBeenCalled();
   });
 
-  it.each(['bogus', 'SIGNED', 42, ['signed'], { status: 'signed' }])('rejects the status %j before writing', async (status) => {
+  it.each(['bogus', 'SIGNED', '', null, undefined, 42, ['signed'], { status: 'signed' }])('rejects the status %j before writing', async (status) => {
     const response = await put({ type: 'agreement', status });
     expect(response.status).toBe(400);
     expect(dbMock.update).not.toHaveBeenCalled();
@@ -60,13 +110,14 @@ describe('PUT /api/workspace/agreements/[id] closes the signature request', () =
     expect(dbMock.update).not.toHaveBeenCalled();
   });
 
-  it('does nothing for other statuses or an unknown agreement', async () => {
-    dbMock.update.mockReturnValue(queryChain([{ clientId: 'client-1' }]));
-    await put({ type: 'agreement', status: 'pending' });
-    dbMock.update.mockReturnValue(queryChain([]));
-    await put({ type: 'agreement', status: 'cancelled' });
-    expect(requestHooksMock.onAgreementCancelled).not.toHaveBeenCalled();
-    expect(requestHooksMock.onAgreementExpired).not.toHaveBeenCalled();
-    expect(requestHooksMock.onAgreementSigned).not.toHaveBeenCalled();
+  it('still allows updating a draft template with unfinished or broken placeholders', async () => {
+    dbMock.update.mockReturnValue(queryChain(undefined));
+    const response = await put({
+      type: 'template',
+      name: 'WIP Template',
+      content: '<p>{{unfinished {<span>{company_address}</span>}</p>',
+    });
+    expect(response.status).toBe(200);
+    expect(dbMock.update).toHaveBeenCalledTimes(1);
   });
 });

@@ -114,7 +114,7 @@ describe('POST /api/portal/agreement/sign', () => {
     dbMock.select
       .mockReturnValueOnce(queryChain([{ id: 'client-1', email: 'jo@example.com', firstName: 'a', lastName: 'b' }]))
       .mockReturnValueOnce(queryChain([{ id: 'agr-1', clientId: 'client-1', status: 'pending', content: 'x', expiresAt: new Date('2020-01-01T00:00:00Z') }]));
-    const expireUpdate = queryChain(undefined);
+    const expireUpdate = queryChain([{ id: 'agr-1' }]);
     dbMock.update.mockReturnValueOnce(expireUpdate);
 
     const { POST } = await import('@/app/api/portal/agreement/sign/route');

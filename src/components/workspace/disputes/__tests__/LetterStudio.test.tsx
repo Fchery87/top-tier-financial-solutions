@@ -73,6 +73,7 @@ describe('LetterStudio', () => {
     render(<><LetterStudio disputeId="dispute-4" initialLetter={null} /><button type="button">Outside studio</button></>);
 
     expect(await screen.findByText(/saved letter cannot be read/i)).toBeInTheDocument();
+    expect(screen.queryByText(/compliance check is clean/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /revert to revision 1/i })).toBeEnabled();
     const textarea = screen.getByRole('textbox', { name: 'Dispute letter content' });
     expect(textarea).toHaveValue('');
