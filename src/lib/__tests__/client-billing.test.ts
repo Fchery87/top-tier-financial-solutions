@@ -77,4 +77,25 @@ describe('loadClientBilling payable mapping', () => {
     dbMock.select.mockReturnValueOnce(queryChain([]));
     expect(await loadClientBilling('missing', now)).toBeNull();
   });
+
+  it('never sends a raw negative dispute_round for late-removals invoices', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'client-1' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'eng-1', serviceType: 'credit_restoration', status: 'active', openedAt: now }]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([
+        { ...invoice('inv-r1', 'paid', 'eng-1'), disputeRound: 1 },
+        { ...invoice('inv-late', 'pending', 'eng-1'), disputeRound: -1, description: 'Removals verified after their round was billed' },
+        { ...invoice('inv-audit', 'paid', 'eng-1'), disputeRound: null },
+      ]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([]));
+
+    const view = await loadClientBilling('client-1', now);
+    const byId = Object.fromEntries(view!.invoices.map((row) => [row.id, row]));
+    expect(byId['inv-r1']).toMatchObject({ dispute_round: 1, late_removals: false });
+    expect(byId['inv-late']).toMatchObject({ dispute_round: null, late_removals: true });
+    expect(byId['inv-audit']).toMatchObject({ dispute_round: null, late_removals: false });
+    expect(view!.invoices.every((row) => row.dispute_round === null || row.dispute_round > 0)).toBe(true);
+  });
 });

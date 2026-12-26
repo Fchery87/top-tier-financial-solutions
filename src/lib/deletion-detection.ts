@@ -1074,7 +1074,10 @@ function withLegacyNumbers(raw: string, numbers: string[]): string {
   return JSON.stringify({ legacyInvoiceNumbers: numbers });
 }
 
-/** Non-void legacy invoices (a legacy line, or no dispute round): the latest one dates what the flat fee already billed. */
+/**
+ * Non-void legacy invoices (a legacy line, or no dispute round): the latest one dates what the flat fee already billed.
+ * Late-removals invoices carry a negative `disputeRound` (non-null) with deletion lines, so they are never legacy.
+ */
 async function loadLegacyInvoices(engagementId: string): Promise<{ cutoff: Date | null; numbers: string[] }> {
   const rows = await db
     .select({ id: invoices.id, invoiceNumber: invoices.invoiceNumber, disputeRound: invoices.disputeRound, issuedAt: invoices.issuedAt, createdAt: invoices.createdAt })

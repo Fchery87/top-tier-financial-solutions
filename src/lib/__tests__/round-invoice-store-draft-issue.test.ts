@@ -1,5 +1,7 @@
 vi.mock('@/lib/client-workspace/client-active', () => import('@/__tests__/fixtures/client-active-open'));
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), transaction: vi.fn(), insert: vi.fn() }));
@@ -15,7 +17,10 @@ vi.mock('@/lib/email-service', () => emailMock);
 vi.mock('@/lib/payments/config', () => configMock);
 vi.mock('@/lib/server-logger', () => ({ logServerEvent: logMock }));
 
-import { createRoundDraft, issueRoundInvoice } from '@/lib/round-invoice-store';
+import { createLateRemovalsDraft, createRoundDraft, issueRoundInvoice, listRoundInvoices, releaseChargesForVoidedInvoice } from '@/lib/round-invoice-store';
+import { loadIssuedRounds, loadLiveInvoicedRounds } from '@/lib/round-invoice-rounds';
+
+const renderedWhere = (chain: ReturnType<typeof queryChain>) => new PgDialect().sqlToQuery(chain.where.mock.calls[0][0] as SQL);
 
 const NOW = new Date('2027-02-01T00:00:00.000Z');
 
@@ -326,5 +331,247 @@ describe('issueRoundInvoice', () => {
     await expect(issueRoundInvoice(issueInput)).resolves.toEqual({ result: 'issued' });
     expect(rows).toEqual([]);
     expect(logMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'error' }));
+  });
+
+  it('issues a late-removals draft (negative disputeRound) with null-safe audit details and sends the client email', async () => {
+    const lateDraft = { ...draft, disputeRound: -1 };
+    const lateLocked = { ...locked, disputeRound: -1 };
+    dbMock.select.mockReturnValue(queryChain([lateDraft]));
+    const { sets, inserts } = recordingTx([[lateLocked], [line], [boundCharge]]);
+    await expect(issueRoundInvoice(issueInput)).resolves.toEqual({ result: 'issued' });
+    expect(sets).toEqual([
+      { status: 'pending', issuedAt: NOW, updatedAt: NOW },
+      { status: 'invoiced', updatedAt: NOW },
+    ]);
+    const issuedAudit = inserts.find((row) => (row as Record<string, unknown>).action === 'round_invoice_issued') as Record<string, unknown>;
+    expect(JSON.parse(issuedAudit.details as string)).toMatchObject({
+      dispute_round: null,
+      late_removals: true,
+    });
+    expect(emailMock.triggerAutomation).toHaveBeenCalledWith(
+      'invoice_issued',
+      'client-1',
+      { invoice_number: 'INV-2702-AAAA', amount: '$150.00', earliest_collection_date: '2027-02-11' },
+      { invoice_id: 'inv-1' },
+    );
+  });
+});
+
+describe('round-invoice-rounds loaders', () => {
+  it('loadLiveInvoicedRounds filters out negative rounds in SQL and code', async () => {
+    const chain = queryChain([{ disputeRound: 1 }, { disputeRound: -1 }, { disputeRound: 3 }, { disputeRound: null }]);
+    const reader = { select: vi.fn().mockReturnValue(chain) };
+    const rounds = await loadLiveInvoicedRounds(reader as never, 'e1');
+    expect([...rounds].sort((a, b) => a - b)).toEqual([1, 3]);
+    const where = renderedWhere(chain);
+    expect(where.sql).toContain('"invoices"."dispute_round" > $');
+    expect(where.params).toContain(0);
+    expect(where.params).toContain('void');
+  });
+
+  it('loadIssuedRounds returns only positive rounds whose invoice is neither draft nor void', async () => {
+    const chain = queryChain([
+      { disputeRound: 1, status: 'pending' },
+      { disputeRound: 2, status: 'paid' },
+      { disputeRound: 3, status: 'draft' },
+      { disputeRound: 4, status: 'void' },
+      { disputeRound: -1, status: 'paid' },
+    ]);
+    const reader = { select: vi.fn().mockReturnValue(chain) };
+    const rounds = await loadIssuedRounds(reader as never, 'e1');
+    expect([...rounds].sort((a, b) => a - b)).toEqual([1, 2]);
+    const where = renderedWhere(chain);
+    expect(where.sql).toContain('"invoices"."dispute_round" > $');
+    expect(where.params).toContain('draft');
+    expect(where.params).toContain('void');
+  });
+});
+
+describe('createLateRemovalsDraft', () => {
+  const lateInput = { clientId: 'client-1', engagementId: 'e1', actorUserId: 'staff-1', ipAddress: '1.2.3.4', now: NOW };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('drafts late charges from two issued rounds and excludes flagged, already-billed, and non-issued-round charges', async () => {
+    const { tx, sets, inserts } = recordingTx([
+      [{ id: 'e1' }],
+      [], // no prior late invoices
+      [{ disputeRound: 1, status: 'paid' }, { disputeRound: 3, status: 'pending' }, { disputeRound: 2, status: 'draft' }, { disputeRound: 4, status: 'void' }],
+      [
+        verifiedCharge('c-r1', 15000, 1),
+        verifiedCharge('c-r3', 20000, 3),
+        // Excluded by isBillableLate even if returned by a loose mock:
+        verifiedCharge('c-draft-round', 9000, 2),
+        verifiedCharge('c-void-round', 9000, 4),
+        verifiedCharge('c-uninvoiced', 9000, 5),
+        { ...verifiedCharge('c-flagged', 9000, 1), reinsertionFlaggedAt: NOW },
+        { ...verifiedCharge('c-billed', 9000, 1), invoiceLineItemId: 'line-x' },
+      ],
+      [], // open credits
+      [{ amountCents: 15000 }, { amountCents: 20000 }],
+    ]);
+
+    const result = await createLateRemovalsDraft(lateInput);
+    expect(result).toMatchObject({ result: 'created', totalCents: 35000 });
+
+    // Candidate charge query scopes by engagement AND client, and locks FOR UPDATE.
+    const chargeChain = tx.select.mock.results[3].value as ReturnType<typeof queryChain>;
+    const chargeWhere = renderedWhere(chargeChain);
+    expect(chargeWhere.sql).toContain('"deletion_charges"."service_engagement_id" = $');
+    expect(chargeWhere.sql).toContain('"deletion_charges"."client_id" = $');
+    expect(chargeWhere.params).toEqual(expect.arrayContaining(['e1', 'client-1']));
+    expect(chargeChain.for).toHaveBeenCalledWith('update');
+
+    const [invoice, lines, audit] = inserts as [Record<string, unknown>, Array<Record<string, unknown>>, Record<string, unknown>];
+    expect(invoice).toMatchObject({
+      status: 'draft',
+      disputeRound: -1,
+      amount: 35000,
+      serviceEngagementId: 'e1',
+      description: 'Removals verified after their round was billed',
+    });
+    expect(JSON.parse(invoice.servicesRendered as string)).toEqual({
+      late_removals: true,
+      deletion_charge_ids: ['c-r1', 'c-r3'],
+    });
+    expect(lines.map((l) => [l.kind, l.amountCents, l.deletionChargeId])).toEqual([
+      ['deletion', 15000, 'c-r1'],
+      ['deletion', 20000, 'c-r3'],
+    ]);
+    expect(sets).toEqual([
+      { invoiceLineItemId: lines[0].id, updatedAt: NOW },
+      { invoiceLineItemId: lines[1].id, updatedAt: NOW },
+    ]);
+    expect(audit).toMatchObject({ action: 'round_invoice_drafted', invoiceId: invoice.id, performedById: 'staff-1', ipAddress: '1.2.3.4' });
+    expect(JSON.parse(audit.details as string)).toMatchObject({
+      dispute_round: null,
+      late_removals: true,
+      charge_rounds: [1, 3],
+      deletion_charge_ids: ['c-r1', 'c-r3'],
+    });
+  });
+
+  it('applies open credits while keeping the total strictly above zero', async () => {
+    const { inserts } = recordingTx([
+      [{ id: 'e1' }],
+      [],
+      [{ disputeRound: 1, status: 'paid' }],
+      [verifiedCharge('c1', 15000, 1)],
+      [
+        { chargeId: 'cr1', creditorName: 'LVNV Funding', bureau: 'equifax', amountCents: 10000 },
+        { chargeId: 'cr2', creditorName: 'Portfolio', bureau: 'transunion', amountCents: 5000 }, // would bring total to 0 -> skipped
+      ],
+      [{ amountCents: 15000 }, { amountCents: -10000 }],
+    ]);
+
+    const result = await createLateRemovalsDraft(lateInput);
+    expect(result).toMatchObject({ result: 'created', totalCents: 5000 });
+    const lines = inserts[1] as Array<Record<string, unknown>>;
+    expect(lines.map((l) => [l.kind, l.amountCents, l.deletionChargeId])).toEqual([
+      ['deletion', 15000, 'c1'],
+      ['reinsertion_credit', -10000, 'cr1'],
+    ]);
+  });
+
+  it('refuses LATE_INVOICE_DRAFT_EXISTS while another late-removals invoice is still a draft', async () => {
+    const { inserts } = recordingTx([
+      [{ id: 'e1' }],
+      [{ disputeRound: -1, status: 'draft' }],
+    ]);
+    await expect(createLateRemovalsDraft(lateInput)).resolves.toMatchObject({
+      result: 'rejected',
+      status: 409,
+      code: 'LATE_INVOICE_DRAFT_EXISTS',
+    });
+    expect(inserts).toEqual([]);
+  });
+
+  it('allows a second late invoice after the first is issued and picks the next negative number including voided ones', async () => {
+    const { inserts } = recordingTx([
+      [{ id: 'e1' }],
+      [{ disputeRound: -1, status: 'paid' }, { disputeRound: -2, status: 'void' }],
+      [{ disputeRound: 1, status: 'paid' }],
+      [verifiedCharge('c-new', 12000, 1)],
+      [],
+      [{ amountCents: 12000 }],
+    ]);
+    const result = await createLateRemovalsDraft(lateInput);
+    expect(result).toMatchObject({ result: 'created', totalCents: 12000 });
+    expect((inserts[0] as Record<string, unknown>).disputeRound).toBe(-3);
+  });
+
+  it('refuses NOTHING_TO_BILL when no verified charge belongs to an issued round', async () => {
+    const { inserts } = recordingTx([
+      [{ id: 'e1' }],
+      [],
+      [{ disputeRound: 1, status: 'draft' }, { disputeRound: 2, status: 'void' }],
+      [verifiedCharge('c-r1', 15000, 1), verifiedCharge('c-r2', 15000, 2)],
+      [],
+    ]);
+    await expect(createLateRemovalsDraft(lateInput)).resolves.toMatchObject({
+      result: 'rejected',
+      status: 409,
+      code: 'NOTHING_TO_BILL',
+    });
+    expect(inserts).toEqual([]);
+  });
+
+  it('supports void-and-rebill: voiding a late draft releases the charge so a new late draft can bill it with the next number', async () => {
+    // 1. Void the first late draft (-1): charge returns to verified + invoiceLineItemId: null.
+    const voidSelects = [
+      [{ id: 'line-1', kind: 'deletion', deletionChargeId: 'c-late' }],
+      [],
+      [{ id: 'c-late', clientId: 'client-1', status: 'verified', invoiceLineItemId: 'line-1', creditLineItemId: null, reinsertionFlaggedAt: null }],
+    ];
+    const voidRec = recordingTx(voidSelects);
+    await releaseChargesForVoidedInvoice(voidRec.tx as never, 'inv-late-1', NOW);
+    expect(voidRec.sets).toEqual([{ status: 'verified', invoiceLineItemId: null, updatedAt: NOW }]);
+
+    // 2. Re-bill as a new late draft: -1 is void so new draft gets -2 and bills c-late again.
+    const rebillRec = recordingTx([
+      [{ id: 'e1' }],
+      [{ disputeRound: -1, status: 'void' }],
+      [{ disputeRound: 1, status: 'paid' }],
+      [verifiedCharge('c-late', 15000, 1)],
+      [],
+      [{ amountCents: 15000 }],
+    ]);
+    const rebilled = await createLateRemovalsDraft(lateInput);
+    expect(rebilled).toMatchObject({ result: 'created', totalCents: 15000 });
+    expect((rebillRec.inserts[0] as Record<string, unknown>).disputeRound).toBe(-2);
+  });
+
+  it('does not let round 2 normal draft bill a late charge already bound to a late invoice', async () => {
+    // Round 1 is live, c-late is already bound to the late invoice (invoiceLineItemId set), c2 is round 2's own charge.
+    const { inserts } = recordingTx([
+      [{ id: 'e1' }],
+      [{ disputeRound: 1 }, { disputeRound: -1 }],
+      [{ ...verifiedCharge('c-late', 10000, 1), invoiceLineItemId: 'late-line-1' }, verifiedCharge('c2', 20000, 2)],
+      [],
+      [{ amountCents: 20000 }],
+    ]);
+    const result = await createRoundDraft({ ...draftInput, round: 2 });
+    expect(result).toMatchObject({ result: 'created', totalCents: 20000 });
+    const lines = inserts[1] as Array<Record<string, unknown>>;
+    expect(lines.map((l) => l.deletionChargeId)).toEqual(['c2']);
+  });
+});
+
+describe('listRoundInvoices', () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it('sanitizes negative disputeRound to null with lateRemovals: true', async () => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([
+        { id: 'inv-late', invoiceNumber: 'INV-L1', serviceEngagementId: 'e1', disputeRound: -1, status: 'draft', amountCents: 15000, issuedAt: null, createdAt: NOW },
+        { id: 'inv-r1', invoiceNumber: 'INV-R1', serviceEngagementId: 'e1', disputeRound: 1, status: 'paid', amountCents: 20000, issuedAt: NOW, createdAt: NOW },
+      ]))
+      .mockReturnValueOnce(queryChain([]));
+
+    const rows = await listRoundInvoices('client-1');
+    expect(rows[0]).toMatchObject({ id: 'inv-late', disputeRound: null, lateRemovals: true });
+    expect(rows[1]).toMatchObject({ id: 'inv-r1', disputeRound: 1, lateRemovals: false });
   });
 });

@@ -2,7 +2,7 @@ import { getPaymentsConfig } from '@/lib/payments/config';
 import { holdExpiresAt } from '@/lib/payments/hold';
 import { readableCharge } from '@/lib/db-encryption';
 import { randomUUID } from 'crypto';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { deletionCharges, invoiceLineItems, invoicePayments, invoices, paymentAuditLog, serviceEngagements } from '@/db/schema';
 import type { DeletionChargeStatus, InvoiceLineKind } from '@/db/schema';
@@ -11,8 +11,8 @@ import { loadPayableFacts, lockEngagementBillingFacts } from '@/lib/billing-fact
 import { canTransition } from '@/lib/deletion-charge-status';
 import { triggerAutomation } from '@/lib/email-service';
 import { generateInvoiceNumber, INVOICE_NUMBER_ATTEMPTS } from '@/lib/invoice-number';
-import { composeRoundLines, isBillableInRound } from '@/lib/round-invoice';
-import { loadLiveInvoicedRounds } from '@/lib/round-invoice-rounds';
+import { composeRoundLines, isBillableInRound, isBillableLate, isLateRemovalsInvoice, nextLateRemovalsNumber } from '@/lib/round-invoice';
+import { loadIssuedRounds, loadLiveInvoicedRounds } from '@/lib/round-invoice-rounds';
 import { CLIENT_ARCHIVED_CODE, CLIENT_ARCHIVED_MESSAGE, isClientArchived } from '@/lib/client-workspace/client-active';
 import { logServerEvent } from '@/lib/server-logger';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
@@ -23,7 +23,7 @@ type Actor = { actorUserId: string | null; ipAddress: string | null };
 
 export type CreateRoundDraftResult =
   | { result: 'created'; invoiceId: string; totalCents: number }
-  | { result: 'rejected'; status: 404 | 409; code: 'ENGAGEMENT_NOT_FOUND' | 'NOTHING_TO_BILL' | 'ROUND_ALREADY_INVOICED' | typeof CLIENT_ARCHIVED_CODE; error: string };
+  | { result: 'rejected'; status: 404 | 409; code: 'ENGAGEMENT_NOT_FOUND' | 'NOTHING_TO_BILL' | 'ROUND_ALREADY_INVOICED' | 'LATE_INVOICE_DRAFT_EXISTS' | typeof CLIENT_ARCHIVED_CODE; error: string };
 
 export type IssueRoundInvoiceResult =
   | { result: 'issued' }
@@ -40,19 +40,30 @@ const ROUND_ALREADY_INVOICED: DraftRefusal = {
   error: 'This round already has an invoice. Void it before billing the round again',
 };
 
+const LATE_INVOICE_DRAFT_EXISTS: DraftRefusal = {
+  result: 'rejected',
+  status: 409,
+  code: 'LATE_INVOICE_DRAFT_EXISTS',
+  error: 'A late-removals draft already exists for this engagement. Issue or void it before creating another',
+};
+
 /** Deletions before credits (enum declaration order), then a stable order within each kind. */
 const LINE_ORDER = [asc(invoiceLineItems.kind), asc(invoiceLineItems.createdAt), asc(invoiceLineItems.description), asc(invoiceLineItems.id)] as const;
 
 const sumCents = (rows: Array<{ amountCents: number }>) => rows.reduce((sum, row) => sum + row.amountCents, 0);
 
+type DraftMode = { kind: 'round'; round: number } | { kind: 'late_removals' };
+
 /**
- * Drafts the round's invoice from its verified, unbilled charges at their frozen prices, applying open
- * reinsertion credits while the total stays above zero. Charges keep `verified` and point at their line.
+ * Shared transaction body for both normal round drafts and late-removals drafts: locks the engagement,
+ * verifies no conflicting draft/live invoice exists, locks qualifying verified charges at their frozen
+ * prices, applies open reinsertion credits while the total stays above zero, binds lines, checks the sum,
+ * and writes the audit log entry.
  */
-export async function createRoundDraft(input: {
+async function draftRoundOrLateInvoice(input: {
   clientId: string;
   engagementId: string;
-  round: number;
+  mode: DraftMode;
   actorUserId: string;
   ipAddress: string | null;
   now: Date;
@@ -60,6 +71,7 @@ export async function createRoundDraft(input: {
   if (await isClientArchived(input.clientId)) {
     return { result: 'rejected', status: 409, code: CLIENT_ARCHIVED_CODE, error: CLIENT_ARCHIVED_MESSAGE };
   }
+  const isLate = input.mode.kind === 'late_removals';
   for (let attempt = 0; attempt < INVOICE_NUMBER_ATTEMPTS; attempt += 1) {
     const invoiceNumber = generateInvoiceNumber(input.now);
     try {
@@ -75,10 +87,38 @@ export async function createRoundDraft(input: {
           throw new Refused<DraftRefusal>({ result: 'rejected', status: 404, code: 'ENGAGEMENT_NOT_FOUND', error: 'Service engagement not found for client' });
         }
 
-        const liveInvoicedRounds = await loadLiveInvoicedRounds(tx, input.engagementId);
-        if (liveInvoicedRounds.has(input.round)) throw new Refused(ROUND_ALREADY_INVOICED);
+        let disputeRound: number;
+        let roundPredicate: ReturnType<typeof lte> | ReturnType<typeof gt>;
+        let chargeFilter: (charge: {
+          disputeRound: number;
+          status: DeletionChargeStatus;
+          invoiceLineItemId: string | null;
+          reinsertionFlaggedAt: Date | null;
+        }) => boolean;
 
-        // This round's verified charges, plus late verifications from earlier rounds already invoiced.
+        if (input.mode.kind === 'round') {
+          const round = input.mode.round;
+          const liveInvoicedRounds = await loadLiveInvoicedRounds(tx, input.engagementId);
+          if (liveInvoicedRounds.has(round)) throw new Refused(ROUND_ALREADY_INVOICED);
+          disputeRound = round;
+          roundPredicate = lte(deletionCharges.disputeRound, round);
+          chargeFilter = (charge) => isBillableInRound(charge, round, liveInvoicedRounds);
+        } else {
+          // Include void late invoices so the new negative sequence number never reuses an earlier one.
+          const existingLate = await tx
+            .select({ disputeRound: invoices.disputeRound, status: invoices.status })
+            .from(invoices)
+            .where(and(eq(invoices.serviceEngagementId, input.engagementId), lt(invoices.disputeRound, 0)));
+          const lateRows = existingLate.filter((row) => isLateRemovalsInvoice(row.disputeRound));
+          if (lateRows.some((row) => row.status === 'draft')) {
+            throw new Refused(LATE_INVOICE_DRAFT_EXISTS);
+          }
+          disputeRound = nextLateRemovalsNumber(lateRows.map((row) => row.disputeRound));
+          const issuedRounds = await loadIssuedRounds(tx, input.engagementId);
+          roundPredicate = gt(deletionCharges.disputeRound, 0);
+          chargeFilter = (charge) => isBillableLate(charge, issuedRounds);
+        }
+
         const candidates = await tx
           .select({
             id: deletionCharges.id,
@@ -95,16 +135,18 @@ export async function createRoundDraft(input: {
           .where(and(
             eq(deletionCharges.serviceEngagementId, input.engagementId),
             eq(deletionCharges.clientId, input.clientId),
-            lte(deletionCharges.disputeRound, input.round),
+            roundPredicate,
             eq(deletionCharges.status, 'verified'),
             isNull(deletionCharges.invoiceLineItemId),
             isNull(deletionCharges.reinsertionFlaggedAt),
           ))
           .orderBy(asc(deletionCharges.disputeRound), asc(deletionCharges.detectedAt), asc(deletionCharges.id))
           .for('update');
-        const charges = candidates
-          .filter((charge) => isBillableInRound({ ...charge, reinsertionFlaggedAt: charge.reinsertionFlaggedAt ?? null }, input.round, liveInvoicedRounds))
-          .map(({ id, creditorName, itemType, bureau, amountCents }) => ({ id, creditorName, itemType, bureau, amountCents }));
+        const selected = candidates.filter((charge) =>
+          chargeFilter({ ...charge, reinsertionFlaggedAt: charge.reinsertionFlaggedAt ?? null }));
+        const charges = selected.map(({ id, creditorName, itemType, bureau, amountCents }) => ({
+          id, creditorName, itemType, bureau, amountCents,
+        }));
 
         const credits = await tx
           .select({
@@ -126,11 +168,17 @@ export async function createRoundDraft(input: {
 
         const composed = composeRoundLines(charges.map(readableCharge), credits.map(readableCharge));
         if (!composed.lines.some((line) => line.kind === 'deletion')) {
-          throw new Refused<DraftRefusal>({ result: 'rejected', status: 409, code: 'NOTHING_TO_BILL', error: 'This round has no verified deletions to bill' });
+          throw new Refused<DraftRefusal>({
+            result: 'rejected',
+            status: 409,
+            code: 'NOTHING_TO_BILL',
+            error: isLate ? 'There are no late verified deletions to bill' : 'This round has no verified deletions to bill',
+          });
         }
 
         const invoiceId = randomUUID();
         const deletionChargeIds = charges.map((charge) => charge.id);
+        const chargeRounds = [...new Set(selected.map((charge) => charge.disputeRound))].sort((a, b) => a - b);
         await tx.insert(invoices).values({
           id: invoiceId,
           clientId: input.clientId,
@@ -139,9 +187,13 @@ export async function createRoundDraft(input: {
           invoiceNumber,
           amount: composed.totalCents,
           status: 'draft',
-          disputeRound: input.round,
-          servicesRendered: JSON.stringify({ round: input.round, deletion_charge_ids: deletionChargeIds }),
-          description: `Dispute round ${input.round}`,
+          disputeRound,
+          servicesRendered: JSON.stringify(
+            isLate
+              ? { late_removals: true, deletion_charge_ids: deletionChargeIds }
+              : { round: disputeRound, deletion_charge_ids: deletionChargeIds },
+          ),
+          description: isLate ? 'Removals verified after their round was billed' : `Dispute round ${disputeRound}`,
           createdAt: input.now,
           updatedAt: input.now,
         });
@@ -201,7 +253,8 @@ export async function createRoundDraft(input: {
           details: JSON.stringify({
             invoice_number: invoiceNumber,
             service_engagement_id: input.engagementId,
-            dispute_round: input.round,
+            dispute_round: isLate ? null : disputeRound,
+            ...(isLate ? { late_removals: true, charge_rounds: chargeRounds } : {}),
             amount: composed.totalCents,
             deletion_charge_ids: deletionChargeIds,
             applied_credit_charge_ids: composed.appliedCreditChargeIds,
@@ -217,12 +270,57 @@ export async function createRoundDraft(input: {
     } catch (error) {
       if (error instanceof Refused) return error.refusal as DraftRefusal;
       const constraint = uniqueViolationConstraint(error);
-      if (constraint === 'invoices_one_live_per_round') return ROUND_ALREADY_INVOICED;
+      if (constraint === 'invoices_one_live_per_round') {
+        return isLate ? LATE_INVOICE_DRAFT_EXISTS : ROUND_ALREADY_INVOICED;
+      }
       if (constraint !== 'invoices_invoice_number_unique') throw error;
     }
   }
 
   throw new Error('Could not allocate a unique invoice number');
+}
+
+/**
+ * Drafts the round's invoice from its verified, unbilled charges at their frozen prices, applying open
+ * reinsertion credits while the total stays above zero. Charges keep `verified` and point at their line.
+ */
+export async function createRoundDraft(input: {
+  clientId: string;
+  engagementId: string;
+  round: number;
+  actorUserId: string;
+  ipAddress: string | null;
+  now: Date;
+}): Promise<CreateRoundDraftResult> {
+  return draftRoundOrLateInvoice({
+    clientId: input.clientId,
+    engagementId: input.engagementId,
+    mode: { kind: 'round', round: input.round },
+    actorUserId: input.actorUserId,
+    ipAddress: input.ipAddress,
+    now: input.now,
+  });
+}
+
+/**
+ * Drafts a late-removals invoice for all currently verified, unbilled charges of the engagement whose
+ * own round already has an issued invoice. Stored with a negative `dispute_round` (-1, -2, ...).
+ */
+export async function createLateRemovalsDraft(input: {
+  clientId: string;
+  engagementId: string;
+  actorUserId: string;
+  ipAddress: string | null;
+  now: Date;
+}): Promise<CreateRoundDraftResult> {
+  return draftRoundOrLateInvoice({
+    clientId: input.clientId,
+    engagementId: input.engagementId,
+    mode: { kind: 'late_removals' },
+    actorUserId: input.actorUserId,
+    ipAddress: input.ipAddress,
+    now: input.now,
+  });
 }
 
 function money(amountCents: number): string {
@@ -405,6 +503,7 @@ export async function issueRoundInvoice(input: {
         });
       }
 
+      const late = isLateRemovalsInvoice(locked.disputeRound);
       await tx.insert(paymentAuditLog).values({
         id: randomUUID(),
         clientId: locked.clientId,
@@ -413,7 +512,8 @@ export async function issueRoundInvoice(input: {
         details: JSON.stringify({
           invoice_number: locked.invoiceNumber,
           service_engagement_id: locked.serviceEngagementId,
-          dispute_round: locked.disputeRound,
+          dispute_round: late ? null : locked.disputeRound,
+          ...(late ? { late_removals: true } : {}),
           amount: locked.amount,
           previous_status: locked.status,
           status: 'pending',
@@ -657,6 +757,7 @@ export interface RoundInvoiceView {
   invoiceNumber: string;
   serviceEngagementId: string | null;
   disputeRound: number | null;
+  lateRemovals: boolean;
   status: string | null;
   amountCents: number;
   issuedAt: Date | null;
@@ -695,8 +796,13 @@ export async function listRoundInvoices(clientId: string): Promise<RoundInvoiceV
     .where(inArray(invoiceLineItems.invoiceId, rows.map((row) => row.id)))
     .orderBy(...LINE_ORDER);
 
-  return rows.map((row) => ({
-    ...row,
-    lines: lines.filter((line) => line.invoiceId === row.id).map(({ invoiceId: _invoiceId, ...line }) => line),
-  }));
+  return rows.map((row) => {
+    const late = isLateRemovalsInvoice(row.disputeRound);
+    return {
+      ...row,
+      disputeRound: late ? null : row.disputeRound,
+      lateRemovals: late,
+      lines: lines.filter((line) => line.invoiceId === row.id).map(({ invoiceId: _invoiceId, ...line }) => line),
+    };
+  });
 }

@@ -8,11 +8,13 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Textarea } from '@/components/ui/Textarea';
 import { formatCurrency } from '@/lib/format';
+import { isLateRemovalsInvoice, roundInvoiceLabel } from '@/lib/round-invoice';
 import { cn } from '@/lib/utils';
-import { createRoundInvoice, describeError, issueRoundInvoice, voidRoundInvoice, type Charge, type RoundInvoice } from './api';
+import { createLateRemovalsInvoice, createRoundInvoice, describeError, issueRoundInvoice, voidRoundInvoice, type Charge, type RoundInvoice } from './api';
 import { Dialog, Field } from './Dialog';
 
 const money = (cents: number) => (cents < 0 ? `−${formatCurrency(-cents)}` : formatCurrency(cents));
+const isLateInvoice = (invoice: RoundInvoice) => invoice.lateRemovals === true || isLateRemovalsInvoice(invoice.disputeRound);
 
 export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, onChanged }: {
   clientId: string;
@@ -26,15 +28,42 @@ export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, 
   const [voiding, setVoiding] = React.useState<RoundInvoice | null>(null);
 
   const mine = invoices.filter((invoice) => invoice.serviceEngagementId === engagementId);
-  const invoicedRounds = new Set(mine.map((invoice) => invoice.disputeRound));
+  const invoicedRounds = new Set<number>();
+  const draftRounds = new Set<number>();
+  const issuedRounds = new Set<number>();
+  let hasDraftLateInvoice = false;
+  for (const invoice of mine) {
+    if (invoice.status === 'void') continue;
+    if (isLateInvoice(invoice)) {
+      if (invoice.status === 'draft') hasDraftLateInvoice = true;
+      continue;
+    }
+    if (invoice.disputeRound !== null && invoice.disputeRound > 0) {
+      invoicedRounds.add(invoice.disputeRound);
+      if (invoice.status === 'draft') draftRounds.add(invoice.disputeRound);
+      else issuedRounds.add(invoice.disputeRound);
+    }
+  }
+
   const unbilled = new Map<number, { count: number; totalCents: number }>();
+  const waitingOnRoundDraft = new Map<number, number>();
+  const lateBillable = { count: 0, totalCents: 0 };
   for (const charge of charges) {
     if (charge.serviceEngagementId !== engagementId) continue;
     if (charge.status !== 'verified' || charge.invoiceLineItemId || charge.reinsertionFlaggedAt) continue;
-    const entry = unbilled.get(charge.disputeRound) ?? { count: 0, totalCents: 0 };
-    unbilled.set(charge.disputeRound, { count: entry.count + 1, totalCents: entry.totalCents + charge.amountCents });
+    if (issuedRounds.has(charge.disputeRound)) {
+      lateBillable.count += 1;
+      lateBillable.totalCents += charge.amountCents;
+    } else if (draftRounds.has(charge.disputeRound)) {
+      waitingOnRoundDraft.set(charge.disputeRound, (waitingOnRoundDraft.get(charge.disputeRound) ?? 0) + 1);
+    } else if (!invoicedRounds.has(charge.disputeRound)) {
+      const entry = unbilled.get(charge.disputeRound) ?? { count: 0, totalCents: 0 };
+      unbilled.set(charge.disputeRound, { count: entry.count + 1, totalCents: entry.totalCents + charge.amountCents });
+    }
   }
-  const billable = [...unbilled.entries()].filter(([round]) => !invoicedRounds.has(round)).sort(([a], [b]) => a - b);
+  const billable = [...unbilled.entries()].sort(([a], [b]) => a - b);
+  const draftHints = [...waitingOnRoundDraft.entries()].sort(([a], [b]) => a - b);
+  const hasWaitingWork = billable.length > 0 || lateBillable.count > 0 || draftHints.length > 0;
 
   /** Runs one action; resolves true only when it succeeded, so the void dialog can stay open on a refusal. */
   const act = async (key: string, request: () => Promise<{ ok: true } | { ok: false; messages: string[] }>, success: string): Promise<boolean> => {
@@ -66,7 +95,7 @@ export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, 
         <CardDescription>One invoice per dispute round. Issuing it confirms the deletions on its lines.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {billable.length === 0 && mine.length === 0 && (
+        {!hasWaitingWork && mine.length === 0 && (
           <p className="text-sm text-muted-foreground text-center py-2">No verified deletions are waiting to be billed.</p>
         )}
 
@@ -75,7 +104,7 @@ export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, 
           return (
             <div key={key} className="rounded-md bg-muted/40 px-3 py-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                <span>
+                <span className="min-w-0 break-words">
                   Round {round}: {entry.count} {entry.count === 1 ? 'deletion' : 'deletions'} verified, not yet billed
                   <span className="ml-2 font-medium">{formatCurrency(entry.totalCents)}</span>
                 </span>
@@ -92,15 +121,47 @@ export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, 
           );
         })}
 
+        {draftHints.map(([round, count]) => (
+          <p key={`draft-hint-${round}`} className="rounded-md bg-muted/40 px-3 py-2.5 text-sm text-muted-foreground break-words">
+            {count} {count === 1 ? 'deletion was' : 'deletions were'} verified after the Round {round} draft was made. Void that draft and bill Round {round} again to include {count === 1 ? 'it' : 'them'}.
+          </p>
+        ))}
+
+        {lateBillable.count > 0 && !hasDraftLateInvoice && (
+          <div className="rounded-md bg-muted/40 px-3 py-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span className="min-w-0 break-words">
+                Late removals: {lateBillable.count} {lateBillable.count === 1 ? 'deletion' : 'deletions'} verified after their round was billed
+                <span className="ml-2 font-medium">{formatCurrency(lateBillable.totalCents)}</span>
+              </span>
+              <Button size="sm" disabled={busy !== null} onClick={() => void act('bill-late', async () => {
+                const result = await createLateRemovalsInvoice(clientId, engagementId);
+                return result.ok ? { ok: true } : fail(result.body);
+              }, 'Late removals draft created')}>
+                {busy === 'bill-late' && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
+                Bill late removals
+              </Button>
+            </div>
+            <ErrorList messages={errors['bill-late']} />
+          </div>
+        )}
+
+        {lateBillable.count > 0 && hasDraftLateInvoice && (
+          <p className="rounded-md bg-muted/40 px-3 py-2.5 text-sm text-muted-foreground break-words">
+            {lateBillable.count} more {lateBillable.count === 1 ? 'deletion was' : 'deletions were'} verified after their round was billed ({formatCurrency(lateBillable.totalCents)}). Issue or void the current late-removals draft before billing {lateBillable.count === 1 ? 'it' : 'them'}.
+          </p>
+        )}
+
         {mine.map((invoice) => {
           const key = `issue-${invoice.id}`;
           const isDraft = invoice.status === 'draft';
+          const label = isLateInvoice(invoice) ? 'Late removals' : roundInvoiceLabel(invoice.disputeRound);
           return (
             <div key={invoice.id} className="rounded-md border border-border p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-sm font-medium">
                   <span className="font-mono text-xs">{invoice.invoiceNumber}</span>
-                  {invoice.disputeRound !== null && <span className="ml-2">Round {invoice.disputeRound}</span>}
+                  {label && <span className="ml-2">{label}</span>}
                 </p>
                 <Badge variant={isDraft ? 'default' : 'warning'} className="capitalize">{invoice.status}</Badge>
               </div>
@@ -175,7 +236,7 @@ function VoidDraftDialog({ invoice, errors, onClose, onSubmit }: {
   };
 
   return (
-    <Dialog title="Void draft invoice" description={`${invoice.invoiceNumber} cannot be reopened once voided. Its charges are released so the round can be billed again.`} onClose={onClose}>
+    <Dialog title="Void draft invoice" description={`${invoice.invoiceNumber} cannot be reopened once voided. Its charges are released so ${isLateInvoice(invoice) ? 'they' : 'the round'} can be billed again.`} onClose={onClose}>
       <Field label="Reason">
         <Textarea value={reason} onChange={(event) => setReason(event.target.value)} />
       </Field>

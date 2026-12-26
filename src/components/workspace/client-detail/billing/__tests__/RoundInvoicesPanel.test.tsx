@@ -108,4 +108,51 @@ describe('RoundInvoicesPanel', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Void draft' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
+
+  it('shows one Late removals row and Bill late removals button for verified charges from issued rounds', async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ invoice_id: 'inv-late', total_cents: 35000 }), { status: 201 })) as never;
+    const issuedR1 = { ...draft, id: 'inv-r1', invoiceNumber: 'INV-R1', disputeRound: 1, status: 'paid' };
+    const issuedR2 = { ...draft, id: 'inv-r2', invoiceNumber: 'INV-R2', disputeRound: 2, status: 'pending' };
+    const charges = [verified('a', 1, 15000), verified('b', 2, 20000)];
+    render(<RoundInvoicesPanel {...props} charges={charges as never} invoices={[issuedR1, issuedR2] as never} />);
+
+    expect(screen.getByText(/Late removals: 2 deletions verified after their round was billed/)).toBeInTheDocument();
+    expect(screen.getByText('$350.00')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Bill late removals' }));
+    await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
+    const [url, init] = (global.fetch as unknown as { mock: { calls: Array<[string, RequestInit]> } }).mock.calls[0];
+    expect(url).toBe('/api/workspace/clients/client-1/round-invoices');
+    expect(JSON.parse(init.body as string)).toEqual({ engagementId: 'eng-1', lateRemovals: true });
+  });
+
+  it('shows a plain hint instead of a late button when the round live invoice is still a draft, without empty state', () => {
+    const draftR2 = { ...draft, id: 'inv-r2', invoiceNumber: 'INV-R2', disputeRound: 2, status: 'draft' };
+    const charges = [verified('a', 2, 15000), verified('b', 2, 10000)];
+    render(<RoundInvoicesPanel {...props} charges={charges as never} invoices={[draftR2] as never} />);
+
+    expect(screen.getByText('2 deletions were verified after the Round 2 draft was made. Void that draft and bill Round 2 again to include them.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Bill late removals' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Bill round 2' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/No verified deletions are waiting to be billed/)).not.toBeInTheDocument();
+  });
+
+  it('hides the Bill late removals button while a draft late invoice exists and explains later deletions wait', () => {
+    const issuedR1 = { ...draft, id: 'inv-r1', invoiceNumber: 'INV-R1', disputeRound: 1, status: 'paid' };
+    const lateDraft = { ...draft, id: 'inv-late', invoiceNumber: 'INV-L1', disputeRound: null, lateRemovals: true, status: 'draft' };
+    const charges = [verified('a', 1, 15000)];
+    render(<RoundInvoicesPanel {...props} charges={charges as never} invoices={[issuedR1, lateDraft] as never} />);
+
+    expect(screen.queryByRole('button', { name: 'Bill late removals' })).not.toBeInTheDocument();
+    expect(screen.getByText(/Issue or void/i)).toBeInTheDocument();
+    expect(screen.getByText('Late removals')).toBeInTheDocument();
+  });
+
+  it('labels late-removals invoices as Late removals and never Round -1', () => {
+    const lateFlagged = { ...draft, id: 'inv-late-1', invoiceNumber: 'INV-L1', disputeRound: null, lateRemovals: true, status: 'pending' };
+    const lateRawNeg = { ...draft, id: 'inv-late-2', invoiceNumber: 'INV-L2', disputeRound: -2, status: 'paid' };
+    render(<RoundInvoicesPanel {...props} charges={[]} invoices={[lateFlagged, lateRawNeg] as never} />);
+
+    expect(screen.getAllByText('Late removals')).toHaveLength(2);
+    expect(screen.queryByText(/Round -/)).not.toBeInTheDocument();
+  });
 });
