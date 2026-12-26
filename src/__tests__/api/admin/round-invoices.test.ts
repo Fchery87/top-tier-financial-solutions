@@ -4,7 +4,7 @@ import { adminUser } from '@/__tests__/fixtures/capability';
 import { describeBlocker, type Blocker } from '@/lib/billing-readiness';
 
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
-const storeMock = vi.hoisted(() => ({ createRoundDraft: vi.fn(), issueRoundInvoice: vi.fn(), listRoundInvoices: vi.fn() }));
+const storeMock = vi.hoisted(() => ({ createRoundDraft: vi.fn(), createLateRemovalsDraft: vi.fn(), issueRoundInvoice: vi.fn(), listRoundInvoices: vi.fn() }));
 const chargeStoreMock = vi.hoisted(() => ({ reviewCharge: vi.fn() }));
 const logMock = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
@@ -30,10 +30,12 @@ describe('round invoice routes', () => {
     const issue = await import('@/app/api/workspace/billing/invoices/[id]/issue/route');
     expect((await rounds.GET(new Request('http://localhost/x'), clientContext)).status).toBe(403);
     expect((await rounds.POST(json('POST', { engagementId: 'e1', round: 1 }), clientContext)).status).toBe(403);
+    expect((await rounds.POST(json('POST', { engagementId: 'e1', lateRemovals: true }), clientContext)).status).toBe(403);
     expect((await issue.POST(json('POST'), invoiceContext)).status).toBe(403);
-    expect(requireCapabilityMock).toHaveBeenCalledTimes(3);
+    expect(requireCapabilityMock).toHaveBeenCalledTimes(4);
     expect(requireCapabilityMock).toHaveBeenCalledWith('billing:client');
     expect(storeMock.createRoundDraft).not.toHaveBeenCalled();
+    expect(storeMock.createLateRemovalsDraft).not.toHaveBeenCalled();
     expect(storeMock.issueRoundInvoice).not.toHaveBeenCalled();
     expect(storeMock.listRoundInvoices).not.toHaveBeenCalled();
   });
@@ -69,12 +71,39 @@ describe('round invoice routes', () => {
     await expect(response.json()).resolves.toEqual({ code, error: 'nope' });
   });
 
-  it('POST rejects a bad round before the store', async () => {
+  it('POST rejects a bad round, negative round, or both keys before the store', async () => {
     const { POST } = await import('@/app/api/workspace/clients/[id]/round-invoices/route');
     expect((await POST(json('POST', { engagementId: 'e1', round: 0 }), clientContext)).status).toBe(400);
+    expect((await POST(json('POST', { engagementId: 'e1', round: -1 }), clientContext)).status).toBe(400);
     expect((await POST(json('POST', { engagementId: 'e1', round: 1.5 }), clientContext)).status).toBe(400);
     expect((await POST(json('POST', { round: 1 }), clientContext)).status).toBe(400);
+    expect((await POST(json('POST', { engagementId: 'e1', round: 1, lateRemovals: true }), clientContext)).status).toBe(400);
+    expect((await POST(json('POST', { engagementId: 'e1', lateRemovals: false }), clientContext)).status).toBe(400);
+    expect((await POST(json('POST', { engagementId: 'e1' }), clientContext)).status).toBe(400);
     expect(storeMock.createRoundDraft).not.toHaveBeenCalled();
+    expect(storeMock.createLateRemovalsDraft).not.toHaveBeenCalled();
+  });
+
+  it('POST with lateRemovals: true drafts a late-removals invoice with actor and ip', async () => {
+    storeMock.createLateRemovalsDraft.mockResolvedValue({ result: 'created', invoiceId: 'inv-late', totalCents: 25000 });
+    const { POST } = await import('@/app/api/workspace/clients/[id]/round-invoices/route');
+    const response = await POST(json('POST', { engagementId: 'e1', lateRemovals: true }), clientContext);
+    expect(response.status).toBe(201);
+    expect(storeMock.createLateRemovalsDraft).toHaveBeenCalledWith(expect.objectContaining({
+      clientId: 'client-1', engagementId: 'e1', actorUserId: adminUser.id, ipAddress: '9.9.9.9',
+    }));
+    expect(storeMock.createRoundDraft).not.toHaveBeenCalled();
+    await expect(response.json()).resolves.toEqual({ invoice_id: 'inv-late', total_cents: 25000 });
+  });
+
+  it('POST maps LATE_INVOICE_DRAFT_EXISTS to 409', async () => {
+    storeMock.createLateRemovalsDraft.mockResolvedValue({
+      result: 'rejected', status: 409, code: 'LATE_INVOICE_DRAFT_EXISTS', error: 'Issue or void the draft first',
+    });
+    const { POST } = await import('@/app/api/workspace/clients/[id]/round-invoices/route');
+    const response = await POST(json('POST', { engagementId: 'e1', lateRemovals: true }), clientContext);
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ code: 'LATE_INVOICE_DRAFT_EXISTS', error: 'Issue or void the draft first' });
   });
 
   it('issue maps INVOICE_NOT_PAYABLE to 409 with blockers and their messages', async () => {

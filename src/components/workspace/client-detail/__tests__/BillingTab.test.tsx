@@ -45,6 +45,7 @@ const invoice = (overrides: Partial<Invoice> = {}): Invoice => ({
   service_engagement_id: 'engagement-1',
   services_rendered_event_id: null,
   dispute_round: 1,
+  late_removals: false,
   amount_cents: 50000,
   description: null,
   due_date: null,

@@ -142,6 +142,32 @@ describe('next-round store', () => {
       expect(renderedWhere(invoiceRounds).params).toContain('void');
     });
 
+    it('keeps cycle numbering unaffected by late-removals invoices with negative disputeRound', async () => {
+      const insertCycle = queryChain([{ id: 'new-cycle', cycleNumber: 2 }]);
+      const invoiceRounds = queryChain([{ disputeRound: 1 }, { disputeRound: -1 }, { disputeRound: -2 }]);
+      dbMock.select
+        .mockReturnValueOnce(queryChain([lockedItem]))
+        .mockReturnValueOnce(queryChain([restoration]))
+        .mockReturnValueOnce(queryChain([{ id: 'e1' }]))
+        .mockReturnValueOnce(queryChain([]))
+        .mockReturnValueOnce(queryChain([{ round: 1, escalationPath: 'bureau' }]))
+        .mockReturnValueOnce(queryChain([{ value: 1 }]))
+        .mockReturnValueOnce(queryChain([{ value: 1 }]))
+        .mockReturnValueOnce(invoiceRounds)
+        .mockReturnValueOnce(queryChain([]));
+      effectiveMock.loadEffectiveNegativeItems.mockResolvedValue([effectiveItem()]);
+      dbMock.update.mockReturnValue(queryChain(undefined));
+      dbMock.insert.mockReturnValueOnce(insertCycle).mockReturnValueOnce(queryChain(undefined));
+      const { addToNextRound } = await import('@/lib/next-round-store');
+
+      await addToNextRound(addInput);
+
+      expect(insertCycle.values.mock.calls[0][0]).toMatchObject({ cycleNumber: 2 });
+      const where = renderedWhere(invoiceRounds);
+      expect(where.sql).toContain('"invoices"."dispute_round" > $');
+      expect(where.params).toContain(0);
+    });
+
     it('reads who each dispute went to, so a company letter named only by its type or method is left out', async () => {
       dbMock.select
         .mockReturnValueOnce(queryChain([lockedItem]))

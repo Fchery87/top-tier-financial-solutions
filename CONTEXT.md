@@ -429,7 +429,7 @@ A client's prices for one Service Engagement, copied from the active Fee Schedul
 
 ### Round Invoice
 
-The invoice for one dispute round, with one line per verified Deletion Charge. Staff review it as a draft; issuing it is the approval of its deletion claims.
+The invoice for one dispute round, with one line per verified Deletion Charge. Staff review it as a draft; issuing it is the approval of its deletion claims. A Deletion Charge verified after its round's invoice was already issued rides the next dispute round's invoice when one is drafted, or staff may manually draft a late-removals invoice to bill verified deletions from already-issued rounds when no later round will follow. Late-removals invoices are never auto-drafted and follow the same draft, issue, credit, void, refund, and reinsertion rules.
 
 ### Reinsertion Credit
 

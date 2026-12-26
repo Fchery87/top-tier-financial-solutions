@@ -40,6 +40,18 @@ The owner's rule is that a client is charged when an account is removed from a c
 
 Proof, the recorded send date, locked fee terms and staff verification are unchanged.
 
+### Amendment (2026-12-26): late-removals invoice for already-billed rounds
+
+Owner-approved on 2026-12-25.
+
+When a deletion is verified after its own dispute round's invoice has already been issued and no later dispute round will follow, staff may manually draft a late-removals invoice covering all currently eligible verified, unbilled, unflagged charges of the engagement whose round's invoice is issued.
+
+- A late-removals invoice is never auto-drafted; staff trigger it explicitly. A normal round draft still carries eligible late charges as before, and whichever draft runs first binds the charge so no charge can ever appear on two live invoices.
+- If a charge's own round invoice is still a draft, staff void that draft and re-draft the round rather than opening a late-removals invoice.
+- At most one late-removals draft may exist per engagement at a time; once issued (or voided), another late-removals invoice may be drafted for removals verified afterwards.
+- Late-removals invoices store negative sequence numbers (`-1, -2, ...`) in `invoices.dispute_round` (chosen across all of the engagement's late invoices, void included) so `invoices_one_live_per_round` holds without a schema change while positive dispute rounds and cycle numbering stay unaffected. Negative numbers are internal only and are never exposed to screens, emails, or client-facing JSON.
+- Issuing, compliance/payability checks, open reinsertion credits, voiding, refunds, bank collection, and reinsertion reversals work identically to regular Round Invoices.
+
 ## Consequences
 
 Every deletion claim is backed by stored evidence and a named staff verifier, and every status change is written to the payment audit log.

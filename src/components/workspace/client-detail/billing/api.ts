@@ -78,6 +78,7 @@ export interface RoundInvoice {
   invoiceNumber: string;
   serviceEngagementId: string | null;
   disputeRound: number | null;
+  lateRemovals?: boolean;
   status: string | null;
   amountCents: number;
   lines: Array<{ id: string; kind: string; description: string; amountCents: number; deletionChargeId: string | null }>;
@@ -139,6 +140,8 @@ export const uploadLetter = (clientId: string, engagementId: string, file: File,
 export const loadRoundInvoices = (clientId: string) => call<{ invoices: RoundInvoice[] }>(`/api/workspace/clients/${clientId}/round-invoices`);
 export const createRoundInvoice = (clientId: string, engagementId: string, round: number) =>
   call<{ invoice_id: string; total_cents: number }>(`/api/workspace/clients/${clientId}/round-invoices`, json('POST', { engagementId, round }));
+export const createLateRemovalsInvoice = (clientId: string, engagementId: string) =>
+  call<{ invoice_id: string; total_cents: number }>(`/api/workspace/clients/${clientId}/round-invoices`, json('POST', { engagementId, lateRemovals: true }));
 export const issueRoundInvoice = (invoiceId: string) =>
   call<{ status: string }>(`/api/workspace/billing/invoices/${invoiceId}/issue`, json('POST', {}));
 export const voidRoundInvoice = (invoiceId: string, reason: string) =>
@@ -194,8 +197,9 @@ const MESSAGES: Record<string, string> = {
   NOT_PAY_PER_DELETE: 'This client is not billed per deletion.',
   ACKNOWLEDGEMENT_REQUIRED: 'Confirm you checked the flagged signal before verifying.',
   INVALID_TRANSITION: 'This charge can no longer be changed that way. The list has been refreshed.',
-  NOTHING_TO_BILL: 'This round has no verified deletions left to bill.',
+  NOTHING_TO_BILL: 'There are no verified deletions left to bill.',
   ROUND_ALREADY_INVOICED: 'This round already has an invoice.',
+  LATE_INVOICE_DRAFT_EXISTS: 'A late-removals draft already exists for this engagement. Issue or void it before creating another.',
   INVOICE_NOT_PAYABLE: 'This invoice cannot be issued yet.',
   TOTAL_MISMATCH: 'The invoice total does not match its lines. Void the draft and bill the round again.',
   REINSERTION_FLAGGED: 'A deletion on this invoice is flagged as reinserted. Resolve the flag before issuing.',

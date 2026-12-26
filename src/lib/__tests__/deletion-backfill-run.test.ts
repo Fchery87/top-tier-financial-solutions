@@ -278,6 +278,17 @@ describe('runBackfillDetection', () => {
       expect(JSON.parse(readableMatchSignals(dbMock.insert.mock.results[0].value.values.mock.calls[0][0].matchSignals)!).legacyInvoiceNumbers).toBeUndefined();
     });
 
+    it('does not treat a late-removals invoice (negative disputeRound) as legacy', async () => {
+      const late = { ...legacyInvoice, id: 'i-late', invoiceNumber: 'INV-LATE', disputeRound: -1 };
+      arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [[], candidateRows, [account], [], []], [], [late]);
+      dbMock.insert.mockReturnValue(queryChain([{ id: 'x' }]));
+      const { runBackfillDetection } = await import('@/lib/deletion-detection');
+      const { readableMatchSignals } = await import('@/lib/db-encryption');
+      const result = await runBackfillDetection(input);
+      expect(result).toMatchObject({ created: 1, skipped: [] });
+      expect(JSON.parse(readableMatchSignals(dbMock.insert.mock.results[0].value.values.mock.calls[0][0].matchSignals)!).legacyInvoiceNumbers).toBeUndefined();
+    });
+
     it('proceeds for a later response and records only invoice numbers on the charge', async () => {
       arrange(
         [{ id: 'd1', responseReceivedAt: new Date('2024-03-10') }],

@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { composeRoundLines, decideRoundReady, isBillableInRound, lineDescription, type RoundChargeFact } from '@/lib/round-invoice';
+import {
+  composeRoundLines,
+  decideRoundReady,
+  isBillableInRound,
+  isBillableLate,
+  isLateRemovalsInvoice,
+  lineDescription,
+  nextLateRemovalsNumber,
+  roundInvoiceLabel,
+  type RoundChargeFact,
+} from '@/lib/round-invoice';
 
 const charge = (id: string, amountCents: number) => ({ id, creditorName: 'Midland Credit', itemType: 'collection' as const, bureau: 'experian' as const, amountCents });
 const credit = (chargeId: string, amountCents: number) => ({ chargeId, creditorName: 'LVNV Funding', bureau: 'equifax' as const, amountCents });
@@ -76,5 +86,52 @@ describe('round charge selection', () => {
 
   it('counts carried charges toward the next round being ready', () => {
     expect(decideRoundReady({ round: 2, charges: [fact({ disputeRound: 1 })], liveInvoicedRounds: new Set([1]), allDisputesAnswered: true })).toBe(true);
+  });
+});
+
+describe('late-removals helpers', () => {
+  const fact = (o: Partial<RoundChargeFact> = {}): RoundChargeFact => ({
+    disputeRound: 1,
+    status: 'verified',
+    invoiceLineItemId: null,
+    reinsertionFlaggedAt: null,
+    ...o,
+  });
+
+  it('identifies late-removals invoices by a negative disputeRound', () => {
+    expect(isLateRemovalsInvoice(-1)).toBe(true);
+    expect(isLateRemovalsInvoice(-3)).toBe(true);
+    expect(isLateRemovalsInvoice(1)).toBe(false);
+    expect(isLateRemovalsInvoice(0)).toBe(false);
+    expect(isLateRemovalsInvoice(null)).toBe(false);
+  });
+
+  it('chooses the next negative sequence number from all existing numbers', () => {
+    expect(nextLateRemovalsNumber([])).toBe(-1);
+    expect(nextLateRemovalsNumber([1, 2, null])).toBe(-1);
+    expect(nextLateRemovalsNumber([-1])).toBe(-2);
+    expect(nextLateRemovalsNumber([1, -1, -2, null])).toBe(-3);
+    expect(nextLateRemovalsNumber([-3, -1])).toBe(-4);
+  });
+
+  it('labels positive rounds and late-removals invoices without exposing negative numbers', () => {
+    expect(roundInvoiceLabel(2)).toBe('Round 2');
+    expect(roundInvoiceLabel(-1)).toBe('Late removals');
+    expect(roundInvoiceLabel(-5)).toBe('Late removals');
+    expect(roundInvoiceLabel(null)).toBeNull();
+    expect(roundInvoiceLabel(0)).toBeNull();
+  });
+
+  it('selects only verified, unbilled, unflagged charges whose positive round has an issued invoice', () => {
+    const issued = new Set([1, 3]);
+    expect(isBillableLate(fact({ disputeRound: 1 }), issued)).toBe(true);
+    expect(isBillableLate(fact({ disputeRound: 3 }), issued)).toBe(true);
+    expect(isBillableLate(fact({ disputeRound: 2 }), issued)).toBe(false);
+    expect(isBillableLate(fact({ disputeRound: 1, status: 'needs_review' }), issued)).toBe(false);
+    expect(isBillableLate(fact({ disputeRound: 1, status: 'invoiced' }), issued)).toBe(false);
+    expect(isBillableLate(fact({ disputeRound: 1, invoiceLineItemId: 'line-1' }), issued)).toBe(false);
+    expect(isBillableLate(fact({ disputeRound: 1, reinsertionFlaggedAt: new Date() }), issued)).toBe(false);
+    expect(isBillableLate(fact({ disputeRound: -1 }), new Set([-1, 1]))).toBe(false);
+    expect(isBillableLate(fact({ disputeRound: 0 }), new Set([0, 1]))).toBe(false);
   });
 });

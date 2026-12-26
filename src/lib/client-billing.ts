@@ -12,6 +12,7 @@ import { buildComplianceGateStatus } from '@/lib/compliance-gate';
 import { decideInvoicePayable, describeBlocker } from '@/lib/billing-readiness';
 import { loadPayableFacts } from '@/lib/billing-facts';
 import { summarizeInvoice, type InvoiceStatus } from '@/lib/invoice-ledger';
+import { isLateRemovalsInvoice } from '@/lib/round-invoice';
 
 const iso = (value: Date | null | undefined) => value?.toISOString() ?? null;
 
@@ -112,12 +113,14 @@ export async function loadClientBilling(clientId: string, now: Date) {
         { amountCents: invoice.amount, status: (invoice.status ?? 'draft') as InvoiceStatus },
         ledgerRows.filter((entry) => entry.invoiceId === invoice.id),
       );
+      const late = isLateRemovalsInvoice(invoice.disputeRound);
       return {
         id: invoice.id,
         invoice_number: invoice.invoiceNumber,
         service_engagement_id: invoice.serviceEngagementId,
         services_rendered_event_id: invoice.servicesRenderedEventId,
-        dispute_round: invoice.disputeRound,
+        dispute_round: late ? null : invoice.disputeRound,
+        late_removals: late,
         amount_cents: invoice.amount,
         description: invoice.description,
         due_date: iso(invoice.dueDate),
