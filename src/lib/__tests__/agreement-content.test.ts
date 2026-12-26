@@ -9,6 +9,8 @@ import {
   findUnknownAgreementPlaceholders,
   formatAdverseItemsHtml,
   formatAgreementNumber,
+  hasUnfilledAgreementPlaceholders,
+  inspectTemplatePlaceholders,
   multilineTextHtml,
 } from '@/lib/agreement-content';
 import { AGREEMENT_INITIAL_FIELDS, NY_SERVICE_AGREEMENT_TEMPLATE } from '@/lib/service-agreement-template';
@@ -73,10 +75,78 @@ describe('fillAgreementTemplate', () => {
         onEquifax: true,
         account: { accountNumber: '4111222233334444' },
       },
+      {
+        creditorName: 'Alphanumeric Bank',
+        itemType: 'collection',
+        onEquifax: true,
+        account: { accountNumber: 'ABX12345678' },
+      },
+      {
+        creditorName: 'Partially Masked Bank',
+        itemType: 'collection',
+        onEquifax: true,
+        account: { accountNumber: '1234-XXXX-5678' },
+      },
+      {
+        creditorName: 'All Mask Bank',
+        itemType: 'collection',
+        onEquifax: true,
+        account: { accountNumber: 'XXXX-XXXX' },
+      },
+      {
+        creditorName: 'Short Tail Mask Bank',
+        itemType: 'collection',
+        onEquifax: true,
+        account: { accountNumber: 'xxxx12' },
+      },
     ]);
     expect(html).toContain('&lt;b&gt;Acme &#123;&#123;bad&#125;&#125;&lt;/b&gt;');
     expect(html).toContain('Charge-off');
     expect(html).toContain('TransUnion, Experian; ending in 4321');
     expect(html).not.toContain('4444');
+    expect(html).not.toContain('5678');
+    expect(html).not.toContain('xx12');
+    expect(html).not.toContain('ending in XXXX');
+  });
+
+  it('catches entity-encoded, tag-split, and unbalanced placeholders at template send time', () => {
+    expect(inspectTemplatePlaceholders(NY_SERVICE_AGREEMENT_TEMPLATE).ok).toBe(true);
+    expect(inspectTemplatePlaceholders('<p>Price {100}</p><!-- { -->{ok}<style>body{color:red}</style>').ok).toBe(true);
+
+    const numericEntity = inspectTemplatePlaceholders('<p>&#123;&#123;company_address&#125;&#125;</p>');
+    expect(numericEntity.ok).toBe(false);
+    expect(numericEntity.broken).toContain('company_address');
+
+    const namedLbrace = inspectTemplatePlaceholders('<p>&lbrace;&lbrace;company_address&rbrace;&rbrace;</p>');
+    expect(namedLbrace.ok).toBe(false);
+    expect(namedLbrace.broken).toContain('company_address');
+
+    const namedLcub = inspectTemplatePlaceholders('<p>&lcub;&lcub;custom_var&rcub;&rcub;</p>');
+    expect(namedLcub.ok).toBe(false);
+    expect(namedLcub.unknown).toContain('custom_var');
+
+    const splitByTag = inspectTemplatePlaceholders('<p>{<span>{company_address}</span>}</p>');
+    expect(splitByTag.ok).toBe(false);
+    expect(splitByTag.broken).toContain('company_address');
+
+    const splitInsideBraces = inspectTemplatePlaceholders('<p>{{<span>company_address</span>}}</p>');
+    expect(splitInsideBraces.ok).toBe(false);
+    expect(splitInsideBraces.broken).toContain('company_address');
+
+    const unclosed = inspectTemplatePlaceholders('<p>{{client_name}} {{unfinished</p>');
+    expect(unclosed.ok).toBe(false);
+    expect(unclosed.hasMalformed).toBe(true);
+
+    const unopened = inspectTemplatePlaceholders('<p>unfinished}} {{client_name}}</p>');
+    expect(unopened.ok).toBe(false);
+    expect(unopened.hasMalformed).toBe(true);
+  });
+
+  it('allows escaped entities at signing time while catching raw, tag-split, and unbalanced placeholders', () => {
+    expect(hasUnfilledAgreementPlaceholders('<p>Suite &#123;&#123;unknown&#125;&#125;</p><p>{{client_signature}}</p>')).toBe(false);
+    expect(hasUnfilledAgreementPlaceholders('<p>{<span>{company_address}</span>}</p><p>{{client_signature}}</p>')).toBe(true);
+    expect(hasUnfilledAgreementPlaceholders('<p>{{unfinished</p><p>{{client_signature}}</p>')).toBe(true);
+    expect(hasUnfilledAgreementPlaceholders('<p>unfinished}}</p><p>{{client_signature}}</p>')).toBe(true);
+    expect(hasUnfilledAgreementPlaceholders('<p>{{company_address}}</p><p>{{client_signature}}</p>')).toBe(true);
   });
 });

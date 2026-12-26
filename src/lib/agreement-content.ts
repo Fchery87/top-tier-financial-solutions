@@ -1,5 +1,6 @@
+import sanitize from 'sanitize-html';
 import type { NegativeItemType } from '@/db/schema';
-import { lastFour, maskAccountNumber } from '@/lib/account-mask';
+import { isAlreadyMaskedAccount, lastFour } from '@/lib/account-mask';
 import { ITEM_TYPE_LABEL } from '@/lib/fee-terms';
 import { AGREEMENT_SIGNING_PLACEHOLDERS } from '@/lib/service-agreement-template';
 
@@ -84,9 +85,113 @@ export function extractAgreementPlaceholders(template: string): string[] {
   return keys;
 }
 
+const DOUBLE_BRACE = /\{\{|\}\}/;
+
+function stripAllowedRawTokens(html: string, allowed: ReadonlySet<string>): string {
+  return html.replace(/\{\{(\w+)\}\}/g, (full, key: string) => (allowed.has(key) ? ' ' : full));
+}
+
+function renderAgreementPlainText(html: string, decodeEntities: boolean): string {
+  return sanitize(html, {
+    allowedTags: [],
+    allowedAttributes: {},
+    allowedSchemes: [],
+    allowProtocolRelative: false,
+    disallowedTagsMode: 'discard',
+    ...(decodeEntities ? {} : { parser: { decodeEntities: false } }),
+  });
+}
+
+export interface TemplatePlaceholderInspection {
+  ok: boolean;
+  /** Unknown placeholder keys found in raw or rendered text. */
+  unknown: string[];
+  /** Known placeholder keys that were entity-encoded or split by formatting instead of a raw `{{key}}` token. */
+  broken: string[];
+  /** True when unbalanced or malformed `{{` / `}}` braces remain outside named tokens. */
+  hasMalformed: boolean;
+}
+
 /** Returns placeholders present in a template that neither sending nor signing knows how to fill. */
 export function findUnknownAgreementPlaceholders(template: string): string[] {
   return extractAgreementPlaceholders(template).filter((key) => !KNOWN_AGREEMENT_PLACEHOLDERS.has(key));
+}
+
+/**
+ * Checks a template before sending by removing well-formed raw `{{known_key}}` tokens first, then checking
+ * both the remaining raw HTML and its rendered text (tags stripped, comments/script/style ignored, HTML entities
+ * decoded) for any leftover `{{` or `}}`.
+ */
+export function inspectTemplatePlaceholders(template: string): TemplatePlaceholderInspection {
+  const withoutValid = stripAllowedRawTokens(template, KNOWN_AGREEMENT_PLACEHOLDERS);
+  const rendered = renderAgreementPlainText(withoutValid, true);
+  if (!DOUBLE_BRACE.test(withoutValid) && !DOUBLE_BRACE.test(rendered)) {
+    return { ok: true, unknown: [], broken: [], hasMalformed: false };
+  }
+
+  const unknown: string[] = [];
+  const broken: string[] = [];
+  const seenUnknown = new Set<string>();
+  const seenBroken = new Set<string>();
+
+  const recordKey = (rawKey: string) => {
+    const key = rawKey.trim();
+    if (!key) return;
+    if (KNOWN_AGREEMENT_PLACEHOLDERS.has(key)) {
+      if (!seenBroken.has(key)) {
+        seenBroken.add(key);
+        broken.push(key);
+      }
+    } else if (!seenUnknown.has(key)) {
+      seenUnknown.add(key);
+      unknown.push(key);
+    }
+  };
+
+  for (const match of rendered.matchAll(/\{\{([^{}]+)\}\}/g)) {
+    recordKey(match[1]);
+  }
+  for (const match of withoutValid.matchAll(/\{\{(\w+)\}\}/g)) {
+    recordKey(match[1]);
+  }
+
+  const renderedWithoutNamed = rendered.replace(/\{\{[^{}]+\}\}/g, (full) => (full.slice(2, -2).trim() ? ' ' : full));
+  const rawWithoutNamed = withoutValid.replace(/\{\{(\w+)\}\}/g, ' ');
+  const hasMalformed = DOUBLE_BRACE.test(renderedWithoutNamed)
+    || (unknown.length === 0 && broken.length === 0 && DOUBLE_BRACE.test(rawWithoutNamed));
+
+  return { ok: false, unknown, broken, hasMalformed };
+}
+
+/** Formats a clear user-facing refusal message for an invalid template placeholder inspection result. */
+export function formatTemplatePlaceholderError(inspection: TemplatePlaceholderInspection): string {
+  const formatKeys = (keys: ReadonlyArray<string>) => keys.map((key) => `{{${key}}}`).join(', ');
+  if (inspection.unknown.length > 0 && inspection.broken.length === 0 && !inspection.hasMalformed) {
+    return `This agreement template has unsupported placeholders: ${formatKeys(inspection.unknown)}. Update the template before sending.`;
+  }
+  if (inspection.broken.length > 0 && inspection.unknown.length === 0 && !inspection.hasMalformed) {
+    return `This agreement template has placeholders that are broken or split by formatting: ${formatKeys(inspection.broken)}. Update the template before sending.`;
+  }
+  if (inspection.unknown.length === 0 && inspection.broken.length === 0) {
+    return 'This agreement template has a placeholder that is broken or split by formatting. Update the template before sending.';
+  }
+  const parts: string[] = [];
+  if (inspection.unknown.length > 0) parts.push(`unsupported placeholders (${formatKeys(inspection.unknown)})`);
+  if (inspection.broken.length > 0) parts.push(`placeholders broken or split by formatting (${formatKeys(inspection.broken)})`);
+  if (inspection.hasMalformed) parts.push('a placeholder that is broken or split by formatting');
+  return `This agreement template has ${parts.join(' and ')}. Update the template before sending.`;
+}
+
+/**
+ * Checks stored agreement content at signing time: removes well-formed raw signing tokens, then checks
+ * both raw content and tag-stripped text WITHOUT decoding HTML entities (so escaped `&#123;` from client,
+ * company, or creditor values remain signable) for any leftover `{{` or `}}`.
+ */
+export function hasUnfilledAgreementPlaceholders(storedContent: string): boolean {
+  const withoutSigning = stripAllowedRawTokens(storedContent, AGREEMENT_SIGNING_PLACEHOLDERS_SET);
+  if (DOUBLE_BRACE.test(withoutSigning)) return true;
+  const tagStripped = renderAgreementPlainText(withoutSigning, false);
+  return DOUBLE_BRACE.test(tagStripped);
 }
 
 const BUREAU_DISPLAY: Readonly<Record<string, string>> = {
@@ -108,12 +213,10 @@ function formatBureaus(item: AdverseItemForAgreement): string {
   return BUREAU_DISPLAY[fallback] ?? fallback;
 }
 
-const HAS_MASK_CHAR = /[*xX•]/;
-
-/** Extracts the last 4 characters only when an account number is already stored in masked form. */
+/** Extracts the last 4 characters only when an account number is already stored as a mask run followed by 4 visible characters. */
 function maskedAccountLastFour(accountNumber: string | null | undefined): string | null {
-  if (!accountNumber || !HAS_MASK_CHAR.test(accountNumber)) return null;
-  return lastFour(maskAccountNumber(accountNumber));
+  if (!isAlreadyMaskedAccount(accountNumber, { requireFourVisible: true })) return null;
+  return lastFour(accountNumber);
 }
 
 export interface AdverseItemForAgreement {

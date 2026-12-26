@@ -11,9 +11,10 @@ import { DECRYPTION_FAILED, decryptClientData } from '@/lib/db-encryption';
 import {
   extractAgreementPlaceholders,
   fillAgreementTemplate,
-  findUnknownAgreementPlaceholders,
   formatAdverseItemsHtml,
   formatAgreementNumber,
+  formatTemplatePlaceholderError,
+  inspectTemplatePlaceholders,
   multilineTextHtml,
 } from '@/lib/agreement-content';
 import { COMPANY_NAME } from '@/lib/company';
@@ -208,12 +209,12 @@ export async function POST(request: NextRequest) {
       }
 
       const templatePlaceholders = new Set(extractAgreementPlaceholders(template[0].content));
-      const unknownPlaceholders = findUnknownAgreementPlaceholders(template[0].content);
-      if (unknownPlaceholders.length > 0) {
+      const placeholderCheck = inspectTemplatePlaceholders(template[0].content);
+      if (!placeholderCheck.ok) {
         return NextResponse.json({
-          error: `This agreement template has unsupported placeholders: ${unknownPlaceholders.map((key) => `{{${key}}}`).join(', ')}. Update the template before sending.`,
+          error: formatTemplatePlaceholderError(placeholderCheck),
           code: 'AGREEMENT_PLACEHOLDER_UNKNOWN',
-          placeholders: unknownPlaceholders,
+          placeholders: [...placeholderCheck.unknown, ...placeholderCheck.broken],
         }, { status: 409 });
       }
 

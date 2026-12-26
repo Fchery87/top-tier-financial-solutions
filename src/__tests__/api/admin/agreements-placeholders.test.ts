@@ -155,6 +155,41 @@ describe('POST /api/workspace/agreements placeholder & completeness refusals', (
     expect(requestHooksMock.onAgreementSent).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['numeric entities', '<p>&#123;&#123;company_address&#125;&#125;</p>', /company_address|broken or split/i],
+    ['named lbrace entities', '<p>&lbrace;&lbrace;company_address&rbrace;&rbrace;</p>', /company_address|broken or split/i],
+    ['named lcub entities', '<p>&lcub;&lcub;company_address&rcub;&rcub;</p>', /company_address|broken or split/i],
+    ['double braces split by tags', '<p>{<span>{company_address}</span>}</p>', /company_address|broken or split/i],
+    ['unbalanced opening braces', '<p>{{client_name}} {{unfinished</p>', /broken or split/i],
+    ['unbalanced closing braces', '<p>unfinished}} {{client_name}}</p>', /broken or split/i],
+  ])('refuses rendered or broken placeholders (%s) at sending with 409 AGREEMENT_PLACEHOLDER_UNKNOWN', async (_label, content, messagePattern) => {
+    setupLookups(content);
+
+    const res = await postAgreement();
+    const body = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(body.code).toBe('AGREEMENT_PLACEHOLDER_UNKNOWN');
+    expect(body.error).toMatch(messagePattern);
+    expect(dbMock.transaction).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+  });
+
+  it('still allows saving an unfinished draft template with broken or unknown placeholders', async () => {
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { POST } = await import('@/app/api/workspace/agreements/route');
+    const res = await POST(new NextRequest('http://localhost/api/workspace/agreements', {
+      method: 'POST',
+      body: JSON.stringify({
+        type: 'template',
+        name: 'Draft WIP',
+        content: '<p>{{unfinished {<span>{company_address}</span>} {{client_dob}}</p>',
+      }),
+    }));
+    expect(res.status).toBe(200);
+    expect(dbMock.insert).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses with 500 CLIENT_PII_UNREADABLE when client address cannot be decrypted and writes nothing', async () => {
     setupLookups('<p>{{client_address}}</p>', { streetAddress: '[decryption-failed]' });
 

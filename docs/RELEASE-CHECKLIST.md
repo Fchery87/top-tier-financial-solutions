@@ -31,6 +31,7 @@ Work through this once, before the first real client. [DEPLOY.md](DEPLOY.md) cov
 - [ ] Company address and phone number are entered under Settings -> Company Details (required before sending agreements).
 - [ ] The price list is entered under Fee Schedules. Online payments stay off until issue #103 is closed.
 - [ ] The agreement template is reviewed and active before the first client signs.
+- [ ] Saved agreement templates that still contain the date-of-birth or SSN placeholders are refused at sending and must be updated, and agreements sent before this release with unfilled text must be cancelled and sent again.
 - [ ] The "Request Reminder" email template is active. Without it, open requests go straight to staff.
 - [ ] Creditor and collector addresses are entered for the companies you expect to write to.
 
