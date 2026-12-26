@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { toast } from 'sonner';
 import { RoundInvoicesPanel } from '@/components/workspace/client-detail/billing/RoundInvoicesPanel';
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
@@ -153,6 +154,15 @@ describe('RoundInvoicesPanel', () => {
     render(<RoundInvoicesPanel {...props} charges={charges as never} invoices={[issuedR2] as never} />);
     expect(screen.getAllByText(/also adds/)).toHaveLength(1);
     expect(screen.getByText('Billing round 3 also adds 1 deletion ($100.00) verified late in earlier rounds, for $300.00 before any credits.')).toBeInTheDocument();
+  });
+
+  it('shows a refused late-removals draft as a toast and in the row', async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ code: 'NOTHING_TO_BILL' }), { status: 409 })) as never;
+    const issuedR1 = { ...draft, id: 'inv-r1', invoiceNumber: 'INV-R1', disputeRound: 1, status: 'paid' };
+    render(<RoundInvoicesPanel {...props} charges={[verified('a', 1, 15000)] as never} invoices={[issuedR1] as never} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Bill late removals' }));
+    expect(await screen.findByText('There are no verified deletions left to bill.')).toBeInTheDocument();
+    expect(toast.error).toHaveBeenCalledWith('There are no verified deletions left to bill.');
   });
 
   it('labels late-removals invoices as Late removals and never Round -1', () => {

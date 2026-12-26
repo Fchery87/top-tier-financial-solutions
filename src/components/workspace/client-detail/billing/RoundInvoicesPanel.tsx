@@ -76,6 +76,7 @@ export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, 
       const outcome = await request();
       if (!outcome.ok) {
         setErrors((current) => ({ ...current, [key]: outcome.messages }));
+        toast.error(outcome.messages.join(' '));
         return false;
       }
       toast.success(success);
