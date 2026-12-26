@@ -50,7 +50,14 @@ const SERVICE_LABEL: Record<string, string> = {
   credit_audit: 'Credit audit',
 };
 
-type SendError = { message: string; reviseLink: boolean; feeTermsLink: boolean };
+type SendError = {
+  message: string;
+  reviseLink: boolean;
+  feeTermsLink: boolean;
+  companyDetailsLink: boolean;
+  clientAddressLink: boolean;
+  templatesLink: boolean;
+};
 
 const withTime = (value: string | null) => formatDate(value, undefined, true);
 
@@ -112,6 +119,9 @@ export function AgreementsTab({ clientId, canSend, canInvite }: { clientId: stri
           message,
           reviseLink: body.code === 'FEE_TERMS_LOCKED_TO_OTHER_AGREEMENT',
           feeTermsLink: body.code === 'FEE_TERMS_REQUIRED',
+          companyDetailsLink: body.code === 'COMPANY_DETAILS_REQUIRED',
+          clientAddressLink: body.code === 'CLIENT_ADDRESS_REQUIRED',
+          templatesLink: body.code === 'AGREEMENT_PLACEHOLDER_UNKNOWN',
         });
         return;
       }
@@ -119,7 +129,14 @@ export function AgreementsTab({ clientId, canSend, canInvite }: { clientId: stri
       await load();
     } catch {
       toast.error('Network error. The agreement may not have been sent.');
-      setSendError({ message: 'Network error. Check your connection and try again.', reviseLink: false, feeTermsLink: false });
+      setSendError({
+        message: 'Network error. Check your connection and try again.',
+        reviseLink: false,
+        feeTermsLink: false,
+        companyDetailsLink: false,
+        clientAddressLink: false,
+        templatesLink: false,
+      });
     } finally {
       setSending(false);
     }
@@ -203,6 +220,7 @@ export function AgreementsTab({ clientId, canSend, canInvite }: { clientId: stri
 
   const selectedEngagement = data.engagements.find((engagement) => engagement.id === engagementId);
   const billingHref = `/workspace/clients/${clientId}/billing`;
+  const overviewHref = `/workspace/clients/${clientId}/overview`;
   const openInvite = access?.invites.find((entry) => entry.state === 'open') ?? null;
   const archived = data.archived;
 
@@ -265,6 +283,15 @@ export function AgreementsTab({ clientId, canSend, canInvite }: { clientId: stri
                   )}
                   {sendError.feeTermsLink && (
                     <p className="mt-1">Set this client&apos;s prices on the <Link className="font-medium underline" href={billingHref}>Billing tab</Link>, then send again.</p>
+                  )}
+                  {sendError.companyDetailsLink && (
+                    <p className="mt-1">Add your business address and phone in <Link className="font-medium underline" href="/workspace/settings/company">Company Details</Link>, then send again.</p>
+                  )}
+                  {sendError.clientAddressLink && (
+                    <p className="mt-1">Edit this client&apos;s mailing address on the <Link className="font-medium underline" href={overviewHref}>Overview tab</Link>, then send again.</p>
+                  )}
+                  {sendError.templatesLink && (
+                    <p className="mt-1">Update the template in <Link className="font-medium underline" href="/workspace/agreements">Agreement templates</Link>, then send again.</p>
                   )}
                 </div>
               )}

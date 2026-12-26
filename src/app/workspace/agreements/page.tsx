@@ -18,7 +18,18 @@ import { DataTable } from '@/components/workspace/DataTable';
 import { StatusBadge } from '@/components/workspace/StatusBadge';
 import { AdminPageHeader } from '@/components/workspace/AdminPageHeader';
 import { StatGrid } from '@/components/workspace/StatGrid';
-import { DISCLOSURE_TEXTS, NY_SERVICE_AGREEMENT_TEMPLATE, REQUIRED_DISCLOSURES_NY, type DisclosureType } from '@/lib/service-agreement-template';
+import {
+  AGREEMENT_INITIAL_FIELDS,
+  DISCLOSURE_TEXTS,
+  NY_SERVICE_AGREEMENT_TEMPLATE,
+  REQUIRED_DISCLOSURES_NY,
+  type DisclosureType,
+} from '@/lib/service-agreement-template';
+import {
+  AGREEMENT_SEND_PLACEHOLDERS,
+  fillAgreementTemplate,
+  multilineTextHtml,
+} from '@/lib/agreement-content';
 import { sanitizeHtml } from '@/lib/safe-html';
 import { toast } from 'sonner';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -72,6 +83,37 @@ type AgreementFormData = {
 
 // Use the comprehensive NY GBL Article 28-BB compliant template as default
 const DEFAULT_TEMPLATE = NY_SERVICE_AGREEMENT_TEMPLATE;
+
+const SEND_PLACEHOLDER_HINT = AGREEMENT_SEND_PLACEHOLDERS.map((key) => `{{${key}}}`).join(', ');
+const SIGNING_PLACEHOLDER_HINT = '{{client_signature}}, {{signature_date}}, {{cancellation_deadline}}, and {{initial_*}} boxes';
+
+function renderAgreementPreview(templateContent: string): string {
+  const sampleInitials: Record<string, string> = Object.fromEntries(
+    AGREEMENT_INITIAL_FIELDS.map((field) => [field, 'JD']),
+  );
+  return fillAgreementTemplate(
+    templateContent,
+    {
+      client_name: 'Jane Doe',
+      client_email: 'jane.doe@example.com',
+      client_phone: '(555) 123-4567',
+      date: new Date().toLocaleDateString('en-US', { timeZone: 'America/New_York' }),
+      agreement_number: 'AG-SAMPLE01',
+      company_name: 'Top Tier Financial Solutions',
+      company_phone: '(212) 555-0100',
+      client_signature: 'Sign below',
+      signature_date: 'Set when you sign',
+      cancellation_deadline: 'Set when you sign',
+      ...sampleInitials,
+    },
+    {
+      company_address: multilineTextHtml('100 Main Street, Suite 400\nNew York, NY 10001'),
+      client_address: multilineTextHtml('42 Broadway, New York, NY 10004'),
+      service_package: '<p style="font-size: 12px; margin: 0;">Sample engagement fee schedule</p>',
+      adverse_items_list: '<ul style="margin: 0; padding-left: 20px; font-size: 12px;"><li><strong>Sample Creditor</strong> — Collection (TransUnion, Experian; ending in 1234)</li></ul>',
+    },
+  );
+}
 
 export default function AgreementsPage() {
   const [templates, setTemplates] = React.useState<AgreementTemplate[]>([]);
@@ -158,13 +200,7 @@ export default function AgreementsPage() {
   };
 
   const openPreview = (template: AgreementTemplate) => {
-    let content = template.content;
-    content = content.replace(/\{\{client_name\}\}/g, 'John Doe');
-    content = content.replace(/\{\{client_email\}\}/g, 'john.doe@example.com');
-    content = content.replace(/\{\{client_phone\}\}/g, '(555) 123-4567');
-    content = content.replace(/\{\{date\}\}/g, new Date().toLocaleDateString());
-    content = content.replace(/\{\{company_name\}\}/g, 'Top Tier Financial Solutions');
-    setPreviewContent(content);
+    setPreviewContent(renderAgreementPreview(template.content));
     setIsPreviewOpen(true);
   };
 
@@ -489,7 +525,7 @@ export default function AgreementsPage() {
           <div className="space-y-2">
             <label htmlFor="agreement-template-content" className="text-sm font-medium">Agreement Content (HTML) *</label>
             <p className="text-xs text-muted-foreground mb-2">
-              Available placeholders: {`{{client_name}}, {{client_email}}, {{client_phone}}, {{date}}, {{company_name}}`}
+              Available placeholders — filled on send: {SEND_PLACEHOLDER_HINT}. Filled on sign: {SIGNING_PLACEHOLDER_HINT}.
             </p>
             <textarea
               id="agreement-template-content"
@@ -524,13 +560,7 @@ export default function AgreementsPage() {
               variant="outline"
               disabled={saving}
               onClick={() => {
-                let content = formData.content;
-                content = content.replace(/\{\{client_name\}\}/g, 'John Doe');
-                content = content.replace(/\{\{client_email\}\}/g, 'john.doe@example.com');
-                content = content.replace(/\{\{client_phone\}\}/g, '(555) 123-4567');
-                content = content.replace(/\{\{date\}\}/g, new Date().toLocaleDateString());
-                content = content.replace(/\{\{company_name\}\}/g, 'Top Tier Financial Solutions');
-                setPreviewContent(content);
+                setPreviewContent(renderAgreementPreview(formData.content));
                 setIsPreviewOpen(true);
               }}
             >

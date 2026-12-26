@@ -10,7 +10,12 @@ import { logServerEvent } from '@/lib/server-logger';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { lockTermsForAgreement } from '@/lib/client-fee-terms-store';
 import { onAgreementExpired, onAgreementSigned } from '@/lib/client-requests/hooks';
-import { escapeHtml } from '@/lib/safe-html';
+import {
+  AGREEMENT_SIGNING_PLACEHOLDERS_SET,
+  escapeAgreementText,
+  extractAgreementPlaceholders,
+  fillAgreementTemplate,
+} from '@/lib/agreement-content';
 import { computeCancellationDeadline, formatCancellationDeadline } from '@/lib/client-agreements/business-days';
 import { AGREEMENT_INITIAL_FIELDS } from '@/lib/service-agreement-template';
 
@@ -127,6 +132,31 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Agreement has expired' }, { status: 400 });
     }
 
+    // Check stored placeholders before writing anything (including disclosure acknowledgments),
+    // and before user-typed signature/initials enter the document.
+    const storedPlaceholders = extractAgreementPlaceholders(agreement.content);
+    const suppliedInitialFields = new Set(validatedInitials.map(([field]) => field));
+    const missingInitials = storedPlaceholders.filter(
+      (key) => ALLOWED_INITIAL_FIELDS.has(key) && !suppliedInitialFields.has(key),
+    );
+    if (missingInitials.length > 0) {
+      return NextResponse.json({
+        error: 'Please initial every required section before signing.',
+        code: 'INITIALS_REQUIRED',
+        missing_initials: missingInitials,
+      }, { status: 400 });
+    }
+
+    const unfilledOtherPlaceholders = storedPlaceholders.filter(
+      (key) => !AGREEMENT_SIGNING_PLACEHOLDERS_SET.has(key),
+    );
+    if (unfilledOtherPlaceholders.length > 0) {
+      return NextResponse.json({
+        error: 'This agreement is incomplete and cannot be signed. Please ask our team to send you a new copy.',
+        code: 'AGREEMENT_INCOMPLETE',
+      }, { status: 409 });
+    }
+
     // Update disclosure acknowledgments
     if (disclosures && Array.isArray(disclosures)) {
       const headersList = await headers();
@@ -176,17 +206,12 @@ export async function POST(request: NextRequest) {
     const signedAt = new Date();
     // CROA: before midnight of the 3rd business day; federal holidays skipped, end of day in American Samoa (Pago Pago) (business-days.ts)
     const cancellationDeadline = computeCancellationDeadline(signedAt);
+    const signatureDateLabel = signedAt.toLocaleDateString('en-US', { timeZone: 'America/New_York' });
+    const cancellationDeadlineLabel = formatCancellationDeadline(cancellationDeadline);
 
-    // Update content with initials filled in
-    let signedContent = agreement.content;
-    for (const [field, value] of validatedInitials) {
-      const initialsHtml = `<span style="display: inline-block; padding: 2px 8px; background: #d4edda; border: 1px solid #28a745; border-radius: 3px; font-weight: bold;">${escapeHtml(value)}</span>`;
-      // Literal replacement; a function replacer also stops `$&`-style expansion.
-      signedContent = signedContent.replaceAll(`{{${field}}}`, () => initialsHtml);
-    }
-    const safeSignatureData = escapeHtml(signatureData);
-    const safeUserAgent = escapeHtml(userAgent);
-    const safeIpAddress = escapeHtml(ipAddress);
+    const safeSignatureData = escapeAgreementText(signatureData);
+    const safeUserAgent = escapeAgreementText(userAgent);
+    const safeIpAddress = escapeAgreementText(ipAddress);
 
     // Add signature block
     const signatureBlock = `
@@ -195,11 +220,11 @@ export async function POST(request: NextRequest) {
         <table style="width: 100%; font-size: 12px;">
           <tr>
             <td style="padding: 5px 0;"><strong>Signed By:</strong></td>
-            <td>${escapeHtml(decryptClientName(client.firstName, client.lastName).fullName)}</td>
+            <td>${escapeAgreementText(decryptClientName(client.firstName, client.lastName).fullName)}</td>
           </tr>
           <tr>
             <td style="padding: 5px 0;"><strong>Email:</strong></td>
-            <td>${escapeHtml(client.email)}</td>
+            <td>${escapeAgreementText(client.email)}</td>
           </tr>
           <tr>
             <td style="padding: 5px 0;"><strong>Date/Time:</strong></td>
@@ -215,7 +240,7 @@ export async function POST(request: NextRequest) {
           </tr>
           <tr>
             <td style="padding: 5px 0;"><strong>Cancellation Deadline:</strong></td>
-            <td style="color: #dc3545; font-weight: bold;">${escapeHtml(formatCancellationDeadline(cancellationDeadline))}</td>
+            <td style="color: #dc3545; font-weight: bold;">${escapeAgreementText(cancellationDeadlineLabel)}</td>
           </tr>
         </table>
         ${signatureType === 'drawn' 
@@ -229,12 +254,19 @@ export async function POST(request: NextRequest) {
       </div>
     `;
 
-    // Replace client signature placeholder and append verification block
+    // One-pass substitution for initials, client signature, signature date, and cancellation deadline.
     const signaturePlaceholderHtml = signatureType === 'drawn'
       ? `<img src="${safeSignatureData}" alt="Signature" style="max-width: 200px;" />`
       : `<span style="font-family: 'Brush Script MT', cursive; font-size: 24px;">${safeSignatureData}</span>`;
-    signedContent = signedContent.replaceAll('{{client_signature}}', () => signaturePlaceholderHtml);
-    signedContent += signatureBlock;
+    const signingTrustedHtml: Record<string, string> = {
+      client_signature: signaturePlaceholderHtml,
+      signature_date: escapeAgreementText(signatureDateLabel),
+      cancellation_deadline: escapeAgreementText(cancellationDeadlineLabel),
+    };
+    for (const [field, value] of validatedInitials) {
+      signingTrustedHtml[field] = `<span style="display: inline-block; padding: 2px 8px; background: #d4edda; border: 1px solid #28a745; border-radius: 3px; font-weight: bold;">${escapeAgreementText(value)}</span>`;
+    }
+    const signedContent = fillAgreementTemplate(agreement.content, {}, signingTrustedHtml) + signatureBlock;
 
     // Sign the agreement and lock its fee terms atomically; a lock refusal rolls the signature back
     try {

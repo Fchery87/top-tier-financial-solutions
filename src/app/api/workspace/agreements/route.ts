@@ -8,7 +8,17 @@ import { DISCLOSURE_TEXTS, REQUIRED_DISCLOSURES_NY } from '@/lib/service-agreeme
 import { onAgreementSent } from '@/lib/client-requests/hooks';
 import { logServerEvent } from '@/lib/server-logger';
 import { DECRYPTION_FAILED, decryptClientData } from '@/lib/db-encryption';
-import { fillAgreementTemplate } from '@/lib/agreement-content';
+import {
+  extractAgreementPlaceholders,
+  fillAgreementTemplate,
+  findUnknownAgreementPlaceholders,
+  formatAdverseItemsHtml,
+  formatAgreementNumber,
+  multilineTextHtml,
+} from '@/lib/agreement-content';
+import { COMPANY_NAME } from '@/lib/company';
+import { getCompanyDetails } from '@/lib/company-details';
+import { loadEffectiveNegativeItemsWithAccounts } from '@/lib/report-view/effective-items';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { attachTermsToAgreement, describeTermsForAgreement, FeeTermsLockedError } from '@/lib/client-fee-terms-store';
 import { parsePagination } from '@/lib/pagination';
@@ -197,10 +207,28 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Engagement not found for this client', code: 'ENGAGEMENT_NOT_FOUND' }, { status: 404 });
       }
 
+      const templatePlaceholders = new Set(extractAgreementPlaceholders(template[0].content));
+      const unknownPlaceholders = findUnknownAgreementPlaceholders(template[0].content);
+      if (unknownPlaceholders.length > 0) {
+        return NextResponse.json({
+          error: `This agreement template has unsupported placeholders: ${unknownPlaceholders.map((key) => `{{${key}}}`).join(', ')}. Update the template before sending.`,
+          code: 'AGREEMENT_PLACEHOLDER_UNKNOWN',
+          placeholders: unknownPlaceholders,
+        }, { status: 409 });
+      }
+
       const pii = decryptClientData(client) as typeof client;
       // decryptClientData returns a sentinel instead of throwing when a key cannot decrypt a field.
       // An agreement is a signed legal record, so never render that sentinel into one.
-      if ([pii.firstName, pii.lastName, pii.phone].includes(DECRYPTION_FAILED)) {
+      if ([
+        pii.firstName,
+        pii.lastName,
+        pii.phone,
+        pii.streetAddress,
+        pii.city,
+        pii.state,
+        pii.zipCode,
+      ].includes(DECRYPTION_FAILED)) {
         logServerEvent({
           level: 'error',
           event: 'server.app.api.workspace.agreements.client.decrypt.failed',
@@ -212,23 +240,129 @@ export async function POST(request: NextRequest) {
           code: 'CLIENT_PII_UNREADABLE',
         }, { status: 500 });
       }
+
+      const needsCompanyAddress = templatePlaceholders.has('company_address');
+      const needsCompanyPhone = templatePlaceholders.has('company_phone');
+      let companyDetails = { address: '', phone: '' };
+      if (needsCompanyAddress || needsCompanyPhone) {
+        companyDetails = await getCompanyDetails();
+        const missingCompanyLabels: string[] = [];
+        const missingCompanyFields: string[] = [];
+        if (needsCompanyAddress && !companyDetails.address) {
+          missingCompanyLabels.push('company address');
+          missingCompanyFields.push('address');
+        }
+        if (needsCompanyPhone && !companyDetails.phone) {
+          missingCompanyLabels.push('company phone number');
+          missingCompanyFields.push('phone');
+        }
+        if (missingCompanyLabels.length > 0) {
+          return NextResponse.json({
+            error: `Set your ${missingCompanyLabels.join(' and ')} in Company Details before sending this agreement.`,
+            code: 'COMPANY_DETAILS_REQUIRED',
+            missing: missingCompanyFields,
+          }, { status: 409 });
+        }
+      }
+
+      let clientAddressHtml = '';
+      if (templatePlaceholders.has('client_address')) {
+        const street = pii.streetAddress?.trim() ?? '';
+        const city = pii.city?.trim() ?? '';
+        const state = pii.state?.trim() ?? '';
+        const zip = pii.zipCode?.trim() ?? '';
+        const missingAddressLabels: string[] = [];
+        const missingAddressFields: string[] = [];
+        if (!street) {
+          missingAddressLabels.push('street address');
+          missingAddressFields.push('street_address');
+        }
+        if (!city) {
+          missingAddressLabels.push('city');
+          missingAddressFields.push('city');
+        }
+        if (!state) {
+          missingAddressLabels.push('state');
+          missingAddressFields.push('state');
+        }
+        if (!zip) {
+          missingAddressLabels.push('ZIP code');
+          missingAddressFields.push('zip_code');
+        }
+        if (missingAddressLabels.length > 0) {
+          return NextResponse.json({
+            error: `Complete the client's mailing address before sending this agreement (missing: ${missingAddressLabels.join(', ')}).`,
+            code: 'CLIENT_ADDRESS_REQUIRED',
+            missing: missingAddressFields,
+          }, { status: 409 });
+        }
+        clientAddressHtml = multilineTextHtml(`${street}, ${city}, ${state} ${zip}`);
+      }
+
+      let adverseItemsHtml = '';
+      if (templatePlaceholders.has('adverse_items_list')) {
+        let effectiveItems;
+        try {
+          effectiveItems = await loadEffectiveNegativeItemsWithAccounts({ clientId });
+        } catch (error) {
+          logServerEvent({
+            level: 'error',
+            event: 'server.app.api.workspace.agreements.items.decrypt.failed',
+            resourceType: 'client',
+            resourceId: clientId,
+            error,
+          });
+          return NextResponse.json({
+            error: 'Client adverse item details could not be decrypted; agreement not sent',
+            code: 'CLIENT_PII_UNREADABLE',
+          }, { status: 500 });
+        }
+        const hasUnreadableItem = effectiveItems.some((item) => (
+          item.creditorName === DECRYPTION_FAILED
+          || item.originalCreditor === DECRYPTION_FAILED
+          || item.account?.creditorName === DECRYPTION_FAILED
+        ));
+        if (hasUnreadableItem) {
+          logServerEvent({
+            level: 'error',
+            event: 'server.app.api.workspace.agreements.items.decrypt.failed',
+            resourceType: 'client',
+            resourceId: clientId,
+          });
+          return NextResponse.json({
+            error: 'Client adverse item details could not be decrypted; agreement not sent',
+            code: 'CLIENT_PII_UNREADABLE',
+          }, { status: 500 });
+        }
+        adverseItemsHtml = formatAdverseItemsHtml(effectiveItems);
+      }
+
+      // Create agreement
+      const agreementId = crypto.randomUUID();
+      const agreementNumber = formatAgreementNumber(agreementId);
+      const expiresAt = new Date();
+      expiresAt.setDate(expiresAt.getDate() + 7); // Expires in 7 days if not signed
+      const sentAt = new Date();
+      const sentDate = sentAt.toLocaleDateString('en-US', { timeZone: 'America/New_York' });
+
       const renderContent = (servicePackageHtml: string) => fillAgreementTemplate(
         template[0].content,
         {
           client_name: `${pii.firstName} ${pii.lastName}`,
           client_email: pii.email,
-          client_phone: pii.phone || '',
-          date: new Date().toLocaleDateString('en-US'),
-          company_name: 'Top Tier Financial Solutions',
+          client_phone: pii.phone?.trim() || 'Not provided',
+          date: sentDate,
+          agreement_number: agreementNumber,
+          company_name: COMPANY_NAME,
+          company_phone: companyDetails.phone,
         },
-        { service_package: servicePackageHtml },
+        {
+          service_package: servicePackageHtml,
+          company_address: multilineTextHtml(companyDetails.address),
+          client_address: clientAddressHtml,
+          adverse_items_list: adverseItemsHtml,
+        },
       );
-
-      // Create agreement
-      const agreementId = crypto.randomUUID();
-      const expiresAt = new Date();
-      expiresAt.setDate(expiresAt.getDate() + 7); // Expires in 7 days if not signed
-      const sentAt = new Date();
       const baseValues = {
         id: agreementId,
         clientId,

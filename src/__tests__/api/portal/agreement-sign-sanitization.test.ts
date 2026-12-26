@@ -84,14 +84,14 @@ describe('POST /api/portal/agreement/sign input hardening', () => {
   });
 
   it('replaces initials placeholders literally and escapes every interpolated value', async () => {
-    const signUpdate = arrange('<p>{{initial_documents}} and {{initial_documents}} {{a.b}} {{client_signature}}</p>');
+    const signUpdate = arrange('<p>{{initial_documents}} and {{initial_documents}} a.b {{client_signature}}</p>');
     const response = await sign({ initials: { initial_documents: 'AB' }, signatureData: '<script>alert(1)</script> $& $\'' });
     expect(response.status).toBe(200);
 
     const saved = signUpdate.set.mock.calls[0][0] as { content: string };
     expect(saved.content).not.toContain('{{initial_documents}}');
     expect(saved.content.match(/>AB<\/span>/g)).toHaveLength(2);
-    expect(saved.content).toContain('{{a.b}}'); // unrelated placeholders stay untouched
+    expect(saved.content).toContain('a.b');
     expect(saved.content).not.toMatch(/<script|<img src=x|<b>1\.2\.3\.4/);
     expect(saved.content).toContain('&lt;script&gt;alert(1)&lt;/script&gt; $&amp; $&#39;'); // literal, no $-pattern expansion
     expect(saved.content).toContain('&lt;img src=x onerror=alert(1)&gt;Jo');

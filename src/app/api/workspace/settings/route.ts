@@ -9,6 +9,7 @@ import { recordAdminActivity } from '@/lib/admin-activity';
 import { LLM_API_KEY_SETTING, maskSecretSetting } from '@/lib/settings-masking';
 import { logServerEvent } from '@/lib/server-logger';
 import { boundedJsonValue, readJsonBody, type BoundedJsonValue } from '@/lib/request-validation';
+import { isCompanySettingKey } from '@/lib/company-details';
 import { z } from 'zod';
 
 type SettingValue = BoundedJsonValue;
@@ -17,6 +18,9 @@ type SettingValue = BoundedJsonValue;
 const isLlmSettingKey = (key: string) => key.toLowerCase().startsWith('llm.');
 const llmKeyRejected = () =>
   NextResponse.json({ error: 'LLM settings are managed at /api/workspace/settings/llm' }, { status: 400 });
+/** Company details are managed only through /api/workspace/settings/company, which validates them. */
+const companyKeyRejected = () =>
+  NextResponse.json({ error: 'Company details are managed at /api/workspace/settings/company' }, { status: 400 });
 const settingTypeSchema = z.enum(['string', 'number', 'boolean', 'json']);
 
 const settingsWriteSchema = z.object({
@@ -103,6 +107,7 @@ export async function PUT(request: NextRequest) {
     }
     const { key, value, type, category, description, isSecret } = parsed.data;
     if (isLlmSettingKey(key)) return llmKeyRejected();
+    if (isCompanySettingKey(key)) return companyKeyRejected();
 
     await db.transaction(async (tx) => {
       await setSetting(key, value, type, category, description, isSecret, adminUser.id, tx);
@@ -142,6 +147,7 @@ export async function POST(request: NextRequest) {
     }
     const { key, value, type, description } = parsed.data;
     if (isLlmSettingKey(key)) return llmKeyRejected();
+    if (isCompanySettingKey(key)) return companyKeyRejected();
     const category = parsed.data.category ?? 'general';
     const isSecret = parsed.data.isSecret ?? false;
 
@@ -195,6 +201,7 @@ export async function DELETE(request: NextRequest) {
     if (!key) {
       return NextResponse.json({ error: 'Missing key parameter' }, { status: 400 });
     }
+    if (isCompanySettingKey(key)) return companyKeyRejected();
 
     await db.transaction(async (tx) => {
       await deleteSetting(key, tx);

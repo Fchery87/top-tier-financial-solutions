@@ -19,7 +19,7 @@ Work through this once, before the first real client. [DEPLOY.md](DEPLOY.md) cov
 - [ ] The four `R2_*` values are set. Upload a document and download it again.
 - [ ] `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are set. Without them the app refuses to start in production.
 - [ ] `RESEND_API_KEY` or `SENDGRID_API_KEY` is set, with an `EMAIL_FROM` that provider accepts. Sending through `SMTP_HOST` is not built, so SMTP settings alone send no email.
-- [ ] `COMPANY_NAME`, `COMPANY_ADDRESS`, `COMPANY_PHONE` and `COMPANY_EMAIL` are set.
+- [ ] `COMPANY_NAME` and `COMPANY_EMAIL` are set. `COMPANY_ADDRESS` and `COMPANY_PHONE` are optional env fallbacks; normally enter them in Settings -> Company Details.
 - [ ] `CRON_SECRET` is set, and each of the three cron routes in `vercel.json` returned 200.
 - [ ] `SENTRY_DSN` and `NEXT_PUBLIC_SENTRY_DSN` are set. Trigger one test error and check that it shows no client data.
 - [ ] An AI key is set only if staff will use AI letters. Templates need none.
@@ -28,6 +28,7 @@ Work through this once, before the first real client. [DEPLOY.md](DEPLOY.md) cov
 
 - [ ] The first super admin exists (`npm run security:bootstrap-super-admin` on an empty database), has two-step sign-in on, and has saved the backup codes. A second person knows how to run `npm run security:reset-mfa`.
 - [ ] `BOOTSTRAP_SUPER_ADMIN_TOKEN` and its password are removed from the host afterwards.
+- [ ] Company address and phone number are entered under Settings -> Company Details (required before sending agreements).
 - [ ] The price list is entered under Fee Schedules. Online payments stay off until issue #103 is closed.
 - [ ] The agreement template is reviewed and active before the first client signs.
 - [ ] The "Request Reminder" email template is active. Without it, open requests go straight to staff.
