@@ -147,6 +147,14 @@ describe('RoundInvoicesPanel', () => {
     expect(screen.getByText('Late removals')).toBeInTheDocument();
   });
 
+  it('says a later round draft also adds late removals, only for rounds after them, with the full amount', () => {
+    const issuedR2 = { ...draft, id: 'inv-r2', invoiceNumber: 'INV-R2', disputeRound: 2, status: 'pending' };
+    const charges = [verified('late', 2, 10000), verified('r3', 3, 20000), verified('r1', 1, 5000)];
+    render(<RoundInvoicesPanel {...props} charges={charges as never} invoices={[issuedR2] as never} />);
+    expect(screen.getAllByText(/also adds/)).toHaveLength(1);
+    expect(screen.getByText('Billing round 3 also adds 1 deletion ($100.00) verified late in earlier rounds, for $300.00 before any credits.')).toBeInTheDocument();
+  });
+
   it('labels late-removals invoices as Late removals and never Round -1', () => {
     const lateFlagged = { ...draft, id: 'inv-late-1', invoiceNumber: 'INV-L1', disputeRound: null, lateRemovals: true, status: 'pending' };
     const lateRawNeg = { ...draft, id: 'inv-late-2', invoiceNumber: 'INV-L2', disputeRound: -2, status: 'paid' };

@@ -48,9 +48,12 @@ export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, 
   const unbilled = new Map<number, { count: number; totalCents: number }>();
   const waitingOnRoundDraft = new Map<number, number>();
   const lateBillable = { count: 0, totalCents: 0 };
+  /** Waiting charges whose own round already has an invoice, draft or issued; a later round's draft also collects them. */
+  const carried: Charge[] = [];
   for (const charge of charges) {
     if (charge.serviceEngagementId !== engagementId) continue;
     if (charge.status !== 'verified' || charge.invoiceLineItemId || charge.reinsertionFlaggedAt) continue;
+    if (invoicedRounds.has(charge.disputeRound)) carried.push(charge);
     if (issuedRounds.has(charge.disputeRound)) {
       lateBillable.count += 1;
       lateBillable.totalCents += charge.amountCents;
@@ -101,6 +104,8 @@ export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, 
 
         {billable.map(([round, entry]) => {
           const key = `bill-${round}`;
+          const earlier = carried.filter((charge) => charge.disputeRound < round);
+          const earlierCents = earlier.reduce((sum, charge) => sum + charge.amountCents, 0);
           return (
             <div key={key} className="rounded-md bg-muted/40 px-3 py-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -116,6 +121,11 @@ export function RoundInvoicesPanel({ clientId, engagementId, charges, invoices, 
                   Bill round {round}
                 </Button>
               </div>
+              {earlier.length > 0 && (
+                <p className="text-sm text-muted-foreground break-words">
+                  Billing round {round} also adds {earlier.length} {earlier.length === 1 ? 'deletion' : 'deletions'} ({formatCurrency(earlierCents)}) verified late in earlier rounds, for {formatCurrency(entry.totalCents + earlierCents)} before any credits.
+                </p>
+              )}
               <ErrorList messages={errors[key]} />
             </div>
           );
