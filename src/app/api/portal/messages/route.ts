@@ -175,7 +175,8 @@ async function postHandler(request: NextRequest) {
         await tx
           .update(messageThreads)
           .set({
-            lastMessageAt: now,
+            // Replies can finish out of order, so the time never moves back.
+            lastMessageAt: sql`greatest(${messageThreads.lastMessageAt}, ${sql.param(now, messageThreads.lastMessageAt)})`,
             unreadByAdmin: sql`coalesce(${messageThreads.unreadByAdmin}, 0) + 1`,
             status: 'open',
             updatedAt: now,

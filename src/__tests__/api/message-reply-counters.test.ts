@@ -26,6 +26,17 @@ function counterValue(value: unknown, current: number | null) {
   return (current ?? 0) + 1;
 }
 
+/** Postgres `greatest` skips an empty value, so the first reply still sets the time. */
+function latestTime(value: unknown, current: Date | null) {
+  expect(value).toBeInstanceOf(SQL);
+  const { sql, params } = new PgDialect().sqlToQuery(value as SQL);
+  expect(sql).toBe('greatest("message_threads"."last_message_at", $1)');
+  // The column's own format. A bare Date would be read in the server's time zone.
+  expect(params[0]).toEqual(expect.stringMatching(/Z$/));
+  const time = new Date(params[0] as string);
+  return current && current > time ? current : time;
+}
+
 function connection(target: () => State) {
   return {
     select: () => ({ from: () => ({ where: () => ({ limit: async () => [target().thread] }) }) }),
@@ -35,6 +46,7 @@ function connection(target: () => State) {
       if (failThreadUpdate) throw new Error('update failed');
       const { thread } = target();
       Object.assign(thread, values, {
+        lastMessageAt: latestTime(values.lastMessageAt, thread.lastMessageAt),
         unreadByAdmin: 'unreadByAdmin' in values ? counterValue(values.unreadByAdmin, thread.unreadByAdmin) : thread.unreadByAdmin,
         unreadByClient: 'unreadByClient' in values ? counterValue(values.unreadByClient, thread.unreadByClient) : thread.unreadByClient,
       });
@@ -77,6 +89,19 @@ describe.each(routes)('a $who reply to an existing thread', ({ counter, other, r
     state.thread[counter] = null;
     await reply();
     expect(state.thread[counter]).toBe(1);
+  });
+
+  it('keeps the newest "last message" time when an older reply finishes last', async () => {
+    const newer = new Date(Date.now() + 60_000);
+    state.thread.lastMessageAt = newer;
+    await reply();
+    expect(state.thread.lastMessageAt).toEqual(newer);
+    expect(state.thread[counter]).toBe(1);
+  });
+
+  it('gives the message and the thread the same time', async () => {
+    await reply();
+    expect(state.messages[0].createdAt).toEqual(state.thread.lastMessageAt);
   });
 
   it('saves nothing when the thread cannot be updated', async () => {

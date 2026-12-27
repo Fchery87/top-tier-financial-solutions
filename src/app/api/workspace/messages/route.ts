@@ -174,12 +174,14 @@ export async function POST(request: NextRequest) {
           content: encryptedContent,
           isRead: false,
           senderIpAddress: ipAddress,
+          createdAt: now,
         });
 
         await tx
           .update(messageThreads)
           .set({
-            lastMessageAt: now,
+            // Replies can finish out of order, so the time never moves back.
+            lastMessageAt: sql`greatest(${messageThreads.lastMessageAt}, ${sql.param(now, messageThreads.lastMessageAt)})`,
             unreadByClient: sql`coalesce(${messageThreads.unreadByClient}, 0) + 1`,
             status: 'open',
             updatedAt: now,
