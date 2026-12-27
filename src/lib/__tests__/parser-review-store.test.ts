@@ -179,6 +179,18 @@ describe('parser review store', () => {
     });
   });
 
+  it.each(['{"kind":"gone","typeCh', '[]', '42'])('leaves damaged evidence as it is, so the charge still cannot be verified (%s)', async (damaged) => {
+    dbMock.select
+      .mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'approved' })]))
+      .mockReturnValueOnce(queryChain([{ id: 'dc1', status: 'detected', matchSignals: damaged }]));
+    const update = queryChain([{ id: 'dc1' }]);
+    dbMock.update.mockReturnValue(update);
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'reject', actorUserId: 'u1', now })).resolves.toMatchObject({ result: 'updated', parserReviewStatus: 'rejected' });
+    expect(update.set.mock.calls[0][0]).toMatchObject({ status: 'needs_review', matchSignals: damaged });
+  });
+
   it('refuses to reject a report that a verified or invoiced charge cites', async () => {
     dbMock.select
       .mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'approved' })]))

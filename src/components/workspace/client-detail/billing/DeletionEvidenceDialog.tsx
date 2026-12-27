@@ -366,7 +366,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
       </div>
 
       {needsTypeChoice && !rejecting && (
-        <fieldset className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-sm">
+        <fieldset disabled={busy} className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-sm">
           <legend className="px-1 font-medium text-foreground">Which type sets the price?</legend>
           <div className="space-y-2">
             {choices.map((choice) => (
@@ -461,7 +461,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
         <Button variant="outline" onClick={onClose}>Close</Button>
         {reviewable && !rejecting && (
           <>
-            <Button variant="outline" className="text-destructive" onClick={() => { setRejecting(true); setError(null); }}>Reject</Button>
+            <Button variant="outline" className="text-destructive" disabled={busy} onClick={() => { setRejecting(true); setError(null); }}>Reject</Button>
             <Button
               onClick={verify}
               disabled={busy || !acknowledged || charge.matchSignalsUnreadable || lacksProof(charge) || pendingTypeChoice || (duplicateCheckRequired && !confirmedDifferentAccount)}

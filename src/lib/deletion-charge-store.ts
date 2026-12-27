@@ -83,16 +83,18 @@ export function decideReview(input: {
   return { ok: true, next };
 }
 
+/** Null only when a charge has no stored evidence. Damaged evidence throws: it could hide a question staff must settle. */
 function parseSignals(raw: string | null): Record<string, unknown> | null {
   if (!raw) return null;
-  const plain = readableMatchSignals(raw);
-  if (!plain) return null;
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(plain);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    parsed = JSON.parse(readableMatchSignals(raw) ?? '');
   } catch {
-    return null;
+    // The parser's own message can quote the evidence, so it is not passed on to the log.
+    throw new Error('Unreadable deletion charge match signals');
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Deletion charge match signals are not an object');
+  return parsed as Record<string, unknown>;
 }
 
 const REVIEW_STATUS: Record<'INVALID_TRANSITION' | 'REASON_REQUIRED' | 'ACKNOWLEDGEMENT_REQUIRED', 400 | 409> = {

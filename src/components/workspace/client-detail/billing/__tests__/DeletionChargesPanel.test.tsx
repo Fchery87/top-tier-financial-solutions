@@ -399,6 +399,27 @@ describe('DeletionChargesPanel', () => {
       expect(body).not.toHaveProperty('amount');
     });
 
+    it('locks the choice and Reject while the charge is being verified', async () => {
+      let finish: (value: unknown) => void = () => {};
+      vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => { finish = resolve; })));
+      render(<DeletionChargesPanel {...props} charges={[multiType] as never} />);
+      await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));
+      await userEvent.click(screen.getByRole('button', { name: /Review Capital One/ }));
+      const dialog = screen.getByRole('dialog');
+      const other = within(dialog).getByRole('radio', { name: 'Collection, $150.00' });
+      await userEvent.click(within(dialog).getByRole('radio', { name: 'Charge-off, $225.00' }));
+      await userEvent.click(within(dialog).getByRole('checkbox', { name: /I checked/ }));
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Verify deletion' }));
+
+      expect(other).toBeDisabled();
+      expect(within(dialog).getByRole('button', { name: 'Reject' })).toBeDisabled();
+      await userEvent.click(other);
+      expect(other).not.toBeChecked();
+
+      finish({ ok: true, status: 200, json: async () => ({ status: 'verified', draft_invoice_id: null }) });
+      await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
+    });
+
     it('shows no type selector for single-type charges or legacy item_types_disagree charges without choices', async () => {
       const legacy = { ...multiType, id: 'c-legacy', typeChoices: undefined };
       render(<DeletionChargesPanel {...props} charges={[charges[0], legacy] as never} />);
