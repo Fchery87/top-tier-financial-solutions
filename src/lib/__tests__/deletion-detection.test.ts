@@ -212,6 +212,41 @@ describe('planDetection', () => {
     expect(JSON.parse(planDetection(preTermsFacts).charges[0].matchSignals)).toMatchObject({ reviewReason: 'manual_item', priorReviewReason: 'pre_terms_dispute' });
   });
 
+  it('stores priced typeChoices for 2+ types, omits them for one type, and keeps them when another review reason comes first', () => {
+    const prices = { deletion: { collection: 15000, charge_off: 20000, late_payment: 7500, other: 10000 } };
+    const single = planDetection(facts({ prices }));
+    expect(JSON.parse(single.charges[0].matchSignals)).not.toHaveProperty('typeChoices');
+
+    const multi = planDetection(facts({ prices, candidates: [candidate({ itemTypes: ['collection', 'charge_off'] })] }));
+    expect(multi.charges[0]).toMatchObject({ status: 'needs_review', itemType: 'collection', amountCents: 15000 });
+    expect(JSON.parse(multi.charges[0].matchSignals)).toMatchObject({
+      reviewReason: 'item_types_disagree',
+      typeChoices: [
+        { itemType: 'collection', amountCents: 15000 },
+        { itemType: 'charge_off', amountCents: 20000 },
+      ],
+    });
+
+    // When another review reason comes first (manual_item is shown before item_types_disagree), typeChoices is still stored.
+    const manualMulti = planDetection(facts({ prices, candidates: [candidate({ manual: true, itemTypes: ['collection', 'late_payment'] })] }));
+    expect(JSON.parse(manualMulti.charges[0].matchSignals)).toMatchObject({
+      reviewReason: 'manual_item',
+      priorReviewReason: 'item_types_disagree',
+      typeChoices: [
+        { itemType: 'collection', amountCents: 15000 },
+        { itemType: 'late_payment', amountCents: 7500 },
+      ],
+    });
+
+    // When any choice has a non-positive price, the charge is skipped with fee_terms_not_locked.
+    const badPrice = planDetection(facts({
+      prices: { deletion: { collection: 15000, charge_off: 0, other: 10000 } },
+      candidates: [candidate({ itemTypes: ['collection', 'charge_off'] })],
+    }));
+    expect(badPrice.charges).toEqual([]);
+    expect(badPrice.skipped[0].reason).toBe('fee_terms_not_locked');
+  });
+
   it('keeps a manual item in review even when it has a tradeline identity', () => {
     const plan = planDetection(facts({ candidates: [candidate({ manual: true })] }));
     expect(plan.charges[0].status).toBe('needs_review');
@@ -239,6 +274,20 @@ describe('planBackfill', () => {
     expect(plan.charges).toHaveLength(1);
     expect(plan.charges[0]).toMatchObject({ status: 'needs_review', amountCents: 15000 });
     expect(JSON.parse(plan.charges[0].matchSignals)).toMatchObject({ kind: 'gone', reviewReason: 'backfill', source: 'backfill', proofReportId: 'r-2' });
+  });
+
+  it('preserves typeChoices on backfilled charges with 2+ types and omits them for one type', () => {
+    const prices = { deletion: { collection: 15000, charge_off: 20000, other: 10000 } };
+    expect(JSON.parse(planBackfill(facts({ prices })).charges[0].matchSignals)).not.toHaveProperty('typeChoices');
+    const multi = planBackfill(facts({ prices, candidates: [candidate({ itemTypes: ['collection', 'charge_off'] })] }));
+    expect(JSON.parse(multi.charges[0].matchSignals)).toMatchObject({
+      reviewReason: 'backfill',
+      priorReviewReason: 'item_types_disagree',
+      typeChoices: [
+        { itemType: 'collection', amountCents: 15000 },
+        { itemType: 'charge_off', amountCents: 20000 },
+      ],
+    });
   });
 
   it('keeps every live safety rule', () => {
@@ -275,6 +324,40 @@ describe('planBackfillWithoutReport', () => {
     const planned = planBackfillWithoutReport(input({ candidate: candidate({ manual: true }) }));
     if (!('charge' in planned)) throw new Error('expected a charge');
     expect(JSON.parse(planned.charge.matchSignals)).toMatchObject({ reviewReason: 'backfill_without_report', priorReviewReason: 'manual_item' });
+  });
+
+  it('stores priced typeChoices for 2+ types, omits them for one type, and keeps them when another reason comes first', () => {
+    const prices = { deletion: { collection: 15000, charge_off: 20000, other: 10000 } };
+    const single = planBackfillWithoutReport(input({ prices }));
+    if (!('charge' in single)) throw new Error('expected a charge');
+    expect(JSON.parse(single.charge.matchSignals)).not.toHaveProperty('typeChoices');
+
+    const multi = planBackfillWithoutReport(input({ prices, candidate: candidate({ itemTypes: ['collection', 'charge_off'] }) }));
+    if (!('charge' in multi)) throw new Error('expected a charge');
+    expect(JSON.parse(multi.charge.matchSignals)).toMatchObject({
+      reviewReason: 'backfill_without_report',
+      priorReviewReason: 'item_types_disagree',
+      typeChoices: [
+        { itemType: 'collection', amountCents: 15000 },
+        { itemType: 'charge_off', amountCents: 20000 },
+      ],
+    });
+
+    const manualMulti = planBackfillWithoutReport(input({ prices, candidate: candidate({ manual: true, itemTypes: ['collection', 'charge_off'] }) }));
+    if (!('charge' in manualMulti)) throw new Error('expected a charge');
+    expect(JSON.parse(manualMulti.charge.matchSignals)).toMatchObject({
+      reviewReason: 'backfill_without_report',
+      priorReviewReason: 'manual_item',
+      typeChoices: [
+        { itemType: 'collection', amountCents: 15000 },
+        { itemType: 'charge_off', amountCents: 20000 },
+      ],
+    });
+
+    expect(planBackfillWithoutReport(input({
+      prices: { deletion: { collection: 15000, charge_off: 0, other: 10000 } },
+      candidate: candidate({ itemTypes: ['collection', 'charge_off'] }),
+    }))).toEqual({ skip: 'fee_terms_not_locked' });
   });
 
   it('skips without locked prices and for an identity already charged', () => {
@@ -461,10 +544,23 @@ describe('every account and bureau a sent letter covers', () => {
     expect(plan.charges.map((charge) => [charge.bureau, charge.status, JSON.parse(charge.matchSignals).reviewReason])).toEqual([['transunion', 'needs_review', 'not_negative_at_bureau'], ['experian', 'detected', undefined]]);
   });
 
-  it('sends an account with two differently priced items at one bureau to review', async () => {
-    const { candidates } = await load([row()], [reported('a-ex', 'experian')], [item('n-1', 'a-ex'), item('n-3', 'a-ex', ['onExperian'], { itemType: 'late_payment', source: 'manual' })]);
-    const [charge] = planCleared(candidates).charges;
+  it('sends an account with two differently priced items at one bureau to review with distinct itemTypes in stored order', async () => {
+    const { candidates } = await load([row()], [reported('a-ex', 'experian')], [
+      item('n-1', 'a-ex'),
+      item('n-2', 'a-ex', ['onExperian'], { itemType: 'collection' }),
+      item('n-3', 'a-ex', ['onExperian'], { itemType: 'late_payment', source: 'manual' }),
+    ]);
+    expect(candidates[0].itemTypes).toEqual(['collection', 'late_payment']);
+    const [charge] = planCleared(candidates, { prices: { deletion: { collection: 15000, late_payment: 7500, other: 10000 } } }).charges;
     expect([charge.status, JSON.parse(charge.matchSignals).reviewReason]).toEqual(['needs_review', 'item_types_disagree']);
+    expect(JSON.parse(charge.matchSignals).typeChoices).toEqual([
+      { itemType: 'collection', amountCents: 15000 },
+      { itemType: 'late_payment', amountCents: 7500 },
+    ]);
+
+    // Single distinct type omits itemTypes on the candidate.
+    const sameType = await load([row()], [reported('a-ex', 'experian')], [item('n-1', 'a-ex'), item('n-2', 'a-ex', ['onExperian'], { itemType: 'collection' })]);
+    expect(sameType.candidates[0].itemTypes).toBeUndefined();
   });
 
   describe('an earlier company letter that cannot be billed', () => {

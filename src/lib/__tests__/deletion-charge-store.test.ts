@@ -42,6 +42,7 @@ describe('decideReview', () => {
 const charge = (o: object = {}) => ({
   id: 'dc1', clientId: 'c1', serviceEngagementId: 'e1', bureau: 'experian' as const,
   creditorName: 'Midland Credit', accountNumberMasked: '****1234',
+  itemType: 'collection' as const, amountCents: 15000,
   disputeRound: 1, status: 'detected', proofKind: 'report_absence',
   proofReportId: 'r1', matchSignals: null, detectedAt: new Date('2024-02-01'), ...o,
 });
@@ -231,6 +232,189 @@ describe('reviewCharge', () => {
     expect(decrypt(setPayload.rejectionReason)).toBe('Creditor renamed');
     expect(ins.values.mock.calls[0][0]).toMatchObject({ action: 'deletion_charge_rejected', ipAddress: '1.2.3.4' });
     expect(JSON.parse(ins.values.mock.calls[0][0].details)).not.toHaveProperty('reason');
+  });
+
+  describe('multi-type choice verification', () => {
+    const multiSignals = JSON.stringify({
+      kind: 'gone',
+      reviewReason: 'item_types_disagree',
+      typeChoices: [
+        { itemType: 'collection', amountCents: 15000 },
+        { itemType: 'charge_off', amountCents: 20000 },
+      ],
+    });
+    const multiCharge = (o: object = {}) => charge({
+      status: 'needs_review',
+      itemType: 'collection',
+      amountCents: 15000,
+      matchSignals: multiSignals,
+      ...o,
+    });
+
+    it('refuses 400 ITEM_TYPE_REQUIRED when choices exist and no chosenItemType is given', async () => {
+      arrange(multiCharge());
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      await expect(reviewCharge(input({ acknowledgedFlag: true }))).resolves.toMatchObject({
+        result: 'rejected',
+        status: 400,
+        code: 'ITEM_TYPE_REQUIRED',
+        error: 'This account has more than one type. Choose which one sets the price',
+      });
+      expect(dbMock.update).not.toHaveBeenCalled();
+      expect(dbMock.insert).not.toHaveBeenCalled();
+    });
+
+    it('refuses 400 ITEM_TYPE_NOT_ALLOWED for a type not on the account', async () => {
+      arrange(multiCharge());
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      await expect(reviewCharge(input({ acknowledgedFlag: true, chosenItemType: 'late_payment' }))).resolves.toMatchObject({
+        result: 'rejected',
+        status: 400,
+        code: 'ITEM_TYPE_NOT_ALLOWED',
+        error: 'That type was not on this account at this bureau. Reload and choose again',
+      });
+      expect(dbMock.update).not.toHaveBeenCalled();
+      expect(dbMock.insert).not.toHaveBeenCalled();
+    });
+
+    it('refuses 400 ITEM_TYPE_NOT_ALLOWED when chosenItemType is given on a single-type charge', async () => {
+      arrange(charge({ status: 'detected', matchSignals: JSON.stringify({ kind: 'gone' }) }));
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      await expect(reviewCharge(input({ chosenItemType: 'collection' }))).resolves.toMatchObject({
+        result: 'rejected',
+        status: 400,
+        code: 'ITEM_TYPE_NOT_ALLOWED',
+        error: 'That type was not on this account at this bureau. Reload and choose again',
+      });
+      expect(dbMock.update).not.toHaveBeenCalled();
+      expect(dbMock.insert).not.toHaveBeenCalled();
+    });
+
+    it('updates itemType and amountCents from the stored choice in the same UPDATE, leaves identity untouched, and audits old and new values', async () => {
+      const { upd, ins } = arrange(multiCharge());
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      await expect(reviewCharge(input({ acknowledgedFlag: true, chosenItemType: 'charge_off' }))).resolves.toMatchObject({
+        result: 'updated',
+        status: 'verified',
+      });
+      expect(upd.set).toHaveBeenCalledTimes(1);
+      const setPayload = upd.set.mock.calls[0][0];
+      expect(setPayload).toEqual({
+        status: 'verified',
+        itemType: 'charge_off',
+        amountCents: 20000,
+        verifiedById: 'u1',
+        verifiedAt: now,
+        updatedAt: now,
+      });
+      expect(setPayload).not.toHaveProperty('negativeItemId');
+      expect(setPayload).not.toHaveProperty('tradelineIdentity');
+      const audit = ins.values.mock.calls[0][0];
+      expect(audit).toMatchObject({ action: 'deletion_charge_verified', performedById: 'u1', ipAddress: '1.2.3.4' });
+      expect(JSON.parse(audit.details)).toMatchObject({
+        deletion_charge_id: 'dc1',
+        chosen_item_type: {
+          from_item_type: 'collection',
+          to_item_type: 'charge_off',
+          from_amount_cents: 15000,
+          to_amount_cents: 20000,
+        },
+      });
+    });
+
+    it('audits chosen_item_type even when staff confirm the default type', async () => {
+      const { upd, ins } = arrange(multiCharge());
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      await expect(reviewCharge(input({ acknowledgedFlag: true, chosenItemType: 'collection' }))).resolves.toMatchObject({
+        result: 'updated',
+        status: 'verified',
+      });
+      expect(upd.set).toHaveBeenCalledWith(expect.objectContaining({ itemType: 'collection', amountCents: 15000 }));
+      expect(JSON.parse(ins.values.mock.calls[0][0].details)).toMatchObject({
+        chosen_item_type: {
+          from_item_type: 'collection',
+          to_item_type: 'collection',
+          from_amount_cents: 15000,
+          to_amount_cents: 15000,
+        },
+      });
+    });
+
+    it.each([
+      ['null', { typeChoices: null }],
+      ['not an array', { typeChoices: 'collection' }],
+      ['only one choice', { typeChoices: [{ itemType: 'collection', amountCents: 15000 }] }],
+      ['duplicate types', { typeChoices: [{ itemType: 'collection', amountCents: 15000 }, { itemType: 'collection', amountCents: 20000 }] }],
+      ['unknown type', { typeChoices: [{ itemType: 'collection', amountCents: 15000 }, { itemType: 'bogus', amountCents: 20000 }] }],
+      ['non-positive price', { typeChoices: [{ itemType: 'collection', amountCents: 15000 }, { itemType: 'charge_off', amountCents: 0 }] }],
+      ['fractional price', { typeChoices: [{ itemType: 'collection', amountCents: 15000 }, { itemType: 'charge_off', amountCents: 199.5 }] }],
+    ])('refuses 409 MATCH_EVIDENCE_UNREADABLE when stored typeChoices is malformed (%s)', async (_label, badSignals) => {
+      arrange(multiCharge({ matchSignals: JSON.stringify({ kind: 'gone', ...badSignals }) }));
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      await expect(reviewCharge(input({ acknowledgedFlag: true, chosenItemType: 'collection' }))).resolves.toMatchObject({
+        result: 'rejected',
+        status: 409,
+        code: 'MATCH_EVIDENCE_UNREADABLE',
+      });
+      expect(dbMock.update).not.toHaveBeenCalled();
+      expect(dbMock.insert).not.toHaveBeenCalled();
+    });
+
+    it('cannot change type once a charge is already verified', async () => {
+      arrange(multiCharge({ status: 'verified' }));
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      await expect(reviewCharge(input({ acknowledgedFlag: true, chosenItemType: 'charge_off' }))).resolves.toMatchObject({
+        result: 'rejected',
+        status: 409,
+        code: 'INVALID_TRANSITION',
+      });
+      expect(dbMock.update).not.toHaveBeenCalled();
+    });
+
+    it('still verifies a legacy item_types_disagree charge without stored typeChoices', async () => {
+      const { upd, ins } = arrange(charge({ status: 'needs_review', matchSignals: JSON.stringify({ kind: 'gone', reviewReason: 'item_types_disagree' }) }));
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      await expect(reviewCharge(input({ acknowledgedFlag: true }))).resolves.toMatchObject({ result: 'updated', status: 'verified' });
+      expect(upd.set.mock.calls[0][0]).not.toHaveProperty('itemType');
+      expect(upd.set.mock.calls[0][0]).not.toHaveProperty('amountCents');
+      expect(JSON.parse(ins.values.mock.calls[0][0].details)).not.toHaveProperty('chosen_item_type');
+    });
+
+    it('ignores chosenItemType when rejecting', async () => {
+      const { upd } = arrange(multiCharge(), [{ id: 'dc1' }], false);
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+      await expect(reviewCharge(input({ action: 'reject', reason: 'Still reporting', chosenItemType: 'late_payment' }))).resolves.toMatchObject({
+        result: 'updated',
+        status: 'rejected',
+      });
+      expect(upd.set.mock.calls[0][0]).not.toHaveProperty('itemType');
+      expect(upd.set.mock.calls[0][0]).not.toHaveProperty('amountCents');
+    });
+
+    it('still enforces acknowledgement, proof and possible-duplicate refusals on a multi-type charge without writing anything', async () => {
+      const { reviewCharge } = await import('@/lib/deletion-charge-store');
+
+      arrange(multiCharge());
+      await expect(reviewCharge(input({ acknowledgedFlag: false, chosenItemType: 'charge_off' }))).resolves.toMatchObject({ status: 400, code: 'ACKNOWLEDGEMENT_REQUIRED' });
+      expect(dbMock.update).not.toHaveBeenCalled();
+
+      arrange(multiCharge());
+      detectionMock.assertProofReportApproved.mockResolvedValueOnce({ ok: false, reason: 'proof_required' });
+      await expect(reviewCharge(input({ acknowledgedFlag: true, chosenItemType: 'charge_off' }))).resolves.toMatchObject({ status: 409, code: 'PROOF_REQUIRED' });
+      expect(dbMock.update).not.toHaveBeenCalled();
+
+      arrange(multiCharge());
+      detectionMock.assertProofReportApproved.mockResolvedValueOnce({ ok: false, reason: 'proof_report_not_approved' });
+      await expect(reviewCharge(input({ acknowledgedFlag: true, chosenItemType: 'charge_off' }))).resolves.toMatchObject({ status: 409, code: 'PROOF_REPORT_NOT_APPROVED' });
+      expect(dbMock.update).not.toHaveBeenCalled();
+
+      arrange(multiCharge({ creditorName: encryptChargeCreditor('MIDLAND CREDIT') }), [{ id: 'dc1' }], true, [{
+        id: 'dc-prev', clientId: 'c1', serviceEngagementId: 'e1', bureau: 'experian', status: 'invoiced',
+        disputeRound: 1, creditorName: encryptChargeCreditor('Midland Credit Management LLC'), accountNumberMasked: '****1234', detectedAt: new Date('2024-01-15'),
+      }]);
+      await expect(reviewCharge(input({ acknowledgedFlag: true, chosenItemType: 'charge_off' }))).resolves.toMatchObject({ status: 409, code: 'POSSIBLE_DUPLICATE_CHARGE' });
+      expect(dbMock.update).not.toHaveBeenCalled();
+    });
   });
 
   describe('duplicate-charge guard', () => {
@@ -788,8 +972,8 @@ describe('recordLetterProof', () => {
     expect(JSON.parse(readableMatchSignals(values.matchSignals)!)).toMatchObject({ reason: 'letter_contradicted_by_report', reviewReason: 'letter_contradicted_by_report', contradictingReportId: 'r9' });
   });
 
-  it('keeps a doubtful price visible when the newer report also contradicts the letter', async () => {
-    const c = candidate({ itemTypesDisagree: true });
+  it('keeps a doubtful price and typeChoices visible when the newer report also contradicts the letter', async () => {
+    const c = candidate({ itemTypes: ['collection', 'charge_off'] });
     detectionMock.loadDisputeCandidates.mockResolvedValue([c]);
     detectionMock.loadNewestCoveringReport.mockResolvedValue({ id: 'r9', version: '2', reportDate: new Date('2024-02-01'), rows: [{ ...c.baseline, id: 'z' }] });
     const ins = queryChain([{ id: 'x' }]);
@@ -798,7 +982,42 @@ describe('recordLetterProof', () => {
     await recordLetterProof(base());
     const { readableMatchSignals } = await import('@/lib/db-encryption');
     const values = ins.values.mock.calls.map((call) => call[0]).find((v) => v.proofKind === 'bureau_letter');
-    expect(JSON.parse(readableMatchSignals(values.matchSignals)!)).toMatchObject({ reviewReason: 'letter_contradicted_by_report', priorReviewReason: 'item_types_disagree' });
+    expect(JSON.parse(readableMatchSignals(values.matchSignals)!)).toMatchObject({
+      reviewReason: 'letter_contradicted_by_report',
+      priorReviewReason: 'item_types_disagree',
+      typeChoices: [
+        { itemType: 'collection', amountCents: 5000 },
+        { itemType: 'charge_off', amountCents: 1000 },
+      ],
+    });
+  });
+
+  it('stores typeChoices on a letter charge with 2+ types, omits them for one type, and refuses non-positive choice prices', async () => {
+    const { readableMatchSignals } = await import('@/lib/db-encryption');
+    const { recordLetterProof } = await import('@/lib/deletion-charge-store');
+
+    const singleIns = queryChain([{ id: 'x' }]);
+    dbMock.insert.mockReturnValue(singleIns);
+    await recordLetterProof(base());
+    const singleValues = singleIns.values.mock.calls.map((call) => call[0]).find((v) => v.proofKind === 'bureau_letter');
+    expect(JSON.parse(readableMatchSignals(singleValues.matchSignals)!)).not.toHaveProperty('typeChoices');
+
+    pricesMock.mockResolvedValue({ deletion: { collection: 5000, charge_off: 7500, other: 1000 } });
+    detectionMock.loadDisputeCandidates.mockResolvedValue([candidate({ itemTypes: ['collection', 'charge_off'] })]);
+    const multiIns = queryChain([{ id: 'x' }]);
+    dbMock.insert.mockReturnValue(multiIns);
+    await expect(recordLetterProof(base())).resolves.toMatchObject({ created: 1, needsReview: 1 });
+    const multiValues = multiIns.values.mock.calls.map((call) => call[0]).find((v) => v.proofKind === 'bureau_letter');
+    expect(JSON.parse(readableMatchSignals(multiValues.matchSignals)!)).toMatchObject({
+      reviewReason: 'item_types_disagree',
+      typeChoices: [
+        { itemType: 'collection', amountCents: 5000 },
+        { itemType: 'charge_off', amountCents: 7500 },
+      ],
+    });
+
+    pricesMock.mockResolvedValue({ deletion: { collection: 5000, charge_off: 0, other: 1000 } });
+    await expect(recordLetterProof(base())).resolves.toMatchObject({ result: 'rejected', status: 409, code: 'FEE_TERMS_NOT_LOCKED' });
   });
 
   it('ignores a covering report that is not newer than the baseline', async () => {
@@ -850,6 +1069,37 @@ describe('listCharges', () => {
     expect(charge.accountNumberMasked).toBe('****1234');
     expect(charge.matchSignals).toMatchObject({ kind: 'uncertain', reason: 'weak_candidate', signals: { digits: 'agree', score: 90 } });
     expect(charge).toMatchObject({ disputeId: 'd1', serviceEngagementId: 'e1' });
+  });
+
+  it('exposes parsed typeChoices on ChargeView, omits them when absent, and marks malformed typeChoices unreadable', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([
+      {
+        id: 'dc1',
+        creditorName: 'Multi',
+        matchSignals: JSON.stringify({
+          kind: 'gone',
+          reviewReason: 'item_types_disagree',
+          accountNumberCompared: RAW,
+          typeChoices: [
+            { itemType: 'collection', amountCents: 15000 },
+            { itemType: 'charge_off', amountCents: 20000 },
+          ],
+        }),
+      },
+      { id: 'dc2', creditorName: 'Single', matchSignals: JSON.stringify({ kind: 'gone' }) },
+      { id: 'dc3', creditorName: 'Broken', matchSignals: JSON.stringify({ kind: 'gone', typeChoices: [{ itemType: 'collection', amountCents: 15000 }] }) },
+    ]));
+    const { listCharges } = await import('@/lib/deletion-charge-store');
+    const listed = await listCharges('c1');
+    expect(listed[0].typeChoices).toEqual([
+      { itemType: 'collection', amountCents: 15000 },
+      { itemType: 'charge_off', amountCents: 20000 },
+    ]);
+    expect(listed[0].matchSignals).toEqual({ kind: 'gone', reviewReason: 'item_types_disagree' });
+    expect(JSON.stringify(listed[0])).not.toContain(RAW);
+    expect(listed[1]).not.toHaveProperty('typeChoices');
+    expect(listed[2]).toMatchObject({ id: 'dc3', matchSignals: null, matchSignalsUnreadable: true });
+    expect(listed[2]).not.toHaveProperty('typeChoices');
   });
 
   it('keeps already-masked numbers and the review flags the UI reads', async () => {

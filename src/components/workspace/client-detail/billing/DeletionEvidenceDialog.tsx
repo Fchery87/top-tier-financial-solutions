@@ -5,6 +5,7 @@ import { AlertTriangle, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/Button';
 import { Textarea } from '@/components/ui/Textarea';
+import type { NegativeItemType } from '@/db/schema';
 import { formatCurrency, formatDate } from '@/lib/format';
 import { ITEM_TYPE_LABEL } from '@/lib/fee-terms';
 import { bureauName } from '@/lib/item-timeline';
@@ -28,6 +29,18 @@ const REVIEW_REASON_TEXT: Record<string, string> = {
   other_letter_unreadable: 'This letter went out before the fee terms, and another disputed account at this bureau could not be read. If a later letter covered this account, reject this charge and record that letter instead.',
   manual_item: 'Staff added this item by hand, so there is no parsed account to match. Check it against the report before verifying.',
 };
+
+const ITEM_TYPES_DISAGREE_WITH_CHOICES = 'This account has items of different types at this bureau. Choose the one that sets the price.';
+
+function reviewReasonText(key: string, hasChoices: boolean): string | undefined {
+  if (key === 'item_types_disagree' && hasChoices) return ITEM_TYPES_DISAGREE_WITH_CHOICES;
+  return REVIEW_REASON_TEXT[key];
+}
+
+function backfillSpecificText(key: string, hasChoices: boolean): string | undefined {
+  if (key === 'item_types_disagree' && hasChoices) return ITEM_TYPES_DISAGREE_WITH_CHOICES;
+  return BACKFILL_SPECIFIC_TEXT[key];
+}
 
 const CORRECTION_FIELD_LABEL: Record<string, string> = {
   account_number: 'Account number',
@@ -156,6 +169,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
   onChanged: () => void | Promise<void>;
 }) {
   const [acknowledged, setAcknowledged] = React.useState(false);
+  const [chosenItemType, setChosenItemType] = React.useState<NegativeItemType | null>(null);
   const [possibleDuplicates, setPossibleDuplicates] = React.useState<PossibleDuplicateCharge[] | null>(null);
   const [confirmedDifferentAccount, setConfirmedDifferentAccount] = React.useState(false);
   const [rejecting, setRejecting] = React.useState(false);
@@ -168,6 +182,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
 
   React.useEffect(() => {
     setAcknowledged(false);
+    setChosenItemType(null);
     setPossibleDuplicates(null);
     setConfirmedDifferentAccount(false);
     setRejecting(false);
@@ -183,8 +198,15 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
     return found?.report_date ? formatDate(found.report_date) : 'date unknown';
   };
   const reviewable = charge.status === 'detected' || charge.status === 'needs_review';
+  const choices = charge.typeChoices && charge.typeChoices.length >= 2 ? charge.typeChoices : null;
+  const needsTypeChoice = reviewable && choices !== null;
+  const selectedChoice = needsTypeChoice && chosenItemType
+    ? choices.find((choice) => choice.itemType === chosenItemType) ?? null
+    : null;
   const duplicateCheckRequired = possibleDuplicates !== null;
   const reasonKey = reviewReasonOf(charge);
+  const secondReasonKey = secondReasonOf(charge);
+  const specificReasonKey = specificReasonOf(charge);
   const rejectedProof = isProofReportRejected(charge);
   const flagged = isOpenReinsertionFlag(charge);
   const signals = signalLines(charge);
@@ -208,6 +230,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
         } else if (outcome.refresh) {
           setPossibleDuplicates(null);
           setConfirmedDifferentAccount(false);
+          setChosenItemType(null);
         }
         if (outcome.refresh) await onChanged();
         return;
@@ -225,13 +248,14 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
       clientId,
       action: 'verify',
       acknowledgedFlag: acknowledged,
+      ...(selectedChoice ? { chosenItemType: selectedChoice.itemType } : {}),
       ...(confirmedDifferentAccount && possibleDuplicates ? { confirmedDifferentFrom: possibleDuplicates.map((dup) => dup.id) } : {}),
     });
     if (!result.ok) {
       return {
         ok: false,
         message: describeError(result.body),
-        refresh: ['STATUS_CHANGED', 'INVALID_TRANSITION'].includes(result.body.code ?? ''),
+        refresh: ['STATUS_CHANGED', 'INVALID_TRANSITION', 'ITEM_TYPE_NOT_ALLOWED', 'ITEM_TYPE_REQUIRED'].includes(result.body.code ?? ''),
         possibleDuplicates: result.body.code === 'POSSIBLE_DUPLICATE_CHARGE' ? (result.body.possible_duplicates ?? []) : undefined,
       };
     }
@@ -265,26 +289,38 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
 
   const voidInvoice = voidInvoiceId ? invoices.find((candidate) => candidate.id === voidInvoiceId) : undefined;
   const canSettle = hasOpenCredit(charge);
+  const pendingTypeChoice = needsTypeChoice && !selectedChoice;
+  const shownType = selectedChoice ? selectedChoice.itemType : charge.itemType;
+  const shownAmountCents = selectedChoice ? selectedChoice.amountCents : charge.amountCents;
+  const dialogTitle = pendingTypeChoice
+    ? `${charge.creditorName}, ${bureauName(charge.bureau)}`
+    : `${charge.creditorName}, ${ITEM_TYPE_LABEL[shownType]}, ${bureauName(charge.bureau)}`;
+  const dialogDescription = pendingTypeChoice
+    ? `Round ${charge.disputeRound} · Type and price to be chosen · ${charge.accountNumberMasked ?? 'No account number'}`
+    : `Round ${charge.disputeRound} · ${formatCurrency(shownAmountCents)} · ${charge.accountNumberMasked ?? 'No account number'}`;
+  const firstWarning = charge.status === 'needs_review' && reasonKey && reasonKey !== 'proof_report_rejected'
+    ? reviewReasonText(reasonKey, choices !== null)
+    : undefined;
+  const secondWarning = charge.status === 'needs_review' && secondReasonKey
+    ? reviewReasonText(secondReasonKey, choices !== null)
+    : undefined;
+  const specificWarning = charge.status === 'needs_review' && specificReasonKey
+    ? backfillSpecificText(specificReasonKey, choices !== null)
+    : undefined;
 
   return (
     <Dialog
       size="lg"
-      title={`${charge.creditorName}, ${ITEM_TYPE_LABEL[charge.itemType]}, ${bureauName(charge.bureau)}`}
-      description={`Round ${charge.disputeRound} · ${formatCurrency(charge.amountCents)} · ${charge.accountNumberMasked ?? 'No account number'}`}
+      title={dialogTitle}
+      description={dialogDescription}
       onClose={onClose}
     >
       {rejectedProof && (
         <Warning>Proof report rejected. The report this deletion was based on was rejected in parser review, so the deletion may not be real.</Warning>
       )}
-      {charge.status === 'needs_review' && reasonKey && reasonKey !== 'proof_report_rejected' && REVIEW_REASON_TEXT[reasonKey] && (
-        <Warning>{REVIEW_REASON_TEXT[reasonKey]}</Warning>
-      )}
-      {charge.status === 'needs_review' && secondReasonOf(charge) && REVIEW_REASON_TEXT[secondReasonOf(charge)!] && (
-        <Warning>{REVIEW_REASON_TEXT[secondReasonOf(charge)!]}</Warning>
-      )}
-      {charge.status === 'needs_review' && specificReasonOf(charge) && BACKFILL_SPECIFIC_TEXT[specificReasonOf(charge)!] && (
-        <Warning>{BACKFILL_SPECIFIC_TEXT[specificReasonOf(charge)!]}</Warning>
-      )}
+      {firstWarning && <Warning>{firstWarning}</Warning>}
+      {secondWarning && <Warning>{secondWarning}</Warning>}
+      {specificWarning && <Warning>{specificWarning}</Warning>}
       {charge.matchSignalsUnreadable && (
         <Warning>The match evidence for this deletion cannot be read, so it cannot be verified. Reject it, or have the record repaired first.</Warning>
       )}
@@ -304,7 +340,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
           <p className="text-muted-foreground">Report dated {reportDate(charge.baselineReportId)}</p>
           <p>{charge.creditorName}</p>
           <p>{charge.accountNumberMasked ?? 'No account number'}</p>
-          <p>{ITEM_TYPE_LABEL[charge.itemType]} on {bureauName(charge.bureau)}</p>
+          <p>{pendingTypeChoice ? `Type and price to be chosen (${bureauName(charge.bureau)})` : `${ITEM_TYPE_LABEL[shownType]} on ${bureauName(charge.bureau)}`}</p>
           {corrections.length > 0 && (
             <ul className="space-y-1 text-muted-foreground" aria-label="Staff corrections">
               {corrections.map((correction) => <li key={correction.field}>{correctionLine(correction)}</li>)}
@@ -328,6 +364,27 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
           )}
         </section>
       </div>
+
+      {needsTypeChoice && !rejecting && (
+        <fieldset className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-sm">
+          <legend className="px-1 font-medium text-foreground">Which type sets the price?</legend>
+          <div className="space-y-2">
+            {choices.map((choice) => (
+              <label key={choice.itemType} className="flex min-h-10 cursor-pointer items-center gap-2 rounded-md px-2 py-1 hover:bg-muted/60">
+                <input
+                  type="radio"
+                  name={`charge-type-${charge.id}`}
+                  value={choice.itemType}
+                  checked={chosenItemType === choice.itemType}
+                  onChange={() => setChosenItemType(choice.itemType)}
+                  className="h-4 w-4 shrink-0"
+                />
+                <span className="min-w-0 break-words">{`${ITEM_TYPE_LABEL[choice.itemType]}, ${formatCurrency(choice.amountCents)}`}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
 
       {reviewable && !rejecting && (
         <label className="flex items-start gap-2 text-sm">
@@ -405,7 +462,10 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
         {reviewable && !rejecting && (
           <>
             <Button variant="outline" className="text-destructive" onClick={() => { setRejecting(true); setError(null); }}>Reject</Button>
-            <Button onClick={verify} disabled={busy || !acknowledged || charge.matchSignalsUnreadable || lacksProof(charge) || (duplicateCheckRequired && !confirmedDifferentAccount)}>
+            <Button
+              onClick={verify}
+              disabled={busy || !acknowledged || charge.matchSignalsUnreadable || lacksProof(charge) || pendingTypeChoice || (duplicateCheckRequired && !confirmedDifferentAccount)}
+            >
               {busy && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
               Verify deletion
             </Button>

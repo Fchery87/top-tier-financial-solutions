@@ -240,6 +240,7 @@ export function DeletionChargesPanel({ clientId, engagementId, charges, reports 
 
 function ChargeRow({ charge, onReview }: { charge: Charge; onReview: () => void }) {
   const reviewable = charge.status === 'detected' || charge.status === 'needs_review';
+  const pendingTypeChoice = reviewable && (charge.typeChoices?.length ?? 0) >= 2;
   const reason = reviewReasonOf(charge);
   const rejectedProof = isProofReportRejected(charge);
   return (
@@ -250,7 +251,9 @@ function ChargeRow({ charge, onReview }: { charge: Charge; onReview: () => void 
           {charge.accountNumberMasked && <span className="ml-2 font-mono text-xs text-muted-foreground">{charge.accountNumberMasked}</span>}
         </p>
         <p className="text-muted-foreground">
-          {ITEM_TYPE_LABEL[charge.itemType]} · {bureauName(charge.bureau)} · Round {charge.disputeRound} · {formatCurrency(charge.amountCents)}
+          {pendingTypeChoice
+            ? `${bureauName(charge.bureau)} · Round ${charge.disputeRound} · Type and price to be chosen`
+            : `${ITEM_TYPE_LABEL[charge.itemType]} · ${bureauName(charge.bureau)} · Round ${charge.disputeRound} · ${formatCurrency(charge.amountCents)}`}
         </p>
         <div className="flex flex-wrap gap-1">
           {charge.matchSignalsUnreadable && <Badge variant="danger">Match evidence unavailable</Badge>}

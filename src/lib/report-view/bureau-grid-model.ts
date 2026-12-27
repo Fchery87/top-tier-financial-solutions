@@ -64,7 +64,8 @@ export interface BureauGridAccount {
   disputes: Array<{ id: string; negativeItemId: string; bureau: string; round: number; status: string; outcome: string | null }>;
   corrections: Array<{ targetKind: 'credit_account' | 'negative_item'; targetId: string; field: string; original: string | null; corrected: string | null; by: string; at: string; reason: string }>;
   inNextRound: Array<{ negativeItemId: string; bureaus: SpecificBureau[] }>;
-  deletionCharges: Array<{ id: string; bureau: string; status: string; amountCents: number }>;
+  /** A null amount means staff have not yet chosen the item type that sets the price. */
+  deletionCharges: Array<{ id: string; bureau: string; status: string; amountCents: number | null }>;
 }
 
 export interface GridSummary { negativesByBureau: Record<SpecificBureau, number>; disputed: number; deleted: number; inNextRound: number }
@@ -81,7 +82,7 @@ export interface BureauGridInput {
   timelineFindings: GridFindingInput[];
   crossBureauFindings: GridFindingInput[];
   nextRound: Array<{ negativeItemId: string; bureaus: SpecificBureau[] }>;
-  deletionCharges: Array<{ id: string; negativeItemId: string | null; bureau: string; status: string; amountCents: number }>;
+  deletionCharges: Array<{ id: string; negativeItemId: string | null; bureau: string; status: string; amountCents: number | null }>;
   suggestedReasonCodes: Record<string, string | null>;
   actorNames: Record<string, string>;
 }

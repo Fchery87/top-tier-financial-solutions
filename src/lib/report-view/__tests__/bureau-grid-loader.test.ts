@@ -84,6 +84,28 @@ describe('loadBureauGrid', () => {
     expect(grid!.summary).toEqual({ negativesByBureau: { transunion: 1, experian: 0, equifax: 0 }, disputed: 1, deleted: 1, inNextRound: 0 });
   });
 
+  it('leaves out the amount of a charge until staff choose the type that sets its price', async () => {
+    const choices = (list: unknown) => JSON.stringify({ kind: 'gone', typeChoices: list });
+    const two = choices([{ itemType: 'collection', amountCents: 7500 }, { itemType: 'charge_off', amountCents: 9000 }]);
+    const charge = (id: string, status: string, matchSignals: string | null) => ({ id, negativeItemId: 'n-1', bureau: 'transunion', status, amountCents: 7500, matchSignals });
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'r-1' }]))
+      .mockReturnValueOnce(queryChain([accountRow({ id: 'a-tu' })]))
+      .mockReturnValueOnce(queryChain([negativeRow({ id: 'n-1', creditAccountId: 'a-tu', onTransunion: true })]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce(queryChain([
+        charge('waiting', 'needs_review', two), charge('chosen', 'verified', two), charge('one-type', 'needs_review', '{"kind":"gone"}'),
+        charge('none', 'needs_review', null), charge('unreadable', 'needs_review', choices('broken')),
+      ]));
+
+    const { loadBureauGrid } = await import('@/lib/report-view/bureau-grid');
+    const { deletionCharges } = (await loadBureauGrid('c-1', 'r-1'))!.accounts[0];
+
+    expect(Object.fromEntries(deletionCharges.map((row) => [row.id, row.amountCents]))).toEqual({ waiting: null, chosen: 7500, 'one-type': 7500, none: 7500, unreadable: 7500 });
+    // The match evidence itself never reaches the page.
+    expect(JSON.stringify(deletionCharges)).not.toContain('typeChoices');
+  });
+
   it('marks items in the draft round of the engagement that adds from this report go into', async () => {
     const tu = accountRow({ id: 'a-tu' });
     const item = negativeRow({ id: 'n-1', creditAccountId: 'a-tu', onTransunion: true });

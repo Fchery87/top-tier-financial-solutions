@@ -83,6 +83,31 @@ describe('runBackfillDetection', () => {
     await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 0, skipped: [{ disputeId: 'd1', reason: 'baseline_report_under_review' }] });
   });
 
+  it('stores encrypted typeChoices on backfill when an account has 2+ negative item types at the bureau, even alongside legacy invoices', async () => {
+    const legacyInvoice = { id: 'i1', invoiceNumber: 'INV-1', disputeRound: null, status: 'paid', issuedAt: new Date('2024-02-01'), createdAt: new Date('2024-01-20') };
+    pricesMock.mockResolvedValue({ deletion: { collection: 15000, charge_off: 22000, other: 10000 } });
+    arrange(
+      [{ id: 'd1', responseReceivedAt: new Date('2024-03-10') }],
+      [candidateRows, [account], [item, { ...item, id: 'n2', itemType: 'charge_off' }], [], []],
+      [],
+      [legacyInvoice],
+    );
+    const insert = queryChain([{ id: 'x' }]);
+    dbMock.insert.mockReturnValue(insert);
+    const { runBackfillDetection } = await import('@/lib/deletion-detection');
+    await expect(runBackfillDetection(input)).resolves.toEqual({ result: 'ran', created: 1, skipped: [] });
+    const { readableMatchSignals } = await import('@/lib/db-encryption');
+    const written = insert.values.mock.calls[0][0];
+    expect(JSON.parse(readableMatchSignals(written.matchSignals)!)).toMatchObject({
+      reason: 'backfill_without_report',
+      legacyInvoiceNumbers: ['INV-1'],
+      typeChoices: [
+        { itemType: 'collection', amountCents: 15000 },
+        { itemType: 'charge_off', amountCents: 22000 },
+      ],
+    });
+  });
+
   it('creates a needs_review charge without proof when no approved report follows the response', async () => {
     arrange([{ id: 'd1', responseReceivedAt: new Date('2024-02-10') }], [candidateRows, [account], [item], [], []]);
     const insert = queryChain([{ id: 'x' }]);

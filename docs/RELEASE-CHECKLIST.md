@@ -6,13 +6,15 @@ Work through this once, before the first real client. [DEPLOY.md](DEPLOY.md) cov
 
 - [ ] Take a Neon snapshot of `production`.
 - [ ] Stop the old version first if it is running anywhere: the app, workers and cron jobs. The old and new versions must not run together once `0076` is applied.
-- [ ] Rehearse migrations `0071` to `0076` on a fresh branch made from `production`, then apply them with `npm run db:migrate:verbose`. Production was at `0070` on 2026-12-19. The code on `main` needs all six.
+- [x] Rehearse migrations `0071` to `0076` on a fresh branch made from `production`, then apply them with `npm run db:migrate:verbose`. Done on 2026-12-26. The code on `main` needs all six.
 - [ ] After the new code is serving traffic, dry-run and then run `npm run security:rotate-encryption`. A second dry run must report `rotated=0`. Order matters: see [DATABASE.md](DATABASE.md).
 - [ ] Do not roll the code back past that deploy once it has served traffic: new saves are encrypted at once, and older code cannot read them. Fix forward or restore the snapshot.
 - [ ] Regenerate the four draft disputes in production, or delete them. Their wording is older than the current letter rules.
 
 ## Settings on the host
 
+- [ ] The host accepts request bodies a little over 10 MB. Reports, evidence, bureau letters and portal documents (up to 10 MB each) go through the app server, not straight to storage.
+- [ ] The host can send a 64 MB response. A merged dispute packet can be that large. If the limit is lower, download smaller rounds.
 - [ ] `DATABASE_URL` points at the Neon `production` branch. Staging has its own branch.
 - [ ] `ENCRYPTION_KEY` (or the keyring) is the same one that encrypted the current data. A new key makes the stored client data unreadable. Keep a copy in a password manager.
 - [ ] `BETTER_AUTH_SECRET`, `BETTER_AUTH_BASE_URL` and `NEXT_PUBLIC_APP_URL` are set for that environment.
@@ -29,7 +31,7 @@ Work through this once, before the first real client. [DEPLOY.md](DEPLOY.md) cov
 - [ ] The first super admin exists (`npm run security:bootstrap-super-admin` on an empty database), has two-step sign-in on, and has saved the backup codes. A second person knows how to run `npm run security:reset-mfa`.
 - [ ] `BOOTSTRAP_SUPER_ADMIN_TOKEN` and its password are removed from the host afterwards.
 - [ ] Company address and phone number are entered under Settings -> Company Details (required before sending agreements).
-- [ ] The price list is entered under Fee Schedules. Online payments stay off until issue #103 is closed.
+- [ ] The price list is entered under Fee Schedules. Online payments stay off until the owner decides to turn them on.
 - [ ] The agreement template is reviewed and active before the first client signs.
 - [ ] Saved agreement templates that still contain the date-of-birth or SSN placeholders are refused at sending and must be updated, and agreements sent before this release with unfilled text must be cancelled and sent again.
 - [ ] The "Request Reminder" email template is active. Without it, open requests go straight to staff.

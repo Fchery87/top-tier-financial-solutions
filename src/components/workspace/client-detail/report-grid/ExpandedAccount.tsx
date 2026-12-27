@@ -121,7 +121,7 @@ function Items({ account }: { account: BureauGridAccount }) {
         ))}
         {account.deletionCharges.map((charge) => (
           <li key={charge.id} className="text-muted-foreground">
-            Deletion charge, {bureauName(charge.bureau)}: {formatCurrency(charge.amountCents)}, {words(charge.status)}
+            Deletion charge, {bureauName(charge.bureau)}: {charge.amountCents === null ? 'price to be chosen' : formatCurrency(charge.amountCents)}, {words(charge.status)}
           </li>
         ))}
       </ul>

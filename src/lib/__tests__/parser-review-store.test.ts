@@ -154,6 +154,31 @@ describe('parser review store', () => {
     expect(actions).toEqual(expect.arrayContaining(['deletion_charge_needs_review', 'deletion_charge_proof_report_rejected', 'parser_review_rejected']));
   });
 
+  it('keeps typeChoices when rejecting a proof report rewrites matchSignals', async () => {
+    const typeChoices = [
+      { itemType: 'collection', amountCents: 15000 },
+      { itemType: 'charge_off', amountCents: 20000 },
+    ];
+    dbMock.select
+      .mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'approved' })]))
+      .mockReturnValueOnce(queryChain([
+        { id: 'dc1', status: 'needs_review', matchSignals: JSON.stringify({ kind: 'gone', reviewReason: 'item_types_disagree', typeChoices }) },
+      ]));
+    const update = queryChain([{ id: 'dc1' }]);
+    dbMock.update.mockReturnValue(update);
+    dbMock.insert.mockReturnValue(queryChain(undefined));
+    const { reviewParserReport } = await import('@/lib/parser-review-store');
+    await expect(reviewParserReport({ reportId: 'r1', decision: 'reject', actorUserId: 'u1', now })).resolves.toMatchObject({ result: 'updated', parserReviewStatus: 'rejected' });
+    const { readableMatchSignals } = await import('@/lib/db-encryption');
+    const chargeSet = update.set.mock.calls.map((call) => call[0]).find((value) => value.matchSignals);
+    expect(JSON.parse(readableMatchSignals(chargeSet.matchSignals)!)).toMatchObject({
+      kind: 'gone',
+      reviewReason: 'item_types_disagree',
+      proofReportRejected: true,
+      typeChoices,
+    });
+  });
+
   it('refuses to reject a report that a verified or invoiced charge cites', async () => {
     dbMock.select
       .mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'approved' })]))

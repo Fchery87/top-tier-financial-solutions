@@ -1,6 +1,7 @@
 import type { NegativeItemType } from '@/db/schema';
 import type { SpecificBureau } from '@/lib/tradeline-matching';
 import type { FeePrices } from '@/lib/fee-terms';
+import type { TypeChoice } from '@/lib/deletion-type-choices';
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; body: ApiErrorBody };
 
@@ -53,6 +54,7 @@ export interface Charge {
   proofKind: 'report_absence' | 'bureau_letter';
   matchConfidence: number | null;
   matchSignals: Record<string, unknown> | null;
+  typeChoices?: TypeChoice[];
   matchSignalsUnreadable?: boolean;
   baselineReportId: string | null;
   proofReportId: string | null;
@@ -108,6 +110,7 @@ export const reviewCharge = (
     action: 'verify' | 'reject';
     reason?: string;
     acknowledgedFlag?: boolean;
+    chosenItemType?: NegativeItemType;
     confirmedDifferentFrom?: string[];
   },
 ) =>
@@ -196,6 +199,8 @@ const MESSAGES: Record<string, string> = {
   STATUS_CHANGED: 'This charge changed while you were looking at it. The list has been refreshed; review it again.',
   NOT_PAY_PER_DELETE: 'This client is not billed per deletion.',
   ACKNOWLEDGEMENT_REQUIRED: 'Confirm you checked the flagged signal before verifying.',
+  ITEM_TYPE_REQUIRED: 'This account has more than one type. Choose which one sets the price.',
+  ITEM_TYPE_NOT_ALLOWED: 'That type was not on this account at this bureau. The list has been refreshed; choose again.',
   INVALID_TRANSITION: 'This charge can no longer be changed that way. The list has been refreshed.',
   NOTHING_TO_BILL: 'There are no verified deletions left to bill.',
   ROUND_ALREADY_INVOICED: 'This round already has an invoice.',

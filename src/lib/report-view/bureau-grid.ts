@@ -5,7 +5,8 @@ import { creditAccounts, creditReports, deletionCharges, disputeOutcomes, disput
 import { analyzeNegativeItem } from '@/lib/ai-letter-generator';
 import { loadComparableTradelines } from '@/lib/cross-bureau-loader';
 import { findCrossBureauMismatches } from '@/lib/cross-bureau-findings';
-import { decryptCreditAccountData, decryptNegativeItemData, readableAccountRemarks } from '@/lib/db-encryption';
+import { decryptCreditAccountData, decryptNegativeItemData, readableAccountRemarks, readableMatchSignals } from '@/lib/db-encryption';
+import { typeChoicesOf } from '@/lib/deletion-type-choices';
 import { loadTimelineFindings } from '@/lib/item-timeline-loader';
 import { loadClientResidenceState } from '@/lib/letter-consumer-identity';
 import { loadDraftCycle, roundEngagementFor } from '@/lib/next-round-store';
@@ -29,6 +30,18 @@ const decryptAccount = (row: CreditAccountRow) => {
   return row.remarks !== undefined ? { ...decrypted, remarks: readableAccountRemarks(row.remarks) } : decrypted;
 };
 const decryptItem = (row: NegativeItemRow) => decryptNegativeItemData(row as unknown as Record<string, unknown>) as unknown as NegativeItemRow;
+
+/** Staff still have to choose which item type sets this charge's price, so its stored amount is only a placeholder. */
+function awaitsTypeChoice(charge: { status: string; matchSignals: string | null }): boolean {
+  if (charge.status !== 'detected' && charge.status !== 'needs_review') return false;
+  try {
+    return typeChoicesOf(JSON.parse(readableMatchSignals(charge.matchSignals) ?? 'null')) !== null;
+  } catch {
+    // The billing tab reports unreadable evidence and refuses to verify it.
+    return false;
+  }
+}
+
 const iso = (date: Date | null) => date?.toISOString() ?? null;
 
 /** The reason the wizard's auto-select analysis would pick first for this item, on effective values. */
@@ -115,7 +128,7 @@ export const loadBureauGrid = cache(async (clientId: string, reportId: string): 
         .from(disputes)
         .where(and(eq(disputes.clientId, clientId), inArray(disputes.negativeItemId, itemIds)))
         .orderBy(asc(disputes.round), asc(disputes.createdAt)),
-      db.select({ id: deletionCharges.id, negativeItemId: deletionCharges.negativeItemId, bureau: deletionCharges.bureau, status: deletionCharges.status, amountCents: deletionCharges.amountCents })
+      db.select({ id: deletionCharges.id, negativeItemId: deletionCharges.negativeItemId, bureau: deletionCharges.bureau, status: deletionCharges.status, amountCents: deletionCharges.amountCents, matchSignals: deletionCharges.matchSignals })
         .from(deletionCharges)
         .where(and(eq(deletionCharges.clientId, clientId), inArray(deletionCharges.negativeItemId, itemIds))),
     ]);
@@ -143,7 +156,7 @@ export const loadBureauGrid = cache(async (clientId: string, reportId: string): 
     timelineFindings: timelineFindings.map(timelineFindingInput),
     // Entries for items of other reports simply match no row here.
     nextRound,
-    deletionCharges: chargeRows,
+    deletionCharges: chargeRows.map(({ matchSignals, ...charge }) => ({ ...charge, amountCents: awaitsTypeChoice({ status: charge.status, matchSignals }) ? null : charge.amountCents })),
     suggestedReasonCodes: suggestReasonCodes(base, clientState),
     actorNames: Object.fromEntries(actorRows.map((row) => [row.id, row.name])),
   });

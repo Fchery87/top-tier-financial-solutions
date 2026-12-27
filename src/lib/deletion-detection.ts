@@ -12,6 +12,7 @@ import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { isHeldReparse } from '@/lib/report-hold';
 import { BillingEvidenceError, billingIdentity, billingOptionalIdentity, lockBillingEvidence, reportVersion } from '@/lib/billing-evidence';
 import { candidateIdentity, classifyDeletion, compareLetters, compareMaskedDigits, sentAfterRemoval, type MatchRow } from '@/lib/deletion-matching';
+import { buildTypeChoices } from '@/lib/deletion-type-choices';
 import { deletionPriceFor, type FeePrices } from '@/lib/fee-terms';
 import { MATCHING_FIELDS } from '@/lib/report-view/correction-fields';
 import { liveCorrections, type CorrectionRecord } from '@/lib/report-view/corrections';
@@ -42,8 +43,8 @@ export interface DetectionCandidate {
   siblingItemIds?: string[];
   /** This bureau reported the account, but no stored item says it was negative there, so staff must check the charge. */
   notNegativeAtBureau?: boolean;
-  /** Several stored items of this account were negative at this bureau with different types, so staff must check the price. */
-  itemTypesDisagree?: boolean;
+  /** Distinct negative item types for this account at this bureau, in stored order; set only when more than one. */
+  itemTypes?: NegativeItemType[];
   /** The report has no grouping key, and this bureau's row only looks like the disputed account, so staff must check it. */
   joinedWithoutKey?: boolean;
 }
@@ -167,6 +168,8 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
     if (!facts.prices) { skip('fee_terms_not_locked'); continue; }
     const amountCents = deletionPriceFor(facts.prices, candidate.itemType);
     if (!Number.isInteger(amountCents) || amountCents <= 0) { skip('fee_terms_not_locked'); continue; }
+    const typeChoices = buildTypeChoices(candidate.itemTypes, facts.prices);
+    if (typeChoices === 'invalid_price') { skip('fee_terms_not_locked'); continue; }
 
     const { identity, computed, isIn } = candidateIdentity(candidate);
     const claimed = planned.get(identity);
@@ -182,7 +185,7 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
 
     const manual = candidate.manual === true;
     const notNegative = candidate.notNegativeAtBureau === true;
-    const typesDisagree = candidate.itemTypesDisagree === true;
+    const typesDisagree = typeChoices !== null;
     const detected = result.kind === 'gone' && computed && !preTerms && !manual && !notNegative && !typesDisagree && !joined;
     // The last reason is the one shown; the one before it is kept as evidence.
     const reviewReasons = [
@@ -205,6 +208,7 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
         ...result,
         ...(priorReviewReason ? { priorReviewReason } : {}),
         ...(reviewReason ? { reviewReason } : {}),
+        ...(typeChoices ? { typeChoices } : {}),
         proofReportId: facts.proofReport.id,
         accountNumberCompared: candidate.baseline.accountNumber,
         ...correctionsEntry(facts.corrections?.[candidate.baseline.id]),
@@ -475,13 +479,14 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
       let item: { id: string; itemType: NegativeItemType } = { id: row.negativeItemId, itemType: row.itemType };
       let siblingItemIds = [row.negativeItemId];
       let notNegativeAtBureau = false;
-      let itemTypesDisagree = false;
+      let itemTypes: NegativeItemType[] | undefined;
       if (parsedRaw) {
         if (!itemsByReport.has(row.baselineReportId)) itemsByReport.set(row.baselineReportId, await loadReportItems(row.baselineReportId));
         const siblings = (itemsByReport.get(row.baselineReportId) ?? []).filter((entry) => entry.id === row.negativeItemId || (entry.creditAccountId && accountIds.has(entry.creditAccountId)));
         const negativeHere = siblings.filter((entry) => itemNegativeAt(entry, bureau, parsedRaw.id));
         item = negativeHere[0] ?? siblings[0] ?? item;
-        itemTypesDisagree = new Set(negativeHere.map((entry) => entry.itemType)).size > 1;
+        const distinctTypes = [...new Set(negativeHere.map((entry) => entry.itemType))];
+        if (distinctTypes.length > 1) itemTypes = distinctTypes;
         siblingItemIds = [...new Set([row.negativeItemId, ...siblings.map((entry) => entry.id)])];
         notNegativeAtBureau = negativeHere.length === 0;
       }
@@ -527,7 +532,7 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
         ...(row.outcome === 'deleted' && row.responseReceivedAt ? { answeredDeleted: true } : {}),
         ...(manual ? { manual: true } : {}),
         ...(notNegativeAtBureau ? { notNegativeAtBureau: true } : {}),
-        ...(itemTypesDisagree ? { itemTypesDisagree: true } : {}),
+        ...(itemTypes ? { itemTypes } : {}),
         ...(joined ? { joinedWithoutKey: true } : {}),
       };
     }
@@ -1027,6 +1032,8 @@ export function planBackfillWithoutReport(input: { candidate: DetectionCandidate
   if (!input.prices) return { skip: 'fee_terms_not_locked' };
   const amountCents = deletionPriceFor(input.prices, input.candidate.itemType);
   if (!Number.isInteger(amountCents) || amountCents <= 0) return { skip: 'fee_terms_not_locked' };
+  const typeChoices = buildTypeChoices(input.candidate.itemTypes, input.prices);
+  if (typeChoices === 'invalid_price') return { skip: 'fee_terms_not_locked' };
   const { identity, isIn } = candidateIdentity(input.candidate);
   if (isIn(input.existingIdentities)) return { skip: 'already_charged' };
   return {
@@ -1041,8 +1048,9 @@ export function planBackfillWithoutReport(input: { candidate: DetectionCandidate
         reason: 'backfill_without_report',
         reviewReason: 'backfill_without_report',
         source: 'backfill',
+        ...(typeChoices ? { typeChoices } : {}),
         accountNumberCompared: input.candidate.baseline.accountNumber,
-        ...(input.candidate.joinedWithoutKey ? { priorReviewReason: 'joined_without_key' } : input.candidate.manual ? { priorReviewReason: 'manual_item' } : input.candidate.notNegativeAtBureau ? { priorReviewReason: 'not_negative_at_bureau' } : {}),
+        ...(input.candidate.joinedWithoutKey ? { priorReviewReason: 'joined_without_key' } : input.candidate.manual ? { priorReviewReason: 'manual_item' } : input.candidate.notNegativeAtBureau ? { priorReviewReason: 'not_negative_at_bureau' } : typeChoices ? { priorReviewReason: 'item_types_disagree' } : {}),
         ...correctionsEntry(input.corrections),
       }),
     },

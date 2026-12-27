@@ -31,6 +31,7 @@ import {
   sentAfterRemoval,
 } from '@/lib/deletion-matching';
 import { validateProofFile } from '@/lib/deletion-proof-file';
+import { buildTypeChoices, typeChoicesOf, type TypeChoice } from '@/lib/deletion-type-choices';
 import { deletionPriceFor } from '@/lib/fee-terms';
 import { deleteFromR2, uploadToR2 } from '@/lib/r2-storage';
 import { decideRoundReady } from '@/lib/round-invoice';
@@ -147,6 +148,8 @@ export async function reviewCharge(input: {
   action: 'verify' | 'reject';
   reason: string | null;
   acknowledgedFlag: boolean;
+  /** Type chosen by staff when the account had more than one negative item type at this bureau. */
+  chosenItemType?: NegativeItemType;
   /** Ids of the possible duplicates staff were shown and confirmed are other accounts. */
   confirmedDifferentFrom?: readonly string[];
   actorUserId: string;
@@ -186,6 +189,8 @@ export async function reviewCharge(input: {
           bureau: deletionCharges.bureau,
           creditorName: deletionCharges.creditorName,
           accountNumberMasked: deletionCharges.accountNumberMasked,
+          itemType: deletionCharges.itemType,
+          amountCents: deletionCharges.amountCents,
           disputeRound: deletionCharges.disputeRound,
           status: deletionCharges.status,
           matchSignals: deletionCharges.matchSignals,
@@ -200,6 +205,7 @@ export async function reviewCharge(input: {
       if (!decision.ok) throw new Refused(refuse(REVIEW_STATUS[decision.code], decision.code, decision.error));
 
       let possibleDuplicateIds: string[] = [];
+      let selectedChoice: TypeChoice | null = null;
       if (input.action === 'verify') {
         const eligible = await assertPayPerDeleteEngagement(charge.serviceEngagementId, charge.clientId);
         if (!eligible.ok) {
@@ -213,8 +219,10 @@ export async function reviewCharge(input: {
           throw new Refused(refuse(409, proof.reason === 'charge_not_found' ? 'CHARGE_NOT_FOUND' : 'PROOF_REPORT_NOT_APPROVED', 'The report that proves this deletion is no longer approved'));
         }
         let evidence: Record<string, unknown> | null;
+        let choices: TypeChoice[] | null;
         try {
           evidence = parseSignals(charge.matchSignals);
+          choices = typeChoicesOf(evidence);
         } catch (error) {
           logServerEvent({ level: 'error', event: 'deletion_charge.match_signals_unreadable', resourceType: 'deletion_charge', resourceId: charge.id, error });
           throw new Refused(refuse(409, 'MATCH_EVIDENCE_UNREADABLE', 'The match evidence for this deletion cannot be read, so it cannot be verified. Reject it, or have the record repaired first'));
@@ -222,6 +230,18 @@ export async function reviewCharge(input: {
         const flagged = evidence?.proofReportRejected === true;
         if (flagged && !input.acknowledgedFlag) {
           throw new Refused(refuse(400, 'ACKNOWLEDGEMENT_REQUIRED', 'The proof report was rejected; confirm you checked the flagged signal before verifying'));
+        }
+        if (choices) {
+          if (!input.chosenItemType) {
+            throw new Refused(refuse(400, 'ITEM_TYPE_REQUIRED', 'This account has more than one type. Choose which one sets the price'));
+          }
+          const matched = choices.find((choice) => choice.itemType === input.chosenItemType);
+          if (!matched) {
+            throw new Refused(refuse(400, 'ITEM_TYPE_NOT_ALLOWED', 'That type was not on this account at this bureau. Reload and choose again'));
+          }
+          selectedChoice = matched;
+        } else if (input.chosenItemType !== undefined) {
+          throw new Refused(refuse(400, 'ITEM_TYPE_NOT_ALLOWED', 'That type was not on this account at this bureau. Reload and choose again'));
         }
 
         // Read after locking the client's engagements so two concurrent verifications cannot both pass.
@@ -272,7 +292,14 @@ export async function reviewCharge(input: {
         .update(deletionCharges)
         .set(
           verify
-            ? { status: decision.next, verifiedById: input.actorUserId, verifiedAt: input.now, updatedAt: input.now }
+            ? {
+              status: decision.next,
+              // Leave negativeItemId and tradelineIdentity unchanged: they identify the account for duplicate checks.
+              ...(selectedChoice ? { itemType: selectedChoice.itemType, amountCents: selectedChoice.amountCents } : {}),
+              verifiedById: input.actorUserId,
+              verifiedAt: input.now,
+              updatedAt: input.now,
+            }
             : { status: decision.next, rejectedById: input.actorUserId, rejectionReason: encryptUserText(input.reason!.trim()), updatedAt: input.now },
         )
         .where(and(eq(deletionCharges.id, charge.id), eq(deletionCharges.status, charge.status)))
@@ -290,6 +317,16 @@ export async function reviewCharge(input: {
           ...(verify
             ? {
               acknowledged_flag: input.acknowledgedFlag,
+              ...(selectedChoice
+                ? {
+                  chosen_item_type: {
+                    from_item_type: charge.itemType,
+                    to_item_type: selectedChoice.itemType,
+                    from_amount_cents: charge.amountCents,
+                    to_amount_cents: selectedChoice.amountCents,
+                  },
+                }
+                : {}),
               ...(possibleDuplicateIds.length > 0
                 ? { confirmed_different_account: true, possible_duplicate_charge_ids: possibleDuplicateIds }
                 : {}),
@@ -368,6 +405,8 @@ export interface ChargeView {
   proofKind: 'report_absence' | 'bureau_letter';
   matchConfidence: number | null;
   matchSignals: unknown;
+  /** Priced item types on this account at this bureau when more than one disagreed. */
+  typeChoices?: TypeChoice[];
   /** The stored match evidence cannot be read. Verifying is refused until it can. */
   matchSignalsUnreadable?: true;
   baselineReportId: string | null;
@@ -383,9 +422,14 @@ export interface ChargeView {
 }
 
 /** For the list only: one charge whose evidence cannot be read is marked, and the others still show. */
-function listedSignals(chargeId: string, raw: string | null): Pick<ChargeView, 'matchSignals' | 'matchSignalsUnreadable'> {
+function listedSignals(chargeId: string, raw: string | null): Pick<ChargeView, 'matchSignals' | 'typeChoices' | 'matchSignalsUnreadable'> {
   try {
-    return { matchSignals: publicMatchSignals(parseSignals(raw)) };
+    const parsed = parseSignals(raw);
+    const typeChoices = typeChoicesOf(parsed);
+    return {
+      matchSignals: publicMatchSignals(parsed),
+      ...(typeChoices ? { typeChoices } : {}),
+    };
   } catch (error) {
     logServerEvent({ level: 'error', event: 'deletion_charge.match_signals_unreadable', resourceType: 'deletion_charge', resourceId: chargeId, error });
     return { matchSignals: null, matchSignalsUnreadable: true };
@@ -531,6 +575,8 @@ export async function recordLetterProof(input: {
     if (!candidate) return refuse(404, 'DISPUTE_NOT_FOUND', 'A selected item is not a disputed item in this client\'s engagement');
     const amountCents = deletionPriceFor(prices, candidate.itemType);
     if (!Number.isInteger(amountCents) || amountCents <= 0) return refuse(409, 'FEE_TERMS_NOT_LOCKED', 'Fee terms have no price for a selected item');
+    const typeChoices = buildTypeChoices(candidate.itemTypes, prices);
+    if (typeChoices === 'invalid_price') return refuse(409, 'FEE_TERMS_NOT_LOCKED', 'Fee terms have no price for a selected item');
 
     const { identity, computed, isIn } = candidateIdentity(candidate);
     // A letter sent before the fee terms gives way to a later one that can be billed, so it must not set the round.
@@ -549,7 +595,11 @@ export async function recordLetterProof(input: {
       && (baselineTime === undefined || Number.isNaN(baselineTime) || report.reportDate.getTime() > baselineTime);
 
     const reviewReasons: string[] = [];
-    const signals: Record<string, unknown> = { source: 'bureau_letter', accountNumberCompared: candidate.baseline.accountNumber };
+    const signals: Record<string, unknown> = {
+      source: 'bureau_letter',
+      accountNumberCompared: candidate.baseline.accountNumber,
+      ...(typeChoices ? { typeChoices } : {}),
+    };
     if (newer && report) {
       const result = classifyDeletion({ baseline: candidate.baseline, bureau: candidate.bureau, newRows: report.rows });
       if (result.kind === 'present') {
@@ -559,11 +609,12 @@ export async function recordLetterProof(input: {
         signals.classification = result;
       }
     }
+    const typesDisagree = typeChoices !== null;
     if (candidate.joinedWithoutKey) reviewReasons.push('joined_without_key');
     // A manual item has no parsed baseline to compare; staff check it by hand.
     if (candidate.manual) reviewReasons.push('manual_item');
     if (candidate.notNegativeAtBureau) reviewReasons.push('not_negative_at_bureau');
-    if (candidate.itemTypesDisagree) reviewReasons.push('item_types_disagree');
+    if (typesDisagree) reviewReasons.push('item_types_disagree');
     if (!computed && !candidate.manual) reviewReasons.push('no_tradeline_identity');
     // This letter would give way to a later one that can be billed, but one at this bureau could not be read.
     if (letterStanding(letterOf(candidate), guards) > 0 && unchecked.some((skip) => skip.reason === 'billing_evidence_unreadable' && skip.bureau === candidate.bureau)) {
@@ -571,7 +622,7 @@ export async function recordLetterProof(input: {
     }
     // Settling the first question must not hide a second one, such as a doubtful price.
     if (reviewReasons[0]) signals.reviewReason = reviewReasons[0];
-    if (reviewReasons[1]) signals.priorReviewReason = candidate.itemTypesDisagree && reviewReasons[0] !== 'item_types_disagree' ? 'item_types_disagree' : reviewReasons[1];
+    if (reviewReasons[1]) signals.priorReviewReason = typesDisagree && reviewReasons[0] !== 'item_types_disagree' ? 'item_types_disagree' : reviewReasons[1];
     const status: LetterPlan['status'] = reviewReasons.length > 0 ? 'needs_review' : 'detected';
     const plan: LetterPlan = { candidate, identity, status, amountCents, matchSignals: JSON.stringify(signals) };
     // Two disputes on one tradeline are one charge; the earliest letter sent wins (then the earliest round).

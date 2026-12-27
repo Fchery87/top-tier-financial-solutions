@@ -143,6 +143,14 @@ describe('BureauGrid', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
   });
 
+  it('says a price is still to be chosen instead of showing an amount', async () => {
+    const charge = (id: string, amountCents: number | null) => ({ id, bureau: 'experian', status: 'needs_review', amountCents });
+    renderGrid({ accounts: [account(1, { deletionCharges: [charge('a', null), charge('b', 7500)] })] });
+    await userEvent.click(rowToggles()[0]);
+    expect(screen.getByText(/Deletion charge, Experian: price to be chosen/)).toBeInTheDocument();
+    expect(screen.getByText(/Deletion charge, Experian: \$75\.00/)).toBeInTheDocument();
+  });
+
   it('calls onAction with the action kind and account', async () => {
     const onAction = vi.fn<GridActionHandler>();
     const accounts = [midland(0)];
