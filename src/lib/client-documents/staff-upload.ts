@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 import { uploadClientDocument } from '@/lib/client-documents/store';
 import { contentMatchesDeclaredType, IDENTITY_UPLOAD_MIME_TYPES } from '@/lib/client-documents/file-safety';
 import { logServerEvent } from '@/lib/server-logger';
-import { hasDisallowedEncryptedInput, PLAIN_TEXT_INPUT_ERROR, readFormData, requiredFile } from '@/lib/request-validation';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR, readFormData, requiredFile } from '@/lib/request-validation';
 import { z } from 'zod';
 
 const identityDocumentTypeSchema = z.enum(identityDocTypeEnum.enumValues);
@@ -86,7 +86,7 @@ export async function handleStaffDocumentUpload(
     if (notes !== null && notes.length > 5_000) {
       return NextResponse.json({ error: 'Notes are too long' }, { status: 400 });
     }
-    if (hasDisallowedEncryptedInput(notes)) {
+    if (isRefusedUserText(notes)) {
       return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
     }
     if (file.name.trim().length === 0 || file.name.length > 255) {

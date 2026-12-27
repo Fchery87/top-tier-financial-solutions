@@ -4,7 +4,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
 import { bureauDiscrepancies, clients } from '@/db/schema';
 import { decryptBureauDiscrepancyData, encryptUserText } from '@/lib/db-encryption';
-import { hasDisallowedEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 import { eq, and, isNull } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -201,7 +201,7 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
-    if (hasDisallowedEncryptedInput(resolution)) {
+    if (isRefusedUserText(resolution)) {
       return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
     }
 

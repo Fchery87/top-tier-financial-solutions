@@ -20,7 +20,7 @@ import {
   readableOptionalText,
   UnreadableEncryptedInputError,
 } from '@/lib/db-encryption';
-import { hasDisallowedEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 import { isAnnualDisclosureDispute, lockAnnualDisclosureForSend } from '@/lib/disputes/annual-disclosure';
 import { recordLibraryOutcome } from '@/lib/letter-library-effectiveness';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
@@ -250,7 +250,7 @@ export async function PUT(
       expectedRevision,
     } = body;
 
-    if (hasDisallowedEncryptedInput(responseNotes) || hasDisallowedEncryptedInput(escalationReason)) {
+    if ([responseNotes, escalationReason, letterContent].some(isRefusedUserText)) {
       return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
     }
 

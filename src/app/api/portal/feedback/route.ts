@@ -7,7 +7,7 @@ import { randomUUID } from 'crypto';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
 import { encryptUserText, readableOptionalText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
-import { hasDisallowedEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 async function getAuthenticatedUser() {
   return getPortalSessionUser();
@@ -77,7 +77,7 @@ export async function POST(request: NextRequest) {
     if (rating < 1 || rating > 5) {
       return NextResponse.json({ error: 'Rating must be between 1 and 5' }, { status: 400 });
     }
-    if (hasDisallowedEncryptedInput(comment)) {
+    if (isRefusedUserText(comment)) {
       return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
     }
 

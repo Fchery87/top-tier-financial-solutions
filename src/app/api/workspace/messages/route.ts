@@ -9,7 +9,7 @@ import { logServerEvent } from '@/lib/server-logger';
 import { parsePagination } from '@/lib/pagination';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { encryptRequiredUserText, readableTextOrFallback, UNREADABLE_MESSAGE_TEXT, UnreadableEncryptedInputError } from '@/lib/db-encryption';
-import { hasDisallowedEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 // GET - List message threads or messages in a thread
 export async function GET(request: NextRequest) {
@@ -142,7 +142,7 @@ export async function POST(request: NextRequest) {
         { status: 400 },
       );
     }
-    if (hasDisallowedEncryptedInput(content)) {
+    if (isRefusedUserText(content)) {
       return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
     }
     const encryptedContent = encryptRequiredUserText(content, 'message');

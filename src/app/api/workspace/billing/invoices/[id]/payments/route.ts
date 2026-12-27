@@ -4,7 +4,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
 import { applyLedgerCommand } from '@/lib/billing-store';
 import { PAYMENT_METHODS, type PaymentMethod } from '@/lib/invoice-ledger';
-import { hasDisallowedEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 import { ledgerResponse, requestIp } from '../../ledger-response';
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -49,7 +49,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
 
   const notes = optionalText(body.notes);
-  if (hasDisallowedEncryptedInput(body.notes) || hasDisallowedEncryptedInput(notes)) {
+  if (isRefusedUserText(body.notes) || isRefusedUserText(notes)) {
     return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
   }
 

@@ -25,6 +25,7 @@ import {
 import { parseHtmlCreditReport } from './parsers/html-parser';
 import { hasDedicatedParser, isConfidentAnnualDisclosure } from './parsers/detect-source';
 import { PdfTooLargeError, ScannedPdfError } from './parsers/pdf-text';
+import { assertPlainReportText, EncryptedReportTextError } from './parsers/plain-report-text';
 import {
   isAccountNegative,
   calculateRiskLevel,
@@ -240,6 +241,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
     // R2 and parsing can stall. Only start replacing rows once the data is ready,
     // and lock the matching claim until all dependent writes have committed.
     const parsedData = await parseStoredCreditReport(report);
+    assertPlainReportText(parsedData);
     const now = new Date();
     const status = await db.transaction(async (tx) => {
       const [owner] = await tx.select().from(creditReports)
@@ -267,9 +269,9 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       lockLost();
       throw error;
     }
-    // An unsupported PDF (scanned, or too many pages) is a bad upload, not a server fault.
-    const unsupportedPdf = error instanceof ScannedPdfError || error instanceof PdfTooLargeError;
-    logServerEvent(unsupportedPdf
+    // An unsupported file (a scanned PDF, too many pages, encrypted text in a field) is a bad upload, not a server fault.
+    const unsupportedFile = error instanceof ScannedPdfError || error instanceof PdfTooLargeError || error instanceof EncryptedReportTextError;
+    logServerEvent(unsupportedFile
       ? { level: 'warn', event: 'server.lib.credit.analysis.unsupported_pdf', error }
       : { level: 'error', event: 'server.lib.credit.analysis.error', error });
     const refused = error instanceof ReparseConflict && (preloaded?.parseStatus === 'completed' || options.claimed);
@@ -277,7 +279,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       parseStatus: refused ? 'completed' : 'failed', parseStartedAt: null,
       ...(refused && options.claimed ? { parserReviewStatus: 'needs_review' } : {}),
       parseError: error instanceof ReparseConflict ? error.message
-        : unsupportedPdf ? error.code
+        : unsupportedFile ? error.code
           : 'Credit report processing failed',
     }).where(ownsLock).returning({ id: creditReports.id });
     if (failed.length === 0) lockLost();

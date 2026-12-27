@@ -8,7 +8,7 @@ import { logServerEvent } from '@/lib/server-logger';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { onAgreementCancelled, onAgreementExpired } from '@/lib/client-requests/hooks';
 import { encryptUserText, readableOptionalText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
-import { hasDisallowedEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 type AgreementStatus = (typeof agreementStatusEnum.enumValues)[number];
 const AGREEMENT_STATUSES: ReadonlySet<string> = new Set(agreementStatusEnum.enumValues);
@@ -139,7 +139,7 @@ export async function PUT(
         && (typeof cancellationReason !== 'string' || cancellationReason.length > 1000)) {
         return NextResponse.json({ error: 'Invalid cancellation reason' }, { status: 400 });
       }
-      if (hasDisallowedEncryptedInput(cancellationReason)) {
+      if (isRefusedUserText(cancellationReason)) {
         return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
       }
 

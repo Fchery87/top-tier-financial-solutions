@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { readJsonBody } from '@/lib/request-validation';
+import { noEncryptedInput, readJsonBody } from '@/lib/request-validation';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
@@ -21,7 +21,7 @@ interface RouteContext {
 }
 
 const editSchema = z.strictObject({
-  letterContent: z.string().min(1).max(100_000),
+  letterContent: noEncryptedInput(z.string().min(1).max(100_000)),
   expectedRevision: z.number().int().nonnegative().optional(),
   acknowledgeWarnings: z.boolean().default(false),
 });

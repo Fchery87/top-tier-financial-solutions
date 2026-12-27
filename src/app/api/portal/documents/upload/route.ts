@@ -17,7 +17,7 @@ import { onCreditReportImported } from '@/lib/client-requests/hooks';
 import { uploadLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { logServerEvent } from '@/lib/server-logger';
-import { hasDisallowedEncryptedInput, PLAIN_TEXT_INPUT_ERROR, readFormData, requiredFile } from '@/lib/request-validation';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR, readFormData, requiredFile } from '@/lib/request-validation';
 import { getPortalSessionUser } from '@/lib/portal-session';
 
 // How the internal review task names each stored document type.
@@ -67,7 +67,7 @@ async function postHandler(request: NextRequest) {
     if (notes.length > 5_000 || file.name.trim().length === 0 || file.name.length > 255) {
       return NextResponse.json({ error: 'Invalid document metadata' }, { status: 400 });
     }
-    if (hasDisallowedEncryptedInput(notes)) {
+    if (isRefusedUserText(notes)) {
       return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
     }
 

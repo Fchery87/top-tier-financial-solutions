@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { classifyCiphertextValue } from '@/lib/encryption';
 
-export const PLAIN_TEXT_INPUT_ERROR = 'Text cannot be an encrypted value or decryption placeholder';
+export const PLAIN_TEXT_INPUT_ERROR = 'Enter this as plain text';
 const DECRYPTION_FAILED_MARKER = '[decryption-failed]';
 
 function isDisallowedEncryptedInput(value: string): boolean {
@@ -20,9 +20,10 @@ export function noEncryptedInput<TSchema extends z.ZodType<string | null | undef
   );
 }
 
-/** Plain helper for FormData or hand-parsed routes: true when a value is disallowed encrypted input. */
-export function hasDisallowedEncryptedInput(value: unknown): boolean {
-  return typeof value === 'string' && isDisallowedEncryptedInput(value);
+/** For FormData or hand-parsed routes: true when an optional text value is not text at all, or is encrypted input. */
+export function isRefusedUserText(value: unknown): boolean {
+  if (value === null || value === undefined) return false;
+  return typeof value !== 'string' || isDisallowedEncryptedInput(value);
 }
 
 const MAXIMUM_JSON_DEPTH = 5;

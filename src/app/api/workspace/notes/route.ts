@@ -9,7 +9,7 @@ import { logServerEvent } from '@/lib/server-logger';
 import { parsePagination } from '@/lib/pagination';
 import { loadClientNotesFor } from '@/lib/client-workspace/loaders';
 import { encryptRequiredUserText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
-import { hasDisallowedEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 export async function GET(request: NextRequest) {
   const adminUser = await requireCapability('clients:read');
@@ -55,7 +55,7 @@ export async function POST(request: NextRequest) {
     if (!content || typeof content !== 'string' || !content.trim()) {
       return NextResponse.json({ error: 'Content is required' }, { status: 400 });
     }
-    if (hasDisallowedEncryptedInput(content)) {
+    if (isRefusedUserText(content)) {
       return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
     }
 

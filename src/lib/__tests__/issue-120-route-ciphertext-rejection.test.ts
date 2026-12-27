@@ -434,6 +434,46 @@ describe('Item 2: every request entry point refuses pasted valid ciphertext, dam
     }
   });
 
+  it('PUT /api/workspace/disputes/[id] refuses text fields that are not text, and an encrypted letter, before saving the letter', async () => {
+    tracker.store.tables.set(disputes, [{ id: 'disp-1', clientId: 'client-1', status: 'draft', sentAt: null, bureau: 'equifax' }]);
+    const { PUT } = await import('@/app/api/workspace/disputes/[id]/route');
+    for (const payload of [
+      { responseNotes: {}, letterContent: 'Updated letter' },
+      { escalationReason: 7, letterContent: 'Updated letter' },
+      { responseNotes: ['a'], letterContent: 'Updated letter' },
+      { letterContent: validCiphertext },
+    ]) {
+      const res = await PUT(new NextRequest('http://localhost/api/workspace/disputes/disp-1', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }), { params: Promise.resolve({ id: 'disp-1' }) });
+      expectClean400(res.status, await res.json());
+    }
+  });
+
+  it('PUT /api/workspace/disputes/[id]/letter refuses an encrypted letter', async () => {
+    const { PUT } = await import('@/app/api/workspace/disputes/[id]/letter/route');
+    const res = await PUT(new NextRequest('http://localhost/api/workspace/disputes/disp-1/letter', {
+      method: 'PUT',
+      body: JSON.stringify({ letterContent: validCiphertext }),
+    }), { params: Promise.resolve({ id: 'disp-1' }) });
+    expectClean400(res.status, await res.json());
+  });
+
+  it('refuses a feedback comment, note or message that is not text', async () => {
+    const feedback = await import('@/app/api/portal/feedback/route');
+    const notes = await import('@/app/api/workspace/notes/route');
+    const staffMessages = await import('@/app/api/workspace/messages/route');
+    const post = (body: object) => new NextRequest('http://localhost/x', { method: 'POST', body: JSON.stringify(body) });
+    for (const bad of [{ a: 1 }, 7, ['x']]) {
+      for (const response of [
+        await feedback.POST(post({ rating: 5, comment: bad })),
+        await notes.POST(post({ client_id: 'client-1', content: bad })),
+        await staffMessages.POST(post({ clientId: 'client-1', subject: 'Hi', content: bad })),
+      ]) expectClean400(response.status, await response.json());
+    }
+  });
+
   it('POST /api/workspace/disputes/discrepancies refuses pasted ciphertext in resolution', async () => {
     const { POST } = await import('@/app/api/workspace/disputes/discrepancies/route');
     for (const bad of [validCiphertext, damagedCiphertext, DECRYPTION_FAILED]) {
