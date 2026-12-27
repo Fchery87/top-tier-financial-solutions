@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { disputes } from '@/db/schema';
-import { readableLetterContent } from '@/lib/db-encryption';
+import { DECRYPTION_FAILED, readableLetterContent, readOptionalText } from '@/lib/db-encryption';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { buildLetterLintContextForDispute } from '@/lib/letter-lint-context';
@@ -128,12 +128,15 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       negativeItem = item || null;
     }
 
+    const storedAccountRead = readOptionalText(dispute.accountNumber);
     const lintContext = buildLetterLintContextForDispute({
       reasonCodes: parseReasonCodes(dispute.reasonCodes),
       storedCreditorName: dispute.creditorName,
       creditorName: negativeItem?.creditorName,
       originalCreditor: negativeItem?.originalCreditor,
-      accountNumber: dispute.accountNumber || await loadEffectiveAccountNumber(dispute.negativeItemId),
+      accountNumber: storedAccountRead.unreadable
+        ? DECRYPTION_FAILED
+        : storedAccountRead.value || await loadEffectiveAccountNumber(dispute.negativeItemId),
       bureau: dispute.bureau,
       letterContextSnapshot: dispute.letterContextSnapshot,
       escalationPath: dispute.escalationPath,

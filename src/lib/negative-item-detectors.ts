@@ -89,7 +89,8 @@ export function detectDuplicateLiability(items: DetectorInputItem[]): DetectedDu
     const creditorGroup = normalize(readableDecryptedValue(item.originalCreditor)) || normalize(readableDecryptedValue(item.creditorName));
     if (!creditorGroup) continue;
 
-    const last4 = item.accountNumber ? item.accountNumber.slice(-4) : '';
+    const readableAccount = readableDecryptedValue(item.accountNumber);
+    const last4 = readableAccount ? readableAccount.slice(-4) : '';
     const key = `${creditorGroup}|${normalize(last4)}`;
     const current = groups.get(key) || [];
     current.push(item);

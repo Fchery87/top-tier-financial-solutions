@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { desc, eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { encryptLetterContent, encryptOptionalText, readableCreditorName, readableLetterContent } from '@/lib/db-encryption';
+import { decryptDisputeData, encryptLetterContent, encryptOptionalText, readableCreditorName, readableLetterContent } from '@/lib/db-encryption';
 import { disputes, disputeLetterRevisions } from '@/db/schema';
 import { checkSuppliedLetter } from '@/lib/letter-lint-context';
 import type { LetterLintFinding } from '@/lib/letter-lint';
@@ -129,7 +129,12 @@ function parseLockedDispute(value: unknown): DisputeWorkflowRow | null {
     creditorName: readableCreditorName(getString(value.creditor_name)),
     storedCreditorName: getString(value.creditor_name),
     originalCreditor: readableCreditorName(getString(value.original_creditor)),
-    accountNumber: getString(value.account_number),
+    accountNumber: (() => {
+      const raw = getString(value.account_number);
+      if (!raw) return raw;
+      const decrypted = decryptDisputeData({ accountNumber: raw }).accountNumber;
+      return typeof decrypted === 'string' ? decrypted : null;
+    })(),
     bureau: getString(value.bureau),
     identityTheftFlag: value.identity_theft_flag === true,
     letterContextSnapshot: getString(value.letter_context_snapshot),

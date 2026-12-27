@@ -103,7 +103,9 @@ describe('persistGeneratedDisputeDraft', () => {
       creditorName: 'Example Bank',
       accountNumber: '****6789',
     });
-    expect(disputeValues.accountNumber).toBe('****6789');
+    const { decrypt, isCiphertextValue } = await import('@/lib/encryption');
+    expect(isCiphertextValue(disputeValues.accountNumber)).toBe(true);
+    expect(decrypt(disputeValues.accountNumber)).toBe('****6789');
 
     const revisionInsert = txMock.insert.mock.results[1]?.value;
     expect(revisionInsert.values.mock.calls[0]?.[0]).toMatchObject({

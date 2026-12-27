@@ -7,7 +7,8 @@ import { randomUUID } from 'crypto';
 import { getPortalSessionUser } from '@/lib/portal-session';
 import { headers } from 'next/headers';
 import { logServerEvent } from '@/lib/server-logger';
-import { DECRYPTION_FAILED } from '@/lib/db-encryption';
+import { DECRYPTION_FAILED, encryptAgreementContent, encryptUserText, readAgreementContent, readAgreementField } from '@/lib/db-encryption';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 import { decryptClientName } from '@/lib/client-display-identity';
 import { lockTermsForAgreement } from '@/lib/client-fee-terms-store';
 import { onAgreementExpired, onAgreementSigned } from '@/lib/client-requests/hooks';
@@ -72,6 +73,9 @@ export async function POST(request: NextRequest) {
     }
     if (typeof signatureData !== 'string' || signatureData.length > (signatureType === 'drawn' ? MAX_DRAWN_SIGNATURE_LENGTH : MAX_TYPED_SIGNATURE_LENGTH)) {
       return NextResponse.json({ error: 'Invalid signature' }, { status: 400 });
+    }
+    if (isRefusedUserText(signatureData)) {
+      return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
     }
     if (signatureType === 'drawn' && !DRAWN_SIGNATURE_PATTERN.test(signatureData)) {
       return NextResponse.json({ error: 'Invalid drawn signature' }, { status: 400 });
@@ -185,8 +189,25 @@ export async function POST(request: NextRequest) {
           return { kind: 'expired' as const, changed: expired.length > 0, at: now };
         }
 
+        // Decrypt the locked agreement content and fee terms snapshot byte-for-byte before checking placeholders or writing.
+        const contentRead = readAgreementContent(agreement.content);
+        const feeTermsRead = readAgreementField(agreement.feeTermsSnapshot);
+        if (contentRead.unreadable || feeTermsRead.unreadable) {
+          logServerEvent({
+            level: 'error',
+            event: 'server.app.api.portal.agreement.sign.unreadable',
+            resourceType: 'client_agreement',
+            resourceId: agreementId,
+          });
+          throw new SignRefusal(409, {
+            error: 'This agreement cannot be read right now and cannot be signed. Please ask our team to send you a new copy.',
+            code: 'AGREEMENT_UNREADABLE',
+          });
+        }
+        const plainContent = contentRead.value;
+
         // Check stored placeholders on the locked content before writing disclosures or signature.
-        const storedPlaceholders = extractAgreementPlaceholders(agreement.content);
+        const storedPlaceholders = extractAgreementPlaceholders(plainContent);
         const suppliedInitialFields = new Set(validatedInitials.map(([field]) => field));
         const missingInitials = storedPlaceholders.filter(
           (key) => ALLOWED_INITIAL_FIELDS.has(key) && !suppliedInitialFields.has(key),
@@ -199,7 +220,7 @@ export async function POST(request: NextRequest) {
           });
         }
 
-        if (hasUnfilledAgreementPlaceholders(agreement.content)) {
+        if (hasUnfilledAgreementPlaceholders(plainContent)) {
           throw new SignRefusal(409, {
             error: 'This agreement is incomplete and cannot be signed. Please ask our team to send you a new copy.',
             code: 'AGREEMENT_INCOMPLETE',
@@ -303,15 +324,15 @@ export async function POST(request: NextRequest) {
         for (const [field, value] of validatedInitials) {
           signingTrustedHtml[field] = `<span style="display: inline-block; padding: 2px 8px; background: #d4edda; border: 1px solid #28a745; border-radius: 3px; font-weight: bold;">${escapeAgreementText(value)}</span>`;
         }
-        const signedContent = fillAgreementTemplate(agreement.content, {}, signingTrustedHtml) + signatureBlock;
+        const signedContent = fillAgreementTemplate(plainContent, {}, signingTrustedHtml) + signatureBlock;
 
         const updated = await tx
           .update(clientAgreements)
           .set({
             status: 'signed',
-            content: signedContent,
+            content: encryptAgreementContent(signedContent),
             signedAt,
-            signatureData: signatureType === 'typed' ? normalizedSignatureData : 'drawn_signature',
+            signatureData: encryptUserText(signatureType === 'typed' ? normalizedSignatureData : 'drawn_signature'),
             signatureType,
             signerIpAddress: ipAddress,
             signerUserAgent: userAgent,

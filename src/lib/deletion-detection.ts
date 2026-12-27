@@ -10,7 +10,7 @@ import { encryptChargeCreditor, encryptMatchSignals, readOptionalText } from '@/
 import { snapshotItemIds } from '@/lib/disputes/dunning-notice';
 import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { isHeldReparse } from '@/lib/report-hold';
-import { BillingEvidenceError, billingIdentity, lockBillingEvidence, reportVersion } from '@/lib/billing-evidence';
+import { BillingEvidenceError, billingIdentity, billingOptionalIdentity, lockBillingEvidence, reportVersion } from '@/lib/billing-evidence';
 import { candidateIdentity, classifyDeletion, compareLetters, compareMaskedDigits, sentAfterRemoval, type MatchRow } from '@/lib/deletion-matching';
 import { deletionPriceFor, type FeePrices } from '@/lib/fee-terms';
 import { MATCHING_FIELDS } from '@/lib/report-view/correction-fields';
@@ -246,7 +246,7 @@ function toMatchRow(row: Pick<AccountRow, 'id' | 'bureau' | 'creditorName' | 'or
     bureau: row.bureau,
     creditorName: billingIdentity(row.creditorName),
     originalCreditor: row.originalCreditor ? billingIdentity(row.originalCreditor) : null,
-    accountNumber: row.accountNumber,
+    accountNumber: billingOptionalIdentity(row.accountNumber),
     accountType: row.accountType,
     accountStatus: row.accountStatus,
     dateOpened: row.dateOpened,
@@ -364,6 +364,7 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
       responseReceivedAt: disputes.responseReceivedAt,
       outcome: disputes.outcome,
       letterContextSnapshot: disputes.letterContextSnapshot,
+      disputeAccountNumber: disputes.accountNumber,
       baselineReportId: negativeItems.creditReportId,
       baselineVersion: reportVersion,
       baselineReportDate: creditReports.reportDate,
@@ -474,6 +475,8 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
 
       let baseline: MatchRow;
       try {
+        // An unreadable account number stored on the dispute itself also stops billing rather than silently falling back.
+        billingOptionalIdentity(row.disputeAccountNumber);
         baseline = parsedRaw ? toMatchRow(parsedRaw) : manualBaseline(row, bureau);
       } catch (error) {
         if (!(error instanceof BillingEvidenceError)) throw error;
@@ -531,19 +534,25 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
  */
 function tradelineRowIds(accounts: SelectedAccount[], linked: SelectedAccount): Set<string> {
   if (linked.tradelineKey) return new Set(accounts.filter((account) => account.id === linked.id || account.tradelineKey === linked.tradelineKey).map((account) => account.id));
-  const keyOf = (account: SelectedAccount) => {
+  const decode = (account: SelectedAccount) => {
     if (account.tradelineKey) return null;
     try {
-      const byNumber = (account.accountNumber ?? '').replace(/\D/g, '').length >= 4;
-      return tradelineMatchKey({ ...account, creditorName: byNumber ? '' : billingIdentity(account.creditorName) });
+      const accountNumber = billingOptionalIdentity(account.accountNumber);
+      const byNumber = (accountNumber ?? '').replace(/\D/g, '').length >= 4;
+      const key = tradelineMatchKey({ ...account, accountNumber, creditorName: byNumber ? '' : billingIdentity(account.creditorName) });
+      return key ? { key, accountNumber } : null;
     } catch (error) {
       if (error instanceof BillingEvidenceError) return null;
       throw error;
     }
   };
-  const key = keyOf(linked);
-  const alike = key ? accounts.filter((account) => canonicalBureau(account.bureau) && keyOf(account) === key
-    && compareMaskedDigits(linked.accountNumber, account.accountNumber) !== 'disagree') : [];
+  const linkedDecoded = decode(linked);
+  const alike = linkedDecoded ? accounts.filter((account) => {
+    if (!canonicalBureau(account.bureau)) return false;
+    const candidate = decode(account);
+    return candidate !== null && candidate.key === linkedDecoded.key
+      && compareMaskedDigits(linkedDecoded.accountNumber, candidate.accountNumber) !== 'disagree';
+  }) : [];
   const oneEach = new Set(alike.map((account) => canonicalBureau(account.bureau))).size === alike.length;
   return new Set([linked.id, ...(oneEach ? alike.map((account) => account.id) : [])]);
 }

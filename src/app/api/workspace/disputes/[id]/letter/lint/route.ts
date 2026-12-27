@@ -6,6 +6,7 @@ import { disputes } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { buildLetterLintContextForDispute } from '@/lib/letter-lint-context';
+import { decryptDisputeData } from '@/lib/db-encryption';
 import { lintGeneratedLetter } from '@/lib/letter-lint';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -44,7 +45,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       reasonCodes: parseReasonCodes(dispute.reasonCodes),
       storedCreditorName: dispute.creditorName,
       originalCreditor: await loadDisputeOriginalCreditor(dispute),
-      accountNumber: dispute.accountNumber,
+      accountNumber: dispute.accountNumber ? (decryptDisputeData({ accountNumber: dispute.accountNumber }).accountNumber as string | null) : dispute.accountNumber,
       bureau: dispute.bureau,
       letterContextSnapshot: dispute.letterContextSnapshot,
       escalationPath: dispute.escalationPath,

@@ -38,6 +38,8 @@ Status: approved by the owner on 2026-12-26 (both parts). Each part needs its ow
 - `tasks.title/description`: staff search needs them; system-written tasks leave out creditor names. Staff can still type anything.
 - File names, IP addresses, email log subjects: needed for display, evidence and delivery checks.
 - `payment_audit_log.details`: the permanent payment record, including void, dismissal and settlement reasons.
+- `deletion_charges.account_number_masked`: already reduced to at most the last four visible digits (`****1234` or an already-masked bureau value) for display and duplicate-charge guards.
+- `credit_accounts.tradeline_key` and `deletion_charges.tradeline_identity`: `tradeline_key` holds `<reportId>:<provider>-<index>` (no account number or creditor name); `tradeline_identity` backs the unique per-engagement billing index and holds `<bureau>|digits:<last4>|<YYYY-MM>` (at most the last four visible digits), `<bureau>|creditor:<normalized-name>|<YYYY-MM>` when the number is fully masked, or `<bureau>|item:<negativeItemId>` when undated.
 
 ## Checks
 

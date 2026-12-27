@@ -2,6 +2,7 @@ import { companyStrategyRefusal, goodwillCollectionRefusal } from '@/lib/dispute
 import { lintRefusalBody } from '@/lib/letter-rendering/lint-refusal';
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 import { z } from 'zod';
 import { REASON_CODE_DESCRIPTIONS } from '@/lib/letter-rendering/letter-prompt-data';
 import { db } from '@/db/client';
@@ -332,6 +333,12 @@ async function postHandler(request: NextRequest) {
         { error: 'Client ID and bureau are required' },
         { status: 400 }
       );
+    }
+
+    if (Array.isArray(disputeItems) && disputeItems.some((item) =>
+      item && typeof item === 'object' && isRefusedUserText((item as { accountNumber?: unknown }).accountNumber),
+    )) {
+      return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
     }
 
     // A bureau letter is addressed from the bureau list; other recipients carry 'direct' and their own address.

@@ -21,6 +21,8 @@ import {
 import { buildDocumentChecklist } from '@/lib/document-checklist';
 import { listChecklistDocuments } from '@/lib/client-documents/store';
 import { resolveLegacyAgreementFallback } from '@/lib/client-agreements/legacy-agreement';
+import { readAgreementContent, readAgreementField } from '@/lib/db-encryption';
+import { logServerEvent } from '@/lib/server-logger';
 import { recordAdminActivity } from '@/lib/admin-activity';
 
 export type GateExecutor = Pick<typeof db, 'select' | 'insert'>;
@@ -46,6 +48,8 @@ export async function loadComplianceGateFacts(engagementId: string, executor: Ga
       signedAt: clientAgreements.signedAt,
       cancellationDeadline: clientAgreements.cancellationDeadline,
       cancelledAt: clientAgreements.cancelledAt,
+      content: clientAgreements.content,
+      signatureData: clientAgreements.signatureData,
       feeTermsSnapshot: clientAgreements.feeTermsSnapshot,
     })
     .from(clientFeeTerms)
@@ -92,17 +96,35 @@ export async function loadComplianceGateFacts(engagementId: string, executor: Ga
     .from(invoicePayments)
     .where(and(eq(invoicePayments.clientId, engagement.clientId), eq(invoicePayments.kind, 'payment')));
 
+  let decryptedAgreement: ComplianceGateFacts['signedAgreement'] = null;
+  if (agreement) {
+    const contentUnreadable = typeof agreement.content === 'string' && agreement.content.length > 0
+      ? readAgreementContent(agreement.content).unreadable
+      : false;
+    const signatureRead = readAgreementField(agreement.signatureData);
+    const feeTermsRead = readAgreementField(agreement.feeTermsSnapshot);
+    const unreadable = contentUnreadable || signatureRead.unreadable || feeTermsRead.unreadable;
+    if (unreadable) {
+      logServerEvent({
+        level: 'error',
+        event: 'compliance_gate.agreement_unreadable',
+        resourceType: 'client_agreement',
+        resourceId: agreement.id,
+      });
+    }
+    decryptedAgreement = {
+      signedAt: agreement.signedAt,
+      cancellationDeadline: agreement.cancellationDeadline,
+      cancelledAt: agreement.cancelledAt,
+      feeTermsSnapshot: unreadable ? null : feeTermsRead.value,
+      ...(unreadable ? { unreadable: true } : {}),
+      disclosures: disclosures.map((row) => ({ acknowledged: row.acknowledged === true })),
+    };
+  }
+
   return {
     clientUserId: engagement.clientUserId,
-    signedAgreement: agreement
-      ? {
-        signedAt: agreement.signedAt,
-        cancellationDeadline: agreement.cancellationDeadline,
-        cancelledAt: agreement.cancelledAt,
-        feeTermsSnapshot: agreement.feeTermsSnapshot,
-        disclosures: disclosures.map((row) => ({ acknowledged: row.acknowledged === true })),
-      }
-      : null,
+    signedAgreement: decryptedAgreement,
     ...(legacyFallbackBlocked ? { legacyFallbackBlocked } : {}),
     documentChecklist: buildDocumentChecklist(documents),
     firstServicesRenderedAt: firstEvent?.occurredAt ?? null,

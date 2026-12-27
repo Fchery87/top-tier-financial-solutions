@@ -6,7 +6,7 @@
 import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditAccounts, disputeOutcomes, disputes, inquiryDisputes, negativeItems, personalInfoDisputes } from '@/db/schema';
-import { decryptPersonalInfoDisputeData, decryptSnapshotItem, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
+import { decryptPersonalInfoDisputeData, decryptSnapshotItem, readableAccountNumber, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
 import { matchAccount, matchNamedItem, type ClientAccounts, type ItemMatch, type NamedRow, type PriorItem } from '@/lib/disputes/earlier-dispute-match';
 import {
   chooseBureauLetterTemplate,
@@ -105,7 +105,7 @@ function priorItems(row: DisputeRow): PriorItem[] {
       id: linked,
       kind: row.itemKind ?? 'tradeline',
       creditorName: row.creditorName ? readableCreditorName(row.creditorName) ?? undefined : undefined,
-      accountNumber: row.accountNumber ?? undefined,
+      accountNumber: readableAccountNumber(row.accountNumber) ?? undefined,
     });
   }
   return entries;

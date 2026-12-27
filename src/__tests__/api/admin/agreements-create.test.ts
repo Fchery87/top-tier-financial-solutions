@@ -17,8 +17,8 @@ vi.mock('@/lib/client-fee-terms-store', async (importOriginal) => ({
   attachTermsToAgreement: attachMock,
 }));
 vi.mock('@/lib/client-requests/hooks', () => requestHooksMock);
-vi.mock('@/lib/db-encryption', () => ({
-  DECRYPTION_FAILED: '[decryption-failed]',
+vi.mock('@/lib/db-encryption', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/db-encryption')>()),
   decryptClientData: decryptClientDataMock,
 }));
 
@@ -115,12 +115,18 @@ describe('POST /api/workspace/agreements (send to client)', () => {
     expect(attachMock).toHaveBeenCalledWith(dbMock, expect.objectContaining({ engagementId: 'eng-1' }));
     // After commit, a sign_agreement request is opened on the engagement the agreement covers.
     expect(requestHooksMock.onAgreementSent).toHaveBeenCalledWith('client-1', 'eng-1', expect.any(Date));
+    const { readAgreementContent, readAgreementField } = await import('@/lib/db-encryption');
+    const { isCiphertextValue } = await import('@/lib/encryption');
     const set = agreementUpdate.set.mock.calls[0][0] as { content: string; feeTermsSnapshot: string };
-    expect(set.feeTermsSnapshot).toBe('Pay-per-deletion fees, charged only after each deletion is verified:\nCollection deletion, per bureau: $150.00\nAny other item deletion, per bureau: $100.00');
-    expect(set.content).toContain('<p>Jo O&#39;Neil / jo@example.com</p>');
-    expect(set.content).toContain('<table');
-    expect(set.content).not.toContain('{{service_package}}');
-    expect(set.content).not.toContain('enc:');
+    expect(isCiphertextValue(set.content)).toBe(true);
+    expect(isCiphertextValue(set.feeTermsSnapshot)).toBe(true);
+    const plainContent = readAgreementContent(set.content).value!;
+    const plainSnapshot = readAgreementField(set.feeTermsSnapshot).value!;
+    expect(plainSnapshot).toBe('Pay-per-deletion fees, charged only after each deletion is verified:\nCollection deletion, per bureau: $150.00\nAny other item deletion, per bureau: $100.00');
+    expect(plainContent).toContain('<p>Jo O&#39;Neil / jo@example.com</p>');
+    expect(plainContent).toContain('<table');
+    expect(plainContent).not.toContain('{{service_package}}');
+    expect(plainContent).not.toContain('enc:');
   });
 
   it('uses the item terms of a credit audit engagement too', async () => {

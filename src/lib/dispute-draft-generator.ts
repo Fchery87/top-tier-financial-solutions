@@ -3,12 +3,15 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { db } from '@/db/client';
 import {
+  UnreadableEncryptedInputError,
+  encryptAccountNumber,
   encryptCitedFindings,
   encryptCreditorName,
   encryptDisputeData,
   encryptLetterContent,
   encryptOptionalText,
   encryptSnapshotItem,
+  isDisallowedEncryptedInput,
 } from '@/lib/db-encryption';
 import { disputeLetterRevisions, disputes, evidencePackets } from '@/db/schema';
 import type { NextResponse } from 'next/server';
@@ -106,6 +109,9 @@ export interface PersistedDisputeDraft {
 
 function maskAccountNumber(value: string | null | undefined): string | undefined {
   if (!value) return undefined;
+  if (isDisallowedEncryptedInput(value)) {
+    throw new UnreadableEncryptedInputError('Refusing to mask encrypted text as an account number');
+  }
   const lastFour = value.replace(/\D/g, '').slice(-4);
   return lastFour ? `****${lastFour}` : undefined;
 }
@@ -181,7 +187,7 @@ function draftValues(input: PersistGeneratedDisputeDraftInput, now: Date) {
     analysisConfidence: input.analysisConfidence ?? null,
     autoSelected: input.autoSelected ?? false,
     creditorName: encryptCreditorName(input.creditorName),
-    accountNumber: maskAccountNumber(input.accountNumber) || null,
+    accountNumber: encryptAccountNumber(maskAccountNumber(input.accountNumber) || null),
     // Only when given: undefined keeps the recorded date (a regeneration), and only an explicit null clears it.
     ...(input.dunningNoticeDate !== undefined ? { dunningNoticeDate: input.dunningNoticeDate } : {}),
     createdAt: now,

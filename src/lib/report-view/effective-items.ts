@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, isNull, type SQL } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditAccounts, itemCorrections, negativeItems, type CorrectionField } from '@/db/schema';
-import { decryptCreditAccountData, decryptItemCorrectionData, decryptNegativeItemData, readableAccountRemarks } from '@/lib/db-encryption';
+import { decryptCreditAccountData, decryptItemCorrectionData, decryptNegativeItemData, readOptionalText, readableAccountRemarks } from '@/lib/db-encryption';
 import { columnFor } from '@/lib/report-view/correction-fields';
 import { applyCorrections, type CorrectionRecord } from '@/lib/report-view/corrections';
 
@@ -15,7 +15,7 @@ export type NegativeItemRow = typeof negativeItems.$inferSelect;
 export type CreditAccountRow = typeof creditAccounts.$inferSelect;
 export type Effective<T> = T & { correctedFields: CorrectionField[] };
 export type EffectiveNegativeItem = Effective<NegativeItemRow>;
-export type EffectiveCreditAccount = Effective<CreditAccountRow>;
+export type EffectiveCreditAccount = Effective<CreditAccountRow> & { accountNumberUnreadable?: true };
 
 type Kind = 'credit_account' | 'negative_item';
 type Target = { kind: Kind; id: string };
@@ -53,7 +53,11 @@ export function applyLiveCorrections<T extends { id: string }>(kind: Kind, rows:
       return column !== null && column in row;
     });
     const { row: effective, corrected } = applyCorrections(kind, row, records);
-    return { ...effective, correctedFields: corrected };
+    const result = { ...effective, correctedFields: corrected };
+    if (kind === 'credit_account' && corrected.includes('account_number') && 'accountNumberUnreadable' in result) {
+      delete (result as { accountNumberUnreadable?: true }).accountNumberUnreadable;
+    }
+    return result;
   });
 }
 
@@ -65,9 +69,15 @@ export async function withLiveCorrections<T extends { id: string }>(kind: Kind, 
 }
 
 const decryptItem = (row: NegativeItemRow) => decryptNegativeItemData(row as unknown as Record<string, unknown>) as unknown as NegativeItemRow;
-const decryptAccount = (row: CreditAccountRow) => {
+const decryptAccount = (row: CreditAccountRow): CreditAccountRow & { accountNumberUnreadable?: true } => {
   const decrypted = decryptCreditAccountData(row as unknown as Record<string, unknown>) as unknown as CreditAccountRow;
-  return row.remarks !== undefined ? { ...decrypted, remarks: readableAccountRemarks(row.remarks) } : decrypted;
+  const accountNumberRead = readOptionalText(row.accountNumber);
+  return {
+    ...decrypted,
+    ...(row.remarks !== undefined ? { remarks: readableAccountRemarks(row.remarks) } : {}),
+    ...(row.accountNumber !== undefined ? { accountNumber: accountNumberRead.value } : {}),
+    ...(accountNumberRead.unreadable ? { accountNumberUnreadable: true as const } : {}),
+  };
 };
 
 export type NegativeItemFilter = { ids: string[] } | { clientId: string; creditReportId?: string };

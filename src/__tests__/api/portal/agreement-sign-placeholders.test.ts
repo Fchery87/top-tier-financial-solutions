@@ -153,10 +153,16 @@ describe('POST /api/portal/agreement/sign placeholder enforcement and completion
 
     const res = await postSign({ signatureType: 'typed', signatureData: '   Jo Client   ' });
     expect(res.status).toBe(200);
+    const { readAgreementContent, readAgreementField } = await import('@/lib/db-encryption');
+    const { isCiphertextValue } = await import('@/lib/encryption');
     const saved = signUpdate.set.mock.calls[0][0] as { signatureData: string; content: string };
-    expect(saved.signatureData).toBe('Jo Client');
-    expect(saved.content).toContain('>Jo Client</span>');
-    expect(saved.content).not.toContain('   Jo Client   ');
+    expect(isCiphertextValue(saved.signatureData)).toBe(true);
+    expect(isCiphertextValue(saved.content)).toBe(true);
+    const plainSignature = readAgreementField(saved.signatureData).value!;
+    const plainContent = readAgreementContent(saved.content).value!;
+    expect(plainSignature).toBe('Jo Client');
+    expect(plainContent).toContain('>Jo Client</span>');
+    expect(plainContent).not.toContain('   Jo Client   ');
   });
 
   it.each([
@@ -328,17 +334,21 @@ describe('POST /api/portal/agreement/sign placeholder enforcement and completion
     expect(res.status).toBe(200);
     const body = await res.json();
 
+    const { readAgreementContent } = await import('@/lib/db-encryption');
+    const { isCiphertextValue } = await import('@/lib/encryption');
     const saved = signUpdate.set.mock.calls[0][0] as { content: string; signedAt: Date; cancellationDeadline: Date };
+    expect(isCiphertextValue(saved.content)).toBe(true);
+    const plainContent = readAgreementContent(saved.content).value!;
     expect(saved.signedAt.toISOString()).toBe('2026-07-02T00:30:00.000Z');
     const expectedDeadline = computeCancellationDeadline(saved.signedAt);
     expect(saved.cancellationDeadline.toISOString()).toBe(expectedDeadline.toISOString());
     const expectedDeadlineLabel = formatCancellationDeadline(saved.cancellationDeadline);
 
     // Eastern date at 2026-07-02T00:30:00Z is July 1, 2026 (7/1/2026), NOT July 2 (UTC).
-    expect(saved.content).toContain('Date: 7/1/2026');
-    expect(saved.content).not.toContain('Date: 7/2/2026');
-    expect(saved.content).toContain(`Deadline: ${expectedDeadlineLabel}`);
-    expect(saved.content).not.toContain('{{');
+    expect(plainContent).toContain('Date: 7/1/2026');
+    expect(plainContent).not.toContain('Date: 7/2/2026');
+    expect(plainContent).toContain(`Deadline: ${expectedDeadlineLabel}`);
+    expect(plainContent).not.toContain('{{');
     expect(body.signed_at).toBe(saved.signedAt.toISOString());
     expect(body.cancellation_deadline).toBe(saved.cancellationDeadline.toISOString());
     expect(body.cancellation_deadline_label).toBe(expectedDeadlineLabel);

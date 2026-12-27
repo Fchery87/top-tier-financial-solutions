@@ -5,7 +5,7 @@ import {
   auditReports, bankAuthorizations, bureauDiscrepancies, clientAgreements, clientFeedback, clientIdentityDocuments,
   clientNotes, clients, clientSecondaryBureauFreezes, consumerProfiles, creditAccounts, creditorAddresses,
   deletionCharges, disputeLetterRevisions, disputeOutcomes, disputes, fcraComplianceItems, findingReviews,
-  inquiryDisputes, invoiceLineItems, invoicePayments, invoices, itemCorrections, messages, negativeItems,
+  inquiryDisputes, invoiceLineItems, invoicePayments, invoices, itemCorrections, letterApprovals, messages, negativeItems,
   personalInfoDisputes, publicRecords, systemSettings,
 } from '@/db/schema';
 import type { EncryptionRotationRow, EncryptionRotationTable } from '@/lib/encryption-rotation';
@@ -47,6 +47,7 @@ export const ROTATION_SOURCES: Record<EncryptionRotationTable, RotationSource> =
       creditorName: creditAccounts.creditorName,
       originalCreditor: creditAccounts.originalCreditor,
       remarks: creditAccounts.remarks,
+      accountNumber: creditAccounts.accountNumber,
     },
   },
   negative_items: {
@@ -65,6 +66,7 @@ export const ROTATION_SOURCES: Record<EncryptionRotationTable, RotationSource> =
     id: disputes.id,
     columns: {
       creditorName: disputes.creditorName,
+      accountNumber: disputes.accountNumber,
       disputedFields: disputes.disputedFields,
       letterContent: disputes.letterContent,
       letterContextSnapshot: disputes.letterContextSnapshot,
@@ -229,7 +231,17 @@ export const ROTATION_SOURCES: Record<EncryptionRotationTable, RotationSource> =
   client_agreements: {
     table: clientAgreements,
     id: clientAgreements.id,
-    columns: { cancellationReason: clientAgreements.cancellationReason },
+    columns: {
+      cancellationReason: clientAgreements.cancellationReason,
+      content: clientAgreements.content,
+      signatureData: clientAgreements.signatureData,
+      feeTermsSnapshot: clientAgreements.feeTermsSnapshot,
+    },
+  },
+  letter_approvals: {
+    table: letterApprovals,
+    id: letterApprovals.id,
+    columns: { signatureText: letterApprovals.signatureText },
   },
   invoices: {
     table: invoices,

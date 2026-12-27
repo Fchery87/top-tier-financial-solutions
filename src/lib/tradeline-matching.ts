@@ -26,7 +26,8 @@ export function normalizeCreditor(name: string): string {
 export function tradelineMatchKey(row: BureauTradeline): string | null {
   if (row.tradelineKey) return `key:${row.tradelineKey}`;
   if (!row.dateOpened || Number.isNaN(row.dateOpened.getTime())) return null;
-  const digits = (row.accountNumber ?? '').replace(/\D/g, '');
+  const rawAccount = row.accountNumber && row.accountNumber.trim() !== '[decryption-failed]' ? row.accountNumber : '';
+  const digits = rawAccount.replace(/\D/g, '');
   const opened = monthKey(row.dateOpened);
   return digits.length >= 4
     ? `digits:${digits.slice(-4)}|${opened}`

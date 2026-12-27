@@ -7,7 +7,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { DISCLOSURE_TEXTS, REQUIRED_DISCLOSURES_NY } from '@/lib/service-agreement-template';
 import { onAgreementSent } from '@/lib/client-requests/hooks';
 import { logServerEvent } from '@/lib/server-logger';
-import { DECRYPTION_FAILED, decryptClientData } from '@/lib/db-encryption';
+import { DECRYPTION_FAILED, decryptClientData, encryptAgreementContent, encryptAgreementFeeTermsSnapshot } from '@/lib/db-encryption';
 import {
   extractAgreementPlaceholders,
   fillAgreementTemplate,
@@ -322,6 +322,8 @@ export async function POST(request: NextRequest) {
           item.creditorName === DECRYPTION_FAILED
           || item.originalCreditor === DECRYPTION_FAILED
           || item.account?.creditorName === DECRYPTION_FAILED
+          || item.account?.accountNumber === DECRYPTION_FAILED
+          || item.account?.accountNumberUnreadable === true
         ));
         if (hasUnreadableItem) {
           logServerEvent({
@@ -384,7 +386,10 @@ export async function POST(request: NextRequest) {
           const described = describeTermsForAgreement(prices);
           await tx
             .update(clientAgreements)
-            .set({ content: renderContent(described.html), feeTermsSnapshot: described.text })
+            .set({
+              content: encryptAgreementContent(renderContent(described.html)),
+              feeTermsSnapshot: encryptAgreementFeeTermsSnapshot(described.text),
+            })
             .where(eq(clientAgreements.id, agreementId));
 
           // Create disclosure acknowledgment records (NY GBL Article 28-BB compliant)

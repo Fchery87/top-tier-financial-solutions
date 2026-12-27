@@ -2,7 +2,7 @@
  * Whether an earlier dispute was about the account a new letter covers. Each report import makes new item ids, so the
  * account is compared on its original parsed values, never staff corrections. Pure: the rows are passed in.
  */
-import { decryptCreditAccountData, readableCreditorName } from '@/lib/db-encryption';
+import { decryptCreditAccountData, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
 import { compareMaskedDigits, MATCH_THRESHOLDS, scoreCandidate, type MatchRow } from '@/lib/deletion-matching';
 import { normalizeCreditor } from '@/lib/tradeline-matching';
 import type { creditAccounts, negativeItems } from '@/db/schema';
@@ -51,7 +51,7 @@ function matchRow(item: ItemRow, bureau: string, accounts: AccountRow[]): MatchR
     bureau,
     creditorName: name(account?.creditorName ?? item.creditorName),
     originalCreditor: name(item.originalCreditor ?? account?.originalCreditor) || null,
-    accountNumber: account?.accountNumber ?? null,
+    accountNumber: readableDecryptedValue(account?.accountNumber),
     accountType: null,
     accountStatus: null,
     dateOpened: account?.dateOpened ?? null,
@@ -95,7 +95,7 @@ function matchOne(prior: PriorItem, current: ItemRow, bureau: string, data: Clie
   if (!earlier && !prior.creditorName) return null;
   const before: MatchRow = earlier ? matchRow(earlier, bureau, data.accounts) : {
     id: prior.id ?? '', bureau, creditorName: name(prior.creditorName), originalCreditor: null,
-    accountNumber: prior.accountNumber ?? null, accountType: null, accountStatus: null, dateOpened: null, balance: null, isNegative: true,
+    accountNumber: readableDecryptedValue(prior.accountNumber), accountType: null, accountStatus: null, dateOpened: null, balance: null, isNegative: true,
   };
   const level = compare(before, matchRow(current, bureau, data.accounts));
   if (level !== 'certain') return level;

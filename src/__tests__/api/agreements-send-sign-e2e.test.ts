@@ -33,8 +33,8 @@ vi.mock('@/lib/client-fee-terms-store', async (importOriginal) => ({
 vi.mock('@/lib/client-requests/hooks', () => requestHooksMock);
 vi.mock('@/lib/company-details', () => companyDetailsMock);
 vi.mock('@/lib/report-view/effective-items', () => effectiveItemsMock);
-vi.mock('@/lib/db-encryption', () => ({
-  DECRYPTION_FAILED: '[decryption-failed]',
+vi.mock('@/lib/db-encryption', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/db-encryption')>()),
   decryptClientData: decryptClientDataMock,
 }));
 vi.mock('@/lib/client-display-identity', () => ({
@@ -130,8 +130,12 @@ describe('built-in agreement send -> sign end-to-end', () => {
     }));
 
     expect(sendRes.status).toBe(200);
+    const { readAgreementContent } = await import('@/lib/db-encryption');
+    const { isCiphertextValue } = await import('@/lib/encryption');
     const sendBody = (await sendRes.json()) as { id: string };
-    const sentContent = (sendUpdate.set.mock.calls[0][0] as { content: string }).content;
+    const sentStoredContent = (sendUpdate.set.mock.calls[0][0] as { content: string }).content;
+    expect(isCiphertextValue(sentStoredContent)).toBe(true);
+    const sentContent = readAgreementContent(sentStoredContent).value!;
 
     // Built-in template must not ask for DOB or SSN
     expect(NY_SERVICE_AGREEMENT_TEMPLATE).not.toContain('client_dob');
@@ -154,7 +158,7 @@ describe('built-in agreement send -> sign end-to-end', () => {
     // Now sign the exact sent content through the portal route
     dbMock.select
       .mockReturnValueOnce(queryChain([{ id: 'client-1', email: 'jane@example.com', firstName: 'enc:Jane', lastName: 'enc:Doe' }]))
-      .mockReturnValueOnce(queryChain([{ id: sendBody.id, clientId: 'client-1', status: 'pending', content: sentContent, expiresAt: null }]))
+      .mockReturnValueOnce(queryChain([{ id: sendBody.id, clientId: 'client-1', status: 'pending', content: sentStoredContent, expiresAt: null }]))
       .mockReturnValueOnce(queryChain([]));
     const signUpdate = queryChain([{ id: sendBody.id }]);
     dbMock.update.mockReturnValueOnce(signUpdate).mockReturnValue(queryChain(undefined));
@@ -177,7 +181,8 @@ describe('built-in agreement send -> sign end-to-end', () => {
       signedAt: Date;
       cancellationDeadline: Date;
     };
-    const signedContent = signedUpdateValues.content;
+    expect(isCiphertextValue(signedUpdateValues.content)).toBe(true);
+    const signedContent = readAgreementContent(signedUpdateValues.content).value!;
 
     expect(signedContent).not.toContain('{{');
     expect(signedContent).not.toContain('}}');
@@ -255,8 +260,12 @@ describe('built-in agreement send -> sign end-to-end', () => {
     }));
 
     expect(sendRes.status).toBe(200);
+    const { readAgreementContent } = await import('@/lib/db-encryption');
+    const { isCiphertextValue } = await import('@/lib/encryption');
     const sendBody = (await sendRes.json()) as { id: string };
-    const sentContent = (sendUpdate.set.mock.calls[0][0] as { content: string }).content;
+    const sentStoredContent = (sendUpdate.set.mock.calls[0][0] as { content: string }).content;
+    expect(isCiphertextValue(sentStoredContent)).toBe(true);
+    const sentContent = readAgreementContent(sentStoredContent).value!;
 
     expect(sentContent).not.toContain('<script>alert(1)</script>');
     expect(sentContent).not.toContain('<img src=x onerror=alert(1)>');
@@ -268,7 +277,7 @@ describe('built-in agreement send -> sign end-to-end', () => {
     // Now sign the sent content — neutralized braces in client/company/creditor values must NOT block or expand!
     dbMock.select
       .mockReturnValueOnce(queryChain([{ id: 'client-1', email: 'jane@example.com', firstName: 'a', lastName: 'b' }]))
-      .mockReturnValueOnce(queryChain([{ id: sendBody.id, clientId: 'client-1', status: 'pending', content: sentContent, expiresAt: null }]))
+      .mockReturnValueOnce(queryChain([{ id: sendBody.id, clientId: 'client-1', status: 'pending', content: sentStoredContent, expiresAt: null }]))
       .mockReturnValueOnce(queryChain([]));
     const signUpdate = queryChain([{ id: sendBody.id }]);
     dbMock.update.mockReturnValueOnce(signUpdate).mockReturnValue(queryChain(undefined));
@@ -285,7 +294,9 @@ describe('built-in agreement send -> sign end-to-end', () => {
     }));
 
     expect(signRes.status).toBe(200);
-    const signedContent = (signUpdate.set.mock.calls[0][0] as { content: string }).content;
+    const signedStoredContent = (signUpdate.set.mock.calls[0][0] as { content: string }).content;
+    expect(isCiphertextValue(signedStoredContent)).toBe(true);
+    const signedContent = readAgreementContent(signedStoredContent).value!;
     expect(signedContent).not.toContain('{{');
     expect(signedContent).not.toContain('}}');
     expect(signedContent).toContain('Jane &#123;&#123;signature_date&#125;&#125; Doe');
@@ -317,7 +328,11 @@ describe('built-in agreement send -> sign end-to-end', () => {
     }));
 
     expect(sendRes.status).toBe(200);
-    const sentContent = (sendUpdate.set.mock.calls[0][0] as { content: string }).content;
+    const { readAgreementContent } = await import('@/lib/db-encryption');
+    const { isCiphertextValue } = await import('@/lib/encryption');
+    const sentStored = (sendUpdate.set.mock.calls[0][0] as { content: string }).content;
+    expect(isCiphertextValue(sentStored)).toBe(true);
+    const sentContent = readAgreementContent(sentStored).value!;
     expect(sentContent).toContain('No adverse entries are on file yet. They will be identified from your credit reports.');
   });
 });
