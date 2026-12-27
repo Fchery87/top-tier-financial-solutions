@@ -86,6 +86,17 @@ describe('buildPiiDiscrepancies', () => {
     expect(rows[0].valueTransunion).toBe('[street redacted], Austin, TX');
   });
 
+  it('treats an address it cannot fully read as unknown there, and still flags a bureau that lacks it', () => {
+    const address = { addressStreet: '12 Main St', addressCity: 'Austin', addressState: 'TX', addressZip: '78701' };
+    const unreadableZip = { ...stored({ bureau: 'experian', ...address }), addressZip: `v3:test:${'00'.repeat(12)}:${'00'.repeat(16)}:abcd` };
+    const [tu, eq] = [stored({ bureau: 'transunion', ...address }), stored({ bureau: 'equifax' })];
+
+    expect(buildPiiDiscrepancies('c1', 'r1', [tu, unreadableZip])).toEqual([]);
+    expect(buildPiiDiscrepancies('c1', 'r1', [tu, unreadableZip, eq])).toEqual([
+      expect.objectContaining({ field: 'address', valueTransunion: '[street redacted], Austin, TX', valueEquifax: null }),
+    ]);
+  });
+
   it('accepts legacy plaintext rows and skips fields that fail to decrypt', () => {
     const rows = buildPiiDiscrepancies('c1', 'r1', [
       { ...stored({}), bureau: 'transunion', firstName: 'Jane', lastName: 'Doe' },

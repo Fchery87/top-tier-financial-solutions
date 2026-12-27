@@ -63,19 +63,20 @@ async function detectDeletions(reportId: string, report: ApprovedReport, now: Da
       metadata: { skippedItems: missingSendDate },
     });
   }
+  let pending = false;
   // A baseline held for review is skipped, and an approved baseline is never re-checked against this proof
   // report afterwards: keep billing pending so a retry after approval detects it. Not an error.
   if (outcome?.result === 'ran' && outcome.plan.skipped.some((skip) => skip.reason === 'baseline_report_under_review')) {
     logServerEvent({ level: 'warn', event: 'post_import_billing_deferred', resourceType: 'credit_report', resourceId: reportId });
-    return 'deferred';
+    pending = true;
   }
   // A removed item whose earlier rejection reason cannot be read is not billed. Billing stays pending so a retry can
   // check it once the saved reason is readable again, instead of the charge being lost without a word.
   if (outcome?.result === 'ran' && outcome.plan.skipped.some((skip) => skip.reason === 'billing_evidence_unreadable')) {
     logServerEvent({ level: 'warn', event: 'post_import_billing_evidence_unreadable', resourceType: 'credit_report', resourceId: reportId });
-    return 'deferred';
+    pending = true;
   }
-  return undefined;
+  return pending ? 'deferred' : undefined;
 }
 
 /**
