@@ -19,10 +19,10 @@ vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers()) }));
 let state: State;
 let failThreadUpdate: boolean;
 
-/** The value a counter gets from its SQL. Only an increment that survives an empty counter is accepted. */
-function counterValue(value: unknown, current: number | null) {
+/** The value a counter gets from its SQL. Only an increment of that same counter that survives an empty one is accepted. */
+function counterValue(value: unknown, column: 'unread_by_admin' | 'unread_by_client', current: number | null) {
   if (!(value instanceof SQL)) return value;
-  expect(new PgDialect().sqlToQuery(value).sql).toMatch(/^coalesce\("message_threads"\."unread_by_(admin|client)", 0\) \+ 1$/);
+  expect(new PgDialect().sqlToQuery(value).sql).toBe(`coalesce("message_threads"."${column}", 0) + 1`);
   return (current ?? 0) + 1;
 }
 
@@ -47,8 +47,8 @@ function connection(target: () => State) {
       const { thread } = target();
       Object.assign(thread, values, {
         lastMessageAt: latestTime(values.lastMessageAt, thread.lastMessageAt),
-        unreadByAdmin: 'unreadByAdmin' in values ? counterValue(values.unreadByAdmin, thread.unreadByAdmin) : thread.unreadByAdmin,
-        unreadByClient: 'unreadByClient' in values ? counterValue(values.unreadByClient, thread.unreadByClient) : thread.unreadByClient,
+        unreadByAdmin: 'unreadByAdmin' in values ? counterValue(values.unreadByAdmin, 'unread_by_admin', thread.unreadByAdmin) : thread.unreadByAdmin,
+        unreadByClient: 'unreadByClient' in values ? counterValue(values.unreadByClient, 'unread_by_client', thread.unreadByClient) : thread.unreadByClient,
       });
     } }) }),
   };
