@@ -3,6 +3,7 @@ vi.mock('@/lib/disputes/bureau-letter-facts', () => import('@/__tests__/fixtures
 vi.mock('@/lib/client-workspace/client-active', () => import('@/__tests__/fixtures/client-active-open'));
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { decrypt, isCiphertextValue } from '@/lib/encryption';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
@@ -61,7 +62,9 @@ describe('POST /api/workspace/disputes with a supplied letter', () => {
 
     expect(response.status).toBe(201);
     expect(inserted[1]).toMatchObject({ source: 'manual', warningsAcknowledged: true, acknowledgedBy: 'staff-1' });
-    expect(String(inserted[1].lintFindings)).toContain('threat_language');
+    expect(isCiphertextValue(inserted[1].lintFindings)).toBe(true);
+    expect(String(inserted[1].lintFindings)).not.toContain('threat_language');
+    expect(decrypt(String(inserted[1].lintFindings))).toContain('threat_language');
   });
 
   it('stores a clean letter', async () => {

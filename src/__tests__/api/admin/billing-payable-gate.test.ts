@@ -5,6 +5,7 @@ import { getBlockingComplianceGateChecks } from '@/lib/compliance-gate';
 import type { PayableFacts } from '@/lib/billing-readiness';
 import type { LoadedPayableFacts } from '@/lib/billing-facts';
 import { READY_GATE_FACTS, gateRecordsFor, queryChain } from '@/__tests__/fixtures/compliance-gate';
+import { decrypt, isCiphertextValue } from '@/lib/encryption';
 
 const dbMock = vi.hoisted(() => ({
   select: vi.fn(),
@@ -225,8 +226,10 @@ describe('POST /api/workspace/billing invoice creation', () => {
       servicesRenderedEventId: 'event-1',
       amount: 9900,
       status: 'pending',
-      description: 'Audit delivered',
     }));
+    const insertedInvoice = invoiceInsert.values.mock.calls[0][0] as { description: string };
+    expect(isCiphertextValue(insertedInvoice.description)).toBe(true);
+    expect(decrypt(insertedInvoice.description)).toBe('Audit delivered');
     expect(invoiceInsert.values.mock.calls[0][0]).not.toHaveProperty('billingProfileId');
     expect(lineInsert.values).toHaveBeenCalledWith(expect.objectContaining({
       invoiceId: body.id,

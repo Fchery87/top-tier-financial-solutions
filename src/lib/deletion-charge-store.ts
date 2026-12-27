@@ -1,4 +1,4 @@
-import { encryptChargeCreditor, encryptMatchSignals, readableCharge, readableMatchSignals } from '@/lib/db-encryption';
+import { encryptChargeCreditor, encryptMatchSignals, encryptUserText, readableCharge, readableMatchSignals } from '@/lib/db-encryption';
 import { lockBillingEvidence } from '@/lib/billing-evidence';
 import { randomUUID } from 'crypto';
 import { and, asc, eq, inArray, isNull, lte, ne, or } from 'drizzle-orm';
@@ -273,7 +273,7 @@ export async function reviewCharge(input: {
         .set(
           verify
             ? { status: decision.next, verifiedById: input.actorUserId, verifiedAt: input.now, updatedAt: input.now }
-            : { status: decision.next, rejectedById: input.actorUserId, rejectionReason: input.reason!.trim(), updatedAt: input.now },
+            : { status: decision.next, rejectedById: input.actorUserId, rejectionReason: encryptUserText(input.reason!.trim()), updatedAt: input.now },
         )
         .where(and(eq(deletionCharges.id, charge.id), eq(deletionCharges.status, charge.status)))
         .returning({ id: deletionCharges.id });
@@ -294,7 +294,7 @@ export async function reviewCharge(input: {
                 ? { confirmed_different_account: true, possible_duplicate_charge_ids: possibleDuplicateIds }
                 : {}),
             }
-            : { reason: input.reason!.trim() }),
+            : {}),
         }),
         performedById: input.actorUserId,
         ipAddress: input.ipAddress,

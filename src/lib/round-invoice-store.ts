@@ -1,6 +1,12 @@
 import { getPaymentsConfig } from '@/lib/payments/config';
 import { holdExpiresAt } from '@/lib/payments/hold';
-import { readableCharge } from '@/lib/db-encryption';
+import {
+  encryptInvoiceLineDescription,
+  encryptOptionalText,
+  readableCharge,
+  readableInvoiceLineDescription,
+  UNREADABLE_INVOICE_LINE_TEXT,
+} from '@/lib/db-encryption';
 import { randomUUID } from 'crypto';
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
@@ -27,7 +33,7 @@ export type CreateRoundDraftResult =
 
 export type IssueRoundInvoiceResult =
   | { result: 'issued' }
-  | { result: 'rejected'; status: 404 | 409; code: 'NOT_FOUND' | 'NOT_DRAFT' | 'INVOICE_NOT_PAYABLE' | 'TOTAL_MISMATCH' | 'REINSERTION_FLAGGED' | 'CREDIT_NOT_OPEN' | typeof CLIENT_ARCHIVED_CODE; error: string; blockers?: Blocker[] };
+  | { result: 'rejected'; status: 404 | 409; code: 'NOT_FOUND' | 'NOT_DRAFT' | 'INVOICE_NOT_PAYABLE' | 'TOTAL_MISMATCH' | 'REINSERTION_FLAGGED' | 'CREDIT_NOT_OPEN' | 'INVOICE_LINE_UNREADABLE' | typeof CLIENT_ARCHIVED_CODE; error: string; blockers?: Blocker[] };
 
 type DraftRefusal = Extract<CreateRoundDraftResult, { result: 'rejected' }>;
 type IssueRefusal = Extract<IssueRoundInvoiceResult, { result: 'rejected' }>;
@@ -47,8 +53,14 @@ const LATE_INVOICE_DRAFT_EXISTS: DraftRefusal = {
   error: 'A late-removals draft already exists for this engagement. Issue or void it before creating another',
 };
 
-/** Deletions before credits (enum declaration order), then a stable order within each kind. */
-const LINE_ORDER = [asc(invoiceLineItems.kind), asc(invoiceLineItems.createdAt), asc(invoiceLineItems.description), asc(invoiceLineItems.id)] as const;
+/** Deletions before credits (enum declaration order), then a stable order within each kind. Description sorting runs in JS after decrypting. */
+const LINE_ORDER = [asc(invoiceLineItems.kind), asc(invoiceLineItems.createdAt), asc(invoiceLineItems.id)] as const;
+const LINE_KIND_ORDER: Record<InvoiceLineKind, number> = {
+  deletion: 0,
+  credit_audit: 1,
+  reinsertion_credit: 2,
+  legacy: 3,
+};
 
 const sumCents = (rows: Array<{ amountCents: number }>) => rows.reduce((sum, row) => sum + row.amountCents, 0);
 
@@ -193,7 +205,7 @@ async function draftRoundOrLateInvoice(input: {
               ? { late_removals: true, deletion_charge_ids: deletionChargeIds }
               : { round: disputeRound, deletion_charge_ids: deletionChargeIds },
           ),
-          description: isLate ? 'Removals verified after their round was billed' : `Dispute round ${disputeRound}`,
+          description: encryptOptionalText(isLate ? 'Removals verified after their round was billed' : `Dispute round ${disputeRound}`),
           createdAt: input.now,
           updatedAt: input.now,
         });
@@ -202,7 +214,7 @@ async function draftRoundOrLateInvoice(input: {
           id: randomUUID(),
           invoiceId,
           kind: line.kind as InvoiceLineKind,
-          description: line.description,
+          description: encryptInvoiceLineDescription(line.description),
           amountCents: line.amountCents,
           deletionChargeId: line.deletionChargeId,
           createdAt: input.now,
@@ -392,12 +404,37 @@ export async function issueRoundInvoice(input: {
       if (!lockedEngagement) throw new Refused(notFound);
 
       const lines = await tx
-        .select({ id: invoiceLineItems.id, kind: invoiceLineItems.kind, amountCents: invoiceLineItems.amountCents, deletionChargeId: invoiceLineItems.deletionChargeId })
+        .select({
+          id: invoiceLineItems.id,
+          kind: invoiceLineItems.kind,
+          description: invoiceLineItems.description,
+          amountCents: invoiceLineItems.amountCents,
+          deletionChargeId: invoiceLineItems.deletionChargeId,
+        })
         .from(invoiceLineItems)
         .where(eq(invoiceLineItems.invoiceId, locked.id))
         .orderBy(...LINE_ORDER);
       if (lines.length === 0 || sumCents(lines) !== locked.amount) {
         throw new Refused<IssueRefusal>({ result: 'rejected', status: 409, code: 'TOTAL_MISMATCH', error: 'The invoice total does not equal the sum of its lines' });
+      }
+      for (const line of lines) {
+        try {
+          readableInvoiceLineDescription(line.description);
+        } catch (error) {
+          logServerEvent({
+            level: 'error',
+            event: 'round_invoice.line_description_unreadable',
+            resourceType: 'invoice',
+            resourceId: locked.id,
+            error,
+          });
+          throw new Refused<IssueRefusal>({
+            result: 'rejected',
+            status: 409,
+            code: 'INVOICE_LINE_UNREADABLE',
+            error: 'An invoice line description could not be read. Void this draft and bill the round again',
+          });
+        }
       }
 
       const chargeIds = lines.map((line) => line.deletionChargeId).filter((id): id is string => id !== null);
@@ -791,18 +828,42 @@ export async function listRoundInvoices(clientId: string): Promise<RoundInvoiceV
       description: invoiceLineItems.description,
       amountCents: invoiceLineItems.amountCents,
       deletionChargeId: invoiceLineItems.deletionChargeId,
+      createdAt: invoiceLineItems.createdAt,
     })
     .from(invoiceLineItems)
     .where(inArray(invoiceLineItems.invoiceId, rows.map((row) => row.id)))
     .orderBy(...LINE_ORDER);
 
+  const decryptedLines = lines.map((line) => {
+    try {
+      return { ...line, description: readableInvoiceLineDescription(line.description) };
+    } catch (error) {
+      logServerEvent({
+        level: 'error',
+        event: 'round_invoice.line_description_unreadable',
+        resourceType: 'invoice_line_item',
+        resourceId: line.id,
+        error,
+      });
+      return { ...line, description: UNREADABLE_INVOICE_LINE_TEXT };
+    }
+  });
+
   return rows.map((row) => {
     const late = isLateRemovalsInvoice(row.disputeRound);
+    const invoiceLines = decryptedLines
+      .filter((line) => line.invoiceId === row.id)
+      .sort((a, b) =>
+        (LINE_KIND_ORDER[a.kind] - LINE_KIND_ORDER[b.kind])
+        || ((a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0))
+        || (a.description < b.description ? -1 : a.description > b.description ? 1 : 0)
+        || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map(({ invoiceId: _invoiceId, createdAt: _createdAt, ...line }) => line);
     return {
       ...row,
       disputeRound: late ? null : row.disputeRound,
       lateRemovals: late,
-      lines: lines.filter((line) => line.invoiceId === row.id).map(({ invoiceId: _invoiceId, ...line }) => line),
+      lines: invoiceLines,
     };
   });
 }

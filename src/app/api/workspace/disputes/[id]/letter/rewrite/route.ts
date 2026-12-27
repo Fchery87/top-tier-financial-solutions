@@ -7,7 +7,7 @@ import { readableLetterContent } from '@/lib/db-encryption';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { buildLetterLintContextForDispute } from '@/lib/letter-lint-context';
-import { buildRewritePrompt, rewriteLetter, type LetterTone, type RewriteMode } from '@/lib/letter-rewriter';
+import { rewriteLetter, type LetterTone, type RewriteMode } from '@/lib/letter-rewriter';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadEffectiveNegativeItems, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
@@ -216,7 +216,6 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       acknowledgeWarnings,
       expectedRevision,
       toneLabel: tone || null,
-      promptUsed: buildRewritePrompt({ currentLetter: sourceText, mode, tone, instruction, lintContext }),
     });
 
     if (saveResult.kind === 'immutable') return NextResponse.json({ error: 'This letter is immutable' }, { status: 409 });

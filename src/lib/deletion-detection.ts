@@ -6,7 +6,7 @@ import type { NegativeItemType } from '@/db/schema';
 import { maskAccountNumber } from '@/lib/account-mask';
 import { CLIENT_CANCELLATION_CLOSURE_REASON } from '@/lib/billing-readiness';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
-import { encryptChargeCreditor, encryptMatchSignals } from '@/lib/db-encryption';
+import { encryptChargeCreditor, encryptMatchSignals, readOptionalText } from '@/lib/db-encryption';
 import { snapshotItemIds } from '@/lib/disputes/dunning-notice';
 import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { isHeldReparse } from '@/lib/report-hold';
@@ -53,6 +53,8 @@ export interface DetectionFacts {
   proofRows: MatchRow[];
   candidates: DetectionCandidate[];
   existingIdentities: Set<string>;
+  /** The part of `existingIdentities` blocked only by a rejection whose saved reason cannot be read (see unreadableRejections). */
+  unreadableIdentities?: Set<string>;
   prices: FeePrices | null;
   /** Bureaus a newer approved report already covers; this report must not decide them. */
   supersededBureaus: Set<string>;
@@ -133,6 +135,7 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
   const planned = new Map<string, { charge: PlannedCharge; rank: 0 | 1 | 2 }>();
 
   const { guards } = facts;
+  const settled = new Set([...facts.existingIdentities].filter((identity) => !facts.unreadableIdentities?.has(identity)));
   const candidates = guards ? facts.candidates.filter((entry) => !sentAfterRemoval(entry, facts.candidates, guards)) : facts.candidates;
   for (const candidate of candidates) {
     const skip = (reason: DetectionPlan['skipped'][number]['reason']) =>
@@ -169,11 +172,13 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
     const claimed = planned.get(identity);
     const joined = candidate.joinedWithoutKey === true;
     const rank = joined ? 2 : preTerms ? 1 : 0;
-    if (isIn(facts.existingIdentities) || (claimed && rank >= claimed.rank)) { skip('already_charged'); continue; }
+    if (isIn(settled) || (claimed && rank >= claimed.rank)) { skip('already_charged'); continue; }
 
     // Coverage is established above, so only the rows for this bureau's report are compared.
     const result = classifyDeletion({ baseline: candidate.baseline, bureau: candidate.bureau, newRows: facts.proofRows });
     if (result.kind === 'present') { skip('still_present'); continue; }
+    // It is gone, but whether staff ruled it out or it was only reinserted cannot be read: never billed, never silent.
+    if (isIn(facts.existingIdentities)) { skip('billing_evidence_unreadable'); continue; }
 
     const manual = candidate.manual === true;
     const notNegative = candidate.notNegativeAtBureau === true;
@@ -827,20 +832,30 @@ export async function persistDetectionPlan(input: {
  * again only by a proof report dated after that rejection.
  */
 export function blockingIdentities(
-  rows: Array<{ identity: string; status: string; rejectionReason: string | null; updatedAt: Date | null }>,
+  rows: ExistingCharge[],
   proofReportDate: Date | null,
 ): Set<string> {
-  const blocked = new Set<string>();
-  for (const row of rows) {
-    const reinsertedAndSuperseded = row.status === 'rejected'
-      && row.rejectionReason === 'reinserted'
-      && row.updatedAt !== null
-      && proofReportDate !== null
-      && proofReportDate.getTime() > row.updatedAt.getTime();
-    if (!reinsertedAndSuperseded) blocked.add(row.identity);
-  }
-  return blocked;
+  return new Set(rows
+    .filter((row) => !(rejectedBefore(row, proofReportDate) && readOptionalText(row.rejectionReason).value === 'reinserted'))
+    .map((row) => row.identity));
 }
+
+/**
+ * Blocked identities that a readable reason might have released: every charge blocking them was rejected before the
+ * proof report, and at least one saved reason cannot be read. They stay blocked, and billing stays pending for them.
+ */
+export function unreadableRejections(rows: ExistingCharge[], proofReportDate: Date | null): Set<string> {
+  const unreadable = rows.filter((row) => rejectedBefore(row, proofReportDate) && readOptionalText(row.rejectionReason).unreadable);
+  const settled = blockingIdentities(rows.filter((row) => !unreadable.includes(row)), proofReportDate);
+  return new Set(unreadable.map((row) => row.identity).filter((identity) => !settled.has(identity)));
+}
+
+type ExistingCharge = { identity: string; status: string; rejectionReason: string | null; updatedAt: Date | null };
+
+const rejectedBefore = (row: ExistingCharge, proofReportDate: Date | null) => row.status === 'rejected'
+  && row.updatedAt !== null
+  && proofReportDate !== null
+  && proofReportDate.getTime() > row.updatedAt.getTime();
 
 export type RunDeletionDetectionResult =
   | { result: 'ran'; created: number; plan: DetectionPlan }
@@ -907,6 +922,7 @@ export async function runDeletionDetection(input: { engagementId: string; proofR
     proofRows: proofMatchRows(report.id, proofAccounts),
     candidates,
     existingIdentities: blockingIdentities(existing, report.reportDate),
+    unreadableIdentities: unreadableRejections(existing, report.reportDate),
     prices: await loadLockedPrices(input.engagementId),
     supersededBureaus,
     guards: { legacyCutoff: legacy.cutoff, termsLockedAt },

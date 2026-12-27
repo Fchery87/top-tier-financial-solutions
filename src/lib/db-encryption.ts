@@ -2,14 +2,33 @@
  * Database Encryption Helper
  * Provides utilities for encrypting/decrypting data at the database boundary
  *
- * PII Fields to encrypt:
- * - clients: firstName, lastName, dateOfBirth, ssnLast4, streetAddress, city, state, zipCode, phone
- * - creditAccounts: creditorName, originalCreditor
- * - negativeItems: creditorName, originalCreditor
- * - disputeOutcomes: creditorName
+ * PII & sensitive free-text fields encrypted at rest (see `ENCRYPTED_FIELDS` below for the authoritative list):
+ * - clients: firstName, lastName, dateOfBirth, ssnLast4, streetAddress, city, state, zipCode, phone, notes
+ * - creditAccounts: creditorName, originalCreditor, remarks
+ * - negativeItems: creditorName, originalCreditor, notes, manualReason, dispositionReason
+ * - disputes: creditorName, disputedFields, letterContent, citedFindings, responseNotes, escalationReason (plus letterContextSnapshot inner fields)
+ * - disputeLetterRevisions: content, lintFindings (promptUsed is retired and cleared to NULL)
+ * - disputeOutcomes: creditorName, notes
+ * - itemCorrections: originalValue, correctedValue, reason
+ * - findingReviews: findingText (with keyed blind index findingTextHash)
+ * - bureauDiscrepancies: creditorName, accountNumber, valueTransunion, valueExperian, valueEquifax, disputeRecommendation, notes
+ * - inquiryDisputes: creditorName
+ * - deletionCharges: creditorName, matchSignals, rejectionReason, reversalReason
  * - auditReports: reportHtml
- * - consumerProfiles: firstName, lastName, ssnLast4, dateOfBirth, addressStreet, employer
+ * - consumerProfiles: firstName, middleName, lastName, ssnLast4, dateOfBirth, addressStreet, addressCity, addressState, addressZip, employer
  * - personalInfoDisputes: value
+ * - publicRecords: courtName, referenceNumber, plaintiff
+ * - creditorAddresses: street
+ * - fcraComplianceItems: creditorName
+ * - invoiceLineItems: description
+ * - clientNotes: content
+ * - messages: content
+ * - clientFeedback: comment
+ * - clientIdentityDocuments: notes, rejectionReason
+ * - clientSecondaryBureauFreezes: notes
+ * - invoicePayments: notes
+ * - clientAgreements: cancellationReason
+ * - invoices: description, refundReason
  */
 
 import { classifyCiphertextValue, decrypt, encrypt } from './encryption';
@@ -27,6 +46,7 @@ export const ENCRYPTED_FIELDS = {
     'state',
     'zipCode',
     'phone',
+    'notes',
   ] as const,
 
   creditAccounts: [
@@ -35,10 +55,18 @@ export const ENCRYPTED_FIELDS = {
     'remarks',
   ] as const,
 
-  deletionCharges: ['creditorName', 'matchSignals'] as const,
+  deletionCharges: [
+    'creditorName',
+    'matchSignals',
+    'rejectionReason',
+    'reversalReason',
+  ] as const,
   negativeItems: [
     'creditorName',
     'originalCreditor',
+    'notes',
+    'manualReason',
+    'dispositionReason',
   ] as const,
 
   disputes: [
@@ -46,10 +74,12 @@ export const ENCRYPTED_FIELDS = {
     'disputedFields',
     'letterContent',
     'citedFindings',
+    'responseNotes',
+    'escalationReason',
   ] as const,
 
-  disputeLetterRevisions: ['content'] as const,
-  itemCorrections: ['originalValue', 'correctedValue'] as const,
+  disputeLetterRevisions: ['content', 'lintFindings'] as const,
+  itemCorrections: ['originalValue', 'correctedValue', 'reason'] as const,
   findingReviews: ['findingText'] as const,
   bureauDiscrepancies: [
     'creditorName',
@@ -64,10 +94,14 @@ export const ENCRYPTED_FIELDS = {
 
   consumerProfiles: [
     'firstName',
+    'middleName',
     'lastName',
     'ssnLast4',
     'dateOfBirth',
     'addressStreet',
+    'addressCity',
+    'addressState',
+    'addressZip',
     'employer',
   ] as const,
 
@@ -82,8 +116,18 @@ export const ENCRYPTED_FIELDS = {
   ] as const,
 
   creditorAddresses: ['street'] as const,
-  disputeOutcomes: ['creditorName'] as const,
+  disputeOutcomes: ['creditorName', 'notes'] as const,
   auditReports: ['reportHtml'] as const,
+  fcraComplianceItems: ['creditorName'] as const,
+  invoiceLineItems: ['description'] as const,
+  clientNotes: ['content'] as const,
+  messages: ['content'] as const,
+  clientFeedback: ['comment'] as const,
+  clientIdentityDocuments: ['notes', 'rejectionReason'] as const,
+  clientSecondaryBureauFreezes: ['notes'] as const,
+  invoicePayments: ['notes'] as const,
+  clientAgreements: ['cancellationReason'] as const,
+  invoices: ['description', 'refundReason'] as const,
 };
 
 type ClientEncryptedField = (typeof ENCRYPTED_FIELDS.clients)[number];
@@ -98,12 +142,28 @@ export type ClientEncryptionFields = {
   state: string | null;
   zipCode: string | null;
   phone: string | null;
+  notes?: string | null;
 };
 
 export type ClientEncryptionInput = Partial<ClientEncryptionFields>;
 
 /** Value decryptClientData and friends return for a field that could not be decrypted. */
 export const DECRYPTION_FAILED = '[decryption-failed]';
+
+/** Plain display fallbacks for unreadable non-nullable text fields (never raw ciphertext or DECRYPTION_FAILED). */
+export const UNREADABLE_NOTE_TEXT = 'This note could not be read.';
+export const UNREADABLE_MESSAGE_TEXT = 'This message could not be read.';
+export const UNREADABLE_REASON_TEXT = 'This reason could not be read.';
+export const UNREADABLE_OPTIONAL_TEXT = 'This text could not be read.';
+export const UNREADABLE_INVOICE_LINE_TEXT = 'This line description could not be read.';
+
+/** Thrown when a write receives a damaged encryption envelope, undecryptable ciphertext, or failure placeholder. */
+export class UnreadableEncryptedInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnreadableEncryptedInputError';
+  }
+}
 
 /** Display placeholders and malformed encryption envelopes are never matching signals. */
 export function readableIdentity(value: string): string | null {
@@ -162,7 +222,7 @@ export function encryptClientData(data: ClientEncryptionInput): ClientEncryption
   for (const field of ENCRYPTED_FIELDS.clients satisfies readonly ClientEncryptedField[]) {
     const value = encrypted[field];
     if (value) {
-      const encryptedValue = encrypt(value);
+      const encryptedValue = encryptUserText(value);
       if (encryptedValue) {
         encrypted[field] = encryptedValue;
       }
@@ -183,21 +243,130 @@ export function decryptClientData(data: Record<string, unknown>) {
 
   for (const field of ENCRYPTED_FIELDS.clients) {
     if (field in decrypted && decrypted[field]) {
-      decrypted[field] = safeDecryptValue(decrypted[field]);
+      decrypted[field] = field === 'notes'
+        ? readableOptionalText(String(decrypted[field]))
+        : safeDecryptValue(decrypted[field]);
     }
   }
 
   return decrypted;
 }
 
+/**
+ * True when text supplied by a person looks like any recognised encryption envelope (valid or damaged)
+ * or the decryption-failure marker. Pasted ciphertext must never be stored as if it were ours.
+ */
+export function isDisallowedEncryptedInput(value: string): boolean {
+  if (value.trim() === DECRYPTION_FAILED) return true;
+  return classifyCiphertextValue(value) !== 'plain';
+}
+
+/**
+ * Encrypts optional text supplied by a person (staff, client, or portal request).
+ * Throws `UnreadableEncryptedInputError` for ANY recognised envelope (valid or damaged) and for `[decryption-failed]`.
+ */
+export function encryptUserText(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  if (value === '') return '';
+  if (isDisallowedEncryptedInput(value)) {
+    throw new UnreadableEncryptedInputError('Refusing to store text that matches an encryption envelope or failure marker');
+  }
+  return encrypt(value);
+}
+
+/**
+ * Encrypts required text supplied by a person (staff, client, or portal request).
+ * Throws `UnreadableEncryptedInputError` for ANY recognised envelope (valid or damaged) and for `[decryption-failed]`.
+ */
+export function encryptRequiredUserText(value: string, label: string): string {
+  const ciphertext = encryptUserText(value);
+  if (ciphertext === null) throw new Error(`Missing ${label}`);
+  return ciphertext;
+}
+
 function encryptOnce(value: string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
   if (value === '') return '';
+  if (value.trim() === DECRYPTION_FAILED) {
+    throw new UnreadableEncryptedInputError('Refusing to encrypt a decryption failure placeholder');
+  }
   const classification = classifyCiphertextValue(value);
   if (classification === 'damaged') {
-    throw new Error('Refusing to encrypt a damaged encryption envelope');
+    throw new UnreadableEncryptedInputError('Refusing to encrypt a damaged encryption envelope');
   }
-  return classification === 'ciphertext' ? value : encrypt(value);
+  if (classification === 'ciphertext') {
+    try {
+      const opened = decrypt(value);
+      if (opened === null) throw new UnreadableEncryptedInputError('Refusing to store undecryptable ciphertext');
+    } catch (error) {
+      if (error instanceof UnreadableEncryptedInputError) throw error;
+      throw new UnreadableEncryptedInputError('Refusing to store undecryptable ciphertext');
+    }
+    return value;
+  }
+  return encrypt(value);
+}
+
+/** Decrypts an optional text column once, returning `{ value, unreadable }` (never ciphertext or `[decryption-failed]`). */
+export function readOptionalText(value: string | null | undefined): { value: string | null; unreadable: boolean } {
+  if (value === null || value === undefined) return { value: null, unreadable: false };
+  if (value === '') return { value: '', unreadable: false };
+  const result = safeDecryptValue(value);
+  if (typeof result !== 'string' || result === DECRYPTION_FAILED) {
+    return { value: null, unreadable: true };
+  }
+  return { value: result, unreadable: false };
+}
+
+/**
+ * Readable optional text column: decrypted (legacy plaintext passes through), null when undecryptable. A null here can
+ * mean "empty" or "unreadable", so anything shown to a person uses `readableOptionalTextOrNotice`, or `readOptionalText`
+ * where the value can be edited.
+ */
+export function readableOptionalText(value: string | null | undefined): string | null {
+  return readOptionalText(value).value;
+}
+
+/** Optional text for display only: null stays null (nothing was saved), `notice` when a saved value cannot be read. */
+export function readableOptionalTextOrNotice(value: string | null | undefined, notice: string = UNREADABLE_OPTIONAL_TEXT): string | null {
+  const read = readOptionalText(value);
+  return read.unreadable ? notice : read.value;
+}
+
+/** Readable non-nullable display text: decrypted (legacy plaintext passes through), `fallback` when undecryptable. */
+export function readableTextOrFallback(value: string | null | undefined, fallback: string): string {
+  if (value === null || value === undefined) return '';
+  if (value === '') return '';
+  const result = safeDecryptValue(value);
+  return typeof result === 'string' && result !== DECRYPTION_FAILED ? result : fallback;
+}
+
+/** Encrypts a required text column once; refuses damaged/undecryptable input. */
+export function encryptRequiredText(value: string, label: string): string {
+  const ciphertext = encryptOnce(value);
+  if (ciphertext === null) throw new Error(`Missing ${label}`);
+  return ciphertext;
+}
+
+/** Encrypts `fcra_compliance_items.creditor_name` (NOT NULL) once. */
+export function encryptFcraCreditorName(name: string): string {
+  const ciphertext = encryptOnce(name);
+  if (!ciphertext) throw new Error('Missing FCRA compliance creditor name');
+  return ciphertext;
+}
+
+/** Encrypts `invoice_line_items.description` (NOT NULL) once. */
+export function encryptInvoiceLineDescription(description: string): string {
+  const ciphertext = encryptOnce(description);
+  if (!ciphertext) throw new Error('Missing invoice line description');
+  return ciphertext;
+}
+
+/** Strict reader for `invoice_line_items.description`: legacy plaintext passes through; throws on unreadable ciphertext. */
+export function readableInvoiceLineDescription(stored: string): string {
+  const result = decryptStrictValue(stored, 'invoice line description');
+  if (result === null) throw new Error('Unreadable invoice line description');
+  return result;
 }
 
 function decryptStrictValue(value: string | null | undefined, label: string): string | null {
@@ -304,6 +473,8 @@ export function encryptNegativeItemData(data: Record<string, unknown>) {
   return encrypted;
 }
 
+const NEGATIVE_ITEM_OPTIONAL_TEXT_FIELDS = new Set<string>(['notes', 'manualReason', 'dispositionReason']);
+
 /**
  * Decrypt negative item data
  */
@@ -312,7 +483,9 @@ export function decryptNegativeItemData(data: Record<string, unknown>) {
 
   for (const field of ENCRYPTED_FIELDS.negativeItems) {
     if (field in decrypted && decrypted[field]) {
-      decrypted[field] = safeDecryptValue(decrypted[field]);
+      decrypted[field] = NEGATIVE_ITEM_OPTIONAL_TEXT_FIELDS.has(field)
+        ? readableOptionalText(String(decrypted[field]))
+        : safeDecryptValue(decrypted[field]);
     }
   }
 
@@ -389,21 +562,23 @@ export function encryptItemCorrectionValue(value: string | null | undefined): st
   return encryptOnce(value);
 }
 
-/** `item_corrections` row as read for Effective Values or display: throws on undecryptable ciphertext. */
-export function decryptItemCorrectionData<T extends { originalValue?: string | null; correctedValue?: string | null }>(row: T): T {
+/** `item_corrections` row as read for Effective Values or display: throws on undecryptable value, falls back on reason. */
+export function decryptItemCorrectionData<T extends { originalValue?: string | null; correctedValue?: string | null; reason?: string | null }>(row: T): T {
   return {
     ...row,
     ...(row.originalValue !== undefined ? { originalValue: decryptStrictValue(row.originalValue, 'item correction original value') } : {}),
     ...(row.correctedValue !== undefined ? { correctedValue: decryptStrictValue(row.correctedValue, 'item correction corrected value') } : {}),
+    ...(row.reason !== undefined ? { reason: row.reason ? readableTextOrFallback(row.reason, UNREADABLE_REASON_TEXT) : row.reason } : {}),
   };
 }
 
 /** `item_corrections` row read for validation in `saveCorrection`: returns `DECRYPTION_FAILED` so callers map to 409. */
-export function safeDecryptItemCorrectionData<T extends { originalValue?: string | null; correctedValue?: string | null }>(row: T): T {
+export function safeDecryptItemCorrectionData<T extends { originalValue?: string | null; correctedValue?: string | null; reason?: string | null }>(row: T): T {
   return {
     ...row,
     ...(row.originalValue !== undefined ? { originalValue: row.originalValue ? (safeDecryptValue(row.originalValue) as string | null) : row.originalValue } : {}),
     ...(row.correctedValue !== undefined ? { correctedValue: row.correctedValue ? (safeDecryptValue(row.correctedValue) as string | null) : row.correctedValue } : {}),
+    ...(row.reason !== undefined ? { reason: row.reason ? readableTextOrFallback(row.reason, UNREADABLE_REASON_TEXT) : row.reason } : {}),
   };
 }
 
@@ -540,6 +715,8 @@ export function readableReportHtml(stored: string): string {
   return html;
 }
 
+const DISPUTE_OPTIONAL_TEXT_FIELDS = new Set<string>(['responseNotes', 'escalationReason']);
+
 /**
  * Decrypt dispute data
  */
@@ -548,7 +725,9 @@ export function decryptDisputeData(data: Record<string, unknown>) {
 
   for (const field of ENCRYPTED_FIELDS.disputes) {
     if (field in decrypted && decrypted[field]) {
-      decrypted[field] = safeDecryptValue(decrypted[field]);
+      decrypted[field] = DISPUTE_OPTIONAL_TEXT_FIELDS.has(field)
+        ? readableOptionalText(String(decrypted[field]))
+        : safeDecryptValue(decrypted[field]);
     }
   }
 
@@ -571,7 +750,7 @@ export function encryptConsumerProfileData<T extends Record<string, unknown>>(
   for (const field of ENCRYPTED_FIELDS.consumerProfiles) {
     const value = encrypted[field];
     if (typeof value === 'string' && value) {
-      encrypted[field] = encrypt(value);
+      encrypted[field] = encryptOnce(value);
     }
   }
 

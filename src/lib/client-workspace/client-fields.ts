@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { serviceEngagementTypeEnum } from '@/db/schema';
+import { noEncryptedInput } from '@/lib/request-validation';
 
 /**
  * Request field schemas shared by the client create, update and lead-convert routes.
@@ -8,7 +9,7 @@ import { serviceEngagementTypeEnum } from '@/db/schema';
 const blankToNull = (value: unknown) => (typeof value === 'string' && value.trim() === '' ? null : value);
 
 export const optionalText = (max: number) =>
-  z.preprocess(blankToNull, z.string().trim().max(max).nullable()).optional();
+  noEncryptedInput(z.preprocess(blankToNull, z.string().trim().max(max).nullable()).optional());
 
 export const optionalDate = z.preprocess(blankToNull, z.iso.date().nullable()).optional();
 

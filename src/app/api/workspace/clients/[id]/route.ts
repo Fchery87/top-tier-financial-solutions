@@ -3,16 +3,17 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadClientCoreFor, loadClientCreditDataFor } from '@/lib/client-workspace/loaders';
-import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
+import { noEncryptedInput, readJsonBody, validationErrorResponse } from '@/lib/request-validation';
 import { z } from 'zod';
 
 import { setClientArchived, updateClient } from '@/lib/client-workspace/client-store';
 import { optionalDate, optionalText, ssnLast4Field } from '@/lib/client-workspace/client-fields';
+import { UnreadableEncryptedInputError } from '@/lib/db-encryption';
 
 // Only the fields staff may edit from the contact card; anything else (stage, archived_at, ids, user_id, lead_id) is refused.
 const clientUpdateSchema = z.object({
-  first_name: z.string().trim().min(1).max(200).optional(),
-  last_name: z.string().trim().min(1).max(200).optional(),
+  first_name: noEncryptedInput(z.string().trim().min(1).max(200).optional()),
+  last_name: noEncryptedInput(z.string().trim().min(1).max(200).optional()),
   email: z.string().trim().max(320).pipe(z.email()).optional(),
   phone: optionalText(50),
   notes: optionalText(5_000),
@@ -118,6 +119,9 @@ export async function PUT(
     }
     return NextResponse.json({ success: true });
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid client details' }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.clients.id.error', error: error });
     return NextResponse.json({ error: 'Failed to update client' }, { status: 500 });
   }

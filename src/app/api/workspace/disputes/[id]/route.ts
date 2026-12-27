@@ -10,7 +10,17 @@ import { clients, disputes, negativeItems, disputeOutcomes } from '@/db/schema';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { and, eq, isNull, notInArray, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
-import { decryptNegativeItemData, DECRYPTION_FAILED, encryptCreditorName, readableCreditorName, readableLetterContent } from '@/lib/db-encryption';
+import {
+  decryptNegativeItemData,
+  DECRYPTION_FAILED,
+  encryptCreditorName,
+  encryptUserText,
+  readableCreditorName,
+  readableLetterContent,
+  readableOptionalTextOrNotice, UNREADABLE_REASON_TEXT,
+  UnreadableEncryptedInputError,
+} from '@/lib/db-encryption';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 import { isAnnualDisclosureDispute, lockAnnualDisclosureForSend } from '@/lib/disputes/annual-disclosure';
 import { recordLibraryOutcome } from '@/lib/letter-library-effectiveness';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
@@ -170,7 +180,7 @@ export async function GET(
         response_deadline: dispute.responseDeadline?.toISOString(),
         response_received_at: dispute.responseReceivedAt?.toISOString(),
         outcome: dispute.outcome,
-        response_notes: dispute.responseNotes,
+        response_notes: readableOptionalTextOrNotice(dispute.responseNotes),
         response_document_id: dispute.responseDocumentId,
         response_document_url: dispute.responseDocumentUrl,
         response_channel: dispute.responseChannel,
@@ -178,7 +188,7 @@ export async function GET(
         reason_codes: dispute.reasonCodes,
         analysis_confidence: dispute.analysisConfidence,
         auto_selected: dispute.autoSelected,
-        escalation_reason: dispute.escalationReason,
+        escalation_reason: readableOptionalTextOrNotice(dispute.escalationReason, UNREADABLE_REASON_TEXT),
          creditor_name: disputeCreditorName !== DECRYPTION_FAILED ? (disputeCreditorName || negativeItemCreditorName) : negativeItemCreditorName,
         account_number: dispute.accountNumber,
         created_at: dispute.createdAt?.toISOString(),
@@ -239,6 +249,10 @@ export async function PUT(
       acknowledgeWarnings,
       expectedRevision,
     } = body;
+
+    if ([responseNotes, escalationReason, letterContent].some(isRefusedUserText)) {
+      return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
+    }
 
     // Get current dispute
     const [currentDispute] = await db
@@ -424,7 +438,7 @@ export async function PUT(
     }
 
     if (responseNotes !== undefined) {
-      updateData.responseNotes = responseNotes;
+      updateData.responseNotes = encryptUserText(responseNotes);
     }
 
     if (selectedResponseDocument) {
@@ -480,7 +494,7 @@ export async function PUT(
     }
 
     if (escalationReason !== undefined) {
-      updateData.escalationReason = escalationReason;
+      updateData.escalationReason = encryptUserText(escalationReason);
     }
 
     // Admin audit entry for the escalation history, appended to the history as it is once the row is locked.
@@ -608,7 +622,7 @@ export async function PUT(
         responseDocumentUrl: outcome === 'no_response'
           ? null
           : selectedResponseDocument?.fileUrl ?? latest.responseDocumentUrl ?? null,
-        notes: responseNotes ?? null,
+        notes: encryptUserText(responseNotes ?? null),
         createdBy: adminUser.id,
         createdAt: new Date(),
       });
@@ -743,7 +757,7 @@ export async function PUT(
         id: updatedDispute.id,
         status: updatedDispute.status,
         outcome: updatedDispute.outcome,
-        response_notes: updatedDispute.responseNotes,
+        response_notes: readableOptionalTextOrNotice(updatedDispute.responseNotes),
         response_document_id: updatedDispute.responseDocumentId,
         response_document_url: updatedDispute.responseDocumentUrl,
         tracking_number: updatedDispute.trackingNumber,
@@ -765,6 +779,9 @@ export async function PUT(
       message: 'Dispute updated successfully',
     });
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid dispute note or reason' }, { status: 400 });
+    }
     if (error instanceof DisputeChangedError) {
       return NextResponse.json({ error: 'This dispute was sent while you were editing it. Reload and try again.', code: 'DISPUTE_CHANGED' }, { status: 409 });
     }

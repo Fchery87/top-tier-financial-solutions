@@ -50,6 +50,33 @@ describe('runPostImportBilling', () => {
     }));
   });
 
+  it('keeps billing pending when an earlier rejection reason cannot be read', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }])).mockReturnValueOnce(queryChain([{ id: 'e1' }]));
+    detectionMock.runDeletionDetection.mockResolvedValue({
+      result: 'ran', created: 0,
+      plan: { charges: [], skipped: [{ negativeItemId: 'n1', bureau: 'experian', reason: 'billing_evidence_unreadable' }] },
+    });
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await expect(runPostImportBilling({ reportId: 'p1', now })).resolves.toBe('retry');
+    expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ level: 'warn', event: 'post_import_billing_evidence_unreadable', resourceId: 'p1' }));
+  });
+
+  it('logs both reasons when a baseline is held and a rejection reason cannot be read', async () => {
+    dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }])).mockReturnValueOnce(queryChain([{ id: 'e1' }]));
+    detectionMock.runDeletionDetection.mockResolvedValue({
+      result: 'ran', created: 0,
+      plan: { charges: [], skipped: [
+        { negativeItemId: 'n1', bureau: 'experian', reason: 'billing_evidence_unreadable' },
+        { negativeItemId: 'n2', bureau: 'experian', reason: 'baseline_report_under_review' },
+      ] },
+    });
+    const { runPostImportBilling } = await import('@/lib/post-import-billing');
+    await expect(runPostImportBilling({ reportId: 'p1', now })).resolves.toBe('retry');
+    for (const event of ['post_import_billing_deferred', 'post_import_billing_evidence_unreadable']) {
+      expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ event }));
+    }
+  });
+
   it('logs the missing send date count and still defers when a baseline is also held for review', async () => {
     dbMock.select.mockReturnValueOnce(queryChain([{ clientId: 'c1', engagementId: 'e1', reviewStatus: 'approved' }])).mockReturnValueOnce(queryChain([{ id: 'e1' }]));
     detectionMock.runDeletionDetection.mockResolvedValue({

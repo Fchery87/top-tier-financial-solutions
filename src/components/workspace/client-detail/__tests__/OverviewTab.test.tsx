@@ -128,4 +128,50 @@ describe('OverviewTab contact editing', () => {
     expect(screen.queryByText('Onboarding & Readiness')).toBeNull();
     expect(screen.queryByText('Activity Timeline')).toBeNull();
   });
+
+  describe('unreadable saved note handling', () => {
+    const unreadableClient: ClientDetail = {
+      ...fullClient,
+      notes: null,
+      notes_unreadable: true,
+    };
+    const hintText = 'The saved note could not be read. Leave this blank to keep it, or type a new note to replace it.';
+
+    it('keep: shows the hint and omits notes when saving other fields with the notes box blank', async () => {
+      global.fetch = vi.fn(async () => new Response(JSON.stringify({ success: true }), { status: 200 })) as never;
+      render(<OverviewTab {...base} client={unreadableClient} assignableStaff={staff} />);
+      await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
+      expect(screen.getByText(hintText)).toBeInTheDocument();
+      expect(screen.getByLabelText('Clear saved note')).toBeInTheDocument();
+      await userEvent.clear(screen.getByLabelText('City'));
+      await userEvent.type(screen.getByLabelText('City'), 'Orlando');
+      await userEvent.click(screen.getByRole('button', { name: 'Save contact details' }));
+
+      await waitFor(() => expect(refreshMock).toHaveBeenCalled());
+      expect(lastBody().body.city).toBe('Orlando');
+      expect(lastBody().body).not.toHaveProperty('notes');
+    });
+
+    it('replace: sends the typed note when staff enters a replacement note', async () => {
+      global.fetch = vi.fn(async () => new Response(JSON.stringify({ success: true }), { status: 200 })) as never;
+      render(<OverviewTab {...base} client={unreadableClient} assignableStaff={staff} />);
+      await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
+      await userEvent.type(screen.getByLabelText('Notes'), 'Replacement staff note');
+      await userEvent.click(screen.getByRole('button', { name: 'Save contact details' }));
+
+      await waitFor(() => expect(refreshMock).toHaveBeenCalled());
+      expect(lastBody().body.notes).toBe('Replacement staff note');
+    });
+
+    it('clear: sends notes as null when staff activates Clear saved note', async () => {
+      global.fetch = vi.fn(async () => new Response(JSON.stringify({ success: true }), { status: 200 })) as never;
+      render(<OverviewTab {...base} client={unreadableClient} assignableStaff={staff} />);
+      await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
+      await userEvent.click(screen.getByLabelText('Clear saved note'));
+      await userEvent.click(screen.getByRole('button', { name: 'Save contact details' }));
+
+      await waitFor(() => expect(refreshMock).toHaveBeenCalled());
+      expect(lastBody().body).toHaveProperty('notes', null);
+    });
+  });
 });

@@ -2,9 +2,10 @@ import { NextResponse } from 'next/server';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { findPortalClientId } from '@/lib/portal/client';
 import { db } from '@/db/client';
-import { creditReports, deletionCharges, invoiceLineItems, invoicePayments, invoices } from '@/db/schema';
+import { creditReports, deletionCharges, invoiceLineItems, invoicePayments, invoices, type InvoiceLineKind } from '@/db/schema';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
+import { readableInvoiceLineDescription, UNREADABLE_INVOICE_LINE_TEXT } from '@/lib/db-encryption';
 import {
   toPortalInvoice,
   type PortalChargeSource,
@@ -16,6 +17,13 @@ import {
 async function getAuthenticatedUser() {
   return getPortalSessionUser();
 }
+
+const LINE_KIND_ORDER: Record<InvoiceLineKind, number> = {
+  deletion: 0,
+  credit_audit: 1,
+  reinsertion_credit: 2,
+  legacy: 3,
+};
 
 function groupBy<T>(rows: T[], key: (row: T) => string): Map<string, T[]> {
   const map = new Map<string, T[]>();
@@ -57,17 +65,38 @@ export async function GET() {
     }
     const invoiceIds = invoiceRows.map((row) => row.id);
 
-    const lineRows = await db
+    const rawLineRows = await db
       .select({
+        id: invoiceLineItems.id,
         invoiceId: invoiceLineItems.invoiceId,
         kind: invoiceLineItems.kind,
         description: invoiceLineItems.description,
         amountCents: invoiceLineItems.amountCents,
         deletionChargeId: invoiceLineItems.deletionChargeId,
+        createdAt: invoiceLineItems.createdAt,
       })
       .from(invoiceLineItems)
       .where(inArray(invoiceLineItems.invoiceId, invoiceIds))
-      .orderBy(asc(invoiceLineItems.createdAt));
+      .orderBy(asc(invoiceLineItems.kind), asc(invoiceLineItems.createdAt), asc(invoiceLineItems.id));
+
+    const lineRows = rawLineRows.map((line) => {
+      try {
+        return { ...line, description: readableInvoiceLineDescription(line.description) };
+      } catch (error) {
+        logServerEvent({
+          level: 'error',
+          event: 'portal.invoices.line_description_unreadable',
+          resourceType: 'invoice_line_item',
+          resourceId: line.id,
+          error,
+        });
+        return { ...line, description: UNREADABLE_INVOICE_LINE_TEXT };
+      }
+    }).sort((a, b) =>
+      ((LINE_KIND_ORDER[a.kind] ?? 99) - (LINE_KIND_ORDER[b.kind] ?? 99))
+      || ((a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0))
+      || (a.description < b.description ? -1 : a.description > b.description ? 1 : 0)
+      || ((a.id ?? '') < (b.id ?? '') ? -1 : (a.id ?? '') > (b.id ?? '') ? 1 : 0));
 
     const paymentRows = await db
       .select({ invoiceId: invoicePayments.invoiceId, kind: invoicePayments.kind, amountCents: invoicePayments.amountCents, receivedAt: invoicePayments.receivedAt })

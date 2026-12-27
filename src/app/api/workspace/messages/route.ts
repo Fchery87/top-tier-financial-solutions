@@ -8,6 +8,8 @@ import { headers } from 'next/headers';
 import { logServerEvent } from '@/lib/server-logger';
 import { parsePagination } from '@/lib/pagination';
 import { decryptClientName } from '@/lib/client-display-identity';
+import { encryptRequiredUserText, readableTextOrFallback, UNREADABLE_MESSAGE_TEXT, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 // GET - List message threads or messages in a thread
 export async function GET(request: NextRequest) {
@@ -69,7 +71,10 @@ export async function GET(request: NextRequest) {
 
       return NextResponse.json({
         thread: thread[0],
-        messages: threadMessages,
+        messages: threadMessages.map((message) => ({
+          ...message,
+          content: readableTextOrFallback(message.content, UNREADABLE_MESSAGE_TEXT),
+        })),
       });
     } else {
       // List threads
@@ -131,6 +136,17 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { threadId, clientId, subject, content } = body;
 
+    if (typeof content !== 'string' || !content.trim()) {
+      return NextResponse.json(
+        { error: threadId ? 'Content is required' : 'Client ID, subject, and content are required' },
+        { status: 400 },
+      );
+    }
+    if (isRefusedUserText(content)) {
+      return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
+    }
+    const encryptedContent = encryptRequiredUserText(content, 'message');
+
     const headersList = await headers();
     const ipAddress = headersList.get('x-forwarded-for') || headersList.get('x-real-ip') || 'unknown';
 
@@ -152,7 +168,7 @@ export async function POST(request: NextRequest) {
         threadId,
         senderId: adminUser.id,
         senderType: 'admin',
-        content,
+        content: encryptedContent,
         isRead: false,
         senderIpAddress: ipAddress,
       });
@@ -171,7 +187,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ id: messageId, message: 'Message sent successfully' });
     } else {
       // Create new thread
-      if (!clientId || !subject || !content) {
+      if (!clientId || !subject) {
         return NextResponse.json({ error: 'Client ID, subject, and content are required' }, { status: 400 });
       }
 
@@ -187,25 +203,28 @@ export async function POST(request: NextRequest) {
       }
 
       const newThreadId = crypto.randomUUID();
-      await db.insert(messageThreads).values({
-        id: newThreadId,
-        clientId,
-        subject,
-        status: 'open',
-        lastMessageAt: new Date(),
-        unreadByClient: 1,
-        unreadByAdmin: 0,
-      });
-
       const messageId = crypto.randomUUID();
-      await db.insert(messages).values({
-        id: messageId,
-        threadId: newThreadId,
-        senderId: adminUser.id,
-        senderType: 'admin',
-        content,
-        isRead: false,
-        senderIpAddress: ipAddress,
+      const now = new Date();
+      await db.transaction(async (tx) => {
+        await tx.insert(messageThreads).values({
+          id: newThreadId,
+          clientId,
+          subject,
+          status: 'open',
+          lastMessageAt: now,
+          unreadByClient: 1,
+          unreadByAdmin: 0,
+        });
+
+        await tx.insert(messages).values({
+          id: messageId,
+          threadId: newThreadId,
+          senderId: adminUser.id,
+          senderType: 'admin',
+          content: encryptedContent,
+          isRead: false,
+          senderIpAddress: ipAddress,
+        });
       });
 
       return NextResponse.json({ 
@@ -215,6 +234,9 @@ export async function POST(request: NextRequest) {
       });
     }
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid message content' }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.messages.error', error: error });
     return NextResponse.json({ error: 'Failed to send message' }, { status: 500 });
   }

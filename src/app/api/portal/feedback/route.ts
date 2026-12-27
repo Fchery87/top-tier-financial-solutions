@@ -6,6 +6,8 @@ import { eq, and, desc } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
+import { encryptUserText, readableOptionalTextOrNotice, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 async function getAuthenticatedUser() {
   return getPortalSessionUser();
@@ -42,7 +44,7 @@ export async function GET(request: NextRequest) {
         id: f.id,
         context: f.context,
         rating: f.rating,
-        comment: f.comment,
+        comment: readableOptionalTextOrNotice(f.comment),
         created_at: f.createdAt?.toISOString() || null,
       })),
     });
@@ -65,7 +67,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const context = (body.context as string | undefined) || 'portal_overall';
     const ratingValue = body.rating as number | undefined;
-    const comment = (body.comment as string | undefined) || null;
+    const comment = (body.comment as string | null | undefined) ?? null;
 
     if (typeof ratingValue !== 'number' || Number.isNaN(ratingValue)) {
       return NextResponse.json({ error: 'Rating is required' }, { status: 400 });
@@ -74,6 +76,9 @@ export async function POST(request: NextRequest) {
     const rating = Math.round(ratingValue);
     if (rating < 1 || rating > 5) {
       return NextResponse.json({ error: 'Rating must be between 1 and 5' }, { status: 400 });
+    }
+    if (isRefusedUserText(comment)) {
+      return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
     }
 
     const clientId = await findPortalClientId(user.id);
@@ -90,7 +95,7 @@ export async function POST(request: NextRequest) {
       clientId: clientId,
       context,
       rating,
-      comment,
+      comment: encryptUserText(comment),
       createdAt: now,
     });
 
@@ -102,6 +107,9 @@ export async function POST(request: NextRequest) {
       created_at: now.toISOString(),
     }, { status: 201 });
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid feedback comment' }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.portal.feedback.error', error: error });
     return NextResponse.json(
       { error: 'Failed to submit feedback' },

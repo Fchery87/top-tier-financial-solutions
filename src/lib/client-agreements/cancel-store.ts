@@ -4,6 +4,7 @@ import { db } from '@/db/client';
 import { clientAgreements, clientFeeTerms, serviceEngagements, tasks } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { CLIENT_CANCELLATION_CLOSURE_REASON } from '@/lib/billing-readiness';
+import { encryptOptionalText } from '@/lib/db-encryption';
 import { legacyAgreementCoversEngagement, soleActiveEngagementId } from './legacy-agreement';
 import { decideClientCancellation, type ClientCancellationRefusal } from './cancellation-window';
 
@@ -47,7 +48,7 @@ export async function cancelAgreementByClient(input: {
       .set({
         status: 'cancelled',
         cancelledAt: input.now,
-        cancellationReason: 'Cancelled by the client within the CROA Cancellation Window',
+        cancellationReason: encryptOptionalText('Cancelled by the client within the CROA Cancellation Window'),
         updatedAt: input.now,
       })
       .where(eq(clientAgreements.id, agreement.id));

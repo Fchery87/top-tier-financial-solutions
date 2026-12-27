@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import type { LoadedPayableFacts } from '@/lib/billing-facts';
 import { gateRecordsFor, queryChain } from '@/__tests__/fixtures/compliance-gate';
+import { decrypt, isCiphertextValue } from '@/lib/encryption';
 
 const dbMock = vi.hoisted(() => ({
   select: vi.fn(),
@@ -208,15 +209,17 @@ describe('POST /api/workspace/billing/invoices/[id]/payments', () => {
 
     expect(response.status).toBe(200);
     expect(body).toMatchObject({ status: 'pending', net_paid_cents: 7500, balance_cents: 2500, refunded_cents: 2500 });
-    expect(invoiceUpdate.set).toHaveBeenCalledWith({
+    expect(invoiceUpdate.set).toHaveBeenCalledWith(expect.objectContaining({
       status: 'pending',
       paidAt: null,
       paymentMethod: 'check',
       refundedAt: new Date('2026-03-30T00:00:00.000Z'),
       refundAmount: 2500,
-      refundReason: 'Goodwill',
       updatedAt: now,
-    });
+    }));
+    const updatedInvoice = invoiceUpdate.set.mock.calls[0][0] as { refundReason: string };
+    expect(isCiphertextValue(updatedInvoice.refundReason)).toBe(true);
+    expect(decrypt(updatedInvoice.refundReason)).toBe('Goodwill');
     expect((auditInsert.values.mock.calls[0][0] as { action: string }).action).toBe('refund_recorded');
   });
 

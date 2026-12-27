@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { decrypt, isCiphertextValue } from '@/lib/encryption';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 import type { MatchRow } from '@/lib/deletion-matching';
 
@@ -304,18 +305,25 @@ describe('resolveReinsertion', () => {
       .resolves.toMatchObject({ code: 'INVOICE_UNPAID_VOID_FIRST', invoiceId: 'inv-1' });
   });
 
-  it('confirm after the void rejects the verified charge as reinserted and creates a staff task', async () => {
+  it('confirm after the void rejects the verified charge as reinserted, keeps optional staff explanation in audit note, and creates a staff task', async () => {
     const { sets, inserts } = recordingTx([
       [peek({ invoiceLineItemId: null })],
       [{ id: 'r-2' }],
       [lockedCharge({ status: 'verified', invoiceLineItemId: null })],
     ]);
-    await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'confirm', ...actor }))
+    await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'confirm', reason: 'Confirmed on April report', ...actor }))
       .resolves.toEqual({ result: 'updated', status: 'rejected' });
-    expect(sets).toEqual([{ status: 'rejected', rejectedById: 'staff-1', rejectionReason: 'reinserted', updatedAt: NOW }]);
+    expect(sets).toEqual([{ status: 'rejected', rejectedById: 'staff-1', rejectionReason: expect.any(String), updatedAt: NOW }]);
+    expect(isCiphertextValue(sets[0].rejectionReason)).toBe(true);
+    expect(decrypt(String(sets[0].rejectionReason))).toBe('reinserted');
     const audit = inserts.find((row) => row.values.action === 'deletion_charge_rejected');
     expect(audit?.values).toMatchObject({ performedById: 'staff-1', ipAddress: '1.2.3.4' });
-    expect(JSON.parse(audit?.values.details as string)).toMatchObject({ from: 'verified', to: 'rejected', reason: 'reinserted' });
+    expect(JSON.parse(audit?.values.details as string)).toMatchObject({
+      from: 'verified',
+      to: 'rejected',
+      reason: 'reinserted',
+      note: 'Confirmed on April report',
+    });
     const task = inserts.find((row) => row.values.title);
     expect(task?.values).toMatchObject({
       title: 'Re-dispute reinserted item (Experian)', clientId: 'client-1', createdById: 'staff-1', visibleToClient: false,
@@ -343,9 +351,14 @@ describe('resolveReinsertion', () => {
     ]);
     await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'confirm', reason: 'Back on Experian', ...actor }))
       .resolves.toEqual({ result: 'updated', status: 'reversed' });
-    expect(sets).toEqual([{ status: 'reversed', reversedAt: NOW, reversedById: 'staff-1', reversalReason: 'Back on Experian', updatedAt: NOW }]);
+    expect(sets).toEqual([{ status: 'reversed', reversedAt: NOW, reversedById: 'staff-1', reversalReason: expect.any(String), updatedAt: NOW }]);
+    expect(isCiphertextValue(sets[0].reversalReason)).toBe(true);
+    expect(String(sets[0].reversalReason)).not.toContain('Back on Experian');
+    expect(decrypt(String(sets[0].reversalReason))).toBe('Back on Experian');
     expect(inserts.map((row) => row.values.action ?? 'task')).toEqual(['deletion_charge_reversed', 'task']);
     expect(inserts[0].values).toMatchObject({ invoiceId: 'inv-1', performedById: 'staff-1', ipAddress: '1.2.3.4' });
+    expect(JSON.parse(inserts[0].values.details as string)).not.toHaveProperty('reason');
+    expect(JSON.parse(inserts[0].values.details as string)).not.toHaveProperty('note');
   });
 
   it('confirm on a partly paid invoice with less paid than the charge asks to void first ($300, paid $50)', async () => {
@@ -365,7 +378,9 @@ describe('resolveReinsertion', () => {
     ]);
     await expect(resolveReinsertion({ chargeId: 'dc-1', clientId: 'client-1', action: 'confirm', ...actor }))
       .resolves.toEqual({ result: 'updated', status: 'reversed' });
-    expect(sets[0]).toMatchObject({ status: 'reversed', reversalReason: 'reinserted' });
+    expect(sets[0]).toMatchObject({ status: 'reversed', reversalReason: expect.any(String) });
+    expect(isCiphertextValue(sets[0].reversalReason)).toBe(true);
+    expect(decrypt(String(sets[0].reversalReason))).toBe('reinserted');
     expect(JSON.parse(inserts[0].values.details as string)).toMatchObject({ credit_cents: 20000, net_paid_cents: 20000 });
   });
 

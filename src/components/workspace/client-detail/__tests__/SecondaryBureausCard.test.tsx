@@ -123,6 +123,39 @@ describe('SecondaryBureausCard', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('says a saved note cannot be read, keeps it by default, and clears it only when asked', async () => {
+    fetchMock.mockResolvedValue(ok({ freezes: [{ ...saved, notes: null, notes_unreadable: true }] }));
+    render(<SecondaryBureausCard clientId="c-1" bureaus={bureaus} canWrite />);
+    await screen.findAllByRole('listitem');
+    fetchMock.mockResolvedValueOnce(ok({ freeze: { ...saved, freeze_status: 'lifted', notes: null, notes_unreadable: true } }))
+      .mockResolvedValueOnce(ok({ freeze: { ...saved, freeze_status: 'lifted', notes: null, notes_unreadable: false } }));
+    const ars = row('ars');
+    expect(ars.getByLabelText('Notes')).toHaveAccessibleDescription(/could not be read/);
+    expect(row('ews').queryByText(/could not be read/)).not.toBeInTheDocument();
+    const sent = () => JSON.parse((fetchMock.mock.calls.at(-1)![1] as { body: string }).body);
+
+    fireEvent.change(ars.getByLabelText('Freeze status'), { target: { value: 'lifted' } });
+    fireEvent.click(ars.getByRole('button', { name: 'Save Agency ars' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(sent()).not.toHaveProperty('notes');
+
+    await waitFor(() => expect(ars.getByLabelText('Clear saved note')).toBeEnabled());
+    fireEvent.click(ars.getByLabelText('Clear saved note'));
+    fireEvent.click(ars.getByRole('button', { name: 'Save Agency ars' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(sent()).toHaveProperty('notes', null);
+    await waitFor(() => expect(ars.queryByText(/could not be read/)).not.toBeInTheDocument());
+    expect(ars.getByRole('button', { name: 'Save Agency ars' })).toBeDisabled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('tells a read-only viewer that a saved note cannot be read', async () => {
+    fetchMock.mockResolvedValue(ok({ freezes: [{ ...saved, notes: null, notes_unreadable: true }] }));
+    render(<SecondaryBureausCard clientId="c-1" bureaus={bureaus} canWrite={false} />);
+    await screen.findAllByRole('listitem');
+    expect(row('ars').getByText('The saved note could not be read.')).toBeInTheDocument();
+  });
+
   it('says why a letter cannot be downloaded', async () => {
     render(<SecondaryBureausCard clientId="c-1" bureaus={bureaus} canWrite />);
     await screen.findAllByRole('listitem');

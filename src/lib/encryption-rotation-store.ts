@@ -2,9 +2,11 @@ import { and, asc, eq, gt, isNull, or, type SQL } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import type { db } from '@/db/client';
 import {
-  auditReports, bankAuthorizations, bureauDiscrepancies, clients, consumerProfiles, creditAccounts, creditorAddresses,
-  deletionCharges, disputeLetterRevisions, disputeOutcomes, disputes, findingReviews, inquiryDisputes, itemCorrections,
-  negativeItems, personalInfoDisputes, publicRecords, systemSettings,
+  auditReports, bankAuthorizations, bureauDiscrepancies, clientAgreements, clientFeedback, clientIdentityDocuments,
+  clientNotes, clients, clientSecondaryBureauFreezes, consumerProfiles, creditAccounts, creditorAddresses,
+  deletionCharges, disputeLetterRevisions, disputeOutcomes, disputes, fcraComplianceItems, findingReviews,
+  inquiryDisputes, invoiceLineItems, invoicePayments, invoices, itemCorrections, messages, negativeItems,
+  personalInfoDisputes, publicRecords, systemSettings,
 } from '@/db/schema';
 import type { EncryptionRotationRow, EncryptionRotationTable } from '@/lib/encryption-rotation';
 
@@ -35,6 +37,7 @@ export const ROTATION_SOURCES: Record<EncryptionRotationTable, RotationSource> =
       state: clients.state,
       zipCode: clients.zipCode,
       phone: clients.phone,
+      notes: clients.notes,
     },
   },
   credit_accounts: {
@@ -49,7 +52,13 @@ export const ROTATION_SOURCES: Record<EncryptionRotationTable, RotationSource> =
   negative_items: {
     table: negativeItems,
     id: negativeItems.id,
-    columns: { creditorName: negativeItems.creditorName, originalCreditor: negativeItems.originalCreditor },
+    columns: {
+      creditorName: negativeItems.creditorName,
+      originalCreditor: negativeItems.originalCreditor,
+      notes: negativeItems.notes,
+      manualReason: negativeItems.manualReason,
+      dispositionReason: negativeItems.dispositionReason,
+    },
   },
   disputes: {
     table: disputes,
@@ -60,12 +69,18 @@ export const ROTATION_SOURCES: Record<EncryptionRotationTable, RotationSource> =
       letterContent: disputes.letterContent,
       letterContextSnapshot: disputes.letterContextSnapshot,
       citedFindings: disputes.citedFindings,
+      responseNotes: disputes.responseNotes,
+      escalationReason: disputes.escalationReason,
     },
   },
   dispute_letter_revisions: {
     table: disputeLetterRevisions,
     id: disputeLetterRevisions.id,
-    columns: { content: disputeLetterRevisions.content },
+    columns: {
+      content: disputeLetterRevisions.content,
+      lintFindings: disputeLetterRevisions.lintFindings,
+      promptUsed: disputeLetterRevisions.promptUsed,
+    },
   },
   item_corrections: {
     table: itemCorrections,
@@ -73,6 +88,7 @@ export const ROTATION_SOURCES: Record<EncryptionRotationTable, RotationSource> =
     columns: {
       originalValue: itemCorrections.originalValue,
       correctedValue: itemCorrections.correctedValue,
+      reason: itemCorrections.reason,
     },
   },
   finding_reviews: {
@@ -118,10 +134,14 @@ export const ROTATION_SOURCES: Record<EncryptionRotationTable, RotationSource> =
     id: consumerProfiles.id,
     columns: {
       firstName: consumerProfiles.firstName,
+      middleName: consumerProfiles.middleName,
       lastName: consumerProfiles.lastName,
       ssnLast4: consumerProfiles.ssnLast4,
       dateOfBirth: consumerProfiles.dateOfBirth,
       addressStreet: consumerProfiles.addressStreet,
+      addressCity: consumerProfiles.addressCity,
+      addressState: consumerProfiles.addressState,
+      addressZip: consumerProfiles.addressZip,
       employer: consumerProfiles.employer,
     },
   },
@@ -141,6 +161,8 @@ export const ROTATION_SOURCES: Record<EncryptionRotationTable, RotationSource> =
     columns: {
       creditorName: deletionCharges.creditorName,
       matchSignals: deletionCharges.matchSignals,
+      rejectionReason: deletionCharges.rejectionReason,
+      reversalReason: deletionCharges.reversalReason,
     },
   },
   creditor_addresses: {
@@ -151,12 +173,71 @@ export const ROTATION_SOURCES: Record<EncryptionRotationTable, RotationSource> =
   dispute_outcomes: {
     table: disputeOutcomes,
     id: disputeOutcomes.id,
-    columns: { creditorName: disputeOutcomes.creditorName },
+    columns: {
+      creditorName: disputeOutcomes.creditorName,
+      notes: disputeOutcomes.notes,
+    },
   },
   audit_reports: {
     table: auditReports,
     id: auditReports.id,
     columns: { reportHtml: auditReports.reportHtml },
+  },
+  fcra_compliance_items: {
+    table: fcraComplianceItems,
+    id: fcraComplianceItems.id,
+    columns: { creditorName: fcraComplianceItems.creditorName },
+  },
+  invoice_line_items: {
+    table: invoiceLineItems,
+    id: invoiceLineItems.id,
+    columns: { description: invoiceLineItems.description },
+  },
+  client_notes: {
+    table: clientNotes,
+    id: clientNotes.id,
+    columns: { content: clientNotes.content },
+  },
+  messages: {
+    table: messages,
+    id: messages.id,
+    columns: { content: messages.content },
+  },
+  client_feedback: {
+    table: clientFeedback,
+    id: clientFeedback.id,
+    columns: { comment: clientFeedback.comment },
+  },
+  client_identity_documents: {
+    table: clientIdentityDocuments,
+    id: clientIdentityDocuments.id,
+    columns: {
+      notes: clientIdentityDocuments.notes,
+      rejectionReason: clientIdentityDocuments.rejectionReason,
+    },
+  },
+  client_secondary_bureau_freezes: {
+    table: clientSecondaryBureauFreezes,
+    id: clientSecondaryBureauFreezes.id,
+    columns: { notes: clientSecondaryBureauFreezes.notes },
+  },
+  invoice_payments: {
+    table: invoicePayments,
+    id: invoicePayments.id,
+    columns: { notes: invoicePayments.notes },
+  },
+  client_agreements: {
+    table: clientAgreements,
+    id: clientAgreements.id,
+    columns: { cancellationReason: clientAgreements.cancellationReason },
+  },
+  invoices: {
+    table: invoices,
+    id: invoices.id,
+    columns: {
+      description: invoices.description,
+      refundReason: invoices.refundReason,
+    },
   },
 };
 
@@ -187,7 +268,7 @@ export async function fetchRotationRow(reader: Pick<typeof db, 'select'>, input:
 export async function updateRotationRow(tx: Pick<Tx, 'update'>, input: {
   table: EncryptionRotationTable;
   rowId: string;
-  values: Record<string, string>;
+  values: Record<string, string | null>;
   expected: Record<string, string | null>;
 }): Promise<boolean> {
   const source = ROTATION_SOURCES[input.table];

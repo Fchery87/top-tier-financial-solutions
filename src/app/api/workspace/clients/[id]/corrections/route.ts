@@ -4,6 +4,7 @@ import { maskCorrectionValues } from '@/lib/account-mask';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { loadCorrections, saveCorrection } from '@/lib/report-view/corrections-store';
+import { noEncryptedInput } from '@/lib/request-validation';
 import { logServerEvent } from '@/lib/server-logger';
 
 const saveSchema = z.object({
@@ -11,8 +12,8 @@ const saveSchema = z.object({
   targetKind: z.enum(['credit_account', 'negative_item']),
   targetId: z.string().min(1),
   field: z.string().min(1).max(64),
-  value: z.string().max(200).nullable(),
-  reason: z.string().max(2000),
+  value: noEncryptedInput(z.string().max(200).nullable()),
+  reason: noEncryptedInput(z.string().max(2000)),
 }).strict();
 
 /** Corrections recorded for one of the client's reports (?creditReportId=). */

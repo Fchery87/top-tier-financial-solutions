@@ -5,11 +5,13 @@ import { creditAccounts, creditReports, itemCorrections, negativeItems, type Ite
 import { recordAdminActivity } from '@/lib/admin-activity';
 import {
   DECRYPTION_FAILED,
+  UnreadableEncryptedInputError,
   decryptCreditAccountData,
   decryptItemCorrectionData,
   decryptNegativeItemData,
   encryptItemCorrectionValue,
-  encryptNegativeItemData,
+  encryptRequiredUserText,
+  encryptUserText,
   safeDecryptItemCorrectionData,
 } from '@/lib/db-encryption';
 import { isCorrectionField, readField } from '@/lib/report-view/correction-fields';
@@ -99,8 +101,8 @@ export async function saveCorrection(input: {
         targetId: input.targetId,
         field: input.field as ItemCorrection['field'],
         originalValue: encryptItemCorrectionValue(live ? live.originalValue : parsedValue),
-        correctedValue: encryptItemCorrectionValue(decision.value),
-        reason: input.reason.trim(),
+        correctedValue: encryptUserText(decision.value),
+        reason: encryptRequiredUserText(input.reason.trim(), 'item correction reason'),
         createdById: input.actorUserId,
         createdAt: input.now,
       });
@@ -115,6 +117,7 @@ export async function saveCorrection(input: {
       return { result: 'saved' as const, id };
     });
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) throw error;
     if (uniqueViolationConstraint(error) === LIVE_CORRECTION_INDEX) {
       return refuse(409, 'NO_CHANGE', 'Someone just changed this value; reload to see it');
     }
@@ -145,14 +148,14 @@ export async function addManualItem(
     }
 
     const id = randomUUID();
-    await tx.insert(negativeItems).values(encryptNegativeItemData({
+    await tx.insert(negativeItems).values({
       id,
       creditReportId: input.creditReportId,
       clientId: input.clientId,
       creditAccountId: input.creditAccountId ?? null,
       itemType: input.itemType,
-      creditorName: input.creditorName,
-      originalCreditor: input.originalCreditor || null,
+      creditorName: encryptRequiredUserText(input.creditorName, 'creditor name'),
+      originalCreditor: encryptUserText(input.originalCreditor || null),
       amount: input.amount ?? null,
       dateOfFirstDelinquency: input.dateOfFirstDelinquency ? new Date(`${input.dateOfFirstDelinquency}T00:00:00Z`) : null,
       bureau: report.bureau,
@@ -162,9 +165,9 @@ export async function addManualItem(
       riskSeverity: 'medium',
       source: 'manual',
       createdById: input.actorUserId,
-      manualReason: input.reason,
+      manualReason: encryptRequiredUserText(input.reason, 'manual item reason'),
       createdAt: input.now,
-    }) as typeof negativeItems.$inferInsert);
+    });
     await recordAdminActivity(tx, {
       actorUserId: input.actorUserId,
       action: 'negative_item.manual_added',
@@ -204,7 +207,7 @@ export async function setDisposition(input: {
 
     await tx
       .update(negativeItems)
-      .set({ disposition: input.disposition, dispositionReason: reason, dispositionById: input.actorUserId, dispositionAt: input.now })
+      .set({ disposition: input.disposition, dispositionReason: encryptUserText(reason), dispositionById: input.actorUserId, dispositionAt: input.now })
       .where(eq(negativeItems.id, input.negativeItemId));
     await recordAdminActivity(tx, {
       actorUserId: input.actorUserId,

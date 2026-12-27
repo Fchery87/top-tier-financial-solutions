@@ -5,6 +5,7 @@ import { db } from '@/db/client';
 import { creditReports, deletionCharges, invoiceLineItems, invoicePayments, invoices, paymentAuditLog, tasks } from '@/db/schema';
 import type { DeletionChargeStatus } from '@/db/schema';
 import { canTransition } from '@/lib/deletion-charge-status';
+import { encryptOptionalText, encryptUserText } from '@/lib/db-encryption';
 import { loadBaselineRow, loadReportMatchRows } from '@/lib/deletion-detection';
 import { classifyDeletion, looksLikeTransfer, scoreCandidate, type MatchRow } from '@/lib/deletion-matching';
 import { summarizeInvoice, type InvoiceStatus } from '@/lib/invoice-ledger';
@@ -408,7 +409,7 @@ export async function resolveReinsertion(input: {
         if (!canTransition('verified', 'rejected')) return notFlagged();
         mustUpdate(await tx
           .update(deletionCharges)
-          .set({ status: 'rejected', rejectedById: input.actorUserId, rejectionReason: 'reinserted', updatedAt: input.now })
+          .set({ status: 'rejected', rejectedById: input.actorUserId, rejectionReason: encryptOptionalText('reinserted'), updatedAt: input.now })
           .where(and(eq(deletionCharges.id, charge.id), eq(deletionCharges.status, 'verified'), isNull(deletionCharges.invoiceLineItemId), isNotNull(deletionCharges.reinsertionFlaggedAt)))
           .returning({ id: deletionCharges.id }));
         await audit('deletion_charge_rejected', { from: 'verified', to: 'rejected', reason: 'reinserted', reinsertion_report_id: charge.reinsertionReportId, note: reason }, null);
@@ -435,12 +436,12 @@ export async function resolveReinsertion(input: {
         if (!canTransition('invoiced', 'reversed')) return notFlagged();
         mustUpdate(await tx
           .update(deletionCharges)
-          .set({ status: 'reversed', reversedAt: input.now, reversedById: input.actorUserId, reversalReason: reason ?? 'reinserted', updatedAt: input.now })
+          .set({ status: 'reversed', reversedAt: input.now, reversedById: input.actorUserId, reversalReason: encryptUserText(reason ?? 'reinserted'), updatedAt: input.now })
           .where(and(eq(deletionCharges.id, charge.id), eq(deletionCharges.status, 'invoiced'), eq(deletionCharges.invoiceLineItemId, charge.invoiceLineItemId!)))
           .returning({ id: deletionCharges.id }));
         await audit('deletion_charge_reversed', {
           from: 'invoiced', to: 'reversed', reinsertion_report_id: charge.reinsertionReportId, net_paid_cents: summary.netPaidCents, available_cents: availableCents,
-          credit_cents: charge.amountCents, reason: reason ?? 'reinserted',
+          credit_cents: charge.amountCents,
         }, invoice.id);
         next = 'reversed';
       }

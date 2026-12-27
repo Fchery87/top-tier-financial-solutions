@@ -10,7 +10,7 @@ import { uploadClientDocument } from '@/lib/client-documents/store';
 import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
 import { contentMatchesDeclaredType, DOCUMENT_UPLOAD_MIME_TYPES } from '@/lib/client-documents/file-safety';
 import { logServerEvent } from '@/lib/server-logger';
-import { isUploadedFile, readFormData } from '@/lib/request-validation';
+import { isRefusedUserText, isUploadedFile, PLAIN_TEXT_INPUT_ERROR, readFormData } from '@/lib/request-validation';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_FILES_PER_UPLOAD = 20;
@@ -119,6 +119,9 @@ async function postHandler(request: NextRequest) {
     const notes = notesResult.kind === 'valid' ? notesResult.value : null;
     if (notes !== null && notes.length > 5_000) {
       return NextResponse.json({ error: 'Notes are too long' }, { status: 400 });
+    }
+    if (isRefusedUserText(notes)) {
+      return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
     }
 
     const filesResult = readFiles(parsedForm.data);

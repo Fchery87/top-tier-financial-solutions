@@ -7,15 +7,16 @@ import { messages, messageThreads } from '@/db/schema';
 import { headers } from 'next/headers';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
-import { readJsonBody } from '@/lib/request-validation';
+import { noEncryptedInput, readJsonBody } from '@/lib/request-validation';
 import { userLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
+import { encryptRequiredUserText, readableTextOrFallback, UNREADABLE_MESSAGE_TEXT, UnreadableEncryptedInputError } from '@/lib/db-encryption';
 import { z } from 'zod';
 
 const messageSchema = z.object({
   thread_id: z.string().trim().min(1).max(128).optional(),
   subject: z.string().trim().min(1).max(200).optional(),
-  content: z.string().trim().min(1).max(10_000),
+  content: noEncryptedInput(z.string().trim().min(1).max(10_000)),
 }).strict();
 
 async function getAuthenticatedUser() {
@@ -94,6 +95,7 @@ export async function GET(request: NextRequest) {
         },
         messages: threadMessages.map((message) => ({
           ...message,
+          content: readableTextOrFallback(message.content, UNREADABLE_MESSAGE_TEXT),
           created_at: message.created_at?.toISOString() || null,
         })),
       });
@@ -155,13 +157,14 @@ async function postHandler(request: NextRequest) {
         return NextResponse.json({ error: 'Thread not found' }, { status: 404 });
       }
 
+      const encryptedContent = encryptRequiredUserText(content, 'message');
       const messageId = randomUUID();
       await db.insert(messages).values({
         id: messageId,
         threadId,
         senderId: user.id,
         senderType: 'client',
-        content,
+        content: encryptedContent,
         isRead: false,
         senderIpAddress,
         createdAt: now,
@@ -184,34 +187,40 @@ async function postHandler(request: NextRequest) {
       return NextResponse.json({ error: 'Subject is required for a new thread' }, { status: 400 });
     }
 
+    const encryptedContent = encryptRequiredUserText(content, 'message');
     const newThreadId = randomUUID();
     const messageId = randomUUID();
 
-    await db.insert(messageThreads).values({
-      id: newThreadId,
-      clientId: client.id,
-      subject,
-      status: 'open',
-      lastMessageAt: now,
-      unreadByAdmin: 1,
-      unreadByClient: 0,
-      createdAt: now,
-      updatedAt: now,
-    });
+    await db.transaction(async (tx) => {
+      await tx.insert(messageThreads).values({
+        id: newThreadId,
+        clientId: client.id,
+        subject,
+        status: 'open',
+        lastMessageAt: now,
+        unreadByAdmin: 1,
+        unreadByClient: 0,
+        createdAt: now,
+        updatedAt: now,
+      });
 
-    await db.insert(messages).values({
-      id: messageId,
-      threadId: newThreadId,
-      senderId: user.id,
-      senderType: 'client',
-      content,
-      isRead: false,
-      senderIpAddress,
-      createdAt: now,
+      await tx.insert(messages).values({
+        id: messageId,
+        threadId: newThreadId,
+        senderId: user.id,
+        senderType: 'client',
+        content: encryptedContent,
+        isRead: false,
+        senderIpAddress,
+        createdAt: now,
+      });
     });
 
     return NextResponse.json({ thread_id: newThreadId, message_id: messageId }, { status: 201 });
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid message content' }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.portal.messages.error', error: error });
     return NextResponse.json({ error: 'Failed to send message' }, { status: 500 });
   }

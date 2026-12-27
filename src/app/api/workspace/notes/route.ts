@@ -8,6 +8,8 @@ import { randomUUID } from 'crypto';
 import { logServerEvent } from '@/lib/server-logger';
 import { parsePagination } from '@/lib/pagination';
 import { loadClientNotesFor } from '@/lib/client-workspace/loaders';
+import { encryptRequiredUserText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 export async function GET(request: NextRequest) {
   const adminUser = await requireCapability('clients:read');
@@ -50,8 +52,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Client ID is required' }, { status: 400 });
     }
 
-    if (!content || !content.trim()) {
+    if (!content || typeof content !== 'string' || !content.trim()) {
       return NextResponse.json({ error: 'Content is required' }, { status: 400 });
+    }
+    if (isRefusedUserText(content)) {
+      return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
     }
 
     // Verify client exists
@@ -67,12 +72,13 @@ export async function POST(request: NextRequest) {
 
     const id = randomUUID();
     const now = new Date();
+    const trimmed = content.trim();
 
     await db.insert(clientNotes).values({
       id,
       clientId: client_id,
       authorId: adminUser.id,
-      content: content.trim(),
+      content: encryptRequiredUserText(trimmed, 'client note'),
       createdAt: now,
       updatedAt: now,
     });
@@ -81,10 +87,13 @@ export async function POST(request: NextRequest) {
       id,
       client_id,
       author_id: adminUser.id,
-      content: content.trim(),
+      content: trimmed,
       created_at: now.toISOString(),
     }, { status: 201 });
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid note content' }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.notes.error', error: error });
     return NextResponse.json({ error: 'Failed to create note' }, { status: 500 });
   }

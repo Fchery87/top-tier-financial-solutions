@@ -62,6 +62,7 @@ import { analyzeCreditReport } from '@/lib/credit-analysis';
 import { ReportBusyError } from '@/lib/credit-report-claim';
 import { parseIdentityIQReport } from '@/lib/parsers/identityiq-parser';
 import { identityIqReport, tradeline } from '@/lib/parsers/__tests__/identityiq-fixture';
+import { encrypt } from '@/lib/encryption';
 import { PdfTooLargeError, ScannedPdfError } from '@/lib/parsers/pdf-text';
 import { decryptPublicRecordData, decryptNegativeItemData } from '@/lib/db-encryption';
 
@@ -252,6 +253,22 @@ describe('analyzeCreditReport: ticket 12 provider routing', () => {
     await expect(analyzeCreditReport('rep-1')).rejects.toMatchObject({ code: 'PDF_TOO_MANY_PAGES' });
     expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'failed', parseError: 'PDF_TOO_MANY_PAGES' });
     expect(logMock.logServerEvent).toHaveBeenCalledWith(expect.objectContaining({ level: 'warn', event: 'server.lib.credit.analysis.unsupported_pdf' }));
+    expect(logMock.logServerEvent).not.toHaveBeenCalledWith(expect.objectContaining({ level: 'error' }));
+  });
+});
+
+describe('analyzeCreditReport: encrypted text planted in a report', () => {
+  const planted = encrypt('another client secret')!;
+  it.each([
+    ['a consumer middle name', { consumerProfile: { names: [{ firstName: 'Jane', middleName: planted, lastName: 'Smith', bureau: 'transunion' }], addresses: [], employers: [] } }],
+    ['a creditor name', { negativeItems: [{ ...negative, creditorName: planted }] }],
+    ['a damaged envelope', { accounts: [{ ...account, creditorName: planted.slice(0, -1) }] }],
+    ['the failure marker', { accounts: [{ ...account, creditorName: '[decryption-failed]' }] }],
+  ])('refuses the whole import for %s and stores none of it', async (_label, extra) => {
+    setup({ parsedValue: parsedBase(extra) });
+    await expect(analyzeCreditReport('rep-1')).rejects.toMatchObject({ code: 'REPORT_TEXT_ENCRYPTED' });
+    expect(dbMock.insert).not.toHaveBeenCalled();
+    expect(reportUpdates().at(-1)).toMatchObject({ parseStatus: 'failed', parseError: 'REPORT_TEXT_ENCRYPTED' });
     expect(logMock.logServerEvent).not.toHaveBeenCalledWith(expect.objectContaining({ level: 'error' }));
   });
 });

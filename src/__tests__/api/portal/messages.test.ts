@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { decrypt, isCiphertextValue } from '@/lib/encryption';
 
 const dbMock = vi.hoisted(() => ({
   select: vi.fn(),
   insert: vi.fn(),
   update: vi.fn(),
+  transaction: vi.fn(),
 }));
 
 const authMock = vi.hoisted(() => ({
@@ -30,6 +32,7 @@ vi.mock('next/headers', () => ({
 describe('POST /api/portal/messages', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    dbMock.transaction.mockImplementation(async (callback: (tx: typeof dbMock) => unknown) => callback(dbMock));
     portalClientMock.findPortalClientId.mockResolvedValue('client-1');
     authMock.api.getSession.mockResolvedValue({ user: { id: 'user-1', email: 'client@example.com' } });
   });
@@ -72,9 +75,13 @@ describe('POST /api/portal/messages', () => {
       threadId: body.thread_id,
       senderId: 'user-1',
       senderType: 'client',
-      content: 'Can you confirm what happens next?',
+      content: expect.any(String),
       senderIpAddress: '127.0.0.1',
     }));
+    const storedContent = (messageValues.mock.calls[0][0] as { content: string }).content;
+    expect(isCiphertextValue(storedContent)).toBe(true);
+    expect(storedContent).not.toContain('Can you confirm what happens next?');
+    expect(decrypt(storedContent)).toBe('Can you confirm what happens next?');
   }, 30000);
 
   it.each([

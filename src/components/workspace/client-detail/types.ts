@@ -8,6 +8,7 @@ export interface ClientDetail {
   phone: string | null;
   status: string;
   notes: string | null;
+  notes_unreadable?: boolean;
   converted_at: string | null;
   created_at: string;
   user_name: string | null;

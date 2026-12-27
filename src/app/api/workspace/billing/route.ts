@@ -11,7 +11,8 @@ import { formatClientDisplayIdentity } from '@/lib/client-display-identity';
 import { logServerEvent } from '@/lib/server-logger';
 import { parsePagination } from '@/lib/pagination';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
-import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
+import { noEncryptedInput, readJsonBody, validationErrorResponse } from '@/lib/request-validation';
+import { readableOptionalTextOrNotice } from '@/lib/db-encryption';
 import { z } from 'zod';
 
 const createInvoiceBodySchema = z.object({
@@ -22,7 +23,7 @@ const createInvoiceBodySchema = z.object({
   invoiceServiceType: z.string().nullish(),
   // createInvoice owns amount validation (AMOUNT_INVALID / AMOUNT_DIFFERS_FROM_FEE_TERMS).
   amount: z.unknown().optional(),
-  description: z.string().nullish(),
+  description: noEncryptedInput(z.string().nullish()),
   dueDate: z.union([z.string(), z.number()]).nullish(),
 });
 
@@ -84,6 +85,7 @@ export async function GET(request: NextRequest) {
     }
     const formattedItems = items.map(({ client_first_name, client_last_name, client_email, ...item }) => ({
       ...item,
+      description: readableOptionalTextOrNotice(item.description),
       ...formatClientDisplayIdentity({
         firstName: client_first_name,
         lastName: client_last_name,

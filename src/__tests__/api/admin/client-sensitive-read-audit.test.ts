@@ -8,13 +8,17 @@ const recordSensitiveReadMock = vi.hoisted(() => vi.fn());
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: recordSensitiveReadMock }));
-vi.mock('@/lib/db-encryption', () => ({
-  decryptClientData: vi.fn(() => ({ firstName: 'First', lastName: 'Last', phone: null })),
-  decryptCreditAccountData: vi.fn(() => ({ creditorName: 'Creditor' })),
-  decryptNegativeItemData: vi.fn(() => ({ creditorName: 'Creditor' })),
-  decryptDisputeData: vi.fn(() => ({ creditorName: 'Creditor' })),
-  encryptClientData: vi.fn(() => ({})),
-}));
+vi.mock('@/lib/db-encryption', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/db-encryption')>();
+  return {
+    ...actual,
+    decryptClientData: vi.fn(() => ({ firstName: 'First', lastName: 'Last', phone: null })),
+    decryptCreditAccountData: vi.fn(() => ({ creditorName: 'Creditor' })),
+    decryptNegativeItemData: vi.fn(() => ({ creditorName: 'Creditor' })),
+    decryptDisputeData: vi.fn(() => ({ creditorName: 'Creditor' })),
+    encryptClientData: vi.fn(() => ({})),
+  };
+});
 vi.mock('@/lib/audit-report', () => ({
   calculateProjectedScoreIncrease: vi.fn(() => 0),
   generateAuditReportHTML: vi.fn(() => '<html>private report</html>'),

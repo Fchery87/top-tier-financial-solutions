@@ -6,16 +6,17 @@ import { db } from '@/db/client';
 import { clientSecondaryBureauFreezes, clients } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
-import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
+import { noEncryptedInput, readJsonBody, validationErrorResponse } from '@/lib/request-validation';
 import { logServerEvent } from '@/lib/server-logger';
 import { SECONDARY_BUREAU_IDS } from '@/lib/typed-dispute-items';
+import { encryptUserText, readOptionalText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
 
 const bureauSchema = z.enum(SECONDARY_BUREAU_IDS);
 const freezeSchema = z.object({
   bureau: bureauSchema,
   freeze_status: z.enum(['not_requested', 'requested', 'active', 'lifted', 'declined']).optional(),
   opt_out_requested: z.boolean().optional(),
-  notes: z.string().trim().max(2000).nullable().optional(),
+  notes: noEncryptedInput(z.string().trim().max(2000).nullable().optional()),
   /** `updated_at` of the row the change was made on; null when there was no row. */
   expected_updated_at: z.string().max(40).nullable().optional(),
 }).strict();
@@ -26,6 +27,7 @@ const staleVersion = () => NextResponse.json(
 );
 
 function serialize(row: typeof clientSecondaryBureauFreezes.$inferSelect) {
+  const notes = readOptionalText(row.notes);
   return {
     id: row.id,
     client_id: row.clientId,
@@ -34,7 +36,8 @@ function serialize(row: typeof clientSecondaryBureauFreezes.$inferSelect) {
     opt_out_requested: row.optOutRequested,
     requested_at: row.requestedAt?.toISOString() ?? null,
     confirmed_at: row.confirmedAt?.toISOString() ?? null,
-    notes: row.notes,
+    notes: notes.value,
+    notes_unreadable: notes.unreadable,
     created_at: row.createdAt?.toISOString() ?? null,
     updated_at: row.updatedAt?.toISOString() ?? null,
   };
@@ -97,7 +100,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       optOutRequested,
       requestedAt,
       confirmedAt,
-      notes: body.notes ?? null,
+      notes: encryptUserText(body.notes ?? null),
       createdAt: now,
       updatedAt: now,
     }).onConflictDoUpdate({
@@ -112,12 +115,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         ...(body.freeze_status !== undefined ? { freezeStatus: status, confirmedAt } : {}),
         ...(body.freeze_status !== undefined || body.opt_out_requested !== undefined ? { requestedAt } : {}),
         ...(body.opt_out_requested !== undefined ? { optOutRequested } : {}),
-        ...(body.notes !== undefined ? { notes: body.notes } : {}),
+        ...(body.notes !== undefined ? { notes: encryptUserText(body.notes) } : {}),
       },
     }).returning();
     if (!row) return staleVersion();
     return NextResponse.json({ freeze: serialize(row) }, { status: 201 });
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid notes value' }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'workspace.secondary_bureau_freezes.write_failed', actorUserId: adminUser.id, resourceId: clientId, error });
     return NextResponse.json({ error: 'Failed to save secondary-bureau freeze settings' }, { status: 500 });
   }

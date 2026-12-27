@@ -6,14 +6,15 @@ import { triggerAutomation } from '@/lib/email-service';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { sensitiveLimiter } from '@/lib/rate-limit';
 import { logServerEvent } from '@/lib/server-logger';
-import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
+import { noEncryptedInput, readJsonBody, validationErrorResponse } from '@/lib/request-validation';
 import { parsePagination } from '@/lib/pagination';
 import { createClient, listClients, type ClientSortBy } from '@/lib/client-workspace/client-store';
 import { optionalText, optionalDate, ssnLast4Field, serviceTypeField } from '@/lib/client-workspace/client-fields';
+import { UnreadableEncryptedInputError } from '@/lib/db-encryption';
 
 const clientCreateSchema = z.object({
-  first_name: z.string().trim().min(1).max(200),
-  last_name: z.string().trim().min(1).max(200),
+  first_name: noEncryptedInput(z.string().trim().min(1).max(200)),
+  last_name: noEncryptedInput(z.string().trim().min(1).max(200)),
   email: z.string().trim().max(320).pipe(z.email()),
   phone: optionalText(50),
   notes: optionalText(5_000),
@@ -74,6 +75,7 @@ async function getHandler(request: NextRequest) {
         zip_code: c.zipCode,
         status: c.status,
         notes: c.notes,
+        notes_unreadable: c.notesUnreadable ?? false,
         archived_at: c.archivedAt?.toISOString() ?? null,
         converted_at: c.convertedAt?.toISOString(),
         created_at: c.createdAt?.toISOString(),
@@ -148,6 +150,9 @@ async function postHandler(request: NextRequest) {
       created_at: now.toISOString(),
     }, { status: 201 });
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid client details' }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.clients.error', error: error });
     return NextResponse.json({ error: 'Failed to create client' }, { status: 500 });
   }

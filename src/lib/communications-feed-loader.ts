@@ -6,6 +6,7 @@ import {
   type IdentityDocType,
 } from '@/db/schema';
 import { documentTypeLabel } from '@/lib/client-documents/review-rules';
+import { readOptionalText, UNREADABLE_MESSAGE_TEXT, UNREADABLE_NOTE_TEXT } from '@/lib/db-encryption';
 import {
   mergeFeed, sameInstantRule, toPreview, type FeedCursor, type FeedEntry, type FeedKind, type FeedPage,
 } from '@/lib/communications-feed';
@@ -69,10 +70,15 @@ export async function loadCommunicationsFeed(clientId: string, options: FeedLoad
     return present(rows.map((row) => {
       const fromClient = row.senderType === 'client';
       const fallback = fromClient ? 'Message from client' : 'Message to client';
+      let detail: string | null = null;
+      if (includeMessageText) {
+        const readable = readOptionalText(row.content);
+        detail = readable.unreadable ? UNREADABLE_MESSAGE_TEXT : toPreview(readable.value) || null;
+      }
       return entry(
         clientId, `message:${row.id}`, row.createdAt, fromClient ? 'message_in' : 'message_out',
         includeMessageText ? toPreview(row.subject) || fallback : fallback,
-        includeMessageText ? toPreview(row.content) || null : null,
+        detail,
         'messages',
       );
     }));
@@ -173,8 +179,13 @@ export async function loadCommunicationsFeed(clientId: string, options: FeedLoad
       .where(and(eq(clientNotes.clientId, clientId), olderThan(clientNotes.createdAt, clientNotes.id, 'note')))
       .orderBy(orderMs(clientNotes.createdAt), desc(clientNotes.id))
       .limit(take);
-    return present(rows.map((row) =>
-      entry(clientId, `note:${row.id}`, row.createdAt, 'note', toPreview(row.content, { firstLineOnly: true }) || 'Note added', null, 'notes')));
+    return present(rows.map((row) => {
+      const readable = readOptionalText(row.content);
+      const title = readable.unreadable
+        ? UNREADABLE_NOTE_TEXT
+        : toPreview(readable.value, { firstLineOnly: true }) || 'Note added';
+      return entry(clientId, `note:${row.id}`, row.createdAt, 'note', title, null, 'notes');
+    }));
   };
 
   const sources = await Promise.all([portalMessages(), sentEmails(), requests(), agreements(), documents(), notes()]);

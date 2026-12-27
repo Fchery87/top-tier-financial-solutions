@@ -4,6 +4,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
 import { applyLedgerCommand } from '@/lib/billing-store';
 import { PAYMENT_METHODS, type PaymentMethod } from '@/lib/invoice-ledger';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 import { ledgerResponse, requestIp } from '../../ledger-response';
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -47,6 +48,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
     return NextResponse.json({ error: 'The attempt: reference prefix is reserved for bank payment attempts', code: 'RESERVED_REFERENCE' }, { status: 400 });
   }
 
+  const notes = optionalText(body.notes);
+  if (isRefusedUserText(body.notes) || isRefusedUserText(notes)) {
+    return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
+  }
+
   try {
     const outcome = await applyLedgerCommand({
       invoiceId: id,
@@ -56,7 +62,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         amountCents: body.amountCents,
         receivedAt,
         reference,
-        notes: optionalText(body.notes),
+        notes,
       },
       actorUserId: adminUser.id,
       ipAddress: requestIp(request.headers),

@@ -9,6 +9,8 @@ vi.mock('@/db/client', () => ({ db: dbMock }));
 
 import { encodeCursor } from '@/lib/communications-feed';
 import { loadCommunicationsFeed } from '@/lib/communications-feed-loader';
+import { encrypt } from '@/lib/encryption';
+import { DECRYPTION_FAILED, UNREADABLE_MESSAGE_TEXT, UNREADABLE_NOTE_TEXT } from '@/lib/db-encryption';
 
 const t = (iso: string) => new Date(iso);
 const selected: Array<{ fields: string[]; chain: ReturnType<typeof queryChain<unknown[]>> }> = [];
@@ -112,5 +114,33 @@ describe('loadCommunicationsFeed', () => {
     expect(requests.find((e) => e.id.startsWith('request-reminded'))!).toMatchObject({ title: 'Government ID reminder sent', detail: 'Reminders sent: 2' });
     expect(requests.find((e) => e.id.startsWith('request-escalated'))!.title).toBe('Government ID request escalated to staff');
     expect(requests.find((e) => e.id.startsWith('request-opened'))!.title).toBe('Government ID requested');
+  });
+
+  it('decrypts encrypted messages and notes, and shows plain fallbacks for unreadable rows', async () => {
+    const unreadable = `v3:missing_key:${'a'.repeat(24)}:${'b'.repeat(32)}:${'c'.repeat(32)}`;
+    dbMock.select.mockImplementation((fields: Record<string, unknown>) => {
+      const names = Object.keys(fields);
+      if (names.includes('senderType')) {
+        return queryChain([
+          { id: 'm-enc', senderType: 'client', content: encrypt('Encrypted portal message'), createdAt: t('2026-12-05T10:00:00Z'), subject: 'Hi' },
+          { id: 'm-bad', senderType: 'admin', content: unreadable, createdAt: t('2026-12-05T09:00:00Z'), subject: 'Reply' },
+        ]);
+      }
+      if (names.includes('content')) {
+        return queryChain([
+          { id: 'n-enc', content: encrypt('Encrypted staff note\nline 2'), createdAt: t('2026-12-04T10:00:00Z') },
+          { id: 'n-bad', content: unreadable, createdAt: t('2026-12-04T09:00:00Z') },
+        ]);
+      }
+      return queryChain([]);
+    });
+
+    const { entries } = await loadCommunicationsFeed('c1', { limit: 30, before: null, includeMessageText: true });
+    expect(entries.find((e) => e.id === 'message:m-enc')?.detail).toBe('Encrypted portal message');
+    expect(entries.find((e) => e.id === 'message:m-bad')?.detail).toBe(UNREADABLE_MESSAGE_TEXT);
+    expect(entries.find((e) => e.id === 'note:n-enc')?.title).toBe('Encrypted staff note');
+    expect(entries.find((e) => e.id === 'note:n-bad')?.title).toBe(UNREADABLE_NOTE_TEXT);
+    expect(JSON.stringify(entries)).not.toContain(unreadable);
+    expect(JSON.stringify(entries)).not.toContain(DECRYPTION_FAILED);
   });
 });

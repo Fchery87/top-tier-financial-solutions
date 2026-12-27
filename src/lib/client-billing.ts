@@ -13,6 +13,7 @@ import { decideInvoicePayable, describeBlocker } from '@/lib/billing-readiness';
 import { loadPayableFacts } from '@/lib/billing-facts';
 import { summarizeInvoice, type InvoiceStatus } from '@/lib/invoice-ledger';
 import { isLateRemovalsInvoice } from '@/lib/round-invoice';
+import { readableOptionalTextOrNotice } from '@/lib/db-encryption';
 
 const iso = (value: Date | null | undefined) => value?.toISOString() ?? null;
 
@@ -122,7 +123,7 @@ export async function loadClientBilling(clientId: string, now: Date) {
         dispute_round: late ? null : invoice.disputeRound,
         late_removals: late,
         amount_cents: invoice.amount,
-        description: invoice.description,
+        description: readableOptionalTextOrNotice(invoice.description),
         due_date: iso(invoice.dueDate),
         created_at: iso(invoice.createdAt),
         paid_cents: summary.paidCents,
@@ -142,7 +143,7 @@ export async function loadClientBilling(clientId: string, now: Date) {
       amount_cents: entry.amountCents,
       reference: entry.reference,
       received_at: iso(entry.receivedAt),
-      notes: entry.notes,
+      notes: readableOptionalTextOrNotice(entry.notes),
       created_at: iso(entry.createdAt),
     })),
     credit_reports: reports.map((report) => ({

@@ -3,7 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import { setServerLogSinkForTests } from '@/lib/server-logger';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
-import { blockingIdentities, isNegativeAccountRow, planBackfill, planBackfillWithoutReport, planDetection, withoutAnswered, type DetectionCandidate, type DetectionFacts } from '@/lib/deletion-detection';
+import { blockingIdentities, unreadableRejections, isNegativeAccountRow, planBackfill, planBackfillWithoutReport, planDetection, withoutAnswered, type DetectionCandidate, type DetectionFacts } from '@/lib/deletion-detection';
 
 // Only the candidate-loader test below reads through the database; the planners are pure.
 const dbMock = vi.hoisted(() => ({ select: vi.fn() }));
@@ -334,6 +334,42 @@ describe('blockingIdentities', () => {
     expect(blockingIdentities([row({ rejectionReason: 'reinserted' })], new Date('2024-03-01')).size).toBe(0);
     expect(blockingIdentities([row({ rejectionReason: 'reinserted' })], new Date('2024-02-01')).size).toBe(1);
     expect(blockingIdentities([row({ rejectionReason: 'reinserted' })], null).size).toBe(1);
+  });
+  it('never bills, and reports, a removed item whose rejection reason cannot be read', () => {
+    const bad = row({ rejectionReason: `v3:missing_key:${'a'.repeat(24)}:${'b'.repeat(32)}:${'c'.repeat(32)}` });
+    const plan = (rows: ReturnType<typeof row>[], extra: object = {}) => {
+      const at = new Date('2024-03-01');
+      return planDetection(facts({ existingIdentities: blockingIdentities(rows, at), unreadableIdentities: unreadableRejections(rows, at), ...extra }));
+    };
+    expect(plan([bad]).charges).toEqual([]);
+    expect(plan([bad]).skipped.map((skip) => skip.reason)).toEqual(['billing_evidence_unreadable']);
+    // A readable reinsertion on the same account settles nothing; a readable rejection or a live charge does.
+    expect(plan([bad, row({ rejectionReason: 'reinserted' })]).skipped[0].reason).toBe('billing_evidence_unreadable');
+    expect(plan([bad, row({})]).skipped[0].reason).toBe('already_charged');
+    expect(plan([bad, row({ status: 'verified', rejectionReason: null })]).skipped[0].reason).toBe('already_charged');
+    // A report no newer than the rejection could not have released it either way.
+    expect(unreadableRejections([bad], new Date('2024-02-01')).size).toBe(0);
+    expect(unreadableRejections([bad], null).size).toBe(0);
+    // Still on the report: nothing to bill, so nothing to hold.
+    expect(plan([bad], { proofRows: [candidate().baseline] }).skipped[0].reason).toBe('still_present');
+  });
+  it('holds only the unreadable account, also through a sibling item, and bills it once the reason is readable', () => {
+    const at = new Date('2024-03-01');
+    const unreadable = `v3:missing_key:${'a'.repeat(24)}:${'b'.repeat(32)}:${'c'.repeat(32)}`;
+    const other = candidate({ negativeItemId: 'n-2', disputeId: 'd-2', baseline: { ...baseline, id: 'old-2', creditorName: 'PORTFOLIO', accountNumber: '****7777', dateOpened: new Date('2019-06-01') } });
+    // The earlier charge was recorded against a sibling item, so only its alias matches.
+    const plan = (rejectionReason: string) => {
+      const rows = [row({ identity: 'experian|item:n-9', rejectionReason })];
+      return planDetection(facts({
+        candidates: [candidate({ siblingItemIds: ['n-9'] }), other],
+        existingIdentities: blockingIdentities(rows, at), unreadableIdentities: unreadableRejections(rows, at),
+      }));
+    };
+    const held = plan(unreadable);
+    expect(held.charges.map((charge) => charge.negativeItemId)).toEqual(['n-2']);
+    expect(held.skipped).toEqual([{ negativeItemId: 'n-1', bureau: 'experian', reason: 'billing_evidence_unreadable' }]);
+    expect(plan('reinserted').charges.map((charge) => charge.negativeItemId)).toEqual(['n-1', 'n-2']);
+    expect(plan('wrong match').skipped.map((skip) => skip.reason)).toEqual(['already_charged']);
   });
   it('blocks live charges regardless of reason', () => {
     expect(blockingIdentities([row({ status: 'verified', rejectionReason: null })], new Date('2030-01-01')).size).toBe(1);

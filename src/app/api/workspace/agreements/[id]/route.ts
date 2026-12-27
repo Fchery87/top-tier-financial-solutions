@@ -7,6 +7,8 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { onAgreementCancelled, onAgreementExpired } from '@/lib/client-requests/hooks';
+import { encryptUserText, readableOptionalTextOrNotice, UNREADABLE_REASON_TEXT, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 type AgreementStatus = (typeof agreementStatusEnum.enumValues)[number];
 const AGREEMENT_STATUSES: ReadonlySet<string> = new Set(agreementStatusEnum.enumValues);
@@ -71,6 +73,7 @@ export async function GET(
 
       return NextResponse.json({
         ...agreement[0],
+        cancellationReason: readableOptionalTextOrNotice(agreement[0].cancellationReason, UNREADABLE_REASON_TEXT),
         disclosures,
       });
     }
@@ -136,6 +139,9 @@ export async function PUT(
         && (typeof cancellationReason !== 'string' || cancellationReason.length > 1000)) {
         return NextResponse.json({ error: 'Invalid cancellation reason' }, { status: 400 });
       }
+      if (isRefusedUserText(cancellationReason)) {
+        return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
+      }
 
       const targetStatus = status as AgreementStatus;
       const allowedFrom = ALLOWED_FROM_STATUSES[targetStatus];
@@ -161,7 +167,7 @@ export async function PUT(
       };
       if (targetStatus === 'cancelled') {
         updateData.cancelledAt = now;
-        updateData.cancellationReason = cancellationReason || 'Cancelled by admin';
+        updateData.cancellationReason = encryptUserText(cancellationReason || 'Cancelled by admin');
       }
 
       const [updated] = await db
@@ -192,6 +198,9 @@ export async function PUT(
       return NextResponse.json({ message: 'Agreement updated successfully' });
     }
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid cancellation reason' }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.agreements.id.error', error: error });
     return NextResponse.json({ error: 'Failed to update agreement' }, { status: 500 });
   }

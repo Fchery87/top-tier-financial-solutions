@@ -3,6 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 import { creditReports, deletionCharges, serviceEngagements } from '@/db/schema';
 import { encryptChargeCreditor } from '@/lib/db-encryption';
+import { decrypt, isCiphertextValue } from '@/lib/encryption';
 import { maskAccountNumber } from '@/lib/account-mask';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
@@ -223,8 +224,13 @@ describe('reviewCharge', () => {
     const { reviewCharge } = await import('@/lib/deletion-charge-store');
     await expect(reviewCharge(input({ action: 'reject', reason: ' Creditor renamed ' }))).resolves.toMatchObject({ result: 'updated', status: 'rejected' });
     expect(detectionMock.assertProofReportApproved).not.toHaveBeenCalled();
-    expect(upd.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'rejected', rejectedById: 'u1', rejectionReason: 'Creditor renamed' }));
+    expect(upd.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'rejected', rejectedById: 'u1', rejectionReason: expect.any(String) }));
+    const setPayload = upd.set.mock.calls[0][0] as { rejectionReason: string };
+    expect(isCiphertextValue(setPayload.rejectionReason)).toBe(true);
+    expect(setPayload.rejectionReason).not.toContain('Creditor renamed');
+    expect(decrypt(setPayload.rejectionReason)).toBe('Creditor renamed');
     expect(ins.values.mock.calls[0][0]).toMatchObject({ action: 'deletion_charge_rejected', ipAddress: '1.2.3.4' });
+    expect(JSON.parse(ins.values.mock.calls[0][0].details)).not.toHaveProperty('reason');
   });
 
   describe('duplicate-charge guard', () => {

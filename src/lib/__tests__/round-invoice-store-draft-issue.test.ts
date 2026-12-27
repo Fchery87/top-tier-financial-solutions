@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+import { decrypt, isCiphertextValue } from '@/lib/encryption';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), transaction: vi.fn(), insert: vi.fn() }));
 const factsMock = vi.hoisted(() => ({ loadPayableFacts: vi.fn(), lockEngagementBillingFacts: vi.fn() }));
@@ -155,9 +156,9 @@ describe('issueRoundInvoice', () => {
   const issueInput = { invoiceId: 'inv-1', actorUserId: 'staff-1', ipAddress: '1.2.3.4', now: NOW };
   const draft = { id: 'inv-1', status: 'draft', disputeRound: 2, serviceEngagementId: 'e1' };
   const locked = { ...draft, clientId: 'client-1', amount: 15000, invoiceNumber: 'INV-2702-AAAA' };
-  const line = { id: 'line-1', kind: 'deletion', amountCents: 15000, deletionChargeId: 'c1' };
+  const line = { id: 'line-1', kind: 'deletion', description: 'Collection deleted — Acme (Experian)', amountCents: 15000, deletionChargeId: 'c1' };
   const boundCharge = { id: 'c1', status: 'verified', invoiceLineItemId: 'line-1', creditLineItemId: null, refundPaymentId: null, reinsertionFlaggedAt: null, serviceEngagementId: 'e1' };
-  const creditLine = { id: 'line-2', kind: 'reinsertion_credit', amountCents: -5000, deletionChargeId: 'r1' };
+  const creditLine = { id: 'line-2', kind: 'reinsertion_credit', description: 'Credit: Acme reappeared on Experian', amountCents: -5000, deletionChargeId: 'r1' };
   const openCredit = { id: 'r1', status: 'reversed', invoiceLineItemId: 'old', creditLineItemId: 'line-2', refundPaymentId: null, reinsertionFlaggedAt: null, serviceEngagementId: 'e1' };
 
   beforeEach(() => {
@@ -430,8 +431,9 @@ describe('createLateRemovalsDraft', () => {
       disputeRound: -1,
       amount: 35000,
       serviceEngagementId: 'e1',
-      description: 'Removals verified after their round was billed',
     });
+    expect(isCiphertextValue(invoice.description)).toBe(true);
+    expect(decrypt(String(invoice.description))).toBe('Removals verified after their round was billed');
     expect(JSON.parse(invoice.servicesRendered as string)).toEqual({
       late_removals: true,
       deletion_charge_ids: ['c-r1', 'c-r3'],

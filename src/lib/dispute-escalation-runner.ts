@@ -17,6 +17,7 @@ import { lockRoundItem } from '@/lib/next-round-store';
 import { BureauTemplateRefusedError, bureauItemLabel, type BureauRefusalFact } from '@/lib/bureau-letter-templates';
 import { loadBureauLetterFacts, prepareBureauLetter, type PreparedBureauLetter } from '@/lib/disputes/bureau-letter-facts';
 import { loadEffectiveNegativeItemsWithAccounts } from '@/lib/report-view/effective-items';
+import { encryptOptionalText } from '@/lib/db-encryption';
 
 export const ESCALATION_LAST_RUN_SETTING_KEY = 'automation.dispute_escalations.last_run';
 
@@ -323,7 +324,7 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
       .set({
         status: 'escalated',
         outcome: locked.outcome || 'no_response',
-        escalationReason: 'Automatically escalated due to no response within SLA window.',
+        escalationReason: encryptOptionalText('Automatically escalated due to no response within SLA window.'),
         updatedAt: createdAt,
       })
       .where(eq(disputes.id, dispute.id));

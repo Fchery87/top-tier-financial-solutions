@@ -3,11 +3,12 @@ import { z } from 'zod';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { reviewClientDocument } from '@/lib/client-documents/review';
+import { noEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 import { logServerEvent } from '@/lib/server-logger';
 
 const reviewBodySchema = z.object({
   decision: z.enum(['accept', 'reject']),
-  reason: z.string().max(2_000).nullish(),
+  reason: noEncryptedInput(z.string().max(2_000).nullish()),
 });
 
 type RouteContext = { params: Promise<{ id: string; documentId: string }> };
@@ -27,7 +28,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
   const parsed = reviewBodySchema.safeParse(raw);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'decision must be accept or reject' }, { status: 400 });
+    const encryptedIssue = parsed.error.issues.find((issue) => issue.message === PLAIN_TEXT_INPUT_ERROR);
+    return NextResponse.json({ error: encryptedIssue ? PLAIN_TEXT_INPUT_ERROR : 'decision must be accept or reject' }, { status: 400 });
   }
 
   try {

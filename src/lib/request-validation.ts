@@ -2,6 +2,29 @@ import 'server-only';
 
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { classifyCiphertextValue } from '@/lib/encryption';
+
+export const PLAIN_TEXT_INPUT_ERROR = 'Enter this as plain text';
+const DECRYPTION_FAILED_MARKER = '[decryption-failed]';
+
+function isDisallowedEncryptedInput(value: string): boolean {
+  if (value.trim() === DECRYPTION_FAILED_MARKER) return true;
+  return classifyCiphertextValue(value) !== 'plain';
+}
+
+/** Shared Zod refinement that refuses pasted ciphertext (valid or damaged) and `[decryption-failed]`. */
+export function noEncryptedInput<TSchema extends z.ZodType<string | null | undefined>>(schema: TSchema) {
+  return schema.refine(
+    (value) => typeof value !== 'string' || !isDisallowedEncryptedInput(value),
+    { message: PLAIN_TEXT_INPUT_ERROR },
+  );
+}
+
+/** For FormData or hand-parsed routes: true when an optional text value is not text at all, or is encrypted input. */
+export function isRefusedUserText(value: unknown): boolean {
+  if (value === null || value === undefined) return false;
+  return typeof value !== 'string' || isDisallowedEncryptedInput(value);
+}
 
 const MAXIMUM_JSON_DEPTH = 5;
 const MAXIMUM_JSON_ARRAY_ENTRIES = 100;
