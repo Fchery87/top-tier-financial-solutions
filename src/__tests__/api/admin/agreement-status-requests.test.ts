@@ -7,10 +7,12 @@ import { queryChain } from '@/__tests__/fixtures/compliance-gate';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), update: vi.fn() }));
 const requireCapabilityMock = vi.hoisted(() => vi.fn());
+const logServerEventMock = vi.hoisted(() => vi.fn());
 const requestHooksMock = vi.hoisted(() => ({ onAgreementCancelled: vi.fn(), onAgreementExpired: vi.fn(), onAgreementSigned: vi.fn() }));
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
+vi.mock('@/lib/server-logger', () => ({ logServerEvent: logServerEventMock }));
 vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers()) }));
 vi.mock('@/lib/client-requests/hooks', () => requestHooksMock);
 
@@ -49,14 +51,16 @@ describe('PUT /api/workspace/agreements/[id] status transitions and request hook
     expect(requestHooksMock.onAgreementCancelled).not.toHaveBeenCalled();
   });
 
-  it('returns 404 and runs no hooks when the agreement does not exist', async () => {
+  it.each(['cancelled', 'expired'] as const)('returns 404 and runs no hooks when the agreement does not exist for status %s', async (status) => {
     dbMock.update.mockReturnValue(queryChain([]));
     dbMock.select.mockReturnValue(queryChain([]));
 
-    const response = await put({ type: 'agreement', status: 'cancelled' });
+    const response = await put({ type: 'agreement', status });
     expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Agreement not found' });
     expect(requestHooksMock.onAgreementCancelled).not.toHaveBeenCalled();
     expect(requestHooksMock.onAgreementExpired).not.toHaveBeenCalled();
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
   });
 
   it('returns 409 AGREEMENT_STATUS_LOCKED and runs no hooks when an existing agreement is not in an allowed source status', async () => {
@@ -86,7 +90,9 @@ describe('PUT /api/workspace/agreements/[id] status transitions and request hook
 
     const response = await put({ type: 'agreement', status });
     expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Agreement not found' });
     expect(dbMock.update).not.toHaveBeenCalled();
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
   });
 
   it('refuses to mark an agreement signed: signing happens only in the client portal', async () => {
@@ -111,7 +117,7 @@ describe('PUT /api/workspace/agreements/[id] status transitions and request hook
   });
 
   it('still allows updating a draft template with unfinished or broken placeholders', async () => {
-    dbMock.update.mockReturnValue(queryChain(undefined));
+    dbMock.update.mockReturnValue(queryChain([{ id: 'agr-1' }]));
     const response = await put({
       type: 'template',
       name: 'WIP Template',
@@ -119,5 +125,34 @@ describe('PUT /api/workspace/agreements/[id] status transitions and request hook
     });
     expect(response.status).toBe(200);
     expect(dbMock.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns 404 without error-logging when updating a template that does not exist', async () => {
+    const update = queryChain([]);
+    dbMock.update.mockReturnValue(update);
+
+    const response = await put({
+      type: 'template',
+      name: 'Missing Template',
+      content: '<p>Content</p>',
+    });
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Template not found' });
+    expect(update.returning).toHaveBeenCalledTimes(1);
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
+  });
+
+  it('returns 401 before touching the database when unauthorized for a template or agreement update', async () => {
+    requireCapabilityMock.mockResolvedValue(null);
+
+    const templateRes = await put({ type: 'template', name: 'X' });
+    const agreementRes = await put({ type: 'agreement', status: 'cancelled' });
+
+    expect(templateRes.status).toBe(401);
+    expect(agreementRes.status).toBe(401);
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(dbMock.select).not.toHaveBeenCalled();
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
   });
 });

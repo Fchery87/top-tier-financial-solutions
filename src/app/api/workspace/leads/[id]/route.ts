@@ -5,6 +5,7 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { eq } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
+import { isPostgresUuid } from '@/lib/request-validation';
 import { recordAdminActivity } from '@/lib/admin-activity';
 
 export async function GET(
@@ -17,6 +18,9 @@ export async function GET(
   }
 
   const { id } = await params;
+  if (!isPostgresUuid(id)) {
+    return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
+  }
 
   try {
     const [lead] = await db.select().from(consultationRequests).where(eq(consultationRequests.id, id));
@@ -53,6 +57,9 @@ export async function PUT(
   }
 
   const { id } = await params;
+  if (!isPostgresUuid(id)) {
+    return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
+  }
 
   try {
     const body = await request.json();
@@ -96,6 +103,9 @@ export async function DELETE(
   }
 
   const { id } = await params;
+  if (!isPostgresUuid(id)) {
+    return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
+  }
 
   try {
     const found = await db.transaction(async (tx) => {

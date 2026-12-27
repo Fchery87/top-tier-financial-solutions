@@ -7,23 +7,25 @@ const analyzeMock = vi.hoisted(() => vi.fn());
 const lookupMock = vi.hoisted(() => vi.fn());
 const duplicateMock = vi.hoisted(() => vi.fn());
 const limiterMock = vi.hoisted(() => vi.fn());
+const logServerEventMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/credit-analysis', () => ({ analyzeCreditReport: analyzeMock }));
 vi.mock('@/db/client', () => ({ db: { select: () => ({ from: () => ({ where: () => ({ limit: lookupMock }) }) }) } }));
 vi.mock('@/lib/credit-report-duplicates', () => ({ findLiveDuplicate: duplicateMock }));
+vi.mock('@/lib/server-logger', () => ({ logServerEvent: logServerEventMock }));
 vi.mock('@/lib/rate-limit', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/rate-limit')>()),
   sensitiveLimiter: { limit: limiterMock },
 }));
 
-import { ReportBusyError } from '@/lib/credit-report-claim';
+import { ReportBusyError, ReportNotFoundError } from '@/lib/credit-report-claim';
 import { PdfTooLargeError, ScannedPdfError } from '@/lib/parsers/pdf-text';
 import { BILLING_EVIDENCE_MESSAGE, ReparseConflict } from '@/lib/report-reparse';
 
-const call = async () => {
+const call = async (init?: RequestInit) => {
   const { POST } = await import('@/app/api/workspace/credit-reports/[id]/parse/route');
-  return POST(new Request('http://localhost/x', { method: 'POST' }) as never, { params: Promise.resolve({ id: 'r1' }) });
+  return POST(new Request('http://localhost/x', { method: 'POST', ...init }) as never, { params: Promise.resolve({ id: 'r1' }) });
 };
 
 describe('POST /api/workspace/credit-reports/[id]/parse', () => {
@@ -103,5 +105,14 @@ describe('POST /api/workspace/credit-reports/[id]/parse', () => {
     requireCapabilityMock.mockResolvedValue(null);
     expect((await call()).status).toBe(403);
     expect(analyzeMock).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 without error-logging when the report does not exist', async () => {
+    lookupMock.mockResolvedValue([]);
+    analyzeMock.mockRejectedValue(new ReportNotFoundError());
+    const response = await call();
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Credit report not found' });
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
   });
 });

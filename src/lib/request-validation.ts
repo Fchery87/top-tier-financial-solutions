@@ -73,6 +73,14 @@ export function boundedJsonValue() {
   });
 }
 
+const UUID_DIGITS = '[0-9a-f]{4}(?:-?[0-9a-f]{4}){7}';
+const POSTGRES_UUID = new RegExp(`^(?:${UUID_DIGITS}|\\{${UUID_DIGITS}\\})$`, 'i');
+
+/** True for text a Postgres uuid column accepts. Anything else makes the query itself fail. */
+export function isPostgresUuid(value: string): boolean {
+  return POSTGRES_UUID.test(value);
+}
+
 export async function readJsonBody<TSchema extends z.ZodType>(
   request: Request,
   schema: TSchema,
