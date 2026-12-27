@@ -11,6 +11,7 @@
  * - `isNegative` must reflect whether the new row still carries a negative mark.
  */
 import type { DeletionChargeStatus } from '@/db/schema';
+import type { ReviewReason } from '@/lib/deletion-review-reasons';
 import { canonicalBureau, normalizeCreditor, tradelineMatchKey, type SpecificBureau } from '@/lib/tradeline-matching';
 
 export interface MatchRow {
@@ -213,7 +214,7 @@ export function scoreCandidate(baseline: MatchRow, candidate: MatchRow): MatchSi
 
 export type DeletionClassification =
   | { kind: 'gone'; confidence: number; reason: 'no_candidate' }
-  | { kind: 'uncertain'; confidence: number; reason: 'weak_candidate' | 'possible_transfer' | 'no_tradeline_identity'; candidateId: string | null; signals: MatchSignals | null }
+  | { kind: 'uncertain'; confidence: number; reason: Extract<ReviewReason, 'weak_candidate' | 'possible_transfer' | 'no_tradeline_identity'>; candidateId: string | null; signals: MatchSignals | null }
   | { kind: 'present'; confidence: number; candidateId: string; signals: MatchSignals; stillNegative: boolean };
 
 function isCollection(row: MatchRow): boolean {

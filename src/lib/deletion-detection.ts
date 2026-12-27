@@ -12,6 +12,7 @@ import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { isHeldReparse } from '@/lib/report-hold';
 import { BillingEvidenceError, billingIdentity, billingOptionalIdentity, lockBillingEvidence, reportVersion } from '@/lib/billing-evidence';
 import { candidateIdentity, classifyDeletion, compareLetters, compareMaskedDigits, sentAfterRemoval, type MatchRow } from '@/lib/deletion-matching';
+import type { ReviewReason } from '@/lib/deletion-review-reasons';
 import { buildTypeChoices } from '@/lib/deletion-type-choices';
 import { deletionPriceFor, type FeePrices } from '@/lib/fee-terms';
 import { MATCHING_FIELDS } from '@/lib/report-view/correction-fields';
@@ -188,14 +189,14 @@ export function planDetection(facts: DetectionFacts): DetectionPlan {
     const typesDisagree = typeChoices !== null;
     const detected = result.kind === 'gone' && computed && !preTerms && !manual && !notNegative && !typesDisagree && !joined;
     // The last reason is the one shown; the one before it is kept as evidence.
-    const reviewReasons = [
-      ...(result.kind === 'gone' && !computed ? ['no_tradeline_identity'] : []),
-      ...(preTerms ? ['pre_terms_dispute'] : []),
-      ...(notNegative ? ['not_negative_at_bureau'] : []),
-      ...(typesDisagree ? ['item_types_disagree'] : []),
+    const reviewReasons: ReviewReason[] = [
+      ...(result.kind === 'gone' && !computed ? ['no_tradeline_identity' as const] : []),
+      ...(preTerms ? ['pre_terms_dispute' as const] : []),
+      ...(notNegative ? ['not_negative_at_bureau' as const] : []),
+      ...(typesDisagree ? ['item_types_disagree' as const] : []),
       // A manual item has no parsed baseline; its own values stand in, so staff must check it.
-      ...(manual ? ['manual_item'] : []),
-      ...(joined ? ['joined_without_key'] : []),
+      ...(manual ? ['manual_item' as const] : []),
+      ...(joined ? ['joined_without_key' as const] : []),
     ];
     const [priorReviewReason, reviewReason] = [reviewReasons.at(-2), reviewReasons.at(-1)];
     planned.set(identity, { rank, charge: {
@@ -1006,7 +1007,7 @@ function backfillSignals(raw: string, extra: Record<string, unknown> = {}): stri
     parsed = {};
   }
   const prior = typeof parsed.reviewReason === 'string' ? { priorReviewReason: parsed.reviewReason } : {};
-  return JSON.stringify({ ...parsed, ...prior, reviewReason: 'backfill', source: 'backfill', ...extra });
+  return JSON.stringify({ ...parsed, ...prior, reviewReason: 'backfill' satisfies ReviewReason, source: 'backfill', ...extra });
 }
 
 /**
@@ -1036,6 +1037,10 @@ export function planBackfillWithoutReport(input: { candidate: DetectionCandidate
   if (typeChoices === 'invalid_price') return { skip: 'fee_terms_not_locked' };
   const { identity, isIn } = candidateIdentity(input.candidate);
   if (isIn(input.existingIdentities)) return { skip: 'already_charged' };
+  const priorReviewReason: ReviewReason | null = input.candidate.joinedWithoutKey ? 'joined_without_key'
+    : input.candidate.manual ? 'manual_item'
+      : input.candidate.notNegativeAtBureau ? 'not_negative_at_bureau'
+        : typeChoices ? 'item_types_disagree' : null;
   return {
     charge: {
       ...input.candidate,
@@ -1046,11 +1051,11 @@ export function planBackfillWithoutReport(input: { candidate: DetectionCandidate
       proofReportId: null,
       matchSignals: JSON.stringify({
         reason: 'backfill_without_report',
-        reviewReason: 'backfill_without_report',
+        reviewReason: 'backfill_without_report' satisfies ReviewReason,
         source: 'backfill',
         ...(typeChoices ? { typeChoices } : {}),
         accountNumberCompared: input.candidate.baseline.accountNumber,
-        ...(input.candidate.joinedWithoutKey ? { priorReviewReason: 'joined_without_key' } : input.candidate.manual ? { priorReviewReason: 'manual_item' } : input.candidate.notNegativeAtBureau ? { priorReviewReason: 'not_negative_at_bureau' } : typeChoices ? { priorReviewReason: 'item_types_disagree' } : {}),
+        ...(priorReviewReason ? { priorReviewReason } : {}),
         ...correctionsEntry(input.corrections),
       }),
     },

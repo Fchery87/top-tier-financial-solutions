@@ -4,6 +4,7 @@ import { db } from '@/db/client';
 import { creditAnalyses, creditReports, deletionCharges, paymentAuditLog } from '@/db/schema';
 import { encryptMatchSignals, readableMatchSignals } from '@/lib/db-encryption';
 import { canTransition } from '@/lib/deletion-charge-status';
+import type { ReviewReason } from '@/lib/deletion-review-reasons';
 import { APPROVAL_PENDING, BILLING_PENDING, claimReportForProcessing, isParseLockFresh, retryWork } from '@/lib/credit-report-claim';
 import { assertReplaceable, ReparseConflict } from '@/lib/report-reparse';
 import { pendingIngestion } from '@/lib/report-hold';
@@ -29,7 +30,7 @@ function flagProofRejected(matchSignals: string | null, setReason: boolean): str
     return matchSignals;
   }
   // A charge already in review keeps its own reviewReason; the flag makes both reasons visible.
-  const updated = JSON.stringify({ ...base, ...(setReason ? { reviewReason: 'proof_report_rejected' } : {}), proofReportRejected: true });
+  const updated = JSON.stringify({ ...base, ...(setReason ? { reviewReason: 'proof_report_rejected' satisfies ReviewReason } : {}), proofReportRejected: true });
   return encryptMatchSignals(updated) ?? updated;
 }
 

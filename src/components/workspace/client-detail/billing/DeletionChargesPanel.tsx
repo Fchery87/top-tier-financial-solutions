@@ -7,11 +7,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { formatCurrency, formatDate } from '@/lib/format';
+import type { ReviewReason } from '@/lib/deletion-review-reasons';
 import { ITEM_TYPE_LABEL } from '@/lib/fee-terms';
 import { bureauName } from '@/lib/item-timeline';
 import { cn } from '@/lib/utils';
 import { BureauLetterUploadDialog } from './BureauLetterUploadDialog';
-import { BACKFILL_SPECIFIC_TEXT, DeletionEvidenceDialog, isProofReportRejected, LEGACY_INVOICE_NOTICE, legacyInvoiceNumbersOf, reviewReasonOf, specificReasonOf, type InvoiceRef, type RefundRef, type ReportRef } from './DeletionEvidenceDialog';
+import { BACKFILL_SPECIFIC_TEXT, DeletionEvidenceDialog, furtherReasonsOf, isProofReportRejected, LEGACY_INVOICE_NOTICE, legacyInvoiceNumbersOf, reviewReasonOf, specificReasonOf, textFor, type InvoiceRef, type RefundRef, type ReportRef } from './DeletionEvidenceDialog';
 import { hasOpenCredit, isOpenReinsertionFlag } from './flags';
 import { backfillDeletions, describeError, detectDeletions, type Charge } from './api';
 
@@ -24,15 +25,18 @@ const TABS = [
 ] as const;
 type TabId = (typeof TABS)[number]['id'];
 
-const REVIEW_REASON_LABEL: Record<string, string> = {
+const REVIEW_REASON_LABEL: Record<ReviewReason, string> = {
   possible_transfer: 'May be sold or transferred',
   weak_candidate: 'Something similar is still on the report',
   no_tradeline_identity: 'No date opened',
+  pre_terms_dispute: 'Sent before the fee terms, or by the date of an older invoice',
   not_negative_at_bureau: 'Not negative at this bureau',
   item_types_disagree: 'Check the price',
+  manual_item: 'Added by hand',
   joined_without_key: 'Check it is the same account',
   other_letter_unreadable: 'Check for a later letter',
   letter_contradicted_by_report: 'A newer report still shows it',
+  proof_report_rejected: 'Proof report rejected',
   backfill: 'Past deletion, check before billing',
   backfill_without_report: 'No report after the response; needs a bureau letter',
 };
@@ -238,11 +242,20 @@ export function DeletionChargesPanel({ clientId, engagementId, charges, reports 
   );
 }
 
+// These explanations are longer than a phone is wide.
+const WRAPPING_BADGE = 'h-auto max-w-full shrink whitespace-normal text-left';
+
 function ChargeRow({ charge, onReview }: { charge: Charge; onReview: () => void }) {
   const reviewable = charge.status === 'detected' || charge.status === 'needs_review';
   const pendingTypeChoice = reviewable && (charge.typeChoices?.length ?? 0) >= 2;
-  const reason = reviewReasonOf(charge);
   const rejectedProof = isProofReportRejected(charge);
+  const reasonLabels = charge.status === 'needs_review'
+    ? [
+      // A rejected proof report has its own badge.
+      ...[reviewReasonOf(charge), ...furtherReasonsOf(charge)].filter((reason) => !(rejectedProof && reason === 'proof_report_rejected')).map((reason) => textFor(REVIEW_REASON_LABEL, reason)),
+      textFor(BACKFILL_SPECIFIC_TEXT, specificReasonOf(charge)),
+    ].filter((label) => label !== undefined)
+    : [];
   return (
     <li className="flex flex-wrap items-start justify-between gap-2 py-3 text-sm">
       <div className="min-w-0 space-y-1">
@@ -258,11 +271,8 @@ function ChargeRow({ charge, onReview }: { charge: Charge; onReview: () => void 
         <div className="flex flex-wrap gap-1">
           {charge.matchSignalsUnreadable && <Badge variant="danger">Match evidence unavailable</Badge>}
           {rejectedProof && <Badge variant="danger">Proof report rejected</Badge>}
-          {!rejectedProof && charge.status === 'needs_review' && reason && REVIEW_REASON_LABEL[reason] && <Badge variant="warning">{REVIEW_REASON_LABEL[reason]}</Badge>}
-          {!rejectedProof && charge.status === 'needs_review' && specificReasonOf(charge) && BACKFILL_SPECIFIC_TEXT[specificReasonOf(charge)!] && (
-            <Badge variant="warning">{BACKFILL_SPECIFIC_TEXT[specificReasonOf(charge)!]}</Badge>
-          )}
-          {legacyInvoiceNumbersOf(charge).length > 0 && <Badge variant="warning">{LEGACY_INVOICE_NOTICE}</Badge>}
+          {reasonLabels.map((label) => <Badge key={label} variant="warning" className={WRAPPING_BADGE}>{label}</Badge>)}
+          {legacyInvoiceNumbersOf(charge).length > 0 && <Badge variant="warning" className={WRAPPING_BADGE}>{LEGACY_INVOICE_NOTICE}</Badge>}
           {isOpenReinsertionFlag(charge) && <Badge variant="danger">Reinsertion flagged {formatDate(charge.reinsertionFlaggedAt)}</Badge>}
         </div>
       </div>
