@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { DeletionChargesPanel, summarizeBackfill } from '@/components/workspace/client-detail/billing/DeletionChargesPanel';
+import { REVIEW_REASONS } from '@/lib/deletion-review-reasons';
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 
@@ -83,6 +84,49 @@ describe('DeletionChargesPanel', () => {
     await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));
     await userEvent.click(screen.getByRole('button', { name: /Review LVNV Funding/ }));
     expect(within(screen.getByRole('dialog')).getByText(/added this item by hand/i)).toBeInTheDocument();
+  });
+
+  describe('why a removal is held for review', () => {
+    async function shownFor(matchSignals: Record<string, unknown>) {
+      const view = render(<DeletionChargesPanel {...props} charges={[{ ...charges[1], matchSignals }] as never} />);
+      await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));
+      const list = screen.getByRole('button', { name: /Review LVNV Funding/ }).closest('li')!.textContent!;
+      await userEvent.click(screen.getByRole('button', { name: /Review LVNV Funding/ }));
+      const dialog = screen.getByRole('dialog').textContent!;
+      view.unmount();
+      return { list, dialog };
+    }
+
+    it('has a text for every reason a removal can be held for, as the first and as the second reason', async () => {
+      const unknown = await shownFor({ reviewReason: 'not_a_reason' });
+      for (const reason of REVIEW_REASONS) {
+        const first = await shownFor({ reviewReason: reason });
+        expect(first.list, reason).not.toBe(unknown.list);
+        // The window says a rejected proof report through its own flag.
+        if (reason !== 'proof_report_rejected') expect(first.dialog, reason).not.toBe(unknown.dialog);
+        const second = await shownFor({ reviewReason: 'not_a_reason', priorReviewReason: reason });
+        expect(second.list, reason).not.toBe(unknown.list);
+        expect(second.dialog, reason).not.toBe(unknown.dialog);
+      }
+    });
+
+    it('says a dispute was sent before the fee terms, alone, as the second reason and on a past deletion', async () => {
+      for (const signals of [
+        { reviewReason: 'pre_terms_dispute' },
+        { reviewReason: 'manual_item', priorReviewReason: 'pre_terms_dispute' },
+        { reviewReason: 'backfill', priorReviewReason: 'pre_terms_dispute', source: 'backfill' },
+      ]) {
+        const shown = await shownFor({ kind: 'gone', reason: 'no_candidate', ...signals });
+        expect(shown.list).toMatch(/Sent before the (current )?fee terms or an older invoice/);
+        expect(shown.dialog).toMatch(/sent before the current fee terms/i);
+      }
+    });
+
+    it('keeps saying what the matching found when another reason comes first', async () => {
+      const shown = await shownFor({ kind: 'uncertain', reason: 'weak_candidate', reviewReason: 'pre_terms_dispute' });
+      expect(shown.list).toContain('Something similar is still on the report');
+      expect(shown.dialog).toContain('Something similar is still on the report');
+    });
   });
 
   it('closes the dialog with Escape', async () => {

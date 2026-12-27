@@ -31,6 +31,7 @@ import {
   sentAfterRemoval,
 } from '@/lib/deletion-matching';
 import { validateProofFile } from '@/lib/deletion-proof-file';
+import type { ReviewReason } from '@/lib/deletion-review-reasons';
 import { buildTypeChoices, typeChoicesOf, type TypeChoice } from '@/lib/deletion-type-choices';
 import { deletionPriceFor } from '@/lib/fee-terms';
 import { deleteFromR2, uploadToR2 } from '@/lib/r2-storage';
@@ -596,7 +597,7 @@ export async function recordLetterProof(input: {
       && report.id !== candidate.baselineReportId
       && (baselineTime === undefined || Number.isNaN(baselineTime) || report.reportDate.getTime() > baselineTime);
 
-    const reviewReasons: string[] = [];
+    const reviewReasons: ReviewReason[] = [];
     const signals: Record<string, unknown> = {
       source: 'bureau_letter',
       accountNumberCompared: candidate.baseline.accountNumber,

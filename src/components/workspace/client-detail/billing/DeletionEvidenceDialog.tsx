@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/Button';
 import { Textarea } from '@/components/ui/Textarea';
 import type { NegativeItemType } from '@/db/schema';
 import { formatCurrency, formatDate } from '@/lib/format';
+import type { BackfillDetailReason, ReviewReason } from '@/lib/deletion-review-reasons';
 import { ITEM_TYPE_LABEL } from '@/lib/fee-terms';
 import { bureauName } from '@/lib/item-timeline';
 import { Dialog } from './Dialog';
@@ -17,10 +18,11 @@ export interface ReportRef { id: string; report_date: string | null }
 export interface InvoiceRef { id: string; invoice_number: string }
 export interface RefundRef { id: string; invoice_id: string; amount_cents: number; received_at: string | null }
 
-const REVIEW_REASON_TEXT: Record<string, string> = {
+const REVIEW_REASON_TEXT: Record<ReviewReason, string> = {
   possible_transfer: 'A new collection on this bureau may be this debt sold or transferred. Check before verifying.',
   weak_candidate: 'Something similar is still on the report.',
   no_tradeline_identity: "This item has no date opened, so it can't be matched automatically.",
+  pre_terms_dispute: 'This dispute was sent before the current fee terms were locked, or before an older invoice. Check that this removal should be charged under the current terms and was not already billed.',
   letter_contradicted_by_report: 'A newer report still shows this item.',
   proof_report_rejected: "The report this deletion was based on was rejected in parser review. Check the item against a current report before verifying.",
   not_negative_at_bureau: 'This bureau reported the account, but not as negative. Check that this removal should be charged.',
@@ -28,18 +30,25 @@ const REVIEW_REASON_TEXT: Record<string, string> = {
   joined_without_key: 'The report does not say which rows are one account. This row only looks like the disputed one, so check the creditor and account number before verifying.',
   other_letter_unreadable: 'This letter went out before the fee terms, and another disputed account at this bureau could not be read. If a later letter covered this account, reject this charge and record that letter instead.',
   manual_item: 'Staff added this item by hand, so there is no parsed account to match. Check it against the report before verifying.',
+  backfill: 'This is a past deletion added later. Check that it was not already billed before verifying.',
+  backfill_without_report: 'No later approved report confirms this deletion, so it needs a bureau letter.',
 };
+
+/** Stored reasons arrive as plain text, so an unknown one has no text. */
+export function textFor(map: Record<string, string>, key: string | null): string | undefined {
+  return key !== null && Object.hasOwn(map, key) ? map[key] : undefined;
+}
 
 const ITEM_TYPES_DISAGREE_WITH_CHOICES = 'This account has items of different types at this bureau. Choose the one that sets the price.';
 
-function reviewReasonText(key: string, hasChoices: boolean): string | undefined {
+function reviewReasonText(key: string | null, hasChoices: boolean): string | undefined {
   if (key === 'item_types_disagree' && hasChoices) return ITEM_TYPES_DISAGREE_WITH_CHOICES;
-  return REVIEW_REASON_TEXT[key];
+  return textFor(REVIEW_REASON_TEXT, key);
 }
 
-function backfillSpecificText(key: string, hasChoices: boolean): string | undefined {
+function backfillSpecificText(key: string | null, hasChoices: boolean): string | undefined {
   if (key === 'item_types_disagree' && hasChoices) return ITEM_TYPES_DISAGREE_WITH_CHOICES;
-  return BACKFILL_SPECIFIC_TEXT[key];
+  return textFor(BACKFILL_SPECIFIC_TEXT, key);
 }
 
 const CORRECTION_FIELD_LABEL: Record<string, string> = {
@@ -86,14 +95,15 @@ export function reviewReasonOf(charge: Charge): string | null {
 }
 
 /**
- * A second question on a charge. A backfilled one shows its first through specificReasonOf, so its second is what the
- * matching itself said, such as a possible transfer.
+ * The other questions on a charge: the reason kept beside the first one, and what the matching itself said, such as a
+ * possible transfer. A backfilled charge shows one of them through specificReasonOf instead.
  */
-export function secondReasonOf(charge: Charge): string | null {
+export function furtherReasonsOf(charge: Charge): string[] {
   const signals = charge.matchSignals;
-  if (typeof signals?.priorReviewReason !== 'string') return null;
-  if (signals.source !== 'backfill') return signals.priorReviewReason;
-  return typeof signals.reason === 'string' && signals.reason !== signals.priorReviewReason && signals.reason !== signals.reviewReason ? signals.reason : null;
+  if (!signals) return [];
+  const shown = [reviewReasonOf(charge), specificReasonOf(charge)];
+  const others = [signals.priorReviewReason, signals.reason].filter((reason): reason is string => typeof reason === 'string');
+  return [...new Set(others)].filter((reason) => !shown.includes(reason));
 }
 
 /** Why a backfilled charge needs a closer look, beyond the fact that it is a past deletion. */
@@ -116,10 +126,11 @@ export function lacksProof(charge: Charge): boolean {
   return charge.proofKind === 'bureau_letter' && !charge.proofDocumentName;
 }
 
-export const BACKFILL_SPECIFIC_TEXT: Record<string, string> = {
+export const BACKFILL_SPECIFIC_TEXT: Record<BackfillDetailReason, string> = {
   possible_transfer: 'Debt may have been transferred to another collector, not deleted',
   no_tradeline_identity: 'Could not identify this account',
   weak_candidate: 'Something similar is still on the report',
+  pre_terms_dispute: 'Sent before the current fee terms or an older invoice',
   not_negative_at_bureau: 'Not negative at this bureau',
   item_types_disagree: 'Items of different types, so the price needs checking',
   joined_without_key: 'May not be the disputed account; the report does not group its rows',
@@ -205,7 +216,6 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
     : null;
   const duplicateCheckRequired = possibleDuplicates !== null;
   const reasonKey = reviewReasonOf(charge);
-  const secondReasonKey = secondReasonOf(charge);
   const specificReasonKey = specificReasonOf(charge);
   const rejectedProof = isProofReportRejected(charge);
   const flagged = isOpenReinsertionFlag(charge);
@@ -301,9 +311,9 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
   const firstWarning = charge.status === 'needs_review' && reasonKey && reasonKey !== 'proof_report_rejected'
     ? reviewReasonText(reasonKey, choices !== null)
     : undefined;
-  const secondWarning = charge.status === 'needs_review' && secondReasonKey
-    ? reviewReasonText(secondReasonKey, choices !== null)
-    : undefined;
+  const furtherWarnings = charge.status === 'needs_review'
+    ? furtherReasonsOf(charge).map((reason) => reviewReasonText(reason, choices !== null)).filter((text) => text !== undefined)
+    : [];
   const specificWarning = charge.status === 'needs_review' && specificReasonKey
     ? backfillSpecificText(specificReasonKey, choices !== null)
     : undefined;
@@ -319,7 +329,7 @@ export function DeletionEvidenceDialog({ clientId, charge, reports, invoices, re
         <Warning>Proof report rejected. The report this deletion was based on was rejected in parser review, so the deletion may not be real.</Warning>
       )}
       {firstWarning && <Warning>{firstWarning}</Warning>}
-      {secondWarning && <Warning>{secondWarning}</Warning>}
+      {furtherWarnings.map((text) => <Warning key={text}>{text}</Warning>)}
       {specificWarning && <Warning>{specificWarning}</Warning>}
       {charge.matchSignalsUnreadable && (
         <Warning>The match evidence for this deletion cannot be read, so it cannot be verified. Reject it, or have the record repaired first.</Warning>
