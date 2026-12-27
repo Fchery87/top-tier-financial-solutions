@@ -242,6 +242,9 @@ export function DeletionChargesPanel({ clientId, engagementId, charges, reports 
   );
 }
 
+// These explanations are longer than a phone is wide.
+const WRAPPING_BADGE = 'h-auto max-w-full shrink whitespace-normal text-left';
+
 function ChargeRow({ charge, onReview }: { charge: Charge; onReview: () => void }) {
   const reviewable = charge.status === 'detected' || charge.status === 'needs_review';
   const pendingTypeChoice = reviewable && (charge.typeChoices?.length ?? 0) >= 2;
@@ -268,8 +271,8 @@ function ChargeRow({ charge, onReview }: { charge: Charge; onReview: () => void 
         <div className="flex flex-wrap gap-1">
           {charge.matchSignalsUnreadable && <Badge variant="danger">Match evidence unavailable</Badge>}
           {rejectedProof && <Badge variant="danger">Proof report rejected</Badge>}
-          {reasonLabels.map((label) => <Badge key={label} variant="warning">{label}</Badge>)}
-          {legacyInvoiceNumbersOf(charge).length > 0 && <Badge variant="warning">{LEGACY_INVOICE_NOTICE}</Badge>}
+          {reasonLabels.map((label) => <Badge key={label} variant="warning" className={WRAPPING_BADGE}>{label}</Badge>)}
+          {legacyInvoiceNumbersOf(charge).length > 0 && <Badge variant="warning" className={WRAPPING_BADGE}>{LEGACY_INVOICE_NOTICE}</Badge>}
           {isOpenReinsertionFlag(charge) && <Badge variant="danger">Reinsertion flagged {formatDate(charge.reinsertionFlaggedAt)}</Badge>}
         </div>
       </div>
