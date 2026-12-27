@@ -10,6 +10,7 @@ import {
 import { deleteFromR2, uploadToR2 } from '@/lib/r2-storage';
 import type { DocumentChecklistInput } from '@/lib/document-checklist';
 import { onDocumentAccepted, onDocumentUploaded } from '@/lib/client-requests/hooks';
+import { encryptOptionalText, readableOptionalText } from '@/lib/db-encryption';
 export { decideDocumentReview } from '@/lib/client-documents/review-rules';
 
 type DocumentExecutor = Pick<typeof db, 'select'>;
@@ -78,7 +79,7 @@ async function insertDocument(input: DocumentOwner & {
     reviewedAt: reviewedByUploader ? input.now : null,
     clientRequestId: input.clientRequestId ?? null,
     evidenceType: input.evidenceType ?? null,
-    notes: input.notes ?? null,
+    notes: encryptOptionalText(input.notes ?? null),
     createdAt: input.now,
   });
   return { result: 'created', id, reviewStatus, storageKey: input.storageKey };
@@ -133,7 +134,7 @@ async function runRequestHooks(input: DocumentOwner, created: CreatedDocument): 
 }
 
 export async function listClientDocuments(clientId: string): Promise<ClientDocumentView[]> {
-  return db
+  const rows = await db
     .select({
       id: clientIdentityDocuments.id,
       documentType: clientIdentityDocuments.documentType,
@@ -149,6 +150,10 @@ export async function listClientDocuments(clientId: string): Promise<ClientDocum
     .from(clientIdentityDocuments)
     .where(eq(clientIdentityDocuments.clientId, clientId))
     .orderBy(desc(clientIdentityDocuments.createdAt));
+  return rows.map((row) => ({
+    ...row,
+    rejectionReason: readableOptionalText(row.rejectionReason),
+  }));
 }
 
 /** Accepted documents of a client, shaped for buildDocumentChecklist (which also ignores anything not accepted). */

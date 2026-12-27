@@ -8,6 +8,7 @@ import { z } from 'zod';
 
 import { setClientArchived, updateClient } from '@/lib/client-workspace/client-store';
 import { optionalDate, optionalText, ssnLast4Field } from '@/lib/client-workspace/client-fields';
+import { UnreadableEncryptedInputError } from '@/lib/db-encryption';
 
 // Only the fields staff may edit from the contact card; anything else (stage, archived_at, ids, user_id, lead_id) is refused.
 const clientUpdateSchema = z.object({
@@ -118,6 +119,9 @@ export async function PUT(
     }
     return NextResponse.json({ success: true });
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid client details' }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.clients.id.error', error: error });
     return NextResponse.json({ error: 'Failed to update client' }, { status: 500 });
   }

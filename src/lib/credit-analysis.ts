@@ -48,7 +48,7 @@ import { recordAdminActivity } from '@/lib/admin-activity';
 import { extendDisputesForAnnualReport } from '@/lib/disputes/annual-disclosure';
 import { toNegativeItemType } from '@/lib/enum-precheck';
 import { onCreditReportImported } from '@/lib/client-requests/hooks';
-import { encryptBureauDiscrepancyData, encryptConsumerProfileData } from '@/lib/db-encryption';
+import { encryptBureauDiscrepancyData, encryptConsumerProfileData, encryptFcraCreditorName } from '@/lib/db-encryption';
 import { buildPiiDiscrepancies } from '@/lib/credit-analysis-pii';
 import { buildPublicRecordRows, deriveReportDate, resolveInquiryDisputes, resolvePersonalInfoDisputes } from '@/lib/credit-analysis-persistence';
 import { BILLING_PENDING, claimReportForProcessing, releaseReportClaim, ReportBusyError } from '@/lib/credit-report-claim';
@@ -875,7 +875,7 @@ async function saveFcraComplianceItem(
     clientId,
     negativeItemId,
     itemType: item.itemType,
-    creditorName: item.creditorName,
+    creditorName: encryptFcraCreditorName(item.creditorName),
     dateOfFirstDelinquency: item.dateOfFirstDelinquency ?? null,
     dofdConfidence: obsolescenceClock?.confidence ?? null,
     fcraExpirationDate,

@@ -25,9 +25,10 @@ vi.mock('@/lib/compliance-gate-sync', () => ({
 }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/next-round-store', () => storeMock);
-vi.mock('@/lib/db-encryption', () => {
+vi.mock('@/lib/db-encryption', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/db-encryption')>();
   const same = (data: unknown) => data;
-  return { DECRYPTION_FAILED: '[decryption-failed]', decryptNegativeItemData: same, decryptCreditAccountData: same, decryptClientData: same, decryptDisputeData: same };
+  return { ...actual, DECRYPTION_FAILED: '[decryption-failed]', decryptNegativeItemData: same, decryptCreditAccountData: same, decryptClientData: same, decryptDisputeData: same };
 });
 vi.mock('@/lib/letter-findings', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/letter-findings')>()),

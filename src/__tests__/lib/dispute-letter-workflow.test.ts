@@ -91,7 +91,7 @@ describe('saveDisputeLetter', () => {
       revision: 2,
       source: 'ai_rewrite',
       toneLabel: 'demanding',
-      promptUsed: 'rewrite selection',
+      promptUsed: null,
       generationMetadata: expect.objectContaining({ libraryId: 'library-1' }),
       acknowledgedBy: 'operator-1',
       warningsAcknowledged: true,

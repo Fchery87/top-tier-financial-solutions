@@ -28,6 +28,7 @@ import {
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
 import { generateInvoiceNumber, INVOICE_NUMBER_ATTEMPTS } from '@/lib/invoice-number';
+import { encryptInvoiceLineDescription, encryptOptionalText } from '@/lib/db-encryption';
 import { releaseChargesForVoidedInvoice, settleCreditsForRefundedInvoice } from '@/lib/round-invoice-store';
 
 export { generateInvoiceNumber, uniqueViolationConstraint };
@@ -222,7 +223,7 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
           id: randomUUID(),
           invoiceId: id,
           kind: 'credit_audit',
-          description: input.description ?? 'Credit audit',
+          description: encryptInvoiceLineDescription(input.description ?? 'Credit audit'),
           amountCents,
           servicesRenderedEventId: event.id,
           createdAt: input.now,
@@ -421,7 +422,7 @@ export async function applyLedgerCommand(input: {
         amountCents: decision.entry.amountCents,
         reference: decision.entry.reference,
         receivedAt: decision.entry.receivedAt,
-        notes: decision.entry.notes,
+        notes: encryptOptionalText(decision.entry.notes),
         recordedById: input.actorUserId,
         createdAt: input.now,
       });

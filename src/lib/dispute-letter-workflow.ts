@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { desc, eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { encryptLetterContent, readableCreditorName, readableLetterContent } from '@/lib/db-encryption';
+import { encryptLetterContent, encryptOptionalText, readableCreditorName, readableLetterContent } from '@/lib/db-encryption';
 import { disputes, disputeLetterRevisions } from '@/db/schema';
 import { checkSuppliedLetter } from '@/lib/letter-lint-context';
 import type { LetterLintFinding } from '@/lib/letter-lint';
@@ -188,8 +188,8 @@ export function createDatabaseLetterTransaction(tx: Parameters<Parameters<typeof
           content: encryptLetterContent(input.content),
           source: input.source,
           toneLabel: input.toneLabel,
-          promptUsed: input.promptUsed,
-          lintFindings: JSON.stringify(input.lintFindings),
+          promptUsed: null,
+          lintFindings: encryptOptionalText(JSON.stringify(input.lintFindings)),
           warningsAcknowledged: input.warningsAcknowledged,
           acknowledgedBy: input.acknowledgedBy,
           createdBy: input.createdBy,
@@ -247,7 +247,7 @@ export async function saveDisputeLetterInTransaction(
         content: input.content,
         source: input.source,
         toneLabel: input.toneLabel || null,
-        promptUsed: input.promptUsed || null,
+        promptUsed: null,
         lintFindings: lint.findings,
         warningsAcknowledged: lint.warningsAcknowledged,
         acknowledgedBy: lint.warningsAcknowledged ? input.actorUserId : null,

@@ -4,7 +4,7 @@ import { readJsonBody } from '@/lib/request-validation';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { readableLetterContent } from '@/lib/db-encryption';
+import { readableLetterContent, readableOptionalText } from '@/lib/db-encryption';
 import { draftHistoryIssueMessage } from '@/lib/disputes/draft-history-freshness';
 import { loadDisputeOriginalCreditor } from '@/lib/disputes/original-creditor';
 import { disputeLetterLibrary, disputeLetterRevisions, disputes } from '@/db/schema';
@@ -194,7 +194,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         created_at: revision.createdAt?.toISOString() || null,
         content: revision.content,
         content_unreadable: revision.contentUnreadable,
-        lint_findings: parseJsonObject(revision.lintFindings),
+        lint_findings: parseJsonObject(readableOptionalText(revision.lintFindings)),
         generation_metadata: parseJsonObject(revision.generationMetadata),
       })),
       user_id: user.id,

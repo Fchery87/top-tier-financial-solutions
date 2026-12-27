@@ -9,6 +9,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
 import { logServerEvent } from '@/lib/server-logger';
 import { SECONDARY_BUREAU_IDS } from '@/lib/typed-dispute-items';
+import { encryptOptionalText, readableOptionalText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
 
 const bureauSchema = z.enum(SECONDARY_BUREAU_IDS);
 const freezeSchema = z.object({
@@ -34,7 +35,7 @@ function serialize(row: typeof clientSecondaryBureauFreezes.$inferSelect) {
     opt_out_requested: row.optOutRequested,
     requested_at: row.requestedAt?.toISOString() ?? null,
     confirmed_at: row.confirmedAt?.toISOString() ?? null,
-    notes: row.notes,
+    notes: readableOptionalText(row.notes),
     created_at: row.createdAt?.toISOString() ?? null,
     updated_at: row.updatedAt?.toISOString() ?? null,
   };
@@ -97,7 +98,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       optOutRequested,
       requestedAt,
       confirmedAt,
-      notes: body.notes ?? null,
+      notes: encryptOptionalText(body.notes ?? null),
       createdAt: now,
       updatedAt: now,
     }).onConflictDoUpdate({
@@ -112,12 +113,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         ...(body.freeze_status !== undefined ? { freezeStatus: status, confirmedAt } : {}),
         ...(body.freeze_status !== undefined || body.opt_out_requested !== undefined ? { requestedAt } : {}),
         ...(body.opt_out_requested !== undefined ? { optOutRequested } : {}),
-        ...(body.notes !== undefined ? { notes: body.notes } : {}),
+        ...(body.notes !== undefined ? { notes: encryptOptionalText(body.notes) } : {}),
       },
     }).returning();
     if (!row) return staleVersion();
     return NextResponse.json({ freeze: serialize(row) }, { status: 201 });
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid notes value' }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'workspace.secondary_bureau_freezes.write_failed', actorUserId: adminUser.id, resourceId: clientId, error });
     return NextResponse.json({ error: 'Failed to save secondary-bureau freeze settings' }, { status: 500 });
   }

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+import { decrypt, isCiphertextValue } from '@/lib/encryption';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn() }));
 const uploadMock = vi.hoisted(() => vi.fn());
@@ -60,9 +61,13 @@ describe('uploadClientDocument', () => {
       reviewedAt: now,
       clientRequestId: null,
       evidenceType: null,
-      notes: 'front',
+      notes: expect.any(String),
       createdAt: now,
     }));
+    const storedNotes = (ins.values.mock.calls[0][0] as { notes: string }).notes;
+    expect(isCiphertextValue(storedNotes)).toBe(true);
+    expect(storedNotes).not.toContain('front');
+    expect(decrypt(storedNotes)).toBe('front');
     // A staff upload is accepted at once, so it also fulfils the matching request.
     expect(hooksMock.onDocumentUploaded).toHaveBeenCalledWith('c1', 'government_id', 'staff', now);
     expect(hooksMock.onDocumentAccepted).toHaveBeenCalledWith('c1', 'government_id', now, 'staff', result.id);

@@ -7,6 +7,7 @@ import {
   encryptCreditorName,
   encryptDisputeData,
   encryptLetterContent,
+  encryptOptionalText,
   encryptSnapshotItem,
 } from '@/lib/db-encryption';
 import { disputeLetterRevisions, disputes, evidencePackets } from '@/db/schema';
@@ -214,7 +215,7 @@ export async function persistGeneratedDisputeDraft(
 
   const now = new Date();
   const generationMetadata = buildGenerationMetadata(input.selection);
-  const lintFindings = input.lintFindings ? JSON.stringify(input.lintFindings) : null;
+  const lintFindings = input.lintFindings ? encryptOptionalText(JSON.stringify(input.lintFindings)) : null;
 
   // N5: resolved before the transaction. N3: a regeneration keeps the stored engagement when the input omits one.
   const defaultEngagement = input.serviceEngagementId ? null : await defaultEngagementId(input.clientId, transaction);
@@ -278,6 +279,7 @@ export async function persistGeneratedDisputeDraft(
       revision,
       content: encryptLetterContent(input.letterContent),
       source: input.revisionSource || 'generated',
+      promptUsed: null,
       lintFindings,
       generationMetadata,
       warningsAcknowledged: Boolean(input.warningsAcknowledged),

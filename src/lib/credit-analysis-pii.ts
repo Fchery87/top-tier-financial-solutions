@@ -119,8 +119,18 @@ export function buildPiiDiscrepancies(
     for (const profile of byBureau[bureau]) {
       const street = usable(profile.addressStreet);
       if (!street) continue;
-      const key = `${street}, ${profile.addressCity}, ${profile.addressState} ${profile.addressZip}`.toLowerCase();
-      addressesByBureau[bureau].set(key, maskAddress({ city: profile.addressCity, state: profile.addressState }));
+      if (
+        profile.addressCity === DECRYPTION_FAILED
+        || profile.addressState === DECRYPTION_FAILED
+        || profile.addressZip === DECRYPTION_FAILED
+      ) {
+        continue;
+      }
+      const city = usable(profile.addressCity);
+      const state = usable(profile.addressState);
+      const zip = usable(profile.addressZip);
+      const key = `${street}, ${city}, ${state} ${zip}`.toLowerCase();
+      addressesByBureau[bureau].set(key, maskAddress({ city, state }));
     }
   }
 

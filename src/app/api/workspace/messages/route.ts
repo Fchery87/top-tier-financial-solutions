@@ -8,6 +8,7 @@ import { headers } from 'next/headers';
 import { logServerEvent } from '@/lib/server-logger';
 import { parsePagination } from '@/lib/pagination';
 import { decryptClientName } from '@/lib/client-display-identity';
+import { encryptRequiredText, readableTextOrFallback, UNREADABLE_MESSAGE_TEXT, UnreadableEncryptedInputError } from '@/lib/db-encryption';
 
 // GET - List message threads or messages in a thread
 export async function GET(request: NextRequest) {
@@ -69,7 +70,10 @@ export async function GET(request: NextRequest) {
 
       return NextResponse.json({
         thread: thread[0],
-        messages: threadMessages,
+        messages: threadMessages.map((message) => ({
+          ...message,
+          content: readableTextOrFallback(message.content, UNREADABLE_MESSAGE_TEXT),
+        })),
       });
     } else {
       // List threads
@@ -152,7 +156,7 @@ export async function POST(request: NextRequest) {
         threadId,
         senderId: adminUser.id,
         senderType: 'admin',
-        content,
+        content: encryptRequiredText(content, 'message'),
         isRead: false,
         senderIpAddress: ipAddress,
       });
@@ -203,7 +207,7 @@ export async function POST(request: NextRequest) {
         threadId: newThreadId,
         senderId: adminUser.id,
         senderType: 'admin',
-        content,
+        content: encryptRequiredText(content, 'message'),
         isRead: false,
         senderIpAddress: ipAddress,
       });
@@ -215,6 +219,9 @@ export async function POST(request: NextRequest) {
       });
     }
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid message content' }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.messages.error', error: error });
     return NextResponse.json({ error: 'Failed to send message' }, { status: 500 });
   }

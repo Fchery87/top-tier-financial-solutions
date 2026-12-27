@@ -102,12 +102,13 @@ function toContactForm(client: ClientDetail, identity?: EditableIdentity | null)
 }
 
 /** Only editable fields go out; a cleared optional field is sent as null (a blank DOB input is ''). */
-export function toContactPayload(form: ContactForm, includeIdentity = true) {
+export function toContactPayload(form: ContactForm, includeIdentity = true, preserveUnreadableNotes = false) {
   const orNull = (value: string) => (value.trim() === '' ? null : value.trim());
   // Without the loaded identity the form never saw DOB or SSN, so it must not send a blank that would clear them.
   const identity = includeIdentity
     ? { date_of_birth: orNull(form.date_of_birth), ssn_last_4: orNull(form.ssn_last_4) }
     : {};
+  const notes = orNull(form.notes);
   return {
     first_name: form.first_name.trim(),
     last_name: form.last_name.trim(),
@@ -119,7 +120,8 @@ export function toContactPayload(form: ContactForm, includeIdentity = true) {
     zip_code: orNull(form.zip_code),
     ...identity,
     status: form.status,
-    notes: orNull(form.notes),
+    // Do not wipe an unreadable stored note when saving another field unless staff typed a replacement.
+    ...(preserveUnreadableNotes && notes === null ? {} : { notes }),
     assigned_to: orNull(form.assigned_to),
   };
 }
@@ -197,7 +199,7 @@ export function OverviewTab({
       const response = await fetch(`/api/workspace/clients/${clientId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(toContactPayload(form, Boolean(editableIdentity))),
+        body: JSON.stringify(toContactPayload(form, Boolean(editableIdentity), Boolean(client.notes_unreadable))),
       });
       if (!response.ok) {
         const data = await response.json().catch(() => ({})) as { error?: string };

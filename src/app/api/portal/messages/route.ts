@@ -10,6 +10,7 @@ import { getPortalSessionUser } from '@/lib/portal-session';
 import { readJsonBody } from '@/lib/request-validation';
 import { userLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
+import { encryptRequiredText, readableTextOrFallback, UNREADABLE_MESSAGE_TEXT, UnreadableEncryptedInputError } from '@/lib/db-encryption';
 import { z } from 'zod';
 
 const messageSchema = z.object({
@@ -94,6 +95,7 @@ export async function GET(request: NextRequest) {
         },
         messages: threadMessages.map((message) => ({
           ...message,
+          content: readableTextOrFallback(message.content, UNREADABLE_MESSAGE_TEXT),
           created_at: message.created_at?.toISOString() || null,
         })),
       });
@@ -161,7 +163,7 @@ async function postHandler(request: NextRequest) {
         threadId,
         senderId: user.id,
         senderType: 'client',
-        content,
+        content: encryptRequiredText(content, 'message'),
         isRead: false,
         senderIpAddress,
         createdAt: now,
@@ -204,7 +206,7 @@ async function postHandler(request: NextRequest) {
       threadId: newThreadId,
       senderId: user.id,
       senderType: 'client',
-      content,
+      content: encryptRequiredText(content, 'message'),
       isRead: false,
       senderIpAddress,
       createdAt: now,
@@ -212,6 +214,9 @@ async function postHandler(request: NextRequest) {
 
     return NextResponse.json({ thread_id: newThreadId, message_id: messageId }, { status: 201 });
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid message content' }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.portal.messages.error', error: error });
     return NextResponse.json({ error: 'Failed to send message' }, { status: 500 });
   }

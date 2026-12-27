@@ -6,6 +6,7 @@ import { eq, and, desc } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
+import { encryptOptionalText, readableOptionalText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
 
 async function getAuthenticatedUser() {
   return getPortalSessionUser();
@@ -42,7 +43,7 @@ export async function GET(request: NextRequest) {
         id: f.id,
         context: f.context,
         rating: f.rating,
-        comment: f.comment,
+        comment: readableOptionalText(f.comment),
         created_at: f.createdAt?.toISOString() || null,
       })),
     });
@@ -90,7 +91,7 @@ export async function POST(request: NextRequest) {
       clientId: clientId,
       context,
       rating,
-      comment,
+      comment: encryptOptionalText(comment),
       createdAt: now,
     });
 
@@ -102,6 +103,9 @@ export async function POST(request: NextRequest) {
       created_at: now.toISOString(),
     }, { status: 201 });
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid feedback comment' }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.portal.feedback.error', error: error });
     return NextResponse.json(
       { error: 'Failed to submit feedback' },

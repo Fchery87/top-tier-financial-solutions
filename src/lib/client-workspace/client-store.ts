@@ -47,6 +47,7 @@ async function insertClient(tx: Executor, input: NewClientInput & { leadId: stri
     zipCode: input.zipCode,
     dateOfBirth: input.dateOfBirth,
     ssnLast4: input.ssnLast4,
+    notes: input.notes,
   });
   const [created] = await tx.insert(clients).values({
     id: randomUUID(),
@@ -63,7 +64,7 @@ async function insertClient(tx: Executor, input: NewClientInput & { leadId: stri
     dateOfBirth: encrypted.dateOfBirth,
     ssnLast4: encrypted.ssnLast4,
     status: 'active',
-    notes: input.notes,
+    notes: encrypted.notes ?? null,
     convertedAt: now,
     createdAt: now,
     updatedAt: now,
@@ -181,7 +182,7 @@ export interface ClientUpdateInput {
 
 export type UpdateClientResult = { result: 'updated' } | { result: 'not_found' } | { result: 'invalid_assignee' };
 
-const ENCRYPTED_KEYS = ['firstName', 'lastName', 'phone', 'streetAddress', 'city', 'state', 'zipCode', 'dateOfBirth', 'ssnLast4'] as const;
+const ENCRYPTED_KEYS = ['firstName', 'lastName', 'phone', 'streetAddress', 'city', 'state', 'zipCode', 'dateOfBirth', 'ssnLast4', 'notes'] as const;
 
 export async function updateClient(clientId: string, input: ClientUpdateInput, now: Date): Promise<UpdateClientResult> {
   if (input.assignedTo) {
@@ -197,7 +198,6 @@ export async function updateClient(clientId: string, input: ClientUpdateInput, n
   if (Object.keys(toEncrypt).length > 0) Object.assign(updateData, encryptClientData(toEncrypt));
   if (input.email !== undefined) updateData.email = input.email;
   if (input.status !== undefined) updateData.status = input.status;
-  if (input.notes !== undefined) updateData.notes = input.notes;
   if (input.assignedTo !== undefined) updateData.assignedTo = input.assignedTo;
 
   const updated = await db.update(clients).set(updateData).where(eq(clients.id, clientId)).returning({ id: clients.id });
@@ -299,6 +299,7 @@ function decryptRow(row: ClientListRow): ClientListRow {
     city: row.city,
     state: row.state,
     zipCode: row.zipCode,
+    notes: row.notes,
   });
   const text = (value: unknown) => (typeof value === 'string' ? value : null);
   return {
@@ -310,6 +311,7 @@ function decryptRow(row: ClientListRow): ClientListRow {
     city: text(decrypted.city),
     state: text(decrypted.state),
     zipCode: text(decrypted.zipCode),
+    notes: text(decrypted.notes),
   };
 }
 

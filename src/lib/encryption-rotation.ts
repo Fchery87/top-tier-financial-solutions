@@ -20,6 +20,15 @@ export const ENCRYPTION_ROTATION_TABLES = [
   'creditor_addresses',
   'dispute_outcomes',
   'audit_reports',
+  'fcra_compliance_items',
+  'invoice_line_items',
+  'client_notes',
+  'messages',
+  'client_feedback',
+  'client_identity_documents',
+  'client_secondary_bureau_freezes',
+  'invoice_payments',
+  'client_agreements',
 ] as const;
 
 export type EncryptionRotationTable = (typeof ENCRYPTION_ROTATION_TABLES)[number];
@@ -46,8 +55,8 @@ export type EncryptionRotationCommit = {
   runId: string;
   table: EncryptionRotationTable;
   rowId: string;
-  /** The re-encrypted columns, empty when the row needed no change. */
-  values: Record<string, string>;
+  /** The re-encrypted (or cleared-to-null) columns, empty when the row needed no change. */
+  values: Record<string, string | null>;
   /** What those columns held when they were read (null for previously NULL columns such as finding_text_hash). */
   expected: Record<string, string | null>;
   scannedCount: number;
@@ -208,7 +217,7 @@ async function rotateStoredRow(input: {
   let row: EncryptionRotationRow | null = input.row;
 
   for (let attempt = 0; attempt < MAX_ROW_ATTEMPTS; attempt += 1) {
-    let values: Record<string, string> = {};
+    let values: Record<string, string | null> = {};
     try {
       // A row deleted meanwhile has nothing to rotate; the checkpoint still moves past it.
       if (row) values = rotateRow({ table, row, cryptography: input.cryptography });
@@ -286,8 +295,8 @@ function rotateRow(input: {
   table: EncryptionRotationTable;
   row: EncryptionRotationRow;
   cryptography: EncryptionRotationCryptography;
-}): Record<string, string> {
-  const updatedValues: Record<string, string> = {};
+}): Record<string, string | null> {
+  const updatedValues: Record<string, string | null> = {};
 
   if (input.table === 'finding_reviews') {
     const rawText = input.row.values.findingText;
@@ -320,6 +329,11 @@ function rotateRow(input: {
   }
 
   for (const [field, value] of Object.entries(input.row.values)) {
+    if (input.table === 'dispute_letter_revisions' && field === 'promptUsed') {
+      // Retired prompt column: clear any stored value to NULL instead of encrypting it.
+      if (value !== null) updatedValues[field] = null;
+      continue;
+    }
     if (value === null || value === '') continue;
     if (field === 'letterContextSnapshot') {
       const rotated = rotateLetterContextSnapshot(value, input.cryptography);

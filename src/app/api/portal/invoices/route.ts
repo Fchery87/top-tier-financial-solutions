@@ -5,6 +5,7 @@ import { db } from '@/db/client';
 import { creditReports, deletionCharges, invoiceLineItems, invoicePayments, invoices } from '@/db/schema';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
+import { readableInvoiceLineDescription, UNREADABLE_INVOICE_LINE_TEXT } from '@/lib/db-encryption';
 import {
   toPortalInvoice,
   type PortalChargeSource,
@@ -57,8 +58,9 @@ export async function GET() {
     }
     const invoiceIds = invoiceRows.map((row) => row.id);
 
-    const lineRows = await db
+    const rawLineRows = await db
       .select({
+        id: invoiceLineItems.id,
         invoiceId: invoiceLineItems.invoiceId,
         kind: invoiceLineItems.kind,
         description: invoiceLineItems.description,
@@ -68,6 +70,21 @@ export async function GET() {
       .from(invoiceLineItems)
       .where(inArray(invoiceLineItems.invoiceId, invoiceIds))
       .orderBy(asc(invoiceLineItems.createdAt));
+
+    const lineRows = rawLineRows.map((line) => {
+      try {
+        return { ...line, description: readableInvoiceLineDescription(line.description) };
+      } catch (error) {
+        logServerEvent({
+          level: 'error',
+          event: 'portal.invoices.line_description_unreadable',
+          resourceType: 'invoice_line_item',
+          resourceId: line.id,
+          error,
+        });
+        return { ...line, description: UNREADABLE_INVOICE_LINE_TEXT };
+      }
+    });
 
     const paymentRows = await db
       .select({ invoiceId: invoicePayments.invoiceId, kind: invoicePayments.kind, amountCents: invoicePayments.amountCents, receivedAt: invoicePayments.receivedAt })

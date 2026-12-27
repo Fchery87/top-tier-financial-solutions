@@ -19,7 +19,7 @@ import { DOCUMENT_TYPE_LABELS } from '@/lib/dispute-evidence';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { sensitiveLimiter } from '@/lib/rate-limit';
-import { readableCreditorName, encryptDisputeData, decryptClientData, decryptPersonalInfoDisputeData, readableDecryptedValue, readableLetterContent, readableOptionalLetterContent } from '@/lib/db-encryption';
+import { readableCreditorName, encryptDisputeData, decryptClientData, decryptPersonalInfoDisputeData, readableDecryptedValue, readableLetterContent, readableOptionalLetterContent, readableOptionalText } from '@/lib/db-encryption';
 import { PERSONAL_INFO_UNREADABLE_BODY } from '@/lib/disputes/personal-info-refusal';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
@@ -772,7 +772,7 @@ async function getHandler(request: NextRequest) {
           response_deadline: d.responseDeadline?.toISOString(),
           response_received_at: d.responseReceivedAt?.toISOString(),
           outcome: d.outcome,
-          response_notes: d.responseNotes,
+          response_notes: readableOptionalText(d.responseNotes),
           response_document_url: d.responseDocumentUrl || null,
           response_channel: d.responseChannel || null,
           score_impact: d.scoreImpact ?? null,

@@ -155,9 +155,9 @@ describe('issueRoundInvoice', () => {
   const issueInput = { invoiceId: 'inv-1', actorUserId: 'staff-1', ipAddress: '1.2.3.4', now: NOW };
   const draft = { id: 'inv-1', status: 'draft', disputeRound: 2, serviceEngagementId: 'e1' };
   const locked = { ...draft, clientId: 'client-1', amount: 15000, invoiceNumber: 'INV-2702-AAAA' };
-  const line = { id: 'line-1', kind: 'deletion', amountCents: 15000, deletionChargeId: 'c1' };
+  const line = { id: 'line-1', kind: 'deletion', description: 'Collection deleted — Acme (Experian)', amountCents: 15000, deletionChargeId: 'c1' };
   const boundCharge = { id: 'c1', status: 'verified', invoiceLineItemId: 'line-1', creditLineItemId: null, refundPaymentId: null, reinsertionFlaggedAt: null, serviceEngagementId: 'e1' };
-  const creditLine = { id: 'line-2', kind: 'reinsertion_credit', amountCents: -5000, deletionChargeId: 'r1' };
+  const creditLine = { id: 'line-2', kind: 'reinsertion_credit', description: 'Credit: Acme reappeared on Experian', amountCents: -5000, deletionChargeId: 'r1' };
   const openCredit = { id: 'r1', status: 'reversed', invoiceLineItemId: 'old', creditLineItemId: 'line-2', refundPaymentId: null, reinsertionFlaggedAt: null, serviceEngagementId: 'e1' };
 
   beforeEach(() => {

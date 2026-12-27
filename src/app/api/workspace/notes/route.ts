@@ -8,6 +8,7 @@ import { randomUUID } from 'crypto';
 import { logServerEvent } from '@/lib/server-logger';
 import { parsePagination } from '@/lib/pagination';
 import { loadClientNotesFor } from '@/lib/client-workspace/loaders';
+import { encryptRequiredText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
 
 export async function GET(request: NextRequest) {
   const adminUser = await requireCapability('clients:read');
@@ -67,12 +68,13 @@ export async function POST(request: NextRequest) {
 
     const id = randomUUID();
     const now = new Date();
+    const trimmed = content.trim();
 
     await db.insert(clientNotes).values({
       id,
       clientId: client_id,
       authorId: adminUser.id,
-      content: content.trim(),
+      content: encryptRequiredText(trimmed, 'client note'),
       createdAt: now,
       updatedAt: now,
     });
@@ -81,10 +83,13 @@ export async function POST(request: NextRequest) {
       id,
       client_id,
       author_id: adminUser.id,
-      content: content.trim(),
+      content: trimmed,
       created_at: now.toISOString(),
     }, { status: 201 });
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid note content' }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.notes.error', error: error });
     return NextResponse.json({ error: 'Failed to create note' }, { status: 500 });
   }

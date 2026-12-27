@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+import { decrypt, isCiphertextValue } from '@/lib/encryption';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), update: vi.fn(), transaction: vi.fn() }));
 vi.mock('@/db/client', () => ({ db: dbMock }));
@@ -203,7 +204,11 @@ describe('corrections store', () => {
       const { setDisposition } = await import('@/lib/report-view/corrections-store');
       await expect(setDisposition(input)).resolves.toEqual({ result: 'updated' });
       expect(itemChain.for).toHaveBeenCalledWith('update', expect.anything());
-      expect(update.set).toHaveBeenCalledWith({ disposition: 'not_disputing', dispositionReason: 'Client is paying it', dispositionById: 'u1', dispositionAt: now });
+      expect(update.set).toHaveBeenCalledWith({ disposition: 'not_disputing', dispositionReason: expect.any(String), dispositionById: 'u1', dispositionAt: now });
+      const storedReason = (update.set.mock.calls[0][0] as { dispositionReason: string }).dispositionReason;
+      expect(isCiphertextValue(storedReason)).toBe(true);
+      expect(storedReason).not.toContain('Client is paying it');
+      expect(decrypt(storedReason)).toBe('Client is paying it');
       expect(activityOf(insert)).toMatchObject({ action: 'negative_item.disposition_changed', subjectType: 'negative_item', subjectId: 'n1' });
     });
 

@@ -6,7 +6,7 @@ import type { NegativeItemType } from '@/db/schema';
 import { maskAccountNumber } from '@/lib/account-mask';
 import { CLIENT_CANCELLATION_CLOSURE_REASON } from '@/lib/billing-readiness';
 import { loadLockedPrices } from '@/lib/client-fee-terms-store';
-import { encryptChargeCreditor, encryptMatchSignals } from '@/lib/db-encryption';
+import { encryptChargeCreditor, encryptMatchSignals, readableOptionalText } from '@/lib/db-encryption';
 import { snapshotItemIds } from '@/lib/disputes/dunning-notice';
 import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { isHeldReparse } from '@/lib/report-hold';
@@ -833,7 +833,7 @@ export function blockingIdentities(
   const blocked = new Set<string>();
   for (const row of rows) {
     const reinsertedAndSuperseded = row.status === 'rejected'
-      && row.rejectionReason === 'reinserted'
+      && readableOptionalText(row.rejectionReason) === 'reinserted'
       && row.updatedAt !== null
       && proofReportDate !== null
       && proofReportDate.getTime() > row.updatedAt.getTime();

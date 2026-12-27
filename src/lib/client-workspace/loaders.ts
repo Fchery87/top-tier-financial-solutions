@@ -13,7 +13,18 @@ import {
 import { requireCapability } from '@/lib/admin-session';
 import type { Capability } from '@/lib/capabilities';
 import { decryptClientName } from '@/lib/client-display-identity';
-import { decryptClientData, decryptCreditAccountData, decryptPersonalInfoDisputeData, readableAccountRemarks, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
+import {
+  decryptClientData,
+  decryptCreditAccountData,
+  decryptPersonalInfoDisputeData,
+  readableAccountRemarks,
+  readableCreditorName,
+  readableDecryptedValue,
+  readableOptionalText,
+  readableTextOrFallback,
+  readOptionalText,
+  UNREADABLE_NOTE_TEXT,
+} from '@/lib/db-encryption';
 import { loadEffectiveNegativeItems, withLiveCorrections } from '@/lib/report-view/effective-items';
 import { wasMfaEnrollmentDenied } from '@/lib/capability-denial';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
@@ -113,6 +124,7 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
     state: clientResult.state,
     zipCode: clientResult.zipCode,
   });
+  const readableNotes = readOptionalText(clientResult.notes);
   const decryptedText = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null);
 
   // Get credit reports
@@ -241,7 +253,8 @@ export async function loadClientCoreFor({ clientId: id, actorUserId, route, requ
       assigned_to: clientResult.assignedTo,
       archived_at: toISOStringSafe(clientResult.archivedAt),
       status: clientResult.status,
-      notes: clientResult.notes,
+      notes: readableNotes.value,
+      ...(readableNotes.unreadable ? { notes_unreadable: true } : {}),
       converted_at: toISOStringSafe(clientResult.convertedAt),
       created_at: toISOStringSafe(clientResult.createdAt),
       updated_at: toISOStringSafe(clientResult.updatedAt),
@@ -467,10 +480,10 @@ export async function loadClientCreditDataFor(clientId: string) {
         response_deadline: toISOStringSafe(d.responseDeadline),
         response_received_at: toISOStringSafe(d.responseReceivedAt),
         outcome: d.outcome,
-        response_notes: d.responseNotes,
+        response_notes: readableOptionalText(d.responseNotes),
         response_document_url: d.responseDocumentUrl,
         verification_method: d.verificationMethod,
-        escalation_reason: d.escalationReason,
+        escalation_reason: readableOptionalText(d.escalationReason),
         creditor_name: readableCreditorName(d.creditorName),
         account_number: d.accountNumber,
         target_recipient: d.escalationPath ?? null,
@@ -757,7 +770,7 @@ export async function loadClientNotesFor(clientId: string, options: { limit?: nu
       id: n.id,
       client_id: n.clientId,
       author_id: n.authorId,
-      content: n.content,
+      content: readableTextOrFallback(n.content, UNREADABLE_NOTE_TEXT),
       created_at: n.createdAt?.toISOString(),
       updated_at: n.updatedAt?.toISOString(),
       client_name: n.clientFirstName && n.clientLastName

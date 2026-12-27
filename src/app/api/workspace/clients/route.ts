@@ -10,6 +10,7 @@ import { readJsonBody, validationErrorResponse } from '@/lib/request-validation'
 import { parsePagination } from '@/lib/pagination';
 import { createClient, listClients, type ClientSortBy } from '@/lib/client-workspace/client-store';
 import { optionalText, optionalDate, ssnLast4Field, serviceTypeField } from '@/lib/client-workspace/client-fields';
+import { UnreadableEncryptedInputError } from '@/lib/db-encryption';
 
 const clientCreateSchema = z.object({
   first_name: z.string().trim().min(1).max(200),
@@ -148,6 +149,9 @@ async function postHandler(request: NextRequest) {
       created_at: now.toISOString(),
     }, { status: 201 });
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: 'Invalid client details' }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.clients.error', error: error });
     return NextResponse.json({ error: 'Failed to create client' }, { status: 500 });
   }

@@ -10,6 +10,8 @@ import {
   decryptNegativeItemData,
   encryptItemCorrectionValue,
   encryptNegativeItemData,
+  encryptOptionalText,
+  encryptRequiredText,
   safeDecryptItemCorrectionData,
 } from '@/lib/db-encryption';
 import { isCorrectionField, readField } from '@/lib/report-view/correction-fields';
@@ -100,7 +102,7 @@ export async function saveCorrection(input: {
         field: input.field as ItemCorrection['field'],
         originalValue: encryptItemCorrectionValue(live ? live.originalValue : parsedValue),
         correctedValue: encryptItemCorrectionValue(decision.value),
-        reason: input.reason.trim(),
+        reason: encryptRequiredText(input.reason.trim(), 'item correction reason'),
         createdById: input.actorUserId,
         createdAt: input.now,
       });
@@ -204,7 +206,7 @@ export async function setDisposition(input: {
 
     await tx
       .update(negativeItems)
-      .set({ disposition: input.disposition, dispositionReason: reason, dispositionById: input.actorUserId, dispositionAt: input.now })
+      .set({ disposition: input.disposition, dispositionReason: encryptOptionalText(reason), dispositionById: input.actorUserId, dispositionAt: input.now })
       .where(eq(negativeItems.id, input.negativeItemId));
     await recordAdminActivity(tx, {
       actorUserId: input.actorUserId,
