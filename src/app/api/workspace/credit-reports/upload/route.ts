@@ -43,9 +43,16 @@ async function postHandler(request: NextRequest) {
     }
 
     const rawBureau = parsedForm.data.get('bureau');
-    const bureau = typeof rawBureau === 'string' && rawBureau ? rawBureau : 'combined';
     const rawReportDate = parsedForm.data.get('report_date');
-    const reportDateStr = typeof rawReportDate === 'string' ? rawReportDate : '';
+    // Refused, not ignored: a dropped value would store the report under the wrong bureau or without its date.
+    if (rawBureau !== null && typeof rawBureau !== 'string') {
+      return NextResponse.json({ error: 'Bureau must be text' }, { status: 400 });
+    }
+    if (rawReportDate !== null && typeof rawReportDate !== 'string') {
+      return NextResponse.json({ error: 'Report date must be text' }, { status: 400 });
+    }
+    const bureau = rawBureau || 'combined';
+    const reportDateStr = rawReportDate ?? '';
     // Optional checkbox value: 'true' marks a free annual disclosure (45-day reinvestigation clock).
     const isAnnualDisclosure = parsedForm.data.get('is_annual_disclosure') === 'true';
 

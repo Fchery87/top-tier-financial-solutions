@@ -129,6 +129,24 @@ describe('POST /api/workspace/credit-reports/upload', () => {
     expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
   });
 
+  it.each([
+    ['bureau', 'Bureau must be text'],
+    ['report_date', 'Report date must be text'],
+  ])('returns 400 and stores nothing when %s is a file instead of text', async (field, error) => {
+    const form = new FormData();
+    form.set('file', pdf());
+    form.set('client_id', 'c1');
+    form.set(field, new File(['x'], 'x.txt', { type: 'text/plain' }));
+
+    const response = await post(new NextRequest('http://localhost/api/workspace/credit-reports/upload', { method: 'POST', body: form }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error });
+    expect(uploadToR2Mock).not.toHaveBeenCalled();
+    expect(insertMock).not.toHaveBeenCalled();
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
+  });
+
   it('returns 403 before validating a non-form body when unauthorized', async () => {
     requireCapabilityMock.mockResolvedValue(null);
     const response = await post(new NextRequest('http://localhost/api/workspace/credit-reports/upload', {
