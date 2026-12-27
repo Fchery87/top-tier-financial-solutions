@@ -110,9 +110,14 @@ export async function beginReparse(tx: Tx, reportId: string, clientId: string) {
   const itemScope = and(eq(negativeItems.creditReportId, reportId), eq(negativeItems.clientId, clientId), eq(negativeItems.source, 'parsed'));
   const previousAccounts = await tx.select().from(creditAccounts).where(accountScope).for('update');
   const previousItems = await tx.select().from(negativeItems).where(itemScope).orderBy(negativeItems.id).for('update');
-  const accounts = existingRows<Account>(previousAccounts.map(row => ({ ...row,
-    creditorName: String(decryptCreditAccountData(row).creditorName),
-  })), accountKey);
+  const accounts = existingRows<Account>(previousAccounts.map(row => {
+    const decrypted = decryptCreditAccountData(row as unknown as Record<string, unknown>);
+    return {
+      ...row,
+      creditorName: String(decrypted.creditorName),
+      accountNumber: typeof decrypted.accountNumber === 'string' ? decrypted.accountNumber : row.accountNumber,
+    };
+  }), accountKey);
   const items = existingRows<Item>(previousItems.map(row => ({ ...row,
     creditorName: String(decryptNegativeItemData(row).creditorName),
   })), itemKey);

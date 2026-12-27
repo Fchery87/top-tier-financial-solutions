@@ -49,6 +49,8 @@ export type EscalationSkipReason =
   | { dispute_id: string; reason: 'no_longer_eligible' }
   /** Staff marked the item not disputing, so no next-round draft is made for it. */
   | { dispute_id: string; reason: 'not_disputing' }
+  /** The saved account number cannot be read; a letter is never drafted without the number it should state. */
+  | { dispute_id: string; reason: 'account_number_unreadable' }
   /** Not a tradeline, so no next round is drafted automatically; staff follow up by hand. */
   | { dispute_id: string; reason: 'manual_follow_up'; item_kind: ManualFollowUpKind | 'combined' }
   /** The letter went to a creditor or collector: it never becomes a bureau letter, so staff follow up by hand. */
@@ -153,6 +155,7 @@ async function escalateCandidate(dispute: typeof disputes.$inferSelect, now: Dat
 
   if (!negativeItem) return { kind: 'skipped' };
   if (negativeItem.disposition === 'not_disputing') return skip({ dispute_id: dispute.id, reason: 'not_disputing' });
+  if (negativeItem.account?.accountNumberUnreadable) return skip({ dispute_id: dispute.id, reason: 'account_number_unreadable' });
 
   const plan = buildEscalationPlan({
     currentRound: dispute.round || 1,

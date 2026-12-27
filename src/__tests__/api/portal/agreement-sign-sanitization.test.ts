@@ -89,21 +89,29 @@ describe('POST /api/portal/agreement/sign input hardening', () => {
     const response = await sign({ initials: { initial_documents: 'AB' }, signatureData: '<script>alert(1)</script> $& $\'' });
     expect(response.status).toBe(200);
 
+    const { readAgreementContent } = await import('@/lib/db-encryption');
+    const { isCiphertextValue } = await import('@/lib/encryption');
     const saved = signUpdate.set.mock.calls[0][0] as { content: string };
-    expect(saved.content).not.toContain('{{initial_documents}}');
-    expect(saved.content.match(/>AB<\/span>/g)).toHaveLength(2);
-    expect(saved.content).toContain('a.b');
-    expect(saved.content).not.toMatch(/<script|<img src=x|<b>1\.2\.3\.4/);
-    expect(saved.content).toContain('&lt;script&gt;alert(1)&lt;/script&gt; $&amp; $&#39;'); // literal, no $-pattern expansion
-    expect(saved.content).toContain('&lt;img src=x onerror=alert(1)&gt;Jo');
-    expect(saved.content).toContain('&quot;&gt;&lt;script&gt;ua()');
+    expect(isCiphertextValue(saved.content)).toBe(true);
+    const plainContent = readAgreementContent(saved.content).value!;
+    expect(plainContent).not.toContain('{{initial_documents}}');
+    expect(plainContent.match(/>AB<\/span>/g)).toHaveLength(2);
+    expect(plainContent).toContain('a.b');
+    expect(plainContent).not.toMatch(/<script|<img src=x|<b>1\.2\.3\.4/);
+    expect(plainContent).toContain('&lt;script&gt;alert(1)&lt;/script&gt; $&amp; $&#39;'); // literal, no $-pattern expansion
+    expect(plainContent).toContain('&lt;img src=x onerror=alert(1)&gt;Jo');
+    expect(plainContent).toContain('&quot;&gt;&lt;script&gt;ua()');
   });
 
   it('accepts a valid drawn PNG signature, preserves the image in stored content, and keeps visible text after portal sanitization', async () => {
     const signUpdate = arrange('<p>{{client_signature}}</p>');
     const response = await sign({ signatureType: 'drawn', signatureData: PNG });
     expect(response.status).toBe(200);
-    const storedContent = (signUpdate.set.mock.calls[0][0] as { content: string }).content;
+    const { readAgreementContent } = await import('@/lib/db-encryption');
+    const { isCiphertextValue } = await import('@/lib/encryption');
+    const rawStoredContent = (signUpdate.set.mock.calls[0][0] as { content: string }).content;
+    expect(isCiphertextValue(rawStoredContent)).toBe(true);
+    const storedContent = readAgreementContent(rawStoredContent).value!;
     expect(storedContent.match(new RegExp(`<img src="${PNG.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`, 'g'))).toHaveLength(2);
     expect(storedContent.match(/Signed electronically \(drawn signature\)/g)).toHaveLength(2);
 

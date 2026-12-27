@@ -33,6 +33,8 @@ export async function findLegacySignedAgreement(executor: Executor, clientId: st
       signedAt: clientAgreements.signedAt,
       cancellationDeadline: clientAgreements.cancellationDeadline,
       cancelledAt: clientAgreements.cancelledAt,
+      content: clientAgreements.content,
+      signatureData: clientAgreements.signatureData,
       feeTermsSnapshot: clientAgreements.feeTermsSnapshot,
     })
     .from(clientAgreements)

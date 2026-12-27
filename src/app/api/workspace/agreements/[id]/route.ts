@@ -5,9 +5,10 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { onAgreementCancelled, onAgreementExpired } from '@/lib/client-requests/hooks';
-import { encryptUserText, readableOptionalTextOrNotice, UNREADABLE_REASON_TEXT, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { encryptUserText, readAgreementContent, readAgreementField, readableOptionalTextOrNotice, UNREADABLE_REASON_TEXT, UnreadableEncryptedInputError } from '@/lib/db-encryption';
 import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 type AgreementStatus = (typeof agreementStatusEnum.enumValues)[number];
@@ -71,9 +72,36 @@ export async function GET(
         .from(disclosureAcknowledgments)
         .where(eq(disclosureAcknowledgments.agreementId, id));
 
+      const row = agreement[0];
+      const contentRead = readAgreementContent(row.content);
+      const signatureRead = readAgreementField(row.signatureData);
+      const feeTermsRead = readAgreementField(row.feeTermsSnapshot);
+      if (contentRead.unreadable || signatureRead.unreadable || feeTermsRead.unreadable) {
+        logServerEvent({
+          level: 'error',
+          event: 'server.app.api.admin.agreements.id.unreadable',
+          resourceType: 'client_agreement',
+          resourceId: id,
+        });
+      }
+
+      await recordSensitiveRead(db, {
+        actorUserId: adminUser.id,
+        route: '/api/workspace/agreements/[id]',
+        requestId: request.headers.get('x-request-id') ?? crypto.randomUUID(),
+        kind: 'client_record',
+        clientId: row.clientId,
+      });
+
       return NextResponse.json({
-        ...agreement[0],
-        cancellationReason: readableOptionalTextOrNotice(agreement[0].cancellationReason, UNREADABLE_REASON_TEXT),
+        ...row,
+        content: contentRead.value,
+        content_unreadable: contentRead.unreadable,
+        signatureData: signatureRead.value,
+        signature_data_unreadable: signatureRead.unreadable,
+        feeTermsSnapshot: feeTermsRead.value,
+        fee_terms_snapshot_unreadable: feeTermsRead.unreadable,
+        cancellationReason: readableOptionalTextOrNotice(row.cancellationReason, UNREADABLE_REASON_TEXT),
         disclosures,
       });
     }

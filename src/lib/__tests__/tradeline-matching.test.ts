@@ -37,3 +37,21 @@ describe('groupAcrossBureaus', () => {
     expect(groups.map(group => [...group.keys()])).toEqual([['experian', 'equifax']]);
   });
 });
+
+describe('an account number that cannot be read', () => {
+  const row = (bureau: string, o: Record<string, unknown> = {}) => ({ bureau, tradelineKey: null, creditorName: 'Bank', accountNumber: 'XXXX4444', dateOpened: new Date('2021-03-01T00:00:00Z'), ...o });
+
+  it('never matches by creditor, but the own report grouping still does', () => {
+    for (const unreadable of [{ accountNumber: null, accountNumberUnreadable: true }, { accountNumber: '[decryption-failed]' }]) {
+      expect(groupAcrossBureaus([row('experian', unreadable), row('equifax', { accountNumber: null })])).toEqual([]);
+      expect(groupAcrossBureaus([row('experian', { ...unreadable, tradelineKey: 't1' }), row('equifax', { tradelineKey: 't1' })])).toHaveLength(1);
+    }
+  });
+
+  it('makes a group ambiguous when it may be a second row of one of its bureaus', () => {
+    const pair = [row('experian'), row('equifax')];
+    expect(groupAcrossBureaus([...pair, row('experian', { accountNumber: null, accountNumberUnreadable: true })])).toEqual([]);
+    expect(groupAcrossBureaus([...pair, row('transunion', { accountNumber: null, accountNumberUnreadable: true })])).toHaveLength(1);
+    expect(groupAcrossBureaus([...pair, row('experian', { accountNumber: null, accountNumberUnreadable: true, dateOpened: new Date('2015-01-01T00:00:00Z') })])).toHaveLength(1);
+  });
+});

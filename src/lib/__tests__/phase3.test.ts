@@ -28,6 +28,16 @@ describe('phase 3 detectors', () => {
     expect(result[0].itemIds).toEqual(['a', 'b']);
   });
 
+  it('does not treat two unreadable account numbers as the same debt, in the detector or in triage', () => {
+    const item = (id: string, o: object) => ({ id, creditorName: 'Midland', itemType: 'collection', amount: 0, dateReported: null, riskSeverity: 'medium', recommendedAction: null, bureau: 'transunion', ...o });
+    const flagged = { accountNumber: null, accountNumberUnreadable: true };
+    expect(detectDuplicateLiability([item('a', flagged), item('b', flagged)])).toEqual([]);
+    expect(detectDuplicateLiability([item('a', { accountNumber: '[decryption-failed]' }), item('b', { accountNumber: '[decryption-failed]' })])).toEqual([]);
+    const suggested = (o: object) => triageItems([item('a', o), item('b', o)], 1).quickActions.map((action) => action.id);
+    expect(suggested({ accountNumber: null })).toContain('duplicate-liability');
+    expect(suggested(flagged)).not.toContain('duplicate-liability');
+  });
+
   it('does not treat two unreadable original creditors as the same debt', () => {
     const unreadable = '[decryption-failed]';
     expect(detectDuplicateLiability([

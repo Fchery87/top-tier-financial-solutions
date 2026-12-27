@@ -73,6 +73,21 @@ describe('loadBureauLetterFacts', () => {
     expect((await load()).facts['item-1'].earlier).toEqual([]);
   });
 
+  it.each([
+    ['the dispute row', (number: string) => ({ creditorName: 'First Bank', accountNumber: number })],
+    ['the letter snapshot', (number: string) => ({ letterContextSnapshot: JSON.stringify({ items: [{ id: 'item-9', kind: 'tradeline', creditorName: 'First Bank', accountNumber: number }] }) })],
+  ])('still asks about an earlier dispute whose number on %s cannot be read', async (_name, recorded) => {
+    rows.negativeItems = [{ id: 'item-1', clientId: 'client-1', creditorName: 'Midland', creditAccountId: 'acct-1', creditReportId: 'r2', originalCreditor: null, amount: null }];
+    rows.creditAccounts = [{ id: 'acct-1', clientId: 'client-1', creditReportId: 'r2', bureau: 'experian', creditorName: 'Midland', originalCreditor: null, accountNumber: 'XXXX4444', dateOpened: null, balance: null, tradelineKey: null }];
+    const possible = async (number: string) => {
+      rows.disputes = [dispute({ negativeItemId: 'item-9', itemId: 'item-9', ...recorded(number) })];
+      return (await load()).facts['item-1'].possibleEarlier?.length ?? 0;
+    };
+    expect(await possible('XXXX4444')).toBe(1);
+    expect(await possible('XXXX9999')).toBe(0);
+    expect(await possible(`v3:lost-key:${'0'.repeat(32)}:${'0'.repeat(32)}:${'ab'.repeat(8)}`)).toBe(1);
+  });
+
   it('marks only the items staff chose obsolete for', async () => {
     const result = await load({
       items: [{ id: 'item-1', kind: 'tradeline', label: 'Alpha' }, { id: 'item-2', kind: 'tradeline', label: 'Beta' }, { id: 'item-3', kind: 'tradeline', label: 'Gamma' }],

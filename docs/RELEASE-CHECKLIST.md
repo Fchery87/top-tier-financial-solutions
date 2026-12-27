@@ -57,4 +57,3 @@ Use a throwaway Neon branch and invented data.
 
 - SmartCredit import has never been run on a real report.
 - Letters are printed and mailed by hand. No mail provider is connected.
-- A removal verified after rounds 1 to 3 are all invoiced has no invoice to go on (issue #115).

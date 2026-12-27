@@ -14,6 +14,7 @@ export interface NegativeItemForTriage {
   dateReported: string | null;
   originalCreditor?: string | null;
   accountNumber?: string | null;
+  accountNumberUnreadable?: boolean;
   accountType?: string | null;
   paymentHistoryGrid?: Record<string, Record<string, string>> | null;
   // FCRA 7-year clock runs from Date of First Delinquency, not the report date.
@@ -330,6 +331,7 @@ export function triageItems(
     creditorName: item.creditorName,
     originalCreditor: item.originalCreditor,
     accountNumber: item.accountNumber,
+    accountNumberUnreadable: item.accountNumberUnreadable,
     itemType: item.itemType,
     bureau: item.bureau,
     dateOfFirstDelinquency: item.dateOfFirstDelinquency,
@@ -350,6 +352,7 @@ export function triageItems(
     creditorName: item.creditorName,
     originalCreditor: item.originalCreditor,
     accountNumber: item.accountNumber,
+    accountNumberUnreadable: item.accountNumberUnreadable,
     itemType: item.itemType,
     bureau: item.bureau,
   })));

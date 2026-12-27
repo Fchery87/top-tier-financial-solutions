@@ -57,6 +57,7 @@ export type ComplianceGateFacts = {
     cancellationDeadline: Date | null;
     cancelledAt: Date | null;
     feeTermsSnapshot: string | null;
+    unreadable?: boolean;
     disclosures: { acknowledged: boolean }[];
   } | null;
   /** Set when no agreement was found because the client has several active engagements, so a legacy agreement was not applied. */
@@ -104,7 +105,10 @@ export function deriveComplianceGateChecks(
       Boolean(facts.clientUserId),
       'Client has no linked portal account',
     ),
-    service_agreement_signed: result(Boolean(agreement), noAgreement),
+    service_agreement_signed: result(
+      Boolean(agreement) && !agreement?.unreadable,
+      agreement?.unreadable ? 'Signed agreement could not be read' : noAgreement,
+    ),
     croa_disclosure_acknowledged: result(
       Boolean(agreement)
         && agreement!.disclosures.length > 0
@@ -134,8 +138,10 @@ export function deriveComplianceGateChecks(
       'No proof of address uploaded',
     ),
     fee_terms_disclosed: result(
-      Boolean(agreement?.feeTermsSnapshot),
-      agreement ? 'Signed agreement does not include fee terms' : noAgreement,
+      Boolean(agreement) && !agreement?.unreadable && Boolean(agreement?.feeTermsSnapshot),
+      agreement?.unreadable
+        ? 'Signed agreement could not be read'
+        : agreement ? 'Signed agreement does not include fee terms' : noAgreement,
     ),
     no_upfront_payment_collected: result(
       facts.paymentReceivedAts.every((receivedAt) =>

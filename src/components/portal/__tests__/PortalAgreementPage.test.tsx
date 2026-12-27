@@ -42,6 +42,25 @@ describe('/portal/agreement signing', () => {
     expect(screen.getByRole('button', { name: /Sign Agreement/ })).toBeDisabled();
   });
 
+  it('keeps the right to cancel when a signed agreement cannot be read', async () => {
+    const fetchMock = vi.fn((_url: string, _init?: RequestInit) => json({ agreement: { ...signed, content: null, content_unreadable: true } }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<AgreementPage />);
+
+    expect(await screen.findByText('Agreement unavailable')).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel Agreement' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Yes, cancel my agreement' }));
+    const cancel = fetchMock.mock.calls.find(([url]) => url === '/api/portal/agreement/cancel');
+    expect(JSON.parse(String(cancel?.[1]?.body))).toEqual({ agreement_id: signed.id });
+  });
+
+  it('offers no cancellation for an unreadable agreement outside its window', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => json({ agreement: { ...signed, cancellation_window: 'closed', content: null, content_unreadable: true } })));
+    render(<AgreementPage />);
+    expect(await screen.findByText('Agreement unavailable')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Cancel Agreement' })).toBeNull();
+  });
+
   it('shows "Set when you sign" for every occurrence of signature_date and cancellation_deadline while pending', async () => {
     const pendingWithDates = {
       ...pending,

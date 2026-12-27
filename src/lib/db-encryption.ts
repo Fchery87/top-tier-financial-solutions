@@ -4,9 +4,9 @@
  *
  * PII & sensitive free-text fields encrypted at rest (see `ENCRYPTED_FIELDS` below for the authoritative list):
  * - clients: firstName, lastName, dateOfBirth, ssnLast4, streetAddress, city, state, zipCode, phone, notes
- * - creditAccounts: creditorName, originalCreditor, remarks
+ * - creditAccounts: creditorName, originalCreditor, remarks, accountNumber
  * - negativeItems: creditorName, originalCreditor, notes, manualReason, dispositionReason
- * - disputes: creditorName, disputedFields, letterContent, citedFindings, responseNotes, escalationReason (plus letterContextSnapshot inner fields)
+ * - disputes: creditorName, accountNumber, disputedFields, letterContent, citedFindings, responseNotes, escalationReason (plus letterContextSnapshot inner fields)
  * - disputeLetterRevisions: content, lintFindings (promptUsed is retired and cleared to NULL)
  * - disputeOutcomes: creditorName, notes
  * - itemCorrections: originalValue, correctedValue, reason
@@ -27,7 +27,8 @@
  * - clientIdentityDocuments: notes, rejectionReason
  * - clientSecondaryBureauFreezes: notes
  * - invoicePayments: notes
- * - clientAgreements: cancellationReason
+ * - clientAgreements: cancellationReason, content, signatureData, feeTermsSnapshot
+ * - letterApprovals: signatureText
  * - invoices: description, refundReason
  */
 
@@ -53,6 +54,7 @@ export const ENCRYPTED_FIELDS = {
     'creditorName',
     'originalCreditor',
     'remarks',
+    'accountNumber',
   ] as const,
 
   deletionCharges: [
@@ -71,6 +73,7 @@ export const ENCRYPTED_FIELDS = {
 
   disputes: [
     'creditorName',
+    'accountNumber',
     'disputedFields',
     'letterContent',
     'citedFindings',
@@ -126,7 +129,8 @@ export const ENCRYPTED_FIELDS = {
   clientIdentityDocuments: ['notes', 'rejectionReason'] as const,
   clientSecondaryBureauFreezes: ['notes'] as const,
   invoicePayments: ['notes'] as const,
-  clientAgreements: ['cancellationReason'] as const,
+  clientAgreements: ['cancellationReason', 'content', 'signatureData', 'feeTermsSnapshot'] as const,
+  letterApprovals: ['signatureText'] as const,
   invoices: ['description', 'refundReason'] as const,
 };
 
@@ -156,6 +160,8 @@ export const UNREADABLE_MESSAGE_TEXT = 'This message could not be read.';
 export const UNREADABLE_REASON_TEXT = 'This reason could not be read.';
 export const UNREADABLE_OPTIONAL_TEXT = 'This text could not be read.';
 export const UNREADABLE_INVOICE_LINE_TEXT = 'This line description could not be read.';
+export const UNREADABLE_ACCOUNT_NUMBER_TEXT = 'This account number could not be read.';
+export const UNREADABLE_AGREEMENT_TEXT = 'This agreement could not be read. Please contact our team for a new copy.';
 
 /** Thrown when a write receives a damaged encryption envelope, undecryptable ciphertext, or failure placeholder. */
 export class UnreadableEncryptedInputError extends Error {
@@ -422,6 +428,63 @@ export function readableAccountRemarks(value: string | null | undefined): string
   if (value === null || value === undefined) return null;
   if (value === '') return '';
   return readableDecryptedValue(safeDecryptValue(value) as string | null | undefined);
+}
+
+/** Encrypts `credit_accounts.account_number` or `disputes.account_number` once, preserving null/empty. */
+export function encryptAccountNumber(value: string | null | undefined): string | null {
+  return encryptOnce(value);
+}
+
+/** Readable account number: decrypted (legacy plaintext passes through), null when absent or unreadable. */
+export function readableAccountNumber(value: string | null | undefined): string | null {
+  return readOptionalText(value).value;
+}
+
+/**
+ * The account number of a row about to be matched or shown, with `accountNumberUnreadable` when it cannot be read, so
+ * matching does not take it for a report that shows no number. A live correction to the number clears the flag.
+ */
+export function accountNumberFields(value: string | null | undefined): { accountNumber: string | null; accountNumberUnreadable?: true } {
+  const read = readOptionalText(value);
+  return { accountNumber: read.value, ...(read.unreadable ? { accountNumberUnreadable: true as const } : {}) };
+}
+
+/**
+ * Encrypts `client_agreements.content` byte-for-byte (no trimming or normalization).
+ * Empty string stays empty string (the initial insert writes '' before fee terms are attached).
+ */
+export function encryptAgreementContent(content: string): string {
+  if (content === '') return '';
+  const ciphertext = encryptOnce(content);
+  if (ciphertext === null) throw new Error('Missing agreement content');
+  return ciphertext;
+}
+
+/**
+ * Encrypts `client_agreements.fee_terms_snapshot` byte-for-byte (no trimming or normalization).
+ * Null stays null and empty string stays empty string.
+ */
+export function encryptAgreementFeeTermsSnapshot(snapshot: string | null | undefined): string | null {
+  return encryptOnce(snapshot);
+}
+
+/**
+ * Byte-exact reader for `client_agreements.content` (NOT NULL).
+ * Legacy plaintext and empty string pass through unchanged; undecryptable ciphertext reports `{ value: null, unreadable: true }`.
+ */
+export function readAgreementContent(stored: string): { value: string; unreadable: false } | { value: null; unreadable: true } {
+  if (stored === '') return { value: '', unreadable: false };
+  const read = readOptionalText(stored);
+  if (read.unreadable || read.value === null) return { value: null, unreadable: true };
+  return { value: read.value, unreadable: false };
+}
+
+/**
+ * Byte-exact reader for optional agreement text columns (`signature_data`, `fee_terms_snapshot`).
+ * Legacy plaintext, null, and empty string pass through unchanged; undecryptable ciphertext reports `{ value: null, unreadable: true }`.
+ */
+export function readAgreementField(stored: string | null | undefined): { value: string | null; unreadable: boolean } {
+  return readOptionalText(stored);
 }
 
 /**

@@ -2,6 +2,7 @@ import { companyStrategyRefusal, goodwillCollectionRefusal } from '@/lib/dispute
 import { lintRefusalBody } from '@/lib/letter-rendering/lint-refusal';
 import { clientArchivedResponse } from '@/lib/client-workspace/client-active';
 import { NextRequest, NextResponse } from 'next/server';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 import { z } from 'zod';
 import { REASON_CODE_DESCRIPTIONS } from '@/lib/letter-rendering/letter-prompt-data';
 import { db } from '@/db/client';
@@ -22,6 +23,7 @@ import { decideHighRiskClaims, disputeItemRefs, highRiskConfirmationRequiredBody
 import { deriveTargetRecipient, isGoodwillRequest } from '@/lib/dispute-policy-decision';
 import type { DraftItemSnapshotInput } from '@/lib/dispute-draft-generator';
 import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
+import { ACCOUNT_NUMBER_UNREADABLE_BODY, AccountNumberUnreadableError } from '@/lib/disputes/account-number-refusal';
 import { loadEffectiveAccountNumbers } from '@/lib/disputes/effective-account-number';
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
@@ -332,6 +334,12 @@ async function postHandler(request: NextRequest) {
         { error: 'Client ID and bureau are required' },
         { status: 400 }
       );
+    }
+
+    if (Array.isArray(disputeItems) && disputeItems.some((item) =>
+      item && typeof item === 'object' && isRefusedUserText((item as { accountNumber?: unknown }).accountNumber),
+    )) {
+      return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
     }
 
     // A bureau letter is addressed from the bureau list; other recipients carry 'direct' and their own address.
@@ -946,6 +954,9 @@ async function postHandler(request: NextRequest) {
       library_selection: selection,
     });
   } catch (error) {
+    if (error instanceof AccountNumberUnreadableError) {
+      return NextResponse.json(ACCOUNT_NUMBER_UNREADABLE_BODY, { status: 422 });
+    }
     if (error instanceof BureauTemplateRefusedError) {
       return NextResponse.json({
         error: error.message,

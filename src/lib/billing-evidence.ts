@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { db } from '@/db/client';
 import { creditReports } from '@/db/schema';
-import { readableIdentity } from '@/lib/db-encryption';
+import { DECRYPTION_FAILED, readOptionalText, readableIdentity } from '@/lib/db-encryption';
 import { isHeldReparse } from '@/lib/report-hold';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -12,6 +12,20 @@ export function billingIdentity(value: string) {
   const identity = readableIdentity(value);
   if (!identity) throw new BillingEvidenceError('Unreadable billing identity.');
   return identity;
+}
+
+/** Optional billing identity (such as an account number): null/empty stays null, unreadable ciphertext fails closed. */
+export function billingOptionalIdentity(value: string | null | undefined): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  const read = readOptionalText(value);
+  if (read.unreadable) throw new BillingEvidenceError('Unreadable billing identity.');
+  if (read.value === null) return null;
+  const trimmed = read.value.trim();
+  if (!trimmed) return null;
+  if (trimmed === DECRYPTION_FAILED || /^(?:v\d+:|[a-f0-9]{32}:)/i.test(trimmed)) {
+    throw new BillingEvidenceError('Unreadable billing identity.');
+  }
+  return read.value;
 }
 
 export function refuseUnreliableEvidence(error: unknown) {

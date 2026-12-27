@@ -50,14 +50,16 @@ function selectResult(rows: unknown[]) {
 }
 
 // The Effective account number lookup is covered with real corrections in letter-routes-effective-items.test.ts.
+const loadEffectiveAccountNumberMock = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/disputes/effective-account-number', () => ({
   loadEffectiveAccountNumbers: async () => new Map<string, string | null>(),
-  loadEffectiveAccountNumber: async () => null,
+  loadEffectiveAccountNumber: loadEffectiveAccountNumberMock,
 }));
 
 describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    loadEffectiveAccountNumberMock.mockResolvedValue(null);
     requireCapabilityMock.mockResolvedValue({ id: 'admin-1' });
     requireLatestApprovedReportForClientMock.mockResolvedValue({ allowed: true });
     selectLibraryForGenerationMock.mockResolvedValue({ selection: 'fixture' });
@@ -156,6 +158,34 @@ describe('POST /api/workspace/disputes/[id]/quick-redispute', () => {
       reasonCodes: ['previously_disputed', 'request_verification_method', 'dofd_cross_bureau_mismatch'],
       metro2Violations: ['You report the date of first delinquency of this account as 3/2019, but TransUnion reports 1/2018.'],
     }));
+  });
+
+  it('refuses to draft when the saved account number cannot be read', async () => {
+    const { AccountNumberUnreadableError } = await import('@/lib/disputes/account-number-refusal');
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/quick-redispute/route');
+    loadEffectiveAccountNumberMock.mockRejectedValue(new AccountNumberUnreadableError());
+    dbMock.select
+      .mockReturnValueOnce(selectResult([{
+        id: 'dispute-1', clientId: 'client-1', negativeItemId: 'item-1', bureau: 'experian', round: 1, outcome: 'verified',
+        responseDeadline: new Date('2026-02-01T00:00:00.000Z'), responseReceivedAt: new Date('2026-02-01T00:00:00.000Z'),
+        responseDocumentUrl: 'https://files.example/verified.pdf', analysisConfidence: null, autoSelected: false,
+      }]))
+      .mockReturnValueOnce(selectResult([]))
+      .mockReturnValueOnce(selectResult([{ id: 'client-1', firstName: 'Test', lastName: 'Client' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'item-1', creditorName: 'Fixture Bank', originalCreditor: null, creditAccountId: 'acct-ex', itemType: 'collection', amount: null, dateReported: null }]))
+      .mockReturnValueOnce(queryChain([]))
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) })
+      .mockReturnValueOnce(selectResult([{ firstName: 'Test', lastName: 'Client', streetAddress: '100 Main St', city: 'Albany', state: 'NY', zipCode: '12207', dateOfBirth: null, ssnLast4: null }]));
+
+    const response = await POST(
+      new NextRequest('http://localhost/api/workspace/disputes/dispute-1/quick-redispute', { method: 'POST' }),
+      { params: Promise.resolve({ id: 'dispute-1' }) },
+    );
+
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toMatchObject({ code: 'ACCOUNT_NUMBER_UNREADABLE' });
+    expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
+    expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
   });
 
   it('rejects a no-response draft before the response deadline', async () => {

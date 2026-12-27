@@ -50,7 +50,14 @@ async function backfill(apply: boolean) {
         .select({ id: creditAccounts.id, bureau: creditAccounts.bureau, creditorName: creditAccounts.creditorName, accountNumber: creditAccounts.accountNumber })
         .from(creditAccounts)
         .where(eq(creditAccounts.creditReportId, report.id)))
-        .map(row => ({ ...row, creditorName: String(decryptCreditAccountData({ creditorName: row.creditorName }).creditorName) }));
+        .map(row => {
+          const decrypted = decryptCreditAccountData(row as unknown as Record<string, unknown>);
+          return {
+            ...row,
+            creditorName: String(decrypted.creditorName),
+            accountNumber: typeof decrypted.accountNumber === 'string' ? decrypted.accountNumber : row.accountNumber,
+          };
+        });
 
       const updates = planTradelineBackfill({ reportId: report.id, reportBureau: report.bureau, rows, parsedAccounts: parsed.accounts });
       console.log(`report ${report.id}: ${updates.length} of ${rows.length} rows to fill`);

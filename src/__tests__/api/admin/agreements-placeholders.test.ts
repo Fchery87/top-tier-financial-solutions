@@ -21,8 +21,8 @@ vi.mock('@/lib/client-fee-terms-store', async (importOriginal) => ({
 vi.mock('@/lib/client-requests/hooks', () => requestHooksMock);
 vi.mock('@/lib/company-details', () => companyDetailsMock);
 vi.mock('@/lib/report-view/effective-items', () => effectiveItemsMock);
-vi.mock('@/lib/db-encryption', () => ({
-  DECRYPTION_FAILED: '[decryption-failed]',
+vi.mock('@/lib/db-encryption', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/db-encryption')>()),
   decryptClientData: decryptClientDataMock,
 }));
 
@@ -123,7 +123,11 @@ describe('POST /api/workspace/agreements placeholder & completeness refusals', (
 
     const res = await postAgreement();
     expect(res.status).toBe(200);
-    expect((updateChain.set.mock.calls[0][0] as { content: string }).content).toContain('Not provided');
+    const { readAgreementContent } = await import('@/lib/db-encryption');
+    const { isCiphertextValue } = await import('@/lib/encryption');
+    const storedContent = (updateChain.set.mock.calls[0][0] as { content: string }).content;
+    expect(isCiphertextValue(storedContent)).toBe(true);
+    expect(readAgreementContent(storedContent).value).toContain('Not provided');
   });
 
   it('refuses with 409 CLIENT_ADDRESS_REQUIRED when any address part is missing and writes nothing', async () => {

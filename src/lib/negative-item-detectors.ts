@@ -21,6 +21,8 @@ export interface DetectorInputItem {
   creditorName: string;
   originalCreditor?: string | null;
   accountNumber?: string | null;
+  /** The stored number cannot be read, which is not the same as a report that shows none. */
+  accountNumberUnreadable?: boolean;
   itemType: string;
   bureau?: string | null;
   dateOfFirstDelinquency?: Date | string | null;
@@ -89,7 +91,10 @@ export function detectDuplicateLiability(items: DetectorInputItem[]): DetectedDu
     const creditorGroup = normalize(readableDecryptedValue(item.originalCreditor)) || normalize(readableDecryptedValue(item.creditorName));
     if (!creditorGroup) continue;
 
-    const last4 = item.accountNumber ? item.accountNumber.slice(-4) : '';
+    const readableAccount = readableDecryptedValue(item.accountNumber);
+    // Two unreadable numbers are not the same number, so they never make two debts one.
+    if (item.accountNumberUnreadable || (item.accountNumber?.trim() && !readableAccount)) continue;
+    const last4 = readableAccount ? readableAccount.slice(-4) : '';
     const key = `${creditorGroup}|${normalize(last4)}`;
     const current = groups.get(key) || [];
     current.push(item);

@@ -17,7 +17,7 @@ import {
   encryptUserText,
   readableCreditorName,
   readableLetterContent,
-  readableOptionalTextOrNotice, UNREADABLE_REASON_TEXT,
+  readableOptionalTextOrNotice, UNREADABLE_ACCOUNT_NUMBER_TEXT, UNREADABLE_REASON_TEXT,
   UnreadableEncryptedInputError,
 } from '@/lib/db-encryption';
 import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
@@ -190,7 +190,7 @@ export async function GET(
         auto_selected: dispute.autoSelected,
         escalation_reason: readableOptionalTextOrNotice(dispute.escalationReason, UNREADABLE_REASON_TEXT),
          creditor_name: disputeCreditorName !== DECRYPTION_FAILED ? (disputeCreditorName || negativeItemCreditorName) : negativeItemCreditorName,
-        account_number: dispute.accountNumber,
+        account_number: readableOptionalTextOrNotice(dispute.accountNumber, UNREADABLE_ACCOUNT_NUMBER_TEXT),
         created_at: dispute.createdAt?.toISOString(),
         updated_at: dispute.updatedAt?.toISOString(),
       },

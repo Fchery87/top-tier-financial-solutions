@@ -10,7 +10,7 @@ import { encryptChargeCreditor, encryptMatchSignals, readOptionalText } from '@/
 import { snapshotItemIds } from '@/lib/disputes/dunning-notice';
 import { isCompanyDispute } from '@/lib/dispute-policy-decision';
 import { isHeldReparse } from '@/lib/report-hold';
-import { BillingEvidenceError, billingIdentity, lockBillingEvidence, reportVersion } from '@/lib/billing-evidence';
+import { BillingEvidenceError, billingIdentity, billingOptionalIdentity, lockBillingEvidence, reportVersion } from '@/lib/billing-evidence';
 import { candidateIdentity, classifyDeletion, compareLetters, compareMaskedDigits, sentAfterRemoval, type MatchRow } from '@/lib/deletion-matching';
 import { deletionPriceFor, type FeePrices } from '@/lib/fee-terms';
 import { MATCHING_FIELDS } from '@/lib/report-view/correction-fields';
@@ -246,7 +246,7 @@ function toMatchRow(row: Pick<AccountRow, 'id' | 'bureau' | 'creditorName' | 'or
     bureau: row.bureau,
     creditorName: billingIdentity(row.creditorName),
     originalCreditor: row.originalCreditor ? billingIdentity(row.originalCreditor) : null,
-    accountNumber: row.accountNumber,
+    accountNumber: billingOptionalIdentity(row.accountNumber),
     accountType: row.accountType,
     accountStatus: row.accountStatus,
     dateOpened: row.dateOpened,
@@ -364,6 +364,7 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
       responseReceivedAt: disputes.responseReceivedAt,
       outcome: disputes.outcome,
       letterContextSnapshot: disputes.letterContextSnapshot,
+      disputeAccountNumber: disputes.accountNumber,
       baselineReportId: negativeItems.creditReportId,
       baselineVersion: reportVersion,
       baselineReportDate: creditReports.reportDate,
@@ -433,12 +434,28 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
 
     const accounts = accountsByReport.get(row.baselineReportId) ?? [];
     const linked = row.creditAccountId ? accounts.find((account) => account.id === row.creditAccountId) : undefined;
-    const accountIds = linked ? tradelineRowIds(accounts, linked) : new Set<string>();
+    const { ids: accountIds, unreadableBureaus } = linked ? tradelineRowIds(accounts, linked) : { ids: new Set<string>(), unreadableBureaus: new Set<string>() };
     let reached = false;
     for (const bureau of bureaus) {
       const parsedRaw = accounts.find((account) => canonicalBureau(account.bureau) === bureau && accountIds.has(account.id));
       // A manual item with no parsed row: its own values are the baseline (original values, never corrections).
       const manual = !parsedRaw && row.source === 'manual' && (!toCompany || manualItemReportedOn(row, bureau));
+      // A row here may be this account, but the details that would show it cannot be read. "Not reported" would lose the
+      // charge without a word, so it is refused or reported like any other unreadable evidence.
+      if (!parsedRaw && !manual && unreadableBureaus.has(bureau)) {
+        reached = true;
+        cover(`unchecked|${row.negativeItemId}`);
+        if (!row.sentAt) {
+          skipped.push({ negativeItemId: row.negativeItemId, bureau, reason: 'missing_send_date' });
+          continue;
+        }
+        if (input.only?.bureau && input.only.bureau !== bureau) continue;
+        if (input.only?.negativeItemId && input.only.negativeItemId !== row.negativeItemId) continue;
+        logServerEvent({ level: 'warn', event: 'deletion_detection.billing_evidence_unreadable', resourceType: 'credit_report', resourceId: row.baselineReportId });
+        if (!input.skipUnreadable) throw new BillingEvidenceError('Unreadable billing identity.');
+        skipped.push({ negativeItemId: row.negativeItemId, bureau, reason: 'billing_evidence_unreadable' });
+        continue;
+      }
       if (!parsedRaw && !manual) {
         // A bureau that never reported the account has nothing to remove: expected for a letter to a company.
         if (toCompany) continue;
@@ -474,6 +491,8 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
 
       let baseline: MatchRow;
       try {
+        // An unreadable account number stored on the dispute itself also stops billing rather than silently falling back.
+        billingOptionalIdentity(row.disputeAccountNumber);
         baseline = parsedRaw ? toMatchRow(parsedRaw) : manualBaseline(row, bureau);
       } catch (error) {
         if (!(error instanceof BillingEvidenceError)) throw error;
@@ -524,28 +543,56 @@ async function loadCandidates(input: LoadInput): Promise<{ candidates: LoadedCan
   return { candidates, skipped: uniqueSkips(skipped) };
 }
 
+/** The month opened, as tradelineMatchKey compares it; null when it is missing, which never matches. */
+const openedMonth = (account: SelectedAccount) => tradelineMatchKey({ ...account, tradelineKey: null, accountNumber: null, creditorName: '' });
+
 /**
  * The rows of one account on its report, one per bureau. Some reports are saved without a grouping key; there the visible
  * digits and month opened (or the creditor and month) decide, unless other digits differ or two rows of one bureau fit.
  * That is only a likeness, so a charge for such a row always goes to staff (joinedWithoutKey).
+ * `unreadableBureaus`: bureaus with an ungrouped row opened the same month that could not be compared because its details,
+ * or the linked row's, cannot be read. A row of another month never matches, so it is not counted.
  */
-function tradelineRowIds(accounts: SelectedAccount[], linked: SelectedAccount): Set<string> {
-  if (linked.tradelineKey) return new Set(accounts.filter((account) => account.id === linked.id || account.tradelineKey === linked.tradelineKey).map((account) => account.id));
-  const keyOf = (account: SelectedAccount) => {
+function tradelineRowIds(accounts: SelectedAccount[], linked: SelectedAccount): { ids: Set<string>; unreadableBureaus: Set<string> } {
+  if (linked.tradelineKey) {
+    return {
+      ids: new Set(accounts.filter((account) => account.id === linked.id || account.tradelineKey === linked.tradelineKey).map((account) => account.id)),
+      unreadableBureaus: new Set(),
+    };
+  }
+  const decode = (account: SelectedAccount) => {
     if (account.tradelineKey) return null;
     try {
-      const byNumber = (account.accountNumber ?? '').replace(/\D/g, '').length >= 4;
-      return tradelineMatchKey({ ...account, creditorName: byNumber ? '' : billingIdentity(account.creditorName) });
+      const accountNumber = billingOptionalIdentity(account.accountNumber);
+      const byNumber = (accountNumber ?? '').replace(/\D/g, '').length >= 4;
+      const key = tradelineMatchKey({ ...account, accountNumber, creditorName: byNumber ? '' : billingIdentity(account.creditorName) });
+      return key ? { key, accountNumber } : null;
     } catch (error) {
-      if (error instanceof BillingEvidenceError) return null;
+      if (error instanceof BillingEvidenceError) return 'unreadable' as const;
       throw error;
     }
   };
-  const key = keyOf(linked);
-  const alike = key ? accounts.filter((account) => canonicalBureau(account.bureau) && keyOf(account) === key
-    && compareMaskedDigits(linked.accountNumber, account.accountNumber) !== 'disagree') : [];
+  const linkedDecoded = decode(linked);
+  const alike = linkedDecoded && linkedDecoded !== 'unreadable' ? accounts.filter((account) => {
+    if (!canonicalBureau(account.bureau)) return false;
+    const candidate = decode(account);
+    return candidate !== null && candidate !== 'unreadable' && candidate.key === linkedDecoded.key
+      && compareMaskedDigits(linkedDecoded.accountNumber, candidate.accountNumber) !== 'disagree';
+  }) : [];
   const oneEach = new Set(alike.map((account) => canonicalBureau(account.bureau))).size === alike.length;
-  return new Set([linked.id, ...(oneEach ? alike.map((account) => account.id) : [])]);
+  const opened = openedMonth(linked);
+  const unreadableBureaus = new Set(accounts.flatMap((account) => {
+    const bureau = canonicalBureau(account.bureau);
+    if (!bureau || account.id === linked.id || account.tradelineKey || !opened || openedMonth(account) !== opened) return [];
+    return linkedDecoded === 'unreadable' || decode(account) === 'unreadable' ? [bureau] : [];
+  }));
+  // An unreadable row at a bureau that already has a like one (or the linked one) may be a second, which would drop every
+  // likeness. Which row is the account is then not known, so the bureaus joined only by likeness are uncertain too.
+  const joined = oneEach ? alike.filter((account) => account.id !== linked.id) : [];
+  if ([linked, ...joined].some((account) => unreadableBureaus.has(canonicalBureau(account.bureau) ?? ''))) {
+    return { ids: new Set([linked.id]), unreadableBureaus: new Set([...unreadableBureaus, ...joined.flatMap((account) => canonicalBureau(account.bureau) ?? [])]) };
+  }
+  return { ids: new Set([linked.id, ...joined.map((account) => account.id)]), unreadableBureaus };
 }
 
 /** Whether the letter listed anything besides this account, an inquiry included. Items stored for one account count once. */
@@ -676,8 +723,10 @@ export async function loadBaselineRow(input: { baselineReportId: string; negativ
   }
   const accounts = await db.select(ACCOUNT_COLUMNS).from(creditAccounts).where(eq(creditAccounts.creditReportId, input.baselineReportId));
   const linked = accounts.find((account) => account.id === item.creditAccountId);
-  const rowIds = linked ? tradelineRowIds(accounts, linked) : new Set<string>();
-  const baseline = accounts.find((account) => canonicalBureau(account.bureau) === input.bureau && rowIds.has(account.id));
+  const rows = linked ? tradelineRowIds(accounts, linked) : null;
+  const baseline = accounts.find((account) => canonicalBureau(account.bureau) === input.bureau && rows?.ids.has(account.id));
+  // Unreadable is not the same as absent: the caller must not go on as if this bureau never had the account.
+  if (!baseline && rows?.unreadableBureaus.has(input.bureau)) throw new BillingEvidenceError('Unreadable billing identity.');
   return baseline ? toMatchRow(baseline) : null;
 }
 

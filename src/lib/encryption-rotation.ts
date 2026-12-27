@@ -29,6 +29,7 @@ export const ENCRYPTION_ROTATION_TABLES = [
   'client_secondary_bureau_freezes',
   'invoice_payments',
   'client_agreements',
+  'letter_approvals',
   'invoices',
 ] as const;
 

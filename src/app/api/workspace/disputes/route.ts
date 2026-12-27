@@ -19,7 +19,7 @@ import { DOCUMENT_TYPE_LABELS } from '@/lib/dispute-evidence';
 import { selectLibraryForGeneration } from '@/lib/letter-generation-library';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { sensitiveLimiter } from '@/lib/rate-limit';
-import { readableCreditorName, encryptDisputeData, decryptClientData, decryptPersonalInfoDisputeData, readableDecryptedValue, readableLetterContent, readableOptionalLetterContent, readableOptionalTextOrNotice } from '@/lib/db-encryption';
+import { readableCreditorName, encryptDisputeData, decryptClientData, decryptPersonalInfoDisputeData, readableDecryptedValue, readableLetterContent, readableOptionalLetterContent, readableOptionalTextOrNotice, UNREADABLE_ACCOUNT_NUMBER_TEXT } from '@/lib/db-encryption';
 import { PERSONAL_INFO_UNREADABLE_BODY } from '@/lib/disputes/personal-info-refusal';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
@@ -28,6 +28,7 @@ import { getSecondaryBureau } from '@/lib/secondary-bureaus';
 import { decideHighRiskClaims, highRiskConfirmationRequiredBody } from '@/lib/high-risk-claim-gate';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
 import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
+import { ACCOUNT_NUMBER_UNREADABLE_BODY, AccountNumberUnreadableError } from '@/lib/disputes/account-number-refusal';
 import { loadEffectiveAccountNumber } from '@/lib/disputes/effective-account-number';
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { logServerEvent } from '@/lib/server-logger';
@@ -554,6 +555,9 @@ async function postHandler(request: NextRequest) {
       created_at: createdDispute.createdAt?.toISOString(),
     }, { status: 201 });
   } catch (error) {
+    if (error instanceof AccountNumberUnreadableError) {
+      return NextResponse.json(ACCOUNT_NUMBER_UNREADABLE_BODY, { status: 422 });
+    }
     if (error instanceof BureauTemplateRefusedError) {
       return NextResponse.json({ error: error.message, code: error.code, missing_fact: error.missingFact }, { status: 422 });
     }
@@ -780,7 +784,7 @@ async function getHandler(request: NextRequest) {
           analysis_confidence: d.analysisConfidence ?? null,
           auto_selected: d.autoSelected ?? null,
           creditor_name: readableCreditorName(d.creditorName),
-          account_number: d.accountNumber,
+          account_number: readableOptionalTextOrNotice(d.accountNumber, UNREADABLE_ACCOUNT_NUMBER_TEXT),
           created_at: d.createdAt?.toISOString(),
           updated_at: d.updatedAt?.toISOString(),
         };

@@ -2,6 +2,8 @@ import { randomUUID } from 'crypto';
 import { and, eq, ne } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { clientAgreements, clientFeeTerms, paymentAuditLog, serviceEngagements } from '@/db/schema';
+import { readAgreementField } from '@/lib/db-encryption';
+import { logServerEvent } from '@/lib/server-logger';
 import { loadActiveSchedule } from '@/lib/fee-schedule-store';
 import { parseFeePrices, priceTableHtml, renderPriceTable, type FeePrices } from '@/lib/fee-terms';
 import { feeTermsHtml } from '@/lib/agreement-content';
@@ -19,7 +21,7 @@ export type ClientFeeTermsRejection = {
 export type LockTermsRejection = {
   result: 'rejected';
   status: 409;
-  code: 'FEE_TERMS_CHANGED' | 'FEE_TERMS_NOT_LINKED';
+  code: 'FEE_TERMS_CHANGED' | 'FEE_TERMS_NOT_LINKED' | 'AGREEMENT_UNREADABLE';
   error: string;
 };
 
@@ -223,8 +225,19 @@ export async function lockTermsForAgreement(tx: Tx, input: { agreementId: string
     .where(eq(clientAgreements.id, input.agreementId))
     .limit(1)
     .for('update');
-  if (!agreement || !isItemTermsSnapshot(agreement.feeTermsSnapshot)) return { result: 'not_item_terms' };
-  const snapshot = agreement.feeTermsSnapshot as string;
+  if (!agreement) return { result: 'not_item_terms' };
+  const snapshotRead = readAgreementField(agreement.feeTermsSnapshot);
+  if (snapshotRead.unreadable) {
+    logServerEvent({
+      level: 'error',
+      event: 'client_fee_terms.agreement_snapshot_unreadable',
+      resourceType: 'client_agreement',
+      resourceId: agreement.id,
+    });
+    return lockRejection('AGREEMENT_UNREADABLE', 'This agreement cannot be read, so fee terms cannot be locked; send a new agreement');
+  }
+  if (!isItemTermsSnapshot(snapshotRead.value)) return { result: 'not_item_terms' };
+  const snapshot = snapshotRead.value as string;
 
   const [row] = await tx
     .select()

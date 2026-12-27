@@ -14,13 +14,16 @@ import { requireCapability } from '@/lib/admin-session';
 import type { Capability } from '@/lib/capabilities';
 import { decryptClientName } from '@/lib/client-display-identity';
 import {
+  DECRYPTION_FAILED,
   decryptClientData,
   decryptCreditAccountData,
   decryptPersonalInfoDisputeData,
   readableAccountRemarks,
   readableCreditorName,
   readableDecryptedValue,
-  readableOptionalTextOrNotice, UNREADABLE_REASON_TEXT,
+  readableOptionalTextOrNotice,
+  UNREADABLE_ACCOUNT_NUMBER_TEXT,
+  UNREADABLE_REASON_TEXT,
   readableTextOrFallback,
   readOptionalText,
   UNREADABLE_NOTE_TEXT,
@@ -320,12 +323,16 @@ export async function loadClientCreditDataFor(clientId: string) {
     .from(creditAccounts)
     .where(eq(creditAccounts.clientId, id))
     .orderBy(desc(creditAccounts.createdAt)))
-    .map(account => ({
-      ...account,
-      creditorName: String(decryptCreditAccountData({ creditorName: account.creditorName }).creditorName ?? ''),
-      originalCreditor: readableCreditorName(account.originalCreditor),
-      remarks: readableAccountRemarks(account.remarks),
-    })));
+    .map(account => {
+      const decrypted = decryptCreditAccountData(account as unknown as Record<string, unknown>);
+      return {
+        ...account,
+        creditorName: String(decrypted.creditorName ?? ''),
+        originalCreditor: readableCreditorName(account.originalCreditor),
+        accountNumber: typeof decrypted.accountNumber === 'string' ? decrypted.accountNumber : account.accountNumber,
+        remarks: readableAccountRemarks(account.remarks),
+      };
+    }));
 
   // Get negative items (full list, not-disputing included so the wizard can show them), effective values
   const negativeItemsResult = await loadEffectiveNegativeItems({ clientId: id }, { includeNotDisputing: true });
@@ -367,7 +374,7 @@ export async function loadClientCreditDataFor(clientId: string) {
       return {
         id: a.id,
         creditor_name: a.creditorName,
-        account_number: a.accountNumber,
+        account_number: a.accountNumber === DECRYPTION_FAILED ? UNREADABLE_ACCOUNT_NUMBER_TEXT : a.accountNumber,
         account_type: a.accountType,
         account_status: a.accountStatus,
         balance: a.balance,
@@ -485,7 +492,7 @@ export async function loadClientCreditDataFor(clientId: string) {
         verification_method: d.verificationMethod,
         escalation_reason: readableOptionalTextOrNotice(d.escalationReason, UNREADABLE_REASON_TEXT),
         creditor_name: readableCreditorName(d.creditorName),
-        account_number: d.accountNumber,
+        account_number: readableOptionalTextOrNotice(d.accountNumber, UNREADABLE_ACCOUNT_NUMBER_TEXT),
         target_recipient: d.escalationPath ?? null,
         company_letter: isCompanyDispute(d),
         created_at: toISOStringSafe(d.createdAt),

@@ -2,7 +2,7 @@
  * Whether an earlier dispute was about the account a new letter covers. Each report import makes new item ids, so the
  * account is compared on its original parsed values, never staff corrections. Pure: the rows are passed in.
  */
-import { decryptCreditAccountData, readableCreditorName } from '@/lib/db-encryption';
+import { accountNumberFields, decryptCreditAccountData, readableCreditorName } from '@/lib/db-encryption';
 import { compareMaskedDigits, MATCH_THRESHOLDS, scoreCandidate, type MatchRow } from '@/lib/deletion-matching';
 import { normalizeCreditor } from '@/lib/tradeline-matching';
 import type { creditAccounts, negativeItems } from '@/db/schema';
@@ -20,7 +20,8 @@ export interface PriorItem {
   id?: string;
   kind: string;
   creditorName?: string;
-  accountNumber?: string;
+  accountNumber?: string | null;
+  accountNumberUnreadable?: true;
   itemType?: string;
 }
 
@@ -31,6 +32,9 @@ export interface ItemMatch {
 }
 
 type Level = ItemMatch['level'];
+
+/** The digits of an unreadable number could show a different account, so it can never make a match certain. */
+type DisputedRow = MatchRow & { accountNumberUnreadable?: true };
 
 const name = (value: string | null | undefined) => readableCreditorName(value) ?? '';
 
@@ -43,7 +47,7 @@ function accountOf(item: ItemRow, bureau: string, accounts: AccountRow[]): Accou
     && (account.id === linked.id || (linked.tradelineKey !== null && account.tradelineKey === linked.tradelineKey))) ?? linked;
 }
 
-function matchRow(item: ItemRow, bureau: string, accounts: AccountRow[]): MatchRow {
+function matchRow(item: ItemRow, bureau: string, accounts: AccountRow[]): DisputedRow {
   const found = accountOf(item, bureau, accounts);
   const account = found ? decryptCreditAccountData(found) as AccountRow : undefined;
   return {
@@ -51,7 +55,7 @@ function matchRow(item: ItemRow, bureau: string, accounts: AccountRow[]): MatchR
     bureau,
     creditorName: name(account?.creditorName ?? item.creditorName),
     originalCreditor: name(item.originalCreditor ?? account?.originalCreditor) || null,
-    accountNumber: account?.accountNumber ?? null,
+    ...accountNumberFields(account?.accountNumber),
     accountType: null,
     accountStatus: null,
     dateOpened: account?.dateOpened ?? null,
@@ -64,7 +68,12 @@ const CLEARLY_APART_MS = 62 * 24 * 60 * 60 * 1000;
 const openedApart = (a: Date | null, b: Date | null) => a !== null && b !== null && Math.abs(a.getTime() - b.getTime()) > CLEARLY_APART_MS;
 
 /** Certain needs the creditor and enough more to agree; anything merely plausible is uncertain. */
-function compare(prior: MatchRow, current: MatchRow): Level {
+function compare(prior: DisputedRow, current: DisputedRow): Level {
+  if (prior.accountNumberUnreadable || current.accountNumberUnreadable) {
+    // Its digits might agree. If the accounts could then be one, that stays possible; it is never certain.
+    const accountNumber = (prior.accountNumberUnreadable ? null : prior.accountNumber) ?? (current.accountNumberUnreadable ? (prior.accountNumberUnreadable ? '0000' : null) : current.accountNumber);
+    return compare({ ...prior, accountNumber, accountNumberUnreadable: undefined }, { ...current, accountNumber, accountNumberUnreadable: undefined }) && 'uncertain';
+  }
   const signals = scoreCandidate(prior, current);
   if (compareMaskedDigits(prior.accountNumber, current.accountNumber) === 'disagree') {
     // A single parsing slip leaves everything else agreeing.
@@ -92,17 +101,21 @@ function matchOne(prior: PriorItem, current: ItemRow, bureau: string, data: Clie
     if (earlier.creditAccountId && current.creditAccountId) return null;
     return scoreCandidate(matchRow(earlier, bureau, data.accounts), matchRow(current, bureau, data.accounts)).creditor === 'agree' ? 'uncertain' : null;
   }
-  if (!earlier && !prior.creditorName) return null;
-  const before: MatchRow = earlier ? matchRow(earlier, bureau, data.accounts) : {
+  if (!earlier && !prior.creditorName && !prior.accountNumberUnreadable) return null;
+  const before: DisputedRow = earlier ? matchRow(earlier, bureau, data.accounts) : {
     id: prior.id ?? '', bureau, creditorName: name(prior.creditorName), originalCreditor: null,
-    accountNumber: prior.accountNumber ?? null, accountType: null, accountStatus: null, dateOpened: null, balance: null, isNegative: true,
+    ...accountNumberFields(prior.accountNumber), ...(prior.accountNumberUnreadable ? { accountNumberUnreadable: true as const } : {}), accountType: null, accountStatus: null, dateOpened: null, balance: null, isNegative: true,
   };
   const level = compare(before, matchRow(current, bureau, data.accounts));
   if (level !== 'certain') return level;
-  // Another account on the current report that fits just as well makes the choice a guess.
-  const rival = data.items.some(item => item.id !== current.id && item.creditReportId === current.creditReportId
-    && !sameAccount(item, current, data.accounts) && item.creditAccountId !== null
-    && compare(before, matchRow(item, bureau, data.accounts)) === 'certain');
+  // Another account on the current report that fits just as well makes the choice a guess. So does one that might, were
+  // its number readable: losing a rival's number must never make this match more certain.
+  const rival = data.items.some(item => {
+    if (item.id === current.id || item.creditReportId !== current.creditReportId || item.creditAccountId === null || sameAccount(item, current, data.accounts)) return false;
+    const row = matchRow(item, bureau, data.accounts);
+    const fit = compare(before, row);
+    return fit === 'certain' || (fit === 'uncertain' && row.accountNumberUnreadable === true);
+  });
   return rival ? 'uncertain' : 'certain';
 }
 

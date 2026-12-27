@@ -6,7 +6,8 @@ import { headers } from 'next/headers';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
-import { readableLetterContent } from '@/lib/db-encryption';
+import { encryptUserText, readableLetterContent } from '@/lib/db-encryption';
+import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 async function getAuthenticatedUser() {
   return getPortalSessionUser();
@@ -31,6 +32,10 @@ export async function POST(request: NextRequest) {
 
     if (!approval_id && !dispute_id) {
       return NextResponse.json({ error: 'Missing approval_id' }, { status: 400 });
+    }
+
+    if (isRefusedUserText(signature_text)) {
+      return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
     }
 
     const clientId = await findPortalClientId(user.id);
@@ -106,7 +111,7 @@ export async function POST(request: NextRequest) {
       .set({
         status: 'approved',
         approvalMethod: 'portal_click',
-        signatureText: signature_text || null,
+        signatureText: encryptUserText(signature_text || null),
         signatureIp: ip,
         signatureUserAgent: userAgent,
         approvedAt: now,

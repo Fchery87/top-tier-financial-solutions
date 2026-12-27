@@ -1,6 +1,6 @@
 import type { creditAccounts, creditReports, negativeItems, CorrectionField } from '@/db/schema';
 import { SPECIFIC_BUREAUS, type SpecificBureau } from '@/lib/credit-report-normalization/types';
-import { canonicalBureau, groupAcrossBureaus, normalizeCreditor, reportCoversBureau, tradelineMatchKey } from '@/lib/tradeline-matching';
+import { canonicalBureau, groupAcrossBureaus, normalizeCreditor, numberUnreadable, openedAt, reportCoversBureau, tradelineMatchKey } from '@/lib/tradeline-matching';
 
 type Account = typeof creditAccounts.$inferSelect;
 type Item = typeof negativeItems.$inferSelect & { correctedFields?: CorrectionField[] };
@@ -112,6 +112,42 @@ function identity(row: Account) {
     JSON.stringify([normalizeCreditor(row.creditorName), row.accountType, row.accountNumber?.trim() || null]);
 }
 
+/** What is left to recognise an account by without its number: the month opened, or the creditor when there is none. */
+const slot = (row: Account) => openedAt('opened', row) ?? `creditor|${normalizeCreditor(row.creditorName)}`;
+
+/** The account an item reports at a bureau: that bureau's own row of the linked account, else the linked row. */
+function accountAt(data: ReportData, item: Item, bureau: SpecificBureau): Account | undefined {
+  const linked = item.creditAccountId ? data.accounts.find(row => row.id === item.creditAccountId) : undefined;
+  return (linked?.tradelineKey && linked.bureau !== bureau
+    ? data.accounts.find(row => row.tradelineKey === linked.tradelineKey && row.bureau === bureau) : undefined) ?? linked;
+}
+
+/**
+ * An account whose number cannot be read could be any of its bureau and month in either report, so none of those is
+ * compared. Else one account would read as removed and added, or two would read as one.
+ */
+function unsureOf(...pulls: ReportData[]) {
+  const at = (row: Account, bureau: string | null) => `${bureau}|${slot(row)}`;
+  const own = (row: Account) => at(row, canonicalBureau(row.bureau));
+  const rows = new Set(pulls.flatMap(data => data.accounts).filter(numberUnreadable).map(own));
+  // An item can stand on such a row at a bureau that has no row of its own. That leaves its items there unsure, not the
+  // accounts: the bureau's own rows can still be read.
+  const items = new Set(rows);
+  for (const data of pulls) {
+    for (const item of data.negativeItems) for (const bureau of SPECIFIC_BUREAUS) {
+      const account = present(item, bureau) ? accountAt(data, item, bureau) : undefined;
+      if (account && numberUnreadable(account)) items.add(at(account, bureau));
+    }
+  }
+  return {
+    account: (row: Account) => rows.has(own(row)),
+    itemOn: (row: Account, bureau: SpecificBureau) => items.has(at(row, bureau)),
+  };
+}
+
+/** How many rows were left out for that reason. The larger side counts, as in ambiguousRows. */
+const leftOut = (older: Array<{ id: string }>, newer: Array<{ id: string }>) => Math.max(new Set(older.map(row => row.id)).size, new Set(newer.map(row => row.id)).size);
+
 function present(row: Item, bureau: SpecificBureau) {
   const flags = { transunion: row.onTransunion, experian: row.onExperian, equifax: row.onEquifax };
   if (Object.values(flags).some(Boolean) || row.correctedFields?.some(field => field.startsWith('on_'))) return !!flags[bureau];
@@ -142,22 +178,20 @@ function unplacedItems(...pulls: ReportData[]): number {
     && !item.correctedFields?.some(field => field.startsWith('on_'))).length;
 }
 
-function facts(data: ReportData, other: ReportData) {
-  const accounts = new Map(data.accounts.map(row => [row.id, row]));
+function facts(data: ReportData, other: ReportData, unsure: ReturnType<typeof unsureOf>) {
   const result: PullComparisonNegativeItem[] = [];
+  const unsureItems: PullComparisonNegativeItem[] = [];
   for (const row of data.negativeItems) {
-    const linked = row.creditAccountId ? accounts.get(row.creditAccountId) : undefined;
     const statuses = { transunion: row.transunionStatus, experian: row.experianStatus, equifax: row.equifaxStatus };
     for (const bureau of SPECIFIC_BUREAUS) {
       if (!present(row, bureau)) continue;
       if (!covers(data, bureau) || !covers(other, bureau)) continue;
-      const sibling = linked?.tradelineKey && linked.bureau !== bureau
-        ? data.accounts.find(a => a.tradelineKey === linked.tradelineKey && a.bureau === bureau) : null;
-      result.push({ id: row.id, creditorName: row.creditorName, itemType: row.itemType, amount: row.amount,
-        bureau, status: statuses[bureau], identity: linked ? identity(sibling ?? linked) : undefined });
+      const account = accountAt(data, row, bureau);
+      (account && unsure.itemOn(account, bureau) ? unsureItems : result).push({ id: row.id, creditorName: row.creditorName, itemType: row.itemType, amount: row.amount,
+        bureau, status: statuses[bureau], identity: account ? identity(account) : undefined });
     }
   }
-  return result;
+  return { result, unsureItems };
 }
 
 function debt(rows: Account[]) {
@@ -176,14 +210,14 @@ function debt(rows: Account[]) {
 
 const accountKey = (row: Account) => JSON.stringify([canonicalBureau(row.bureau), identity(row)]);
 
-function accountChanges(from: ReportData, to: ReportData) {
+function accountChanges(from: ReportData, to: ReportData, coverage: ReportData) {
   const key = accountKey;
   const prior = uniqueIndex(from.accounts, key);
   const changes: Account[] = [];
   for (const [id, row] of uniqueIndex(to.accounts, key)) {
     if (!row || prior.has(id)) continue;
     const bureau = SPECIFIC_BUREAUS.find(b => b === canonicalBureau(row.bureau));
-    if (!bureau || covers(from, bureau)) changes.push(row);
+    if (!bureau || covers(coverage, bureau)) changes.push(row);
   }
   return changes;
 }
@@ -194,9 +228,17 @@ function displayItem(row: Item, bureau: string | null) {
 }
 
 function changes(older: ReportData, newer: ReportData) {
-  const [before, after] = [facts(older, newer), facts(newer, older)];
+  const unsure = unsureOf(older, newer);
+  const [was, is] = [facts(older, newer, unsure), facts(newer, older, unsure)];
+  const [before, after] = [was.result, is.result];
+  const sure = (data: ReportData): ReportData => ({ ...data, accounts: data.accounts.filter(row => !unsure.account(row)) });
+  const [from, to] = [sure(older), sure(newer)];
   const items = compareCreditReportPulls({ olderNegativeItems: before, newerNegativeItems: after });
-  return { ...items, ambiguousItems: ambiguousRows(before, after, itemKey), ambiguousAccounts: ambiguousRows(older.accounts, newer.accounts, accountKey), newAccounts: accountChanges(older, newer), removedAccounts: accountChanges(newer, older) };
+  return { ...items, 
+    ambiguousItems: ambiguousRows(before, after, itemKey) + leftOut(was.unsureItems, is.unsureItems),
+    ambiguousAccounts: ambiguousRows(from.accounts, to.accounts, accountKey) + leftOut(older.accounts.filter(unsure.account), newer.accounts.filter(unsure.account)),
+    // Which bureaus a report covers is still read from every row it has.
+    newAccounts: accountChanges(from, to, older), removedAccounts: accountChanges(to, from, newer) };
 }
 
 export function compareReportData(older: ReportData, newer: ReportData) {
@@ -214,7 +256,8 @@ export function compareReportData(older: ReportData, newer: ReportData) {
     items_removed: removed, items_removed_count: removed.length,
     items_added: added, items_added_count: added.length,
     accounts_removed: diff.removedAccounts.map(label), accounts_added: diff.newAccounts.map(label),
-    debt_change: debt(newer.accounts) - debt(older.accounts),
+    // An ungrouped account with an unreadable number may be another bureau's copy of a debt already counted.
+    debt_change: [...older.accounts, ...newer.accounts].some(row => numberUnreadable(row) && !row.tradelineKey) ? null : debt(newer.accounts) - debt(older.accounts),
     debt_change_by_bureau: Object.fromEntries(SPECIFIC_BUREAUS.map(bureau => [bureau,
       covers(older, bureau) && covers(newer, bureau) ? balance(newer, bureau) - balance(older, bureau) : null])),
     older_total_negative_items: older.negativeItems.length, newer_total_negative_items: newer.negativeItems.length,

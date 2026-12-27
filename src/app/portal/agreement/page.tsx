@@ -25,7 +25,8 @@ interface DisclosureItem {
 interface Agreement {
   id: string;
   status: string;
-  content: string;
+  content: string | null;
+  content_unreadable?: boolean;
   sent_at: string;
   expires_at: string | null;
   signed_at: string | null;
@@ -263,7 +264,8 @@ export default function AgreementPage() {
   const allInitialsComplete = initialFields.every(field => initials[field]?.length >= 2);
   const allDisclosuresAcknowledged = agreement?.disclosures?.every(d => acknowledgedDisclosures.has(d.id));
   const hasValidSignature = signatureType === 'typed' ? isTypedSignatureValid(typedSignature) : hasDrawnSignature;
-  const canSign = allInitialsComplete && allDisclosuresAcknowledged && hasValidSignature && agreedToTerms;
+  const isAgreementUnreadable = agreement?.content_unreadable === true || agreement?.content === null;
+  const canSign = !isAgreementUnreadable && allInitialsComplete && allDisclosuresAcknowledged && hasValidSignature && agreedToTerms;
 
   const handleSign = async () => {
     if (!agreement || !canSign) return;
@@ -311,7 +313,7 @@ export default function AgreementPage() {
   };
 
   const renderAgreementContent = () => {
-    if (!agreement) return null;
+    if (!agreement || agreement.content === null || agreement.content_unreadable) return null;
     
     let content = agreement.content;
     
@@ -425,6 +427,22 @@ export default function AgreementPage() {
                 </Button>
               </div>
             </Card>
+          ) : agreement.content_unreadable || agreement.content === null ? (
+            <div className="space-y-6">
+              <Card className="bg-destructive/10 border-destructive/30">
+                <CardContent className="p-6 flex items-start gap-4">
+                  <AlertTriangle className="w-8 h-8 text-destructive flex-shrink-0" aria-hidden="true" />
+                  <div>
+                    <h2 className="font-semibold text-destructive">Agreement unavailable</h2>
+                    <p className="text-sm text-muted-foreground">
+                      This agreement could not be read. Please contact our team for a new copy.
+                    </p>
+                  </div>
+                </CardContent>
+              </Card>
+              {/* The right to cancel does not depend on being able to show the text. */}
+              {displayedIsOpen && cancelCard}
+            </div>
           ) : agreement.status === 'cancelled' ? (
             <Card className="bg-card/80 border-border/50">
               <CardContent className="p-6 flex items-start gap-4">

@@ -13,6 +13,8 @@ import { groupAcrossBureaus, type SpecificBureau } from '@/lib/tradeline-matchin
  */
 
 const BUREAUS: readonly SpecificBureau[] = ['transunion', 'experian', 'equifax'];
+const DECRYPTION_FAILED_MARKER = '[decryption-failed]';
+const UNREADABLE_ACCOUNT_NUMBER = 'This account number could not be read.';
 const BUREAU_NAMES: Record<SpecificBureau, string> = { transunion: 'TransUnion', experian: 'Experian', equifax: 'Equifax' };
 const ITEM_FLAGS: Record<SpecificBureau, 'on_transunion' | 'on_experian' | 'on_equifax'> = {
   transunion: 'on_transunion',
@@ -158,7 +160,9 @@ function cellFor(effective: Effective<CreditAccountRow>): BureauCell {
   const row = effective.row;
   return {
     rowId: row.id,
-    accountNumberMasked: maskAccountNumber(row.accountNumber),
+    accountNumberMasked: row.accountNumber === DECRYPTION_FAILED_MARKER
+      ? UNREADABLE_ACCOUNT_NUMBER
+      : maskAccountNumber(row.accountNumber),
     status: row.accountStatus,
     balanceCents: row.balance,
     dateOpened: isoDate(row.dateOpened),

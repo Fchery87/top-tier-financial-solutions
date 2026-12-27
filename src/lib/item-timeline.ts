@@ -1,4 +1,4 @@
-import { tradelineMatchKey, type SpecificBureau } from '@/lib/tradeline-matching';
+import { openedAt, tradelineMatchKey, unmatchableAt, type SpecificBureau } from '@/lib/tradeline-matching';
 
 /** One Credit Report Pull, and the bureaus it shows. */
 export interface TimelinePull {
@@ -15,6 +15,8 @@ export interface TimelineRow {
   bureau: string | null;
   creditorName: string;
   accountNumber: string | null;
+  /** The stored number cannot be read, so the row cannot be matched to an account and may be any of its month. */
+  accountNumberUnreadable?: boolean;
   dateOpened: Date | null;
   dateOfFirstDelinquency: Date | null;
   balance: number | null;
@@ -71,6 +73,8 @@ interface Track {
   bureau: SpecificBureau;
   /** One entry per pull that covers this bureau, oldest first; null when the account was absent. */
   entries: Array<{ pull: TimelinePull; row: TimelineRow | null }>;
+  /** A pull without this account holds a row that may be it but cannot be read: neither its absence nor its values there are known. */
+  uncertain: boolean;
 }
 
 /** Follows each bureau's tradeline across every pull, keeping the pulls where it was missing. */
@@ -89,10 +93,12 @@ function buildTracks(pulls: TimelinePull[], rows: TimelineRow[]): Track[] {
     byKey.set(trackKey, track);
   }
 
-  return [...byKey.values()].map(({ bureau, rows: rowsByPull }) => ({
-    bureau,
-    entries: ordered.filter(pull => covers(pull, bureau)).map(pull => ({ pull, row: rowsByPull.get(pull.id) ?? null })),
-  }));
+  const unmatchable = new Set(rows.map(row => `${row.creditReportId}|${unmatchableAt({ ...row, tradelineKey: null })}`));
+  return [...byKey.values()].map(({ bureau, rows: rowsByPull }) => {
+    const opened = openedAt(bureau, [...rowsByPull.values()][0]);
+    const entries = ordered.filter(pull => covers(pull, bureau)).map(pull => ({ pull, row: rowsByPull.get(pull.id) ?? null }));
+    return { bureau, entries, uncertain: entries.some(entry => !entry.row && unmatchable.has(`${entry.pull.id}|${opened}`)) };
+  });
 }
 
 function present(track: Track) {
@@ -192,8 +198,8 @@ function changedAfterVerification(track: Track, disputes: TimelineDispute[]): Ti
 export function findTimelineFindings(input: { pulls: TimelinePull[]; rows: TimelineRow[]; disputes: TimelineDispute[] }): TimelineFinding[] {
   return buildTracks(input.pulls, input.rows).flatMap(track => [
     reagingFinding(track),
-    reinsertionFinding(track),
-    ...changedAfterVerification(track, input.disputes),
+    // Both read what a pull does not show, or which pull came last before an answer, so an unreadable row there decides nothing.
+    ...(track.uncertain ? [] : [reinsertionFinding(track), ...changedAfterVerification(track, input.disputes)]),
   ].filter((item): item is TimelineFinding => item !== null));
 }
 

@@ -46,6 +46,57 @@ describe('two items of one report', () => {
   });
 });
 
+describe('an account number that cannot be read', () => {
+  const opened = new Date('2021-03-15T00:00:00Z');
+  const unreadable = `v3:lost-key:${'0'.repeat(32)}:${'0'.repeat(32)}:${'ab'.repeat(8)}`;
+  const level = (before: string | null, after: string | null) => matchAccount([{ id: 'a', kind: 'tradeline' }], 'b', 'experian', {
+    items: ['a', 'b'].map(id => ({ id, creditorName: 'Midland', creditAccountId: `acct-${id}`, creditReportId: `r-${id}`, originalCreditor: null, amount: 50000 })) as unknown as ClientAccounts['items'],
+    accounts: [['a', before], ['b', after]].map(([id, accountNumber]) => ({ id: `acct-${id}`, creditReportId: `r-${id}`, bureau: 'experian', creditorName: 'Midland', originalCreditor: null, accountNumber, dateOpened: opened, balance: 50000, tradelineKey: null })) as unknown as ClientAccounts['accounts'],
+  }).level;
+
+  it('makes the match uncertain, so staff are asked instead of the letter claiming an earlier dispute', () => {
+    expect(level('XXXX4444', 'XXXX4444')).toBe('certain');
+    expect(level(unreadable, 'XXXX4444')).toBe('uncertain');
+    expect(level('XXXX4444', unreadable)).toBe('uncertain');
+    expect(level('[decryption-failed]', 'XXXX4444')).toBe('uncertain');
+  });
+
+  it('keeps a match possible that only its digits would have shown', () => {
+    const sold = (before: string | null, after: string | null, prior: object = {}) => matchAccount([{ id: 'a', kind: 'tradeline', ...prior }], 'b', 'experian', {
+      items: [['a', 'First Bank'], ['b', 'Midland']].filter(([id]) => id === 'b' || !('creditorName' in prior || 'accountNumberUnreadable' in prior)).map(([id, creditorName]) => ({ id, creditorName, creditAccountId: `acct-${id}`, creditReportId: `r-${id}`, originalCreditor: null, amount: null })) as unknown as ClientAccounts['items'],
+      accounts: [['a', 'First Bank', before], ['b', 'Midland', after]].map(([id, creditorName, accountNumber]) => ({ id: `acct-${id}`, creditReportId: `r-${id}`, bureau: 'experian', creditorName, originalCreditor: null, accountNumber, dateOpened: null, balance: null, tradelineKey: null })) as unknown as ClientAccounts['accounts'],
+    }).level;
+    expect(sold('XXXX4444', 'XXXX4444')).toBe('uncertain');
+    expect(sold(unreadable, 'XXXX4444')).toBe('uncertain');
+    expect(sold('XXXX4444', unreadable)).toBe('uncertain');
+    expect(sold(unreadable, unreadable)).toBe('uncertain');
+    // The other report shows no number at all, so no digits could agree.
+    expect(sold(unreadable, null)).toBeNull();
+    expect(sold(null, unreadable)).toBeNull();
+    // Only the dispute's own record is left.
+    expect(sold(null, 'XXXX4444', { creditorName: 'First Bank', accountNumberUnreadable: true })).toBe('uncertain');
+    expect(sold(null, 'XXXX4444', { accountNumberUnreadable: true })).toBe('uncertain');
+    expect(sold(null, 'XXXX4444', { creditorName: 'First Bank' })).toBeNull();
+  });
+
+  it('on a competing account never makes the match more certain', () => {
+    const withRival = (rival: string | null, rivalOpened = opened) => {
+      const row = (id: string, report: string, accountNumber: string | null, dateOpened = opened) => ({
+        item: { id, creditorName: 'Midland', creditAccountId: `acct-${id}`, creditReportId: report, originalCreditor: null, amount: 50000 },
+        account: { id: `acct-${id}`, creditReportId: report, bureau: 'experian', creditorName: 'Midland', originalCreditor: null, accountNumber, dateOpened, balance: 50000, tradelineKey: null },
+      });
+      const rows = [row('a', 'r-a', 'XXXX4444'), row('b', 'r-b', 'XXXX4444'), row('c', 'r-b', rival, rivalOpened)];
+      return matchAccount([{ id: 'a', kind: 'tradeline' }], 'b', 'experian', {
+        items: rows.map(entry => entry.item) as unknown as ClientAccounts['items'], accounts: rows.map(entry => entry.account) as unknown as ClientAccounts['accounts'],
+      }).level;
+    };
+    expect(withRival('XXXX9999')).toBe('certain');
+    expect(withRival('XXXX4444')).toBe('uncertain');
+    expect(withRival(unreadable)).toBe('uncertain');
+    expect(withRival(unreadable, new Date('2015-01-01T00:00:00Z'))).toBe('uncertain');
+  });
+});
+
 describe('a refusal over possible earlier disputes', () => {
   const dispute = (date: string, outcome: EarlierBureauDispute['outcome']): EarlierBureauDispute => ({ date, outcome, deadline: null, trackingNumber: null, methodOfVerification: false });
   const choose = (facts: Partial<BureauLetterFacts>) => {

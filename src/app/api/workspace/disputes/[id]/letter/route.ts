@@ -4,7 +4,7 @@ import { noEncryptedInput, readJsonBody } from '@/lib/request-validation';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { readableLetterContent, readOptionalText } from '@/lib/db-encryption';
+import { decryptDisputeData, readableLetterContent, readOptionalText } from '@/lib/db-encryption';
 import { draftHistoryIssueMessage } from '@/lib/disputes/draft-history-freshness';
 import { loadDisputeOriginalCreditor } from '@/lib/disputes/original-creditor';
 import { disputeLetterLibrary, disputeLetterRevisions, disputes } from '@/db/schema';
@@ -154,7 +154,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       reasonCodes: parseReasonCodes(dispute.reasonCodes),
       storedCreditorName: dispute.creditorName,
       originalCreditor: await loadDisputeOriginalCreditor(dispute),
-      accountNumber: dispute.accountNumber,
+      accountNumber: dispute.accountNumber ? (decryptDisputeData({ accountNumber: dispute.accountNumber }).accountNumber as string | null) : dispute.accountNumber,
       bureau: dispute.bureau,
       letterContextSnapshot: dispute.letterContextSnapshot,
       escalationPath: dispute.escalationPath,

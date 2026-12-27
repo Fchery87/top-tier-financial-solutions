@@ -72,6 +72,9 @@ export function buildLetterLintContextForDispute(input: {
   disputeType?: string | null;
 }): LetterLintContext {
   const storedName = readableCreditorName(input.storedCreditorName);
+  const decryptedInputAccount = input.accountNumber
+    ? (decryptDisputeData({ accountNumber: input.accountNumber }).accountNumber as string | null)
+    : input.accountNumber;
   const follows = (strategy: string) => [input.methodology, input.disputeType].includes(strategy);
   const recipientRules = {
     ...(['creditor', 'collector', 'furnisher'].includes(input.escalationPath ?? '')
@@ -87,7 +90,7 @@ export function buildLetterLintContextForDispute(input: {
       return readableDecryptedValue(value) ?? undefined;
     };
     // The dispute's own number stands in for an unreadable one only when the letter covers a single item.
-    const storedAccount = context.items.length === 1 ? readableDecryptedValue(input.accountNumber) ?? undefined : undefined;
+    const storedAccount = context.items.length === 1 ? readableDecryptedValue(decryptedInputAccount) ?? undefined : undefined;
     let accountUnverifiable = false;
     const account = (value: string | undefined) => {
       if (value?.trim() !== DECRYPTION_FAILED) return value;
@@ -121,7 +124,7 @@ export function buildLetterLintContextForDispute(input: {
     items: [{
       creditorName: storedName || input.creditorName || undefined,
       originalCreditor: input.originalCreditor || undefined,
-      accountNumber: input.accountNumber || undefined,
+      accountNumber: decryptedInputAccount || undefined,
       bureau: input.bureau || undefined,
     }],
     identityTheftFlag: input.identityTheftFlag ?? input.reasonCodes.includes('identity_theft'),

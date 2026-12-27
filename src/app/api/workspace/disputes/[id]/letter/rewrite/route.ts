@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { disputes } from '@/db/schema';
-import { readableLetterContent } from '@/lib/db-encryption';
+import { DECRYPTION_FAILED, readableLetterContent, readOptionalText } from '@/lib/db-encryption';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { buildLetterLintContextForDispute } from '@/lib/letter-lint-context';
@@ -11,6 +11,7 @@ import { rewriteLetter, type LetterTone, type RewriteMode } from '@/lib/letter-r
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadEffectiveNegativeItems, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
+import { ACCOUNT_NUMBER_UNREADABLE_BODY, AccountNumberUnreadableError } from '@/lib/disputes/account-number-refusal';
 import { loadEffectiveAccountNumber } from '@/lib/disputes/effective-account-number';
 import { dropPersonalIdentifiers, hasSignOff, keepEnclosureList, signRewrittenBody, splitRenderedLetter } from '@/lib/letter-rendering/render-generated-letter';
 import { sensitiveLimiter } from '@/lib/rate-limit';
@@ -128,12 +129,15 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       negativeItem = item || null;
     }
 
+    const storedAccountRead = readOptionalText(dispute.accountNumber);
     const lintContext = buildLetterLintContextForDispute({
       reasonCodes: parseReasonCodes(dispute.reasonCodes),
       storedCreditorName: dispute.creditorName,
       creditorName: negativeItem?.creditorName,
       originalCreditor: negativeItem?.originalCreditor,
-      accountNumber: dispute.accountNumber || await loadEffectiveAccountNumber(dispute.negativeItemId),
+      accountNumber: storedAccountRead.unreadable
+        ? DECRYPTION_FAILED
+        : storedAccountRead.value || await loadEffectiveAccountNumber(dispute.negativeItemId),
       bureau: dispute.bureau,
       letterContextSnapshot: dispute.letterContextSnapshot,
       escalationPath: dispute.escalationPath,
@@ -145,7 +149,7 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'The creditor on this letter cannot be read, so a rewrite cannot be checked. Correct the creditor name first.' }, { status: 422 });
     }
     if (lintContext.accountUnverifiable) {
-      return NextResponse.json({ error: 'An account number on this letter cannot be read, so a rewrite cannot be checked. The dispute record must be repaired first.' }, { status: 422 });
+      return NextResponse.json({ error: 'An account number on this letter cannot be read, so a rewrite cannot be checked. The dispute record must be repaired first.', code: ACCOUNT_NUMBER_UNREADABLE_BODY.code }, { status: 422 });
     }
     let selectedStart: number | undefined = selectionStart;
     let selectedEnd: number | undefined = selectionEnd;
@@ -225,6 +229,9 @@ async function postHandler(request: NextRequest, context: RouteContext) {
 
     return NextResponse.json({ letter: saveResult.content, findings: saveResult.findings, revision: saveResult.revision, attempts: result.attempts });
   } catch (error) {
+    if (error instanceof AccountNumberUnreadableError) {
+      return NextResponse.json(ACCOUNT_NUMBER_UNREADABLE_BODY, { status: 422 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.letter.rewrite.error', error: error });
     return NextResponse.json({ error: 'Failed to rewrite dispute letter' }, { status: 500 });
   }

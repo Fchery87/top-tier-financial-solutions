@@ -5,6 +5,7 @@ import { eq, and, desc, or } from 'drizzle-orm';
 import { getPortalSessionUser } from '@/lib/portal-session';
 import { findPortalClientId } from '@/lib/portal/client';
 import { logServerEvent } from '@/lib/server-logger';
+import { readAgreementContent } from '@/lib/db-encryption';
 import { cancellationWindow } from '@/lib/client-agreements/cancellation-window';
 import { effectiveCancellationDeadline, formatCancellationDeadline } from '@/lib/client-agreements/business-days';
 import { findOpenCancellation } from '@/lib/client-agreements/open-cancellation';
@@ -72,15 +73,32 @@ export async function GET(_request: NextRequest) {
       .from(disclosureAcknowledgments)
       .where(eq(disclosureAcknowledgments.agreementId, agreement.id));
 
+    const contentRead = readAgreementContent(agreement.content);
+    if (contentRead.unreadable) {
+      logServerEvent({
+        level: 'error',
+        event: 'server.app.api.portal.agreement.content_unreadable',
+        resourceType: 'client_agreement',
+        resourceId: agreement.id,
+      });
+    }
+
     const now = new Date();
     const deadline = agreement.status === 'signed'
       ? effectiveCancellationDeadline({ signedAt: agreement.signed_at, cancellationDeadline: agreement.cancellation_deadline })
       : agreement.cancellation_deadline;
     return NextResponse.json({
       agreement: {
-        ...agreement,
+        id: agreement.id,
+        status: agreement.status,
+        content: contentRead.value,
+        content_unreadable: contentRead.unreadable,
+        sent_at: agreement.sent_at,
+        expires_at: agreement.expires_at,
+        signed_at: agreement.signed_at,
         cancellation_deadline: deadline,
         cancellation_deadline_label: deadline && agreement.status === 'signed' ? formatCancellationDeadline(deadline) : null,
+        cancelled_at: agreement.cancelled_at,
         cancellation_window: cancellationWindow(
           { status: agreement.status, signedAt: agreement.signed_at, cancellationDeadline: agreement.cancellation_deadline },
           now,

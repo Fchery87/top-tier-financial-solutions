@@ -12,6 +12,7 @@ import { eq } from 'drizzle-orm';
 import { generateUniqueDisputeLetter } from '@/lib/ai-letter-generator';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
 import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
+import { ACCOUNT_NUMBER_UNREADABLE_BODY, AccountNumberUnreadableError } from '@/lib/disputes/account-number-refusal';
 import { loadEffectiveAccountNumber } from '@/lib/disputes/effective-account-number';
 import { loadEvidenceDocuments } from '@/lib/client-documents/evidence';
 import { DOCUMENT_TYPE_LABELS } from '@/lib/dispute-evidence';
@@ -318,6 +319,9 @@ export async function POST(
       ...(warnings.length > 0 ? { warnings } : {}),
     });
   } catch (error) {
+    if (error instanceof AccountNumberUnreadableError) {
+      return NextResponse.json(ACCOUNT_NUMBER_UNREADABLE_BODY, { status: 422 });
+    }
     if (error instanceof BureauTemplateRefusedError) {
       return NextResponse.json({ error: error.message, code: error.code, missing_fact: error.missingFact }, { status: 422 });
     }

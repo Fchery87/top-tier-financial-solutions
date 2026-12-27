@@ -66,6 +66,7 @@ function followUpReason({ reason, item_kind, missing }: ManualFollowUpItem): str
     case 'not_disputing': return 'The item is marked not disputing.';
     case 'manual_follow_up': return `${item_kind ? ITEM_KIND_WORDS[item_kind] : 'These disputes'} are not escalated automatically.`;
     case 'company_letter': return 'This letter went to a creditor or collector, so it is never escalated to a bureau. Follow up with the company by hand.';
+    case 'account_number_unreadable': return 'The saved account number could not be read, so no letter was drafted. Import the credit report again, or ask an administrator to repair the record.';
     case 'error': return 'Something went wrong. The next run tries again.';
   }
 }
@@ -113,8 +114,9 @@ export function AutomationStatus() {
 
       const modeLabel = dryRun ? 'Dry run' : 'Live run';
       const counts = `checked ${data.checked ?? 0}, escalated ${data.escalated ?? 0}, would escalate ${data.would_escalate ?? 0}`;
+      const manualReasons = ['manual_follow_up', 'company_letter', 'bureau_letter_refused', 'newer_dispute_result', 'account_number_unreadable'];
       const manual = Array.isArray(data.skip_reasons)
-        ? data.skip_reasons.filter((entry: { reason?: string }) => entry.reason === 'manual_follow_up' || entry.reason === 'company_letter' || entry.reason === 'bureau_letter_refused' || entry.reason === 'newer_dispute_result').length
+        ? data.skip_reasons.filter((entry: { reason?: string }) => manualReasons.includes(entry.reason ?? '')).length
         : 0;
       const followUp = manual > 0 ? ` ${manual} ${manual === 1 ? 'needs' : 'need'} manual follow-up.` : '';
       const errored = Number(data.errored ?? 0);

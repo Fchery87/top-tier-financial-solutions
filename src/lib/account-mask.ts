@@ -17,7 +17,7 @@ export function isAlreadyMaskedAccount(
 
 /** Already-masked values pass through; anything else is reduced to its last four characters. */
 export function maskAccountNumber(value: string | null | undefined): string | null {
-  if (!value) return null;
+  if (!value || value.trim() === '[decryption-failed]') return null;
   if (isAlreadyMaskedAccount(value)) return value;
   return value.length <= 4 ? '****' : `****${value.slice(-4)}`;
 }

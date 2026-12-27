@@ -39,6 +39,7 @@ export async function POST(request: NextRequest) {
     const items = loaded.map((item) => ({
       ...item,
       accountNumber: item.account?.accountNumber ?? null,
+      accountNumberUnreadable: item.account?.accountNumberUnreadable === true,
       accountType: item.account?.accountType ?? null,
       paymentHistoryGrid: item.account?.paymentHistoryGrid ?? null,
     }));
@@ -58,6 +59,7 @@ export async function POST(request: NextRequest) {
         creditorName: item.creditorName,
         originalCreditor: item.originalCreditor,
         accountNumber: item.accountNumber,
+        accountNumberUnreadable: item.accountNumberUnreadable,
         itemType: item.itemType,
         accountType: item.accountType,
         paymentHistoryGrid,
