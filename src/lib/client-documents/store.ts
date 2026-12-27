@@ -10,7 +10,7 @@ import {
 import { deleteFromR2, uploadToR2 } from '@/lib/r2-storage';
 import type { DocumentChecklistInput } from '@/lib/document-checklist';
 import { onDocumentAccepted, onDocumentUploaded } from '@/lib/client-requests/hooks';
-import { encryptOptionalText, readableOptionalText } from '@/lib/db-encryption';
+import { encryptUserText, readableOptionalText } from '@/lib/db-encryption';
 export { decideDocumentReview } from '@/lib/client-documents/review-rules';
 
 type DocumentExecutor = Pick<typeof db, 'select'>;
@@ -79,7 +79,7 @@ async function insertDocument(input: DocumentOwner & {
     reviewedAt: reviewedByUploader ? input.now : null,
     clientRequestId: input.clientRequestId ?? null,
     evidenceType: input.evidenceType ?? null,
-    notes: encryptOptionalText(input.notes ?? null),
+    notes: encryptUserText(input.notes ?? null),
     createdAt: input.now,
   });
   return { result: 'created', id, reviewStatus, storageKey: input.storageKey };

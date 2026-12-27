@@ -6,17 +6,17 @@ import { db } from '@/db/client';
 import { clientSecondaryBureauFreezes, clients } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
-import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
+import { noEncryptedInput, readJsonBody, validationErrorResponse } from '@/lib/request-validation';
 import { logServerEvent } from '@/lib/server-logger';
 import { SECONDARY_BUREAU_IDS } from '@/lib/typed-dispute-items';
-import { encryptOptionalText, readableOptionalText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { encryptUserText, readableOptionalText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
 
 const bureauSchema = z.enum(SECONDARY_BUREAU_IDS);
 const freezeSchema = z.object({
   bureau: bureauSchema,
   freeze_status: z.enum(['not_requested', 'requested', 'active', 'lifted', 'declined']).optional(),
   opt_out_requested: z.boolean().optional(),
-  notes: z.string().trim().max(2000).nullable().optional(),
+  notes: noEncryptedInput(z.string().trim().max(2000).nullable().optional()),
   /** `updated_at` of the row the change was made on; null when there was no row. */
   expected_updated_at: z.string().max(40).nullable().optional(),
 }).strict();
@@ -98,7 +98,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       optOutRequested,
       requestedAt,
       confirmedAt,
-      notes: encryptOptionalText(body.notes ?? null),
+      notes: encryptUserText(body.notes ?? null),
       createdAt: now,
       updatedAt: now,
     }).onConflictDoUpdate({
@@ -113,7 +113,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         ...(body.freeze_status !== undefined ? { freezeStatus: status, confirmedAt } : {}),
         ...(body.freeze_status !== undefined || body.opt_out_requested !== undefined ? { requestedAt } : {}),
         ...(body.opt_out_requested !== undefined ? { optOutRequested } : {}),
-        ...(body.notes !== undefined ? { notes: encryptOptionalText(body.notes) } : {}),
+        ...(body.notes !== undefined ? { notes: encryptUserText(body.notes) } : {}),
       },
     }).returning();
     if (!row) return staleVersion();

@@ -3,7 +3,8 @@ import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { db } from '@/db/client';
 import { bureauDiscrepancies, clients } from '@/db/schema';
-import { decryptBureauDiscrepancyData, encryptOptionalText } from '@/lib/db-encryption';
+import { decryptBureauDiscrepancyData, encryptUserText } from '@/lib/db-encryption';
+import { hasDisallowedEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 import { eq, and, isNull } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
 
@@ -200,6 +201,9 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
+    if (hasDisallowedEncryptedInput(resolution)) {
+      return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
+    }
 
     const clientId = typeof body.clientId === 'string' ? body.clientId : typeof body.client_id === 'string' ? body.client_id : '';
     if (!clientId) return NextResponse.json({ error: 'clientId is required' }, { status: 400 });
@@ -218,7 +222,7 @@ export async function POST(request: NextRequest) {
       .update(bureauDiscrepancies)
       .set({
         resolvedAt: new Date(),
-        notes: encryptOptionalText(resolution || 'Resolved via dispute wizard'),
+        notes: encryptUserText(resolution || 'Resolved via dispute wizard'),
       })
       .where(and(eq(bureauDiscrepancies.id, discrepancyId), eq(bureauDiscrepancies.clientId, clientId)));
 

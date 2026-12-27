@@ -8,7 +8,8 @@ import { randomUUID } from 'crypto';
 import { logServerEvent } from '@/lib/server-logger';
 import { parsePagination } from '@/lib/pagination';
 import { loadClientNotesFor } from '@/lib/client-workspace/loaders';
-import { encryptRequiredText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { encryptRequiredUserText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { hasDisallowedEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 export async function GET(request: NextRequest) {
   const adminUser = await requireCapability('clients:read');
@@ -51,8 +52,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Client ID is required' }, { status: 400 });
     }
 
-    if (!content || !content.trim()) {
+    if (!content || typeof content !== 'string' || !content.trim()) {
       return NextResponse.json({ error: 'Content is required' }, { status: 400 });
+    }
+    if (hasDisallowedEncryptedInput(content)) {
+      return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
     }
 
     // Verify client exists
@@ -74,7 +78,7 @@ export async function POST(request: NextRequest) {
       id,
       clientId: client_id,
       authorId: adminUser.id,
-      content: encryptRequiredText(trimmed, 'client note'),
+      content: encryptRequiredUserText(trimmed, 'client note'),
       createdAt: now,
       updatedAt: now,
     });

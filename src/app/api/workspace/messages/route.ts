@@ -8,7 +8,8 @@ import { headers } from 'next/headers';
 import { logServerEvent } from '@/lib/server-logger';
 import { parsePagination } from '@/lib/pagination';
 import { decryptClientName } from '@/lib/client-display-identity';
-import { encryptRequiredText, readableTextOrFallback, UNREADABLE_MESSAGE_TEXT, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { encryptRequiredUserText, readableTextOrFallback, UNREADABLE_MESSAGE_TEXT, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { hasDisallowedEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 // GET - List message threads or messages in a thread
 export async function GET(request: NextRequest) {
@@ -135,6 +136,17 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { threadId, clientId, subject, content } = body;
 
+    if (typeof content !== 'string' || !content.trim()) {
+      return NextResponse.json(
+        { error: threadId ? 'Content is required' : 'Client ID, subject, and content are required' },
+        { status: 400 },
+      );
+    }
+    if (hasDisallowedEncryptedInput(content)) {
+      return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
+    }
+    const encryptedContent = encryptRequiredUserText(content, 'message');
+
     const headersList = await headers();
     const ipAddress = headersList.get('x-forwarded-for') || headersList.get('x-real-ip') || 'unknown';
 
@@ -156,7 +168,7 @@ export async function POST(request: NextRequest) {
         threadId,
         senderId: adminUser.id,
         senderType: 'admin',
-        content: encryptRequiredText(content, 'message'),
+        content: encryptedContent,
         isRead: false,
         senderIpAddress: ipAddress,
       });
@@ -175,7 +187,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ id: messageId, message: 'Message sent successfully' });
     } else {
       // Create new thread
-      if (!clientId || !subject || !content) {
+      if (!clientId || !subject) {
         return NextResponse.json({ error: 'Client ID, subject, and content are required' }, { status: 400 });
       }
 
@@ -191,25 +203,28 @@ export async function POST(request: NextRequest) {
       }
 
       const newThreadId = crypto.randomUUID();
-      await db.insert(messageThreads).values({
-        id: newThreadId,
-        clientId,
-        subject,
-        status: 'open',
-        lastMessageAt: new Date(),
-        unreadByClient: 1,
-        unreadByAdmin: 0,
-      });
-
       const messageId = crypto.randomUUID();
-      await db.insert(messages).values({
-        id: messageId,
-        threadId: newThreadId,
-        senderId: adminUser.id,
-        senderType: 'admin',
-        content: encryptRequiredText(content, 'message'),
-        isRead: false,
-        senderIpAddress: ipAddress,
+      const now = new Date();
+      await db.transaction(async (tx) => {
+        await tx.insert(messageThreads).values({
+          id: newThreadId,
+          clientId,
+          subject,
+          status: 'open',
+          lastMessageAt: now,
+          unreadByClient: 1,
+          unreadByAdmin: 0,
+        });
+
+        await tx.insert(messages).values({
+          id: messageId,
+          threadId: newThreadId,
+          senderId: adminUser.id,
+          senderType: 'admin',
+          content: encryptedContent,
+          isRead: false,
+          senderIpAddress: ipAddress,
+        });
       });
 
       return NextResponse.json({ 

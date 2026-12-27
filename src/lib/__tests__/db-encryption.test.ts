@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import { encrypt } from '@/lib/encryption';
 import {
+  DECRYPTION_FAILED,
+  UnreadableEncryptedInputError,
   decryptClientData,
   decryptCreditAccountData,
   decryptDisputeData,
   decryptNegativeItemData,
   encryptClientData,
+  encryptOptionalText,
+  encryptRequiredUserText,
+  encryptUserText,
 } from '@/lib/db-encryption';
 
 describe('db-encryption safe decryption', () => {
@@ -61,5 +67,23 @@ describe('db-encryption safe decryption', () => {
     // Literal written by b090e81's encrypt() with the all-zero test key.
     const v2FirstName = 'v2:dfe34b50cfb19f682dd7174c:1f60d4985a8c901a57fc5ae9dd1f4711:64282e';
     expect(decryptClientData({ firstName: v2FirstName }).firstName).toBe('Ada');
+  });
+
+  it('refuses real pasted ciphertext, damaged envelopes, and decryption markers in user text helpers and encryptClientData', () => {
+    const validCiphertext = encrypt('someone elses secret')!;
+    const damagedEnvelope = validCiphertext.slice(0, -1);
+
+    for (const bad of [validCiphertext, ` ${validCiphertext} `, damagedEnvelope, DECRYPTION_FAILED, ` ${DECRYPTION_FAILED} `]) {
+      expect(() => encryptUserText(bad)).toThrow(UnreadableEncryptedInputError);
+      expect(() => encryptRequiredUserText(bad, 'note')).toThrow(UnreadableEncryptedInputError);
+      expect(() => encryptClientData({ firstName: bad })).toThrow(UnreadableEncryptedInputError);
+      expect(() => encryptClientData({ notes: bad })).toThrow(UnreadableEncryptedInputError);
+    }
+
+    // Internal encryptOnce-backed helper still preserves valid stored ciphertext when copying between rows.
+    expect(encryptOptionalText(validCiphertext)).toBe(validCiphertext);
+    // Ordinary prose (including text starting with v3:) still encrypts cleanly.
+    const normal = encryptUserText('v3: called client about bureau update');
+    expect(normal).toMatch(/^v3:test:/);
   });
 });

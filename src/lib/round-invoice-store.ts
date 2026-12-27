@@ -2,6 +2,7 @@ import { getPaymentsConfig } from '@/lib/payments/config';
 import { holdExpiresAt } from '@/lib/payments/hold';
 import {
   encryptInvoiceLineDescription,
+  encryptOptionalText,
   readableCharge,
   readableInvoiceLineDescription,
   UNREADABLE_INVOICE_LINE_TEXT,
@@ -204,7 +205,7 @@ async function draftRoundOrLateInvoice(input: {
               ? { late_removals: true, deletion_charge_ids: deletionChargeIds }
               : { round: disputeRound, deletion_charge_ids: deletionChargeIds },
           ),
-          description: isLate ? 'Removals verified after their round was billed' : `Dispute round ${disputeRound}`,
+          description: encryptOptionalText(isLate ? 'Removals verified after their round was billed' : `Dispute round ${disputeRound}`),
           createdAt: input.now,
           updatedAt: input.now,
         });

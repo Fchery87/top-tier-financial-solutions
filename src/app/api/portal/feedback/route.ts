@@ -6,7 +6,8 @@ import { eq, and, desc } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
-import { encryptOptionalText, readableOptionalText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { encryptUserText, readableOptionalText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { hasDisallowedEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 async function getAuthenticatedUser() {
   return getPortalSessionUser();
@@ -76,6 +77,9 @@ export async function POST(request: NextRequest) {
     if (rating < 1 || rating > 5) {
       return NextResponse.json({ error: 'Rating must be between 1 and 5' }, { status: 400 });
     }
+    if (hasDisallowedEncryptedInput(comment)) {
+      return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
+    }
 
     const clientId = await findPortalClientId(user.id);
 
@@ -91,7 +95,7 @@ export async function POST(request: NextRequest) {
       clientId: clientId,
       context,
       rating,
-      comment: encryptOptionalText(comment),
+      comment: encryptUserText(comment),
       createdAt: now,
     });
 

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import { queryChain } from '@/__tests__/fixtures/compliance-gate';
+import { decrypt, isCiphertextValue } from '@/lib/encryption';
 
 const dbMock = vi.hoisted(() => ({ select: vi.fn(), transaction: vi.fn(), insert: vi.fn() }));
 const factsMock = vi.hoisted(() => ({ loadPayableFacts: vi.fn(), lockEngagementBillingFacts: vi.fn() }));
@@ -430,8 +431,9 @@ describe('createLateRemovalsDraft', () => {
       disputeRound: -1,
       amount: 35000,
       serviceEngagementId: 'e1',
-      description: 'Removals verified after their round was billed',
     });
+    expect(isCiphertextValue(invoice.description)).toBe(true);
+    expect(decrypt(String(invoice.description))).toBe('Removals verified after their round was billed');
     expect(JSON.parse(invoice.servicesRendered as string)).toEqual({
       late_removals: true,
       deletion_charge_ids: ['c-r1', 'c-r3'],

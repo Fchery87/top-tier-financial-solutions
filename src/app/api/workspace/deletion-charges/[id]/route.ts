@@ -7,6 +7,7 @@ import { reviewCharge } from '@/lib/deletion-charge-store';
 import { createRoundDraft } from '@/lib/round-invoice-store';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { logServerEvent } from '@/lib/server-logger';
+import { noEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 import { requestIp } from '@/app/api/workspace/billing/invoices/ledger-response';
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -14,7 +15,7 @@ type RouteContext = { params: Promise<{ id: string }> };
 const bodySchema = z.object({
   clientId: z.string().min(1),
   action: z.enum(['verify', 'reject']),
-  reason: z.string().max(2000).nullish(),
+  reason: noEncryptedInput(z.string().max(2000).nullish()),
   acknowledgedFlag: z.boolean().optional(),
   /** The charges staff were shown and confirmed are other accounts. */
   confirmedDifferentFrom: z.array(z.string().min(1)).max(200).optional(),
@@ -28,7 +29,10 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   if (!user) return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
 
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) return NextResponse.json({ error: 'clientId and a valid action are required' }, { status: 400 });
+  if (!parsed.success) {
+    const encryptedIssue = parsed.error.issues.find((issue) => issue.message === PLAIN_TEXT_INPUT_ERROR);
+    return NextResponse.json({ error: encryptedIssue ? PLAIN_TEXT_INPUT_ERROR : 'clientId and a valid action are required' }, { status: 400 });
+  }
 
   const { id: chargeId } = await context.params;
   const ipAddress = requestIp(request.headers);

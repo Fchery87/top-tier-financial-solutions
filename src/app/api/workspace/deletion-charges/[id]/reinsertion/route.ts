@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { resolveReinsertion, type ResolveReinsertionResult } from '@/lib/reinsertion-check';
+import { noEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 import { requestIp } from '@/app/api/workspace/billing/invoices/ledger-response';
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -11,7 +12,7 @@ const bodySchema = z.object({
   clientId: z.string().min(1),
   action: z.enum(['confirm', 'dismiss', 'settle_by_refund']),
   refundPaymentId: z.string().min(1).optional(),
-  reason: z.string().max(2000).nullish(),
+  reason: noEncryptedInput(z.string().max(2000).nullish()),
 });
 
 type RefusalCode = Extract<ResolveReinsertionResult, { result: 'rejected' }>['code'];
@@ -32,7 +33,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
   if (!user) return capabilityDeniedResponse(NextResponse.json({ error: 'Forbidden' }, { status: 403 }));
 
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) return NextResponse.json({ error: 'clientId and a valid action are required' }, { status: 400 });
+  if (!parsed.success) {
+    const encryptedIssue = parsed.error.issues.find((issue) => issue.message === PLAIN_TEXT_INPUT_ERROR);
+    return NextResponse.json({ error: encryptedIssue ? PLAIN_TEXT_INPUT_ERROR : 'clientId and a valid action are required' }, { status: 400 });
+  }
   const reason = parsed.data.reason?.trim() || undefined;
   if (parsed.data.action === 'dismiss' && !reason) {
     return NextResponse.json({ code: 'REASON_REQUIRED', error: 'Give a reason for dismissing the reinsertion flag' }, { status: 400 });

@@ -70,7 +70,11 @@ describe('corrections store', () => {
       expect(result).toMatchObject({ result: 'saved' });
       expect(dbMock.update).not.toHaveBeenCalled();
       const rows = insert.values.mock.calls.map((call) => call[0]);
-      expect(rows[0]).toMatchObject({ clientId: 'c1', creditReportId: 'r1', targetKind: 'credit_account', targetId: 'a1', field: 'creditor_name', originalValue: 'enc:MIDLND', correctedValue: 'enc:Midland Funding', createdById: 'u1' });
+      expect(rows[0]).toMatchObject({ clientId: 'c1', creditReportId: 'r1', targetKind: 'credit_account', targetId: 'a1', field: 'creditor_name', originalValue: 'enc:MIDLND', createdById: 'u1' });
+      expect(isCiphertextValue(rows[0].correctedValue)).toBe(true);
+      expect(decrypt(String(rows[0].correctedValue))).toBe('Midland Funding');
+      expect(isCiphertextValue(rows[0].reason)).toBe(true);
+      expect(decrypt(String(rows[0].reason))).toBe('Parser misread');
       expect(activityOf(insert)).toMatchObject({ action: 'item_correction.saved', subjectType: 'credit_account', subjectId: 'a1', actorUserId: 'u1' });
       expect(JSON.parse(activityOf(insert).metadata)).toEqual({ field: 'creditor_name', creditReportId: 'r1' });
     });
@@ -84,7 +88,9 @@ describe('corrections store', () => {
       const { saveCorrection } = await import('@/lib/report-view/corrections-store');
       await expect(saveCorrection(base)).resolves.toMatchObject({ result: 'saved' });
       expect(update.set).toHaveBeenCalledWith({ supersededAt: now });
-      expect(insert.values.mock.calls[0][0]).toMatchObject({ originalValue: 'enc:MIDLND', correctedValue: 'enc:Midland Funding' });
+      expect(insert.values.mock.calls[0][0]).toMatchObject({ originalValue: 'enc:MIDLND' });
+      expect(isCiphertextValue(insert.values.mock.calls[0][0].correctedValue)).toBe(true);
+      expect(decrypt(String(insert.values.mock.calls[0][0].correctedValue))).toBe('Midland Funding');
     });
 
     it('compares against the decrypted parsed value', async () => {
@@ -100,7 +106,9 @@ describe('corrections store', () => {
       dbMock.insert.mockReturnValue(insert);
       const { saveCorrection } = await import('@/lib/report-view/corrections-store');
       await expect(saveCorrection(base)).resolves.toMatchObject({ result: 'saved' });
-      expect(insert.values.mock.calls[0][0]).toMatchObject({ originalValue: 'enc:MIDLND', correctedValue: 'enc:Midland Funding' });
+      expect(insert.values.mock.calls[0][0]).toMatchObject({ originalValue: 'enc:MIDLND' });
+      expect(isCiphertextValue(insert.values.mock.calls[0][0].correctedValue)).toBe(true);
+      expect(decrypt(String(insert.values.mock.calls[0][0].correctedValue))).toBe('Midland Funding');
     });
 
     it('refuses to record the unreadable marker as the original value', async () => {
@@ -162,7 +170,12 @@ describe('corrections store', () => {
       const { addManualItem } = await import('@/lib/report-view/corrections-store');
       const result = await addManualItem(manual);
       expect(result).toMatchObject({ result: 'created' });
-      expect(insert.values.mock.calls[0][0]).toMatchObject({ clientId: 'c1', creditReportId: 'r1', source: 'manual', createdById: 'u1', manualReason: 'Visible on page 7', riskSeverity: 'medium', creditorName: 'enc:Portfolio Recovery', onExperian: true });
+      const inserted = insert.values.mock.calls[0][0] as Record<string, unknown>;
+      expect(inserted).toMatchObject({ clientId: 'c1', creditReportId: 'r1', source: 'manual', createdById: 'u1', riskSeverity: 'medium', onExperian: true });
+      expect(isCiphertextValue(inserted.creditorName)).toBe(true);
+      expect(decrypt(String(inserted.creditorName))).toBe('Portfolio Recovery');
+      expect(isCiphertextValue(inserted.manualReason)).toBe(true);
+      expect(decrypt(String(inserted.manualReason))).toBe('Visible on page 7');
       expect(activityOf(insert)).toMatchObject({ action: 'negative_item.manual_added', subjectType: 'negative_item' });
     });
 

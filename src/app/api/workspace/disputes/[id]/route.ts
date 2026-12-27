@@ -14,12 +14,13 @@ import {
   decryptNegativeItemData,
   DECRYPTION_FAILED,
   encryptCreditorName,
-  encryptOptionalText,
+  encryptUserText,
   readableCreditorName,
   readableLetterContent,
   readableOptionalText,
   UnreadableEncryptedInputError,
 } from '@/lib/db-encryption';
+import { hasDisallowedEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 import { isAnnualDisclosureDispute, lockAnnualDisclosureForSend } from '@/lib/disputes/annual-disclosure';
 import { recordLibraryOutcome } from '@/lib/letter-library-effectiveness';
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
@@ -249,6 +250,10 @@ export async function PUT(
       expectedRevision,
     } = body;
 
+    if (hasDisallowedEncryptedInput(responseNotes) || hasDisallowedEncryptedInput(escalationReason)) {
+      return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
+    }
+
     // Get current dispute
     const [currentDispute] = await db
       .select()
@@ -433,7 +438,7 @@ export async function PUT(
     }
 
     if (responseNotes !== undefined) {
-      updateData.responseNotes = encryptOptionalText(responseNotes);
+      updateData.responseNotes = encryptUserText(responseNotes);
     }
 
     if (selectedResponseDocument) {
@@ -489,7 +494,7 @@ export async function PUT(
     }
 
     if (escalationReason !== undefined) {
-      updateData.escalationReason = encryptOptionalText(escalationReason);
+      updateData.escalationReason = encryptUserText(escalationReason);
     }
 
     // Admin audit entry for the escalation history, appended to the history as it is once the row is locked.
@@ -617,7 +622,7 @@ export async function PUT(
         responseDocumentUrl: outcome === 'no_response'
           ? null
           : selectedResponseDocument?.fileUrl ?? latest.responseDocumentUrl ?? null,
-        notes: encryptOptionalText(responseNotes ?? null),
+        notes: encryptUserText(responseNotes ?? null),
         createdBy: adminUser.id,
         createdAt: new Date(),
       });

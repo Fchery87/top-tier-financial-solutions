@@ -8,6 +8,8 @@ import { logServerEvent } from '@/lib/server-logger';
 import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
 import { convertLead } from '@/lib/client-workspace/client-store';
 import { serviceTypeField } from '@/lib/client-workspace/client-fields';
+import { UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 const convertSchema = z.object({ service_type: serviceTypeField }).strict();
 
@@ -64,6 +66,9 @@ export async function POST(
       lead_status: 'converted',
     }, { status: 201 });
   } catch (error) {
+    if (error instanceof UnreadableEncryptedInputError) {
+      return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
+    }
     logServerEvent({ level: 'error', event: 'workspace.leads.convert.error', error: error });
     return NextResponse.json({ error: 'Failed to convert lead' }, { status: 500 });
   }

@@ -48,4 +48,29 @@ describe('GET /api/portal/invoices', () => {
     expect(body.invoices[0].lines[0]).toMatchObject({ accountNumberMasked: '****5678', proof: { kind: 'report_absence', afterReportDate: '2027-01-05T00:00:00.000Z' } });
     for (const secret of ['chg-x', 'rep-a', 'rep-b', '999912345678', 'INV-2']) expect(text).not.toContain(secret);
   });
+
+  it('orders lines with equal timestamps deterministically by kind, createdAt, decrypted description, and line id', async () => {
+    const { encrypt } = await import('@/lib/encryption');
+    const sameTime = new Date('2027-01-09T12:00:00Z');
+    dbMock.select
+      .mockReturnValueOnce(queryChain([{ id: 'client-1' }]))
+      .mockReturnValueOnce(queryChain([
+        { id: 'inv-1', invoiceNumber: 'INV-1', status: 'pending', amountCents: 10000, issuedAt: new Date('2027-01-10T00:00:00Z'), createdAt: sameTime },
+      ]))
+      .mockReturnValueOnce(queryChain([
+        { id: 'line-4', invoiceId: 'inv-1', kind: 'reinsertion_credit', description: encrypt('Credit: Alpha')!, amountCents: -5000, deletionChargeId: null, createdAt: sameTime },
+        { id: 'line-3', invoiceId: 'inv-1', kind: 'deletion', description: encrypt('Zeta Bank, Collection, Equifax')!, amountCents: 5000, deletionChargeId: null, createdAt: sameTime },
+        { id: 'line-2', invoiceId: 'inv-1', kind: 'deletion', description: encrypt('Alpha Bank, Collection, Equifax')!, amountCents: 5000, deletionChargeId: null, createdAt: sameTime },
+        { id: 'line-1', invoiceId: 'inv-1', kind: 'deletion', description: encrypt('Alpha Bank, Collection, Equifax')!, amountCents: 2500, deletionChargeId: null, createdAt: sameTime },
+      ]))
+      .mockReturnValueOnce(queryChain([]));
+    const { GET } = await import('@/app/api/portal/invoices/route');
+    const body = await (await GET()).json();
+    expect(body.invoices[0].lines.map((l: { description: string; amountCents: number }) => [l.description, l.amountCents])).toEqual([
+      ['Alpha Bank, Collection, Equifax', 2500],
+      ['Alpha Bank, Collection, Equifax', 5000],
+      ['Zeta Bank, Collection, Equifax', 5000],
+      ['Credit: Alpha', -5000],
+    ]);
+  });
 });

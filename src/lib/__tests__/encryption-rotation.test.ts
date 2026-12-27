@@ -120,7 +120,7 @@ describe('encryption rotation', () => {
 
     repository.beforeCommit = undefined;
     await expect(runEncryptionRotation({ repository, cryptography: testCryptography, execute: true, resumeRunId: 'run-1' }))
-      .resolves.toMatchObject({ status: 'completed', scannedCount: 2, rotatedCount: 2 });
+      .resolves.toMatchObject({ status: 'completed', scannedCount: 4, rotatedCount: 2 });
   });
 
   it('writes a row only while it still holds the values that were read', async () => {
@@ -171,7 +171,7 @@ describe('encryption rotation', () => {
     expect(repository.tableAdvances).not.toContain(null);
   });
 
-  it('resumes at the saved table and primary-key checkpoint without revisiting prior rows', async () => {
+  it('resumes at the saved table and primary-key checkpoint and then sweeps prior rows before completing', async () => {
     const repository = createRepository([
       { id: 'client-1', values: { firstName: 'legacy:Jordan' } },
       { id: 'client-2', values: { firstName: 'legacy:Alex' } },
@@ -195,10 +195,10 @@ describe('encryption rotation', () => {
     });
 
     const clientFetches = repository.fetches.filter((fetch) => fetch.table === TABLE);
-    expect(clientFetches).toContainEqual({ table: TABLE, afterId: 'client-1' });
-    expect(clientFetches).not.toContainEqual({ table: TABLE, afterId: null });
+    expect(clientFetches[0]).toEqual({ table: TABLE, afterId: 'client-1' });
+    expect(clientFetches).toContainEqual({ table: TABLE, afterId: null });
     expect(repository.rows.map((row) => row.values.firstName)).toEqual([
-      'legacy:Jordan',
+      'v3:active-key:Jordan',
       'v3:active-key:Alex',
     ]);
   });

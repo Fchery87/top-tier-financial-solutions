@@ -148,6 +148,7 @@ export function OverviewTab({
   const [editMode, setEditMode] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [form, setForm] = React.useState<ContactForm>(() => toContactForm(client, editableIdentity));
+  const [clearUnreadableNote, setClearUnreadableNote] = React.useState(false);
   const fieldId = React.useId();
   const id = (name: string) => `${fieldId}-${name}`;
   const set = (key: keyof ContactForm) => (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
@@ -155,7 +156,10 @@ export function OverviewTab({
 
   // router.refresh() keeps this component mounted, so take new server data when it arrives (and drop an abandoned edit).
   React.useEffect(() => {
-    if (!editMode) setForm(toContactForm(client, editableIdentity));
+    if (!editMode) {
+      setForm(toContactForm(client, editableIdentity));
+      setClearUnreadableNote(false);
+    }
   }, [client, editableIdentity, editMode]);
 
   const assigneeName = assignableStaff.find((member) => member.id === client.assigned_to)?.name;
@@ -199,7 +203,7 @@ export function OverviewTab({
       const response = await fetch(`/api/workspace/clients/${clientId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(toContactPayload(form, Boolean(editableIdentity), Boolean(client.notes_unreadable))),
+        body: JSON.stringify(toContactPayload(form, Boolean(editableIdentity), Boolean(client.notes_unreadable) && !clearUnreadableNote)),
       });
       if (!response.ok) {
         const data = await response.json().catch(() => ({})) as { error?: string };
@@ -208,6 +212,7 @@ export function OverviewTab({
       }
       toast.success('Contact details saved');
       setEditMode(false);
+      setClearUnreadableNote(false);
       router.refresh();
     } catch {
       toast.error('Failed to save the contact details');
@@ -309,7 +314,41 @@ export function OverviewTab({
                 )}
                 <div>
                   <label htmlFor={id('notes')} className="text-sm font-medium">Notes</label>
-                  <textarea id={id('notes')} value={form.notes} onChange={set('notes')} className="w-full min-h-[80px] px-3 py-2 text-sm rounded-md border border-input bg-background" />
+                  <textarea
+                    id={id('notes')}
+                    value={form.notes}
+                    onChange={(event) => {
+                      set('notes')(event);
+                      if (clearUnreadableNote && event.target.value.trim() !== '') {
+                        setClearUnreadableNote(false);
+                      }
+                    }}
+                    aria-describedby={client.notes_unreadable ? id('notes-hint') : undefined}
+                    className="w-full min-h-[80px] px-3 py-2 text-sm rounded-md border border-input bg-background"
+                  />
+                  {client.notes_unreadable && (
+                    <div className="mt-2 space-y-2">
+                      <p id={id('notes-hint')} className="text-xs text-muted-foreground">
+                        The saved note could not be read. Leave this blank to keep it, or type a new note to replace it.
+                      </p>
+                      <label htmlFor={id('clear-notes')} className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+                        <input
+                          id={id('clear-notes')}
+                          type="checkbox"
+                          checked={clearUnreadableNote}
+                          onChange={(event) => {
+                            const checked = event.target.checked;
+                            setClearUnreadableNote(checked);
+                            if (checked) {
+                              setForm((current) => ({ ...current, notes: '' }));
+                            }
+                          }}
+                          className="h-4 w-4 rounded border border-input bg-background"
+                        />
+                        <span>Clear saved note</span>
+                      </label>
+                    </div>
+                  )}
                 </div>
               </>
             ) : (
@@ -330,11 +369,15 @@ export function OverviewTab({
                   <UserCheck className="w-4 h-4 text-muted-foreground" aria-hidden="true" />
                   <span>{assigneeName ? `Assigned to ${assigneeName}` : client.assigned_to ? 'Assigned' : 'Unassigned'}</span>
                 </div>
-                {client.notes && (
+                {client.notes ? (
                   <div className="pt-2 border-t border-border">
                     <p className="text-sm text-muted-foreground">{client.notes}</p>
                   </div>
-                )}
+                ) : client.notes_unreadable ? (
+                  <div className="pt-2 border-t border-border">
+                    <p className="text-sm text-muted-foreground">The saved note could not be read.</p>
+                  </div>
+                ) : null}
               </>
             )}
           </CardContent>

@@ -29,6 +29,7 @@ export const ENCRYPTION_ROTATION_TABLES = [
   'client_secondary_bureau_freezes',
   'invoice_payments',
   'client_agreements',
+  'invoices',
 ] as const;
 
 export type EncryptionRotationTable = (typeof ENCRYPTION_ROTATION_TABLES)[number];
@@ -146,10 +147,29 @@ export async function runEncryptionRotation(input: RotationInput): Promise<Encry
   let rotatedCount = startingRun.rotatedCount;
   const startingTable = startingRun.currentTable ?? ENCRYPTION_ROTATION_TABLES[0];
   const startingIndex = ENCRYPTION_ROTATION_TABLES.indexOf(startingTable);
-
+  // A resumed run may have started under older code that covered fewer columns on earlier tables.
+  // Finish forward to the last table, then sweep tables 0..startingIndex from the start so every
+  // table is covered under the current column list before reporting completed.
+  const needsWrapAround = Boolean(existingRun) && (startingIndex > 0 || startingRun.checkpointId !== null);
+  const tablesToScan: Array<{ table: EncryptionRotationTable; startAfterId: string | null }> = [];
   for (let index = startingIndex; index < ENCRYPTION_ROTATION_TABLES.length; index += 1) {
-    const table = ENCRYPTION_ROTATION_TABLES[index];
-    let checkpointId = table === startingTable ? startingRun.checkpointId : null;
+    tablesToScan.push({
+      table: ENCRYPTION_ROTATION_TABLES[index],
+      startAfterId: index === startingIndex ? startingRun.checkpointId : null,
+    });
+  }
+  if (needsWrapAround) {
+    for (let index = 0; index <= startingIndex; index += 1) {
+      tablesToScan.push({
+        table: ENCRYPTION_ROTATION_TABLES[index],
+        startAfterId: null,
+      });
+    }
+  }
+
+  for (let stepIndex = 0; stepIndex < tablesToScan.length; stepIndex += 1) {
+    const { table, startAfterId } = tablesToScan[stepIndex];
+    let checkpointId = startAfterId;
 
     while (true) {
       const rows = await input.repository.fetchRows({
@@ -176,7 +196,7 @@ export async function runEncryptionRotation(input: RotationInput): Promise<Encry
       }
     }
 
-    const nextTable = ENCRYPTION_ROTATION_TABLES[index + 1] ?? null;
+    const nextTable = tablesToScan[stepIndex + 1]?.table ?? null;
     if (input.execute && nextTable !== null) {
       await input.repository.advanceTable({
         runId,

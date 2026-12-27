@@ -20,6 +20,7 @@ Status: approved by the owner on 2026-12-26 (both parts). Each part needs its ow
 | `consumer_profiles` middle name, city, state, zip | Encrypt |
 | `client_notes.content`, `clients.notes`, `messages.content`, `client_feedback.comment` | Encrypt |
 | Staff free text: `negative_items.notes/manual_reason/disposition_reason`, `disputes.response_notes/escalation_reason`, `dispute_outcomes.notes`, `item_corrections.reason`, `deletion_charges.rejection_reason/reversal_reason`, `client_identity_documents.notes/rejection_reason`, `client_secondary_bureau_freezes.notes`, `invoice_payments.notes`, `client_agreements.cancellation_reason` | Encrypt |
+| `invoices.description`, `invoices.refund_reason` | Encrypt (added after review: copies of the line description and refund note) |
 
 ## Part 2: account numbers and signed agreements (touches billing matching and legal records)
 
@@ -36,6 +37,7 @@ Status: approved by the owner on 2026-12-26 (both parts). Each part needs its ow
 - `fcra_compliance_items.notes`, `compliance_gate_checks.notes`: fixed system wording.
 - `tasks.title/description`: staff search needs them; system-written tasks leave out creditor names. Staff can still type anything.
 - File names, IP addresses, email log subjects: needed for display, evidence and delivery checks.
+- `payment_audit_log.details`: the permanent payment record, including void, dismissal and settlement reasons.
 
 ## Checks
 

@@ -28,7 +28,7 @@ import {
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { uniqueViolationConstraint } from '@/lib/unique-violation';
 import { generateInvoiceNumber, INVOICE_NUMBER_ATTEMPTS } from '@/lib/invoice-number';
-import { encryptInvoiceLineDescription, encryptOptionalText } from '@/lib/db-encryption';
+import { encryptRequiredUserText, encryptUserText } from '@/lib/db-encryption';
 import { releaseChargesForVoidedInvoice, settleCreditsForRefundedInvoice } from '@/lib/round-invoice-store';
 
 export { generateInvoiceNumber, uniqueViolationConstraint };
@@ -192,7 +192,7 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
           status: 'pending',
           servicesRendered: JSON.stringify({ event_id: event.id, event_type: event.eventType }),
           servicesRenderedAt: event.occurredAt,
-          description: input.description,
+          description: encryptUserText(input.description),
           dueDate: input.dueDate,
           createdAt: input.now,
           updatedAt: input.now,
@@ -223,7 +223,7 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
           id: randomUUID(),
           invoiceId: id,
           kind: 'credit_audit',
-          description: encryptInvoiceLineDescription(input.description ?? 'Credit audit'),
+          description: encryptRequiredUserText(input.description ?? 'Credit audit', 'invoice line description'),
           amountCents,
           servicesRenderedEventId: event.id,
           createdAt: input.now,
@@ -422,7 +422,7 @@ export async function applyLedgerCommand(input: {
         amountCents: decision.entry.amountCents,
         reference: decision.entry.reference,
         receivedAt: decision.entry.receivedAt,
-        notes: encryptOptionalText(decision.entry.notes),
+        notes: encryptUserText(decision.entry.notes),
         recordedById: input.actorUserId,
         createdAt: input.now,
       });
@@ -438,7 +438,7 @@ export async function applyLedgerCommand(input: {
         paymentMethod: entry?.kind === 'payment' ? entry.method : locked.paymentMethod,
         refundedAt: entry?.kind === 'refund' ? entry.receivedAt : locked.refundedAt,
         refundAmount: next.refundedCents > 0 ? next.refundedCents : null,
-        refundReason: entry?.kind === 'refund' ? entry.notes : locked.refundReason,
+        refundReason: entry?.kind === 'refund' ? encryptUserText(entry.notes) : locked.refundReason,
         updatedAt: input.now,
       })
       .where(eq(invoices.id, locked.id));

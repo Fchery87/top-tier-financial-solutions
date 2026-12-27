@@ -123,7 +123,7 @@ export async function loadClientBilling(clientId: string, now: Date) {
         dispute_round: late ? null : invoice.disputeRound,
         late_removals: late,
         amount_cents: invoice.amount,
-        description: invoice.description,
+        description: readableOptionalText(invoice.description),
         due_date: iso(invoice.dueDate),
         created_at: iso(invoice.createdAt),
         paid_cents: summary.paidCents,

@@ -5,7 +5,7 @@ import {
   auditReports, bankAuthorizations, bureauDiscrepancies, clientAgreements, clientFeedback, clientIdentityDocuments,
   clientNotes, clients, clientSecondaryBureauFreezes, consumerProfiles, creditAccounts, creditorAddresses,
   deletionCharges, disputeLetterRevisions, disputeOutcomes, disputes, fcraComplianceItems, findingReviews,
-  inquiryDisputes, invoiceLineItems, invoicePayments, itemCorrections, messages, negativeItems,
+  inquiryDisputes, invoiceLineItems, invoicePayments, invoices, itemCorrections, messages, negativeItems,
   personalInfoDisputes, publicRecords, systemSettings,
 } from '@/db/schema';
 import type { EncryptionRotationRow, EncryptionRotationTable } from '@/lib/encryption-rotation';
@@ -230,6 +230,14 @@ export const ROTATION_SOURCES: Record<EncryptionRotationTable, RotationSource> =
     table: clientAgreements,
     id: clientAgreements.id,
     columns: { cancellationReason: clientAgreements.cancellationReason },
+  },
+  invoices: {
+    table: invoices,
+    id: invoices.id,
+    columns: {
+      description: invoices.description,
+      refundReason: invoices.refundReason,
+    },
   },
 };
 

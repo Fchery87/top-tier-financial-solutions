@@ -8,7 +8,7 @@ import { loadPortalDocuments } from '@/lib/portal/overview';
 import { mapLegacyFileType } from '@/lib/client-documents/legacy-mapping';
 import { PORTAL_UPLOAD_DOCUMENT_TYPES } from '@/lib/client-documents/portal-upload-types';
 import { logServerEvent } from '@/lib/server-logger';
-import { readJsonBody } from '@/lib/request-validation';
+import { noEncryptedInput, readJsonBody } from '@/lib/request-validation';
 import { z } from 'zod';
 import { getPortalSessionUser } from '@/lib/portal-session';
 
@@ -22,7 +22,7 @@ const portalDocumentRegistrationSchema = z.object({
   file_url: z.string().trim().min(1).max(2_048).optional(),
   storage_key: z.string().trim().min(1).max(1_024).optional(),
   file_size: z.number().int().min(0).max(MAX_PORTAL_DOCUMENT_SIZE).optional(),
-  notes: z.string().trim().max(5_000).nullable().optional(),
+  notes: noEncryptedInput(z.string().trim().max(5_000).nullable().optional()),
 }).strict();
 
 async function getAuthenticatedUser() {

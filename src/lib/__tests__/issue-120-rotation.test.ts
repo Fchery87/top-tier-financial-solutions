@@ -199,6 +199,7 @@ describe('Issue #120 Part 1 encryption rotation coverage', () => {
     ['client_secondary_bureau_freezes', { notes: 'Requested online via LexisNexis portal' }],
     ['invoice_payments', { notes: 'Check #1042 received by mail' }],
     ['client_agreements', { cancellationReason: 'Client cancelled within 3 business days' }],
+    ['invoices', { description: 'Credit audit fee for Q4 review', refundReason: 'Cancelled within CROA window' }],
   ];
 
   for (const [table, plainValues] of part1Cases) {
@@ -339,10 +340,137 @@ describe('Issue #120 Part 1 encryption rotation coverage', () => {
       execute: true,
       resumeRunId: 'run-resume',
     });
-    expect(resumed).toMatchObject({ status: 'completed', scannedCount: 5, rotatedCount: 5, failureClass: null });
+    expect(resumed).toMatchObject({ status: 'completed', scannedCount: 7, rotatedCount: 5, failureClass: null });
     expect(isCiphertextValue(repo.rows.get('clients')![1].values.notes)).toBe(true);
     expect(isCiphertextValue(repo.rows.get('audit_reports')![0].values.reportHtml)).toBe(true);
     expect(isCiphertextValue(repo.rows.get('client_notes')![0].values.content)).toBe(true);
     expect(isCiphertextValue(repo.rows.get('client_agreements')![0].values.cancellationReason)).toBe(true);
+  });
+
+  it('places invoices last in ENCRYPTION_ROTATION_TABLES and ROTATION_SOURCES', () => {
+    expect(ENCRYPTION_ROTATION_TABLES[ENCRYPTION_ROTATION_TABLES.length - 1]).toBe('invoices');
+    const sourceKeys = Object.keys(ROTATION_SOURCES);
+    expect(sourceKeys[sourceKeys.length - 1]).toBe('invoices');
+  });
+
+  it('wraps around from an old checkpoint at audit_reports to cover plain clients.notes and filled prompt_used before completing', async () => {
+    const repo = new MultiTableRotationRepository({
+      clients: [
+        { id: 'c-1', values: { firstName: encrypt('Ada'), notes: 'Plain note written before Part 1' } },
+      ],
+      dispute_letter_revisions: [
+        { id: 'rev-1', values: { content: encrypt('Letter body'), lintFindings: '[{"code":"warn"}]', promptUsed: 'Old sensitive prompt' } },
+      ],
+      audit_reports: [
+        { id: 'ar-1', values: { reportHtml: encrypt('<html>Done</html>') } },
+        { id: 'ar-2', values: { reportHtml: '<html>Plain after checkpoint</html>' } },
+      ],
+      invoices: [
+        { id: 'inv-1', values: { description: 'Plain invoice description', refundReason: 'Plain refund reason' } },
+      ],
+    });
+    repo.runs.set('run-old-checkpoint', {
+      id: 'run-old-checkpoint',
+      activeKeyId: 'k1',
+      status: 'failed',
+      currentTable: 'audit_reports',
+      checkpointId: 'ar-1',
+      scannedCount: 10,
+      rotatedCount: 10,
+      failureClass: 'rotation_failed',
+    });
+
+    const resumed = await runEncryptionRotation({
+      repository: repo,
+      cryptography: realCrypto(),
+      execute: true,
+      resumeRunId: 'run-old-checkpoint',
+    });
+
+    expect(resumed).toMatchObject({ status: 'completed', failureClass: null });
+    expect(isCiphertextValue(repo.rows.get('clients')![0].values.notes)).toBe(true);
+    expect(decrypt(repo.rows.get('clients')![0].values.notes!)).toBe('Plain note written before Part 1');
+    expect(repo.rows.get('dispute_letter_revisions')![0].values.promptUsed).toBeNull();
+    expect(isCiphertextValue(repo.rows.get('dispute_letter_revisions')![0].values.lintFindings)).toBe(true);
+    expect(isCiphertextValue(repo.rows.get('audit_reports')![1].values.reportHtml)).toBe(true);
+    expect(isCiphertextValue(repo.rows.get('invoices')![0].values.description)).toBe(true);
+    expect(isCiphertextValue(repo.rows.get('invoices')![0].values.refundReason)).toBe(true);
+
+    // Second dry run confirms nothing remains unencrypted or uncleared.
+    const dryAfter = await runEncryptionRotation({ repository: repo, cryptography: realCrypto(), execute: false });
+    expect(dryAfter).toMatchObject({ status: 'completed', rotatedCount: 0, failureClass: null });
+  });
+
+  it('recovers from an interruption in the second part of a resumed run and finishes with every table fully scanned', async () => {
+    const repo = new MultiTableRotationRepository({
+      clients: [
+        { id: 'c-1', values: { firstName: encrypt('Ada'), notes: 'Plain client note' } },
+      ],
+      dispute_letter_revisions: [
+        { id: 'rev-1', values: { content: encrypt('Letter 1'), lintFindings: null, promptUsed: 'Prompt 1' } },
+        { id: 'rev-2', values: { content: encrypt('Letter 2'), lintFindings: null, promptUsed: 'Prompt 2' } },
+      ],
+      audit_reports: [
+        { id: 'ar-1', values: { reportHtml: '<html>Plain ar-1 before checkpoint</html>' } },
+        { id: 'ar-2', values: { reportHtml: '<html>Plain ar-2 after checkpoint</html>' } },
+      ],
+      invoices: [
+        { id: 'inv-1', values: { description: 'Plain invoice', refundReason: null } },
+      ],
+    });
+    repo.runs.set('run-crash-part2', {
+      id: 'run-crash-part2',
+      activeKeyId: 'k1',
+      status: 'failed',
+      currentTable: 'audit_reports',
+      checkpointId: 'ar-1',
+      scannedCount: 5,
+      rotatedCount: 5,
+      failureClass: 'rotation_failed',
+    });
+
+    // Force a rotation_failed conflict on rev-2 during the second (wrap-around) pass.
+    const originalCommit = repo.commitRow.bind(repo);
+    let failRev2 = true;
+    repo.commitRow = async (input) => {
+      if (failRev2 && input.table === 'dispute_letter_revisions' && input.rowId === 'rev-2') {
+        return 'conflict';
+      }
+      return originalCommit(input);
+    };
+
+    const interrupted = await runEncryptionRotation({
+      repository: repo,
+      cryptography: realCrypto(),
+      execute: true,
+      resumeRunId: 'run-crash-part2',
+    });
+    expect(interrupted).toMatchObject({ status: 'failed', failureClass: 'rotation_failed' });
+    // Part 1 finished invoices, Part 2 finished clients & rev-1, stopped before rev-2.
+    expect(repo.runs.get('run-crash-part2')).toMatchObject({
+      status: 'failed',
+      currentTable: 'dispute_letter_revisions',
+      checkpointId: 'rev-1',
+    });
+    expect(isCiphertextValue(repo.rows.get('invoices')![0].values.description)).toBe(true);
+    expect(isCiphertextValue(repo.rows.get('clients')![0].values.notes)).toBe(true);
+    expect(repo.rows.get('dispute_letter_revisions')![0].values.promptUsed).toBeNull();
+    expect(repo.rows.get('dispute_letter_revisions')![1].values.promptUsed).toBe('Prompt 2');
+
+    // Now clear the conflict and resume again: must finish rev-2 AND ar-1 (and every other table).
+    failRev2 = false;
+    const finished = await runEncryptionRotation({
+      repository: repo,
+      cryptography: realCrypto(),
+      execute: true,
+      resumeRunId: 'run-crash-part2',
+    });
+    expect(finished).toMatchObject({ status: 'completed', failureClass: null });
+    expect(repo.rows.get('dispute_letter_revisions')![1].values.promptUsed).toBeNull();
+    expect(isCiphertextValue(repo.rows.get('audit_reports')![0].values.reportHtml)).toBe(true);
+    expect(isCiphertextValue(repo.rows.get('audit_reports')![1].values.reportHtml)).toBe(true);
+
+    const dryAfter = await runEncryptionRotation({ repository: repo, cryptography: realCrypto(), execute: false });
+    expect(dryAfter).toMatchObject({ status: 'completed', rotatedCount: 0, failureClass: null });
   });
 });

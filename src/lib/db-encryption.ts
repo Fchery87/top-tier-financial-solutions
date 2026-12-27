@@ -28,6 +28,7 @@
  * - clientSecondaryBureauFreezes: notes
  * - invoicePayments: notes
  * - clientAgreements: cancellationReason
+ * - invoices: description, refundReason
  */
 
 import { classifyCiphertextValue, decrypt, encrypt } from './encryption';
@@ -126,6 +127,7 @@ export const ENCRYPTED_FIELDS = {
   clientSecondaryBureauFreezes: ['notes'] as const,
   invoicePayments: ['notes'] as const,
   clientAgreements: ['cancellationReason'] as const,
+  invoices: ['description', 'refundReason'] as const,
 };
 
 type ClientEncryptedField = (typeof ENCRYPTED_FIELDS.clients)[number];
@@ -219,7 +221,7 @@ export function encryptClientData(data: ClientEncryptionInput): ClientEncryption
   for (const field of ENCRYPTED_FIELDS.clients satisfies readonly ClientEncryptedField[]) {
     const value = encrypted[field];
     if (value) {
-      const encryptedValue = encryptOnce(value);
+      const encryptedValue = encryptUserText(value);
       if (encryptedValue) {
         encrypted[field] = encryptedValue;
       }
@@ -247,6 +249,38 @@ export function decryptClientData(data: Record<string, unknown>) {
   }
 
   return decrypted;
+}
+
+/**
+ * True when text supplied by a person looks like any recognised encryption envelope (valid or damaged)
+ * or the decryption-failure marker. Pasted ciphertext must never be stored as if it were ours.
+ */
+export function isDisallowedEncryptedInput(value: string): boolean {
+  if (value.trim() === DECRYPTION_FAILED) return true;
+  return classifyCiphertextValue(value) !== 'plain';
+}
+
+/**
+ * Encrypts optional text supplied by a person (staff, client, or portal request).
+ * Throws `UnreadableEncryptedInputError` for ANY recognised envelope (valid or damaged) and for `[decryption-failed]`.
+ */
+export function encryptUserText(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  if (value === '') return '';
+  if (isDisallowedEncryptedInput(value)) {
+    throw new UnreadableEncryptedInputError('Refusing to store text that matches an encryption envelope or failure marker');
+  }
+  return encrypt(value);
+}
+
+/**
+ * Encrypts required text supplied by a person (staff, client, or portal request).
+ * Throws `UnreadableEncryptedInputError` for ANY recognised envelope (valid or damaged) and for `[decryption-failed]`.
+ */
+export function encryptRequiredUserText(value: string, label: string): string {
+  const ciphertext = encryptUserText(value);
+  if (ciphertext === null) throw new Error(`Missing ${label}`);
+  return ciphertext;
 }
 
 function encryptOnce(value: string | null | undefined): string | null {

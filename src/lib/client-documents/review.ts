@@ -6,7 +6,7 @@ import { syncComplianceGate } from '@/lib/compliance-gate-sync';
 import { triggerAutomation } from '@/lib/email-service';
 import { logServerEvent } from '@/lib/server-logger';
 import { onDocumentAccepted, onDocumentRejected } from '@/lib/client-requests/hooks';
-import { encryptOptionalText } from '@/lib/db-encryption';
+import { encryptUserText } from '@/lib/db-encryption';
 import {
   decideDocumentReview,
   documentTypeLabel,
@@ -66,7 +66,7 @@ export async function reviewClientDocument(input: {
         reviewStatus: verdict.next,
         reviewedById: input.actorUserId,
         reviewedAt: input.now,
-        rejectionReason: verdict.next === 'rejected' ? encryptOptionalText(reason) : null,
+        rejectionReason: verdict.next === 'rejected' ? encryptUserText(reason) : null,
       })
       .where(and(
         eq(clientIdentityDocuments.id, input.documentId),

@@ -7,7 +7,8 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { onAgreementCancelled, onAgreementExpired } from '@/lib/client-requests/hooks';
-import { encryptOptionalText, readableOptionalText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { encryptUserText, readableOptionalText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { hasDisallowedEncryptedInput, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 type AgreementStatus = (typeof agreementStatusEnum.enumValues)[number];
 const AGREEMENT_STATUSES: ReadonlySet<string> = new Set(agreementStatusEnum.enumValues);
@@ -133,6 +134,9 @@ export async function PUT(
         && (typeof cancellationReason !== 'string' || cancellationReason.length > 1000)) {
         return NextResponse.json({ error: 'Invalid cancellation reason' }, { status: 400 });
       }
+      if (hasDisallowedEncryptedInput(cancellationReason)) {
+        return NextResponse.json({ error: PLAIN_TEXT_INPUT_ERROR }, { status: 400 });
+      }
 
       const targetStatus = status as AgreementStatus;
       const allowedFrom = ALLOWED_FROM_STATUSES[targetStatus];
@@ -158,7 +162,7 @@ export async function PUT(
       };
       if (targetStatus === 'cancelled') {
         updateData.cancelledAt = now;
-        updateData.cancellationReason = encryptOptionalText(cancellationReason || 'Cancelled by admin');
+        updateData.cancellationReason = encryptUserText(cancellationReason || 'Cancelled by admin');
       }
 
       const [updated] = await db

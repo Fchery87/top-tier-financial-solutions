@@ -6,15 +6,15 @@ import { triggerAutomation } from '@/lib/email-service';
 import { rateLimited } from '@/lib/rate-limit-middleware';
 import { sensitiveLimiter } from '@/lib/rate-limit';
 import { logServerEvent } from '@/lib/server-logger';
-import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
+import { noEncryptedInput, readJsonBody, validationErrorResponse } from '@/lib/request-validation';
 import { parsePagination } from '@/lib/pagination';
 import { createClient, listClients, type ClientSortBy } from '@/lib/client-workspace/client-store';
 import { optionalText, optionalDate, ssnLast4Field, serviceTypeField } from '@/lib/client-workspace/client-fields';
 import { UnreadableEncryptedInputError } from '@/lib/db-encryption';
 
 const clientCreateSchema = z.object({
-  first_name: z.string().trim().min(1).max(200),
-  last_name: z.string().trim().min(1).max(200),
+  first_name: noEncryptedInput(z.string().trim().min(1).max(200)),
+  last_name: noEncryptedInput(z.string().trim().min(1).max(200)),
   email: z.string().trim().max(320).pipe(z.email()),
   phone: optionalText(50),
   notes: optionalText(5_000),
