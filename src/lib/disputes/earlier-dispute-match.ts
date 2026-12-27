@@ -2,7 +2,7 @@
  * Whether an earlier dispute was about the account a new letter covers. Each report import makes new item ids, so the
  * account is compared on its original parsed values, never staff corrections. Pure: the rows are passed in.
  */
-import { decryptCreditAccountData, readableCreditorName, readableDecryptedValue } from '@/lib/db-encryption';
+import { accountNumberFields, decryptCreditAccountData, readableCreditorName } from '@/lib/db-encryption';
 import { compareMaskedDigits, MATCH_THRESHOLDS, scoreCandidate, type MatchRow } from '@/lib/deletion-matching';
 import { normalizeCreditor } from '@/lib/tradeline-matching';
 import type { creditAccounts, negativeItems } from '@/db/schema';
@@ -32,6 +32,9 @@ export interface ItemMatch {
 
 type Level = ItemMatch['level'];
 
+/** The digits of an unreadable number could show a different account, so it can never make a match certain. */
+type DisputedRow = MatchRow & { accountNumberUnreadable?: true };
+
 const name = (value: string | null | undefined) => readableCreditorName(value) ?? '';
 
 /** The item's account as the letter's bureau reported it on that report. */
@@ -43,7 +46,7 @@ function accountOf(item: ItemRow, bureau: string, accounts: AccountRow[]): Accou
     && (account.id === linked.id || (linked.tradelineKey !== null && account.tradelineKey === linked.tradelineKey))) ?? linked;
 }
 
-function matchRow(item: ItemRow, bureau: string, accounts: AccountRow[]): MatchRow {
+function matchRow(item: ItemRow, bureau: string, accounts: AccountRow[]): DisputedRow {
   const found = accountOf(item, bureau, accounts);
   const account = found ? decryptCreditAccountData(found) as AccountRow : undefined;
   return {
@@ -51,7 +54,7 @@ function matchRow(item: ItemRow, bureau: string, accounts: AccountRow[]): MatchR
     bureau,
     creditorName: name(account?.creditorName ?? item.creditorName),
     originalCreditor: name(item.originalCreditor ?? account?.originalCreditor) || null,
-    accountNumber: readableDecryptedValue(account?.accountNumber),
+    ...accountNumberFields(account?.accountNumber),
     accountType: null,
     accountStatus: null,
     dateOpened: account?.dateOpened ?? null,
@@ -64,13 +67,13 @@ const CLEARLY_APART_MS = 62 * 24 * 60 * 60 * 1000;
 const openedApart = (a: Date | null, b: Date | null) => a !== null && b !== null && Math.abs(a.getTime() - b.getTime()) > CLEARLY_APART_MS;
 
 /** Certain needs the creditor and enough more to agree; anything merely plausible is uncertain. */
-function compare(prior: MatchRow, current: MatchRow): Level {
+function compare(prior: DisputedRow, current: DisputedRow): Level {
   const signals = scoreCandidate(prior, current);
   if (compareMaskedDigits(prior.accountNumber, current.accountNumber) === 'disagree') {
     // A single parsing slip leaves everything else agreeing.
     return signals.creditor === 'agree' && signals.dateOpened === 'agree' && signals.balanceWithin10Percent ? 'uncertain' : null;
   }
-  if (signals.score >= MATCH_THRESHOLDS.present && signals.creditor === 'agree') return 'certain';
+  if (signals.score >= MATCH_THRESHOLDS.present && signals.creditor === 'agree') return prior.accountNumberUnreadable || current.accountNumberUnreadable ? 'uncertain' : 'certain';
   // Two accounts of one company opened at clearly different times are different accounts, unless the numbers agree.
   if (signals.digits !== 'agree' && openedApart(prior.dateOpened, current.dateOpened)) return null;
   return signals.creditor === 'agree' || signals.score >= MATCH_THRESHOLDS.review ? 'uncertain' : null;
@@ -93,9 +96,9 @@ function matchOne(prior: PriorItem, current: ItemRow, bureau: string, data: Clie
     return scoreCandidate(matchRow(earlier, bureau, data.accounts), matchRow(current, bureau, data.accounts)).creditor === 'agree' ? 'uncertain' : null;
   }
   if (!earlier && !prior.creditorName) return null;
-  const before: MatchRow = earlier ? matchRow(earlier, bureau, data.accounts) : {
+  const before: DisputedRow = earlier ? matchRow(earlier, bureau, data.accounts) : {
     id: prior.id ?? '', bureau, creditorName: name(prior.creditorName), originalCreditor: null,
-    accountNumber: readableDecryptedValue(prior.accountNumber), accountType: null, accountStatus: null, dateOpened: null, balance: null, isNegative: true,
+    ...accountNumberFields(prior.accountNumber), accountType: null, accountStatus: null, dateOpened: null, balance: null, isNegative: true,
   };
   const level = compare(before, matchRow(current, bureau, data.accounts));
   if (level !== 'certain') return level;

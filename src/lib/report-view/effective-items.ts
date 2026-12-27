@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, isNull, type SQL } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { creditAccounts, itemCorrections, negativeItems, type CorrectionField } from '@/db/schema';
-import { decryptCreditAccountData, decryptItemCorrectionData, decryptNegativeItemData, readOptionalText, readableAccountRemarks } from '@/lib/db-encryption';
+import { accountNumberFields, decryptCreditAccountData, decryptItemCorrectionData, decryptNegativeItemData, readableAccountRemarks } from '@/lib/db-encryption';
 import { columnFor } from '@/lib/report-view/correction-fields';
 import { applyCorrections, type CorrectionRecord } from '@/lib/report-view/corrections';
 
@@ -71,12 +71,10 @@ export async function withLiveCorrections<T extends { id: string }>(kind: Kind, 
 const decryptItem = (row: NegativeItemRow) => decryptNegativeItemData(row as unknown as Record<string, unknown>) as unknown as NegativeItemRow;
 const decryptAccount = (row: CreditAccountRow): CreditAccountRow & { accountNumberUnreadable?: true } => {
   const decrypted = decryptCreditAccountData(row as unknown as Record<string, unknown>) as unknown as CreditAccountRow;
-  const accountNumberRead = readOptionalText(row.accountNumber);
   return {
     ...decrypted,
     ...(row.remarks !== undefined ? { remarks: readableAccountRemarks(row.remarks) } : {}),
-    ...(row.accountNumber !== undefined ? { accountNumber: accountNumberRead.value } : {}),
-    ...(accountNumberRead.unreadable ? { accountNumberUnreadable: true as const } : {}),
+    ...(row.accountNumber !== undefined ? accountNumberFields(row.accountNumber) : {}),
   };
 };
 

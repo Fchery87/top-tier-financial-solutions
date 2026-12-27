@@ -441,6 +441,15 @@ export function readableAccountNumber(value: string | null | undefined): string 
 }
 
 /**
+ * The account number of a row about to be matched or shown, with `accountNumberUnreadable` when it cannot be read, so
+ * matching does not take it for a report that shows no number. A live correction to the number clears the flag.
+ */
+export function accountNumberFields(value: string | null | undefined): { accountNumber: string | null; accountNumberUnreadable?: true } {
+  const read = readOptionalText(value);
+  return { accountNumber: read.value, ...(read.unreadable ? { accountNumberUnreadable: true as const } : {}) };
+}
+
+/**
  * Encrypts `client_agreements.content` byte-for-byte (no trimming or normalization).
  * Empty string stays empty string (the initial insert writes '' before fee terms are attached).
  */

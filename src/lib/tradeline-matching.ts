@@ -5,8 +5,12 @@ export interface BureauTradeline {
   tradelineKey: string | null;
   creditorName: string;
   accountNumber: string | null;
+  /** The stored number cannot be read, which is not the same as a report that shows none. */
+  accountNumberUnreadable?: boolean;
   dateOpened: Date | null;
 }
+
+const numberUnreadable = (row: BureauTradeline) => row.accountNumberUnreadable === true || row.accountNumber?.trim() === '[decryption-failed]';
 
 const SPECIFIC_BUREAUS: readonly string[] = ['transunion', 'experian', 'equifax'];
 
@@ -22,12 +26,13 @@ export function normalizeCreditor(name: string): string {
  * The account a row belongs to. A combined report's own grouping wins. Otherwise
  * the last four visible digits plus the month opened, or the creditor plus the
  * month opened when the number is fully masked. No month opened, no match.
+ * An unreadable number never falls back to the creditor: its digits could show a different account.
  */
 export function tradelineMatchKey(row: BureauTradeline): string | null {
   if (row.tradelineKey) return `key:${row.tradelineKey}`;
   if (!row.dateOpened || Number.isNaN(row.dateOpened.getTime())) return null;
-  const rawAccount = row.accountNumber && row.accountNumber.trim() !== '[decryption-failed]' ? row.accountNumber : '';
-  const digits = rawAccount.replace(/\D/g, '');
+  if (numberUnreadable(row)) return null;
+  const digits = (row.accountNumber ?? '').replace(/\D/g, '');
   const opened = monthKey(row.dateOpened);
   return digits.length >= 4
     ? `digits:${digits.slice(-4)}|${opened}`
@@ -35,9 +40,23 @@ export function tradelineMatchKey(row: BureauTradeline): string | null {
 }
 
 /**
+ * The bureau and month of a row that cannot be matched because its number is unreadable, else null. Such a row may be any
+ * account of that bureau and month, so an absence or a unique match there is not certain.
+ */
+export function unmatchableAt(row: BureauTradeline): string | null {
+  if (row.tradelineKey || !numberUnreadable(row) || !row.bureau) return null;
+  return openedAt(row.bureau, row);
+}
+
+/** The bureau and month opened, comparable with unmatchableAt; null when the month is missing. */
+export function openedAt(bureau: string, row: Pick<BureauTradeline, 'dateOpened'>): string | null {
+  return row.dateOpened && !Number.isNaN(row.dateOpened.getTime()) ? `${bureau}|${monthKey(row.dateOpened)}` : null;
+}
+
+/**
  * Groups rows that are the same account on different bureaus. A group with two
  * rows from one bureau is ambiguous and dropped, so a bad match never produces a
- * Cross-Bureau Mismatch.
+ * Cross-Bureau Mismatch. A row that may be a second one, but cannot be read, counts as one.
  */
 export function groupAcrossBureaus<T extends BureauTradeline>(rows: T[]): Array<Map<SpecificBureau, T>> {
   const groups = new Map<string, T[]>();
@@ -48,13 +67,14 @@ export function groupAcrossBureaus<T extends BureauTradeline>(rows: T[]): Array<
     groups.set(key, [...(groups.get(key) ?? []), row]);
   }
 
+  const unmatchable = new Set(rows.map(unmatchableAt).filter(Boolean));
   const result: Array<Map<SpecificBureau, T>> = [];
   for (const group of groups.values()) {
     const byBureau = new Map<SpecificBureau, T>();
     let ambiguous = false;
     for (const row of group) {
       const bureau = row.bureau as SpecificBureau;
-      if (byBureau.has(bureau)) ambiguous = true;
+      if (byBureau.has(bureau) || (!row.tradelineKey && unmatchable.has(openedAt(bureau, row)))) ambiguous = true;
       byBureau.set(bureau, row);
     }
     if (!ambiguous && byBureau.size >= 2) result.push(byBureau);
