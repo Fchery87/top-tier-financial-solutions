@@ -28,6 +28,7 @@ import { getSecondaryBureau } from '@/lib/secondary-bureaus';
 import { decideHighRiskClaims, highRiskConfirmationRequiredBody } from '@/lib/high-risk-claim-gate';
 import { requireLatestApprovedReportForClient } from '@/lib/parser-review-gate';
 import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
+import { ACCOUNT_NUMBER_UNREADABLE_BODY, AccountNumberUnreadableError } from '@/lib/disputes/account-number-refusal';
 import { loadEffectiveAccountNumber } from '@/lib/disputes/effective-account-number';
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { logServerEvent } from '@/lib/server-logger';
@@ -554,6 +555,9 @@ async function postHandler(request: NextRequest) {
       created_at: createdDispute.createdAt?.toISOString(),
     }, { status: 201 });
   } catch (error) {
+    if (error instanceof AccountNumberUnreadableError) {
+      return NextResponse.json(ACCOUNT_NUMBER_UNREADABLE_BODY, { status: 422 });
+    }
     if (error instanceof BureauTemplateRefusedError) {
       return NextResponse.json({ error: error.message, code: error.code, missing_fact: error.missingFact }, { status: 422 });
     }

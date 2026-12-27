@@ -332,6 +332,9 @@ describe('account numbers on letters', () => {
     reason: 'Digits transposed', createdById: 'u1', createdAt: new Date('2026-12-01T00:00:00Z'), supersededAt: null,
   };
 
+  /** An envelope sealed with a key this environment does not have. */
+  const UNREADABLE = `v3:lost-key:${'0'.repeat(32)}:${'0'.repeat(32)}:${'ab'.repeat(8)}`;
+
   function arrangeLinked(corrections: unknown[] = []) {
     arrange(item({ creditAccountId: 'acct-1' }));
     rowsByTable.set(creditAccounts, [account]);
@@ -385,6 +388,35 @@ describe('account numbers on letters', () => {
       accountNumber: '9999888877776543',
       items: [expect.objectContaining({ accountNumber: '9999888877776543' })],
     }));
+  });
+
+  const manualBody = { ...createBody, letterContent: 'To whom it may concern,\n\nPlease verify the MIDLND account.\n\nSincerely,\nJane Client' };
+  it.each([
+    ['generate-letter, one item', () => import('@/app/api/workspace/disputes/generate-letter/route'), generateUrl, generateBody],
+    ['generate-letter, combined', () => import('@/app/api/workspace/disputes/generate-letter/route'), generateUrl, { ...generateBody, combineItems: true, negativeItemIds: ['item-1'] }],
+    ['generate-letter, wizard item', () => import('@/app/api/workspace/disputes/generate-letter/route'), generateUrl, { clientId: 'client-1', bureau: 'experian', reasonCodes: ['verification_required'], disputeItems: [{ id: 'item-1', kind: 'tradeline', creditorName: 'MIDLND', itemType: 'collection', accountNumber: '4417123456781234' }] }],
+    ['POST /disputes, generated', () => import('@/app/api/workspace/disputes/route'), disputesUrl, createBody],
+    ['POST /disputes, supplied letter', () => import('@/app/api/workspace/disputes/route'), disputesUrl, manualBody],
+  ])('refuses a letter whose saved account number cannot be read instead of leaving the number out (%s)', async (_label, load, target, request) => {
+    arrangeLinked();
+    rowsByTable.set(creditAccounts, [{ ...account, accountNumber: UNREADABLE }]);
+    const { POST } = await load();
+    const response = await POST(post(target, request));
+    const body = await response.json();
+    expect(response.status, JSON.stringify(body)).toBe(422);
+    expect(body.code).toBe('ACCOUNT_NUMBER_UNREADABLE');
+    expect(JSON.stringify(body)).not.toContain(UNREADABLE);
+    expect(generateUniqueDisputeLetterMock).not.toHaveBeenCalled();
+    expect(generateMultiItemDisputeLetterMock).not.toHaveBeenCalled();
+    expect(persistGeneratedDisputeDraftMock).not.toHaveBeenCalled();
+  });
+
+  it('writes the letter when a live correction replaces the unreadable number', async () => {
+    arrangeLinked([accountCorrection]);
+    rowsByTable.set(creditAccounts, [{ ...account, accountNumber: UNREADABLE }]);
+    const { POST } = await import('@/app/api/workspace/disputes/generate-letter/route');
+    expect((await POST(post(generateUrl, generateBody))).status).toBe(200);
+    expect(letterItemData().accountNumber).toBe('9999888877776543');
   });
 
   it('hands the engagement named in the request to the persisted draft (service_engagement_id handoff)', async () => {

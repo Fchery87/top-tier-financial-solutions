@@ -919,5 +919,99 @@ describe('Issue #120 Part 2: credit_accounts.account_number and disputes.account
       expect(tradelineIdentity({ bureau: 'experian', row: encCandidates[0].baseline, negativeItemId: 'ni-1' }))
         .toEqual(tradelineIdentity({ bureau: 'experian', row: plainCandidates[0].baseline, negativeItemId: 'ni-1' }));
     });
+
+    describe('a company letter on a report saved without grouping keys', () => {
+      const opened = new Date('2021-03-15T00:00:00.000Z');
+      const chain = (rows: unknown[]) => {
+        const self: Record<string, unknown> = { then: (resolve: (v: unknown) => void) => resolve(rows) };
+        for (const key of ['from', 'innerJoin', 'leftJoin', 'where', 'orderBy', 'limit', 'for']) self[key] = () => self;
+        return self;
+      };
+      const account = (id: string, bureau: string, o: Record<string, unknown> = {}) => ({
+        id, bureau, creditorName: encrypt('Midland Credit')!, originalCreditor: null, accountNumber: encrypt('****4444')!, accountType: 'collection',
+        accountStatus: 'collection', paymentStatus: 'collection', dateOpened: opened, balance: 50000, tradelineKey: null, ...o,
+      });
+      const arrange = (other: Record<string, unknown>, letter: Record<string, unknown> = {}, linked: Record<string, unknown> = {}) => {
+        const letterRow = {
+          disputeId: 'd-1', round: 1, bureau: 'direct', escalationPath: 'collector', disputeType: 'debt_validation', methodology: 'debt_validation',
+          negativeItemId: 'ni-1', itemType: 'collection', creditAccountId: 'acc-ex', sentAt: new Date('2025-01-05T00:00:00.000Z'), responseReceivedAt: null,
+          outcome: null, letterContextSnapshot: null, disputeAccountNumber: encrypt('****4444')!, baselineReportId: 'rep-base', baselineVersion: '100',
+          baselineReportDate: new Date('2025-01-01T00:00:00.000Z'), baselineReviewStatus: 'approved', baselineRawData: null, source: 'parsed',
+          creditorName: encrypt('Midland Credit')!, originalCreditor: null, amount: 50000, itemBureau: 'combined', onTransunion: true, onExperian: true, onEquifax: false,
+          ...letter,
+        };
+        const items = [{ id: 'ni-1', itemType: 'collection', creditAccountId: 'acc-ex', itemBureau: 'combined', source: 'parsed', onTransunion: true, onExperian: true, onEquifax: false }];
+        holder.db = {
+          select: vi.fn()
+            .mockReturnValueOnce(chain([letterRow]))
+            .mockReturnValueOnce(chain([account('acc-ex', 'experian', linked), account('acc-tu', 'transunion', other)]))
+            .mockReturnValueOnce(chain(items)),
+        };
+      };
+      const broken = () => corruptEnvelope(encrypt('****4444')!);
+
+      it('refuses the charge decision, and lists the bureau for staff, when another bureau\'s row cannot be compared', async () => {
+        const { BillingEvidenceError } = await import('@/lib/billing-evidence');
+        const { loadDisputeCandidates, loadEngagementCandidates } = await import('@/lib/deletion-detection');
+        arrange({ accountNumber: broken() });
+        await expect(loadDisputeCandidates('d-1', 'eng-1')).rejects.toBeInstanceOf(BillingEvidenceError);
+
+        arrange({ accountNumber: broken() });
+        const listed = await loadEngagementCandidates('eng-1');
+        expect(listed.candidates.map((candidate) => candidate.bureau)).toEqual(['experian']);
+        expect(listed.skipped).toEqual([{ negativeItemId: 'ni-1', bureau: 'transunion', reason: 'billing_evidence_unreadable' }]);
+      });
+
+      it('reports every bureau when the linked row itself cannot be read', async () => {
+        const { loadEngagementCandidates } = await import('@/lib/deletion-detection');
+        arrange({}, {}, { accountNumber: broken() });
+        const listed = await loadEngagementCandidates('eng-1');
+        expect(listed.candidates).toEqual([]);
+        expect(listed.skipped).toHaveLength(2);
+        expect(listed.skipped).toEqual(expect.arrayContaining(['transunion', 'experian'].map((bureau) => ({ negativeItemId: 'ni-1', bureau, reason: 'billing_evidence_unreadable' }))));
+      });
+
+      it.each([
+        ['opened in another month', { dateOpened: new Date('2019-07-01T00:00:00.000Z') }],
+        ['grouped with another account', { tradelineKey: 'rep-base:tl-9' }],
+      ])('is not stopped by an unreadable row that cannot be this account (%s)', async (_label, other) => {
+        const { loadDisputeCandidates } = await import('@/lib/deletion-detection');
+        arrange({ accountNumber: broken(), ...other });
+        expect((await loadDisputeCandidates('d-1', 'eng-1')).map((candidate) => candidate.bureau)).toEqual(['experian']);
+      });
+
+      it('does not stop a decision about one bureau for an unreadable row at another', async () => {
+        const { loadDisputeCandidates } = await import('@/lib/deletion-detection');
+        arrange({ accountNumber: broken() });
+        expect((await loadDisputeCandidates('d-1', 'eng-1', { bureau: 'experian' })).map((candidate) => candidate.bureau)).toEqual(['experian']);
+      });
+
+      it('stops the reinsertion check instead of finding no baseline when the billed row cannot be read', async () => {
+        const { BillingEvidenceError } = await import('@/lib/billing-evidence');
+        const { loadBaselineRow } = await import('@/lib/deletion-detection');
+        const arrangeRow = (other: Record<string, unknown>) => {
+          holder.db = {
+            select: vi.fn()
+              .mockReturnValueOnce(chain([{ creditAccountId: 'acc-ex', source: 'parsed', creditorName: encrypt('Midland Credit')!, originalCreditor: null, amount: 50000 }]))
+              .mockReturnValueOnce(chain([account('acc-ex', 'experian'), account('acc-tu', 'transunion', other)])),
+          };
+        };
+        const input = { baselineReportId: 'rep-base', negativeItemId: 'ni-1', bureau: 'transunion' as const };
+        arrangeRow({ accountNumber: broken() });
+        await expect(loadBaselineRow(input)).rejects.toBeInstanceOf(BillingEvidenceError);
+        arrangeRow({ accountNumber: broken(), dateOpened: new Date('2019-07-01T00:00:00.000Z') });
+        await expect(loadBaselineRow(input)).resolves.toBeNull();
+        arrangeRow({});
+        await expect(loadBaselineRow(input)).resolves.toMatchObject({ id: 'acc-tu', accountNumber: '****4444' });
+      });
+
+      it('says a letter with no send date is missing it, not that the evidence is unreadable', async () => {
+        const { loadDisputeCandidates, loadEngagementCandidates } = await import('@/lib/deletion-detection');
+        arrange({ accountNumber: broken() }, { sentAt: null });
+        await expect(loadDisputeCandidates('d-1', 'eng-1')).resolves.toEqual([]);
+        arrange({ accountNumber: broken() }, { sentAt: null });
+        expect(new Set((await loadEngagementCandidates('eng-1')).skipped.map((skip) => skip.reason))).toEqual(new Set(['missing_send_date']));
+      });
+    });
   });
 });

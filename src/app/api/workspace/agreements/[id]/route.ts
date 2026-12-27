@@ -5,6 +5,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
+import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { onAgreementCancelled, onAgreementExpired } from '@/lib/client-requests/hooks';
 import { encryptUserText, readAgreementContent, readAgreementField, readableOptionalTextOrNotice, UNREADABLE_REASON_TEXT, UnreadableEncryptedInputError } from '@/lib/db-encryption';
@@ -83,6 +84,14 @@ export async function GET(
           resourceId: id,
         });
       }
+
+      await recordSensitiveRead(db, {
+        actorUserId: adminUser.id,
+        route: '/api/workspace/agreements/[id]',
+        requestId: request.headers.get('x-request-id') ?? crypto.randomUUID(),
+        kind: 'client_record',
+        clientId: row.clientId,
+      });
 
       return NextResponse.json({
         ...row,

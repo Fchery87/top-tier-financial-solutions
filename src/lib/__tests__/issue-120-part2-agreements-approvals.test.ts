@@ -41,13 +41,14 @@ const holder = vi.hoisted(() => ({
   db: null as unknown,
   portalUser: { id: 'portal-user-1' } as { id: string } | null,
   loggedEvents: [] as Array<Record<string, unknown>>,
+  activity: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('@/db/client', () => ({ db: new Proxy({}, { get: (_t, key) => (holder.db as Record<string | symbol, unknown>)[key] }) }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: async () => ({ id: 'staff-1', email: 'staff@example.com' }) }));
 vi.mock('@/lib/portal-session', () => ({ getPortalSessionUser: async () => holder.portalUser }));
 vi.mock('@/lib/portal/client', () => ({ findPortalClientId: async () => 'client-1' }));
-vi.mock('@/lib/admin-activity', () => ({ recordAdminActivity: async () => undefined }));
+vi.mock('@/lib/admin-activity', () => ({ recordAdminActivity: async (_executor: unknown, entry: Record<string, unknown>) => { holder.activity.push(entry); } }));
 vi.mock('@/lib/client-requests/hooks', () => ({
   onAgreementSent: async () => undefined,
   onAgreementSigned: async () => undefined,
@@ -116,6 +117,7 @@ describe('Issue #120 Part 2: client_agreements and letter_approvals encryption',
   beforeEach(() => {
     setKeyring('k1', { k1: KEY_1 });
     holder.loggedEvents = [];
+    holder.activity = [];
   });
 
   describe('byte-for-byte round trip for agreements', () => {
@@ -265,6 +267,10 @@ describe('Issue #120 Part 2: client_agreements and letter_approvals encryption',
       expect(staffOk.signatureData).toBe(exactSignature);
       expect(staffOk.feeTermsSnapshot).toBe(exactSnapshot);
       expect(staffOk.content_unreadable).toBe(false);
+      expect(holder.activity).toEqual([expect.objectContaining({
+        actorUserId: 'staff-1', action: 'client_record.viewed', subjectId: 'client-1',
+        metadata: expect.objectContaining({ route: '/api/workspace/agreements/[id]' }),
+      })]);
 
       // Corrupted row
       store.tables.set(clientAgreements, [{
@@ -380,6 +386,18 @@ describe('Issue #120 Part 2: client_agreements and letter_approvals encryption',
       }));
       expect(badSnapshotRes.status).toBe(409);
       expect(badSnapshotCtx.updated.size).toBe(0);
+
+      // 3b. A stored signature that cannot be read is never overwritten -> 409, nothing written
+      const badSignatureCtx = setupSignStore({ signatureData: corruptEnvelope(encrypt('Jane Doe')!) });
+      const badSignatureRes = await POST(new NextRequest('http://localhost/api/portal/agreement/sign', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ agreementId: 'ag-1', signatureType: 'typed', signatureData: 'Jane Doe' }),
+      }));
+      expect(badSignatureRes.status).toBe(409);
+      expect((await badSignatureRes.json()).code).toBe('AGREEMENT_UNREADABLE');
+      expect(badSignatureCtx.updated.size).toBe(0);
+      expect(badSignatureCtx.inserted.size).toBe(0);
 
       // 4. Valid encrypted agreement signs cleanly with drawn signature data URL, encrypts stored content & signatureData, and locks fee terms
       const drawnUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';

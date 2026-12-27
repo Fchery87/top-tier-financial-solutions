@@ -134,6 +134,31 @@ describe('runDisputeEscalationAutomation', () => {
     expect(dbMock.update).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('drafts nothing when the saved account number cannot be read, and lists it for staff (dry run: %s)', async (dryRun) => {
+    const candidate = {
+      id: 'dispute-6', clientId: 'client-1', negativeItemId: 'item-1', bureau: 'experian', round: 1, status: 'sent',
+      responseReceivedAt: null, escalationReadyAt: new Date('2026-08-01T00:00:00.000Z'), evidenceDocumentIds: null, outcome: null,
+    };
+    dbMock.select
+      .mockReturnValueOnce(query([candidate]))
+      .mockReturnValueOnce(limitedQuery([]))
+      .mockReturnValueOnce(queryChain([{ id: 'item-1', creditAccountId: 'acct-1', creditorName: 'Example Bank', originalCreditor: null, itemType: 'collection', amount: 100, dateReported: null, disposition: 'disputable' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'acct-1', creditorName: 'Example Bank', accountNumber: `v3:lost-key:${'0'.repeat(32)}:${'0'.repeat(32)}:${'ab'.repeat(8)}` }]))
+      .mockReturnValueOnce(queryChain([]));
+
+    const { runDisputeEscalationAutomation } = await import('@/lib/dispute-escalation-runner');
+    const { generateUniqueDisputeLetter } = await import('@/lib/ai-letter-generator');
+    const { persistGeneratedDisputeDraft } = await import('@/lib/dispute-draft-generator');
+    const { manualFollowUpFrom } = await import('@/lib/escalation-follow-up');
+    const result = await runDisputeEscalationAutomation({ dryRun });
+
+    const reason = { dispute_id: 'dispute-6', reason: 'account_number_unreadable' };
+    expect(result).toMatchObject({ success: true, checked: 1, escalated: 0, would_escalate: 0, skipped: 1, skip_reasons: [reason] });
+    expect(manualFollowUpFrom({ dryRun: false, skipReasons: result.skip_reasons }).items).toEqual([reason]);
+    expect(generateUniqueDisputeLetter).not.toHaveBeenCalled();
+    expect(persistGeneratedDisputeDraft).not.toHaveBeenCalled();
+  });
+
   it('skips a candidate whose client has no address and records why', async () => {
     const candidate = {
       id: 'dispute-4',

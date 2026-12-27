@@ -192,7 +192,9 @@ export async function POST(request: NextRequest) {
         // Decrypt the locked agreement content and fee terms snapshot byte-for-byte before checking placeholders or writing.
         const contentRead = readAgreementContent(agreement.content);
         const feeTermsRead = readAgreementField(agreement.feeTermsSnapshot);
-        if (contentRead.unreadable || feeTermsRead.unreadable) {
+        // A signature already stored but unreadable is never overwritten: it may be the only record of an earlier signing.
+        const signatureRead = readAgreementField(agreement.signatureData);
+        if (contentRead.unreadable || feeTermsRead.unreadable || signatureRead.unreadable) {
           logServerEvent({
             level: 'error',
             event: 'server.app.api.portal.agreement.sign.unreadable',

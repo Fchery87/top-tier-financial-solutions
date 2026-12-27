@@ -11,6 +11,7 @@ import { rewriteLetter, type LetterTone, type RewriteMode } from '@/lib/letter-r
 import { saveDisputeLetter } from '@/lib/dispute-letter-workflow';
 import { logServerEvent } from '@/lib/server-logger';
 import { loadEffectiveNegativeItems, type EffectiveNegativeItem } from '@/lib/report-view/effective-items';
+import { ACCOUNT_NUMBER_UNREADABLE_BODY, AccountNumberUnreadableError } from '@/lib/disputes/account-number-refusal';
 import { loadEffectiveAccountNumber } from '@/lib/disputes/effective-account-number';
 import { dropPersonalIdentifiers, hasSignOff, keepEnclosureList, signRewrittenBody, splitRenderedLetter } from '@/lib/letter-rendering/render-generated-letter';
 import { sensitiveLimiter } from '@/lib/rate-limit';
@@ -228,6 +229,9 @@ async function postHandler(request: NextRequest, context: RouteContext) {
 
     return NextResponse.json({ letter: saveResult.content, findings: saveResult.findings, revision: saveResult.revision, attempts: result.attempts });
   } catch (error) {
+    if (error instanceof AccountNumberUnreadableError) {
+      return NextResponse.json(ACCOUNT_NUMBER_UNREADABLE_BODY, { status: 422 });
+    }
     logServerEvent({ level: 'error', event: 'server.app.api.admin.disputes.id.letter.rewrite.error', error: error });
     return NextResponse.json({ error: 'Failed to rewrite dispute letter' }, { status: 500 });
   }

@@ -23,6 +23,7 @@ import { decideHighRiskClaims, disputeItemRefs, highRiskConfirmationRequiredBody
 import { deriveTargetRecipient, isGoodwillRequest } from '@/lib/dispute-policy-decision';
 import type { DraftItemSnapshotInput } from '@/lib/dispute-draft-generator';
 import { createDisputeDraft, disputeRefusalResponse } from '@/lib/disputes/create-and-submit';
+import { ACCOUNT_NUMBER_UNREADABLE_BODY, AccountNumberUnreadableError } from '@/lib/disputes/account-number-refusal';
 import { loadEffectiveAccountNumbers } from '@/lib/disputes/effective-account-number';
 import { decideEscalation, loadDisputeChain } from '@/lib/dispute-escalation-decision';
 import { findAwaitingClientConfirmation } from '@/lib/dispute-evidence';
@@ -953,6 +954,9 @@ async function postHandler(request: NextRequest) {
       library_selection: selection,
     });
   } catch (error) {
+    if (error instanceof AccountNumberUnreadableError) {
+      return NextResponse.json(ACCOUNT_NUMBER_UNREADABLE_BODY, { status: 422 });
+    }
     if (error instanceof BureauTemplateRefusedError) {
       return NextResponse.json({
         error: error.message,

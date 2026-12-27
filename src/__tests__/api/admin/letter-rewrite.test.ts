@@ -112,6 +112,24 @@ describe('POST /api/workspace/disputes/[id]/letter/rewrite', () => {
     expect(rewriteLetterMock).not.toHaveBeenCalled();
   });
 
+  it("makes no AI call when the dispute has no number and the linked account's cannot be read", async () => {
+    dbMock.select
+      .mockReturnValueOnce({ from: () => ({ where: () => ({ limit: async () => [{ ...dispute, accountNumber: null }] }) }) })
+      .mockReturnValueOnce(queryChain([negativeItem]))
+      .mockReturnValueOnce(queryChain([]))
+      // loadEffectiveAccountNumber: the item, its account, no live corrections.
+      .mockReturnValueOnce(queryChain([{ ...negativeItem, creditAccountId: 'acct-1' }]))
+      .mockReturnValueOnce(queryChain([{ id: 'acct-1', creditorName: 'Example Creditor', accountNumber: `v3:lost-key:${'0'.repeat(32)}:${'0'.repeat(32)}:${'ab'.repeat(8)}` }]))
+      .mockReturnValue(queryChain([]));
+
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
+    const response = await POST(request({ mode: 'rewrite' }), { params: Promise.resolve({ id: 'dispute-1' }) });
+
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toMatchObject({ code: 'ACCOUNT_NUMBER_UNREADABLE' });
+    expect(rewriteLetterMock).not.toHaveBeenCalled();
+  });
+
   it('does not persist a rewrite that fabricates source data', async () => {
     mockDisputeQueries();
     rewriteLetterMock.mockResolvedValue({
