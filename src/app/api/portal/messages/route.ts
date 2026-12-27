@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { findPortalClientId } from '@/lib/portal/client';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { messages, messageThreads } from '@/db/schema';
 import { headers } from 'next/headers';
@@ -159,26 +159,29 @@ async function postHandler(request: NextRequest) {
 
       const encryptedContent = encryptRequiredUserText(content, 'message');
       const messageId = randomUUID();
-      await db.insert(messages).values({
-        id: messageId,
-        threadId,
-        senderId: user.id,
-        senderType: 'client',
-        content: encryptedContent,
-        isRead: false,
-        senderIpAddress,
-        createdAt: now,
-      });
+      // Saved together, so the counter and "last message" time always match the messages.
+      await db.transaction(async (tx) => {
+        await tx.insert(messages).values({
+          id: messageId,
+          threadId,
+          senderId: user.id,
+          senderType: 'client',
+          content: encryptedContent,
+          isRead: false,
+          senderIpAddress,
+          createdAt: now,
+        });
 
-      await db
-        .update(messageThreads)
-        .set({
-          lastMessageAt: now,
-          unreadByAdmin: 1,
-          status: 'open',
-          updatedAt: now,
-        })
-        .where(eq(messageThreads.id, threadId));
+        await tx
+          .update(messageThreads)
+          .set({
+            lastMessageAt: now,
+            unreadByAdmin: sql`coalesce(${messageThreads.unreadByAdmin}, 0) + 1`,
+            status: 'open',
+            updatedAt: now,
+          })
+          .where(eq(messageThreads.id, threadId));
+      });
 
       return NextResponse.json({ message_id: messageId });
     }

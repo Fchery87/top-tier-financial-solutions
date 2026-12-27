@@ -620,6 +620,8 @@ describe('Issue #120 Part 1 column encryption', () => {
       expect(isCiphertextValue(writtenMsgs[1].content)).toBe(true);
       expect(String(writtenMsgs[1].content)).not.toContain('Staff private reply');
 
+      // This fake keeps a counter's SQL as the value, so put plain numbers back before reading.
+      store.tables.set(messageThreads, [{ id: 'thread-1', clientId: 'client-1', subject: 'Docs', status: 'open', lastMessageAt: now, unreadByClient: 1, unreadByAdmin: 1, createdAt: now }]);
       store.tables.set(messages, [
         { id: 'm-1', threadId: 'thread-1', senderId: 'portal-user-1', senderType: 'client', content: writtenMsgs[0].content, isRead: false, readAt: null, createdAt: now },
         { id: 'm-2', threadId: 'thread-1', senderId: 'staff-1', senderType: 'admin', content: 'Legacy plain message', isRead: false, readAt: null, createdAt: now },

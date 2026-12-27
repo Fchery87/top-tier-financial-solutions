@@ -163,26 +163,29 @@ export async function POST(request: NextRequest) {
       }
 
       const messageId = crypto.randomUUID();
-      await db.insert(messages).values({
-        id: messageId,
-        threadId,
-        senderId: adminUser.id,
-        senderType: 'admin',
-        content: encryptedContent,
-        isRead: false,
-        senderIpAddress: ipAddress,
-      });
+      const now = new Date();
+      // Saved together, so the counter and "last message" time always match the messages.
+      await db.transaction(async (tx) => {
+        await tx.insert(messages).values({
+          id: messageId,
+          threadId,
+          senderId: adminUser.id,
+          senderType: 'admin',
+          content: encryptedContent,
+          isRead: false,
+          senderIpAddress: ipAddress,
+        });
 
-      // Update thread
-      await db
-        .update(messageThreads)
-        .set({
-          lastMessageAt: new Date(),
-          unreadByClient: sql`unread_by_client + 1`,
-          status: 'open',
-          updatedAt: new Date(),
-        })
-        .where(eq(messageThreads.id, threadId));
+        await tx
+          .update(messageThreads)
+          .set({
+            lastMessageAt: now,
+            unreadByClient: sql`coalesce(${messageThreads.unreadByClient}, 0) + 1`,
+            status: 'open',
+            updatedAt: now,
+          })
+          .where(eq(messageThreads.id, threadId));
+      });
 
       return NextResponse.json({ id: messageId, message: 'Message sent successfully' });
     } else {
