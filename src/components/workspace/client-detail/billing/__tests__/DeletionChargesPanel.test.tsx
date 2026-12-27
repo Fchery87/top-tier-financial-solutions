@@ -117,9 +117,18 @@ describe('DeletionChargesPanel', () => {
         { reviewReason: 'backfill', priorReviewReason: 'pre_terms_dispute', source: 'backfill' },
       ]) {
         const shown = await shownFor({ kind: 'gone', reason: 'no_candidate', ...signals });
-        expect(shown.list).toMatch(/Sent before the (current )?fee terms or an older invoice/);
+        expect(shown.list).toMatch(/Sent before the (current )?fee terms, or by the date of an older invoice/);
         expect(shown.dialog).toMatch(/sent before the current fee terms/i);
       }
+    });
+
+    it('keeps the other reasons in the list when the proof report was rejected', async () => {
+      const { list } = await shownFor({ kind: 'gone', reviewReason: 'manual_item', priorReviewReason: 'pre_terms_dispute', proofReportRejected: true });
+      expect(list).toContain('Proof report rejected');
+      expect(list).toContain('Added by hand');
+      expect(list).toContain('Sent before the fee terms');
+      const only = await shownFor({ kind: 'gone', reviewReason: 'proof_report_rejected', proofReportRejected: true });
+      expect(only.list.match(/Proof report rejected/g)).toHaveLength(1);
     });
 
     it('keeps saying what the matching found when another reason comes first', async () => {

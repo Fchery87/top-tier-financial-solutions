@@ -598,7 +598,7 @@ export async function recordLetterProof(input: {
       && (baselineTime === undefined || Number.isNaN(baselineTime) || report.reportDate.getTime() > baselineTime);
 
     const reviewReasons: ReviewReason[] = [];
-    const signals: Record<string, unknown> = {
+    const signals: Record<string, unknown> & { reason?: ReviewReason; reviewReason?: ReviewReason; priorReviewReason?: ReviewReason } = {
       source: 'bureau_letter',
       accountNumberCompared: candidate.baseline.accountNumber,
       ...(typeChoices ? { typeChoices } : {}),

@@ -29,7 +29,7 @@ const REVIEW_REASON_LABEL: Record<ReviewReason, string> = {
   possible_transfer: 'May be sold or transferred',
   weak_candidate: 'Something similar is still on the report',
   no_tradeline_identity: 'No date opened',
-  pre_terms_dispute: 'Sent before the fee terms or an older invoice',
+  pre_terms_dispute: 'Sent before the fee terms, or by the date of an older invoice',
   not_negative_at_bureau: 'Not negative at this bureau',
   item_types_disagree: 'Check the price',
   manual_item: 'Added by hand',
@@ -246,10 +246,10 @@ function ChargeRow({ charge, onReview }: { charge: Charge; onReview: () => void 
   const reviewable = charge.status === 'detected' || charge.status === 'needs_review';
   const pendingTypeChoice = reviewable && (charge.typeChoices?.length ?? 0) >= 2;
   const rejectedProof = isProofReportRejected(charge);
-  const held = charge.status === 'needs_review' && !rejectedProof;
-  const reasonLabels = held
+  const reasonLabels = charge.status === 'needs_review'
     ? [
-      ...[reviewReasonOf(charge), ...furtherReasonsOf(charge)].map((reason) => textFor(REVIEW_REASON_LABEL, reason)),
+      // A rejected proof report has its own badge.
+      ...[reviewReasonOf(charge), ...furtherReasonsOf(charge)].filter((reason) => !(rejectedProof && reason === 'proof_report_rejected')).map((reason) => textFor(REVIEW_REASON_LABEL, reason)),
       textFor(BACKFILL_SPECIFIC_TEXT, specificReasonOf(charge)),
     ].filter((label) => label !== undefined)
     : [];
