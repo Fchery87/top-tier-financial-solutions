@@ -112,6 +112,21 @@ describe('POST /api/workspace/messages/attachments', () => {
     expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
   });
 
+  it('returns 400 without error-logging or writing for an empty file', async () => {
+    const form = new FormData();
+    form.set('file', new File([], 'empty.txt', { type: 'text/plain' }));
+    form.set('message_id', 'm1');
+
+    const { POST } = await import('@/app/api/workspace/messages/attachments/route');
+    const response = await POST(new NextRequest(url, { method: 'POST', body: form }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'The file is empty' });
+    expect(dbMock.select).not.toHaveBeenCalled();
+    expect(r2Mock.uploadToR2).not.toHaveBeenCalled();
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
+  });
+
   it('returns 401 before validating a non-form body when unauthorized', async () => {
     requireCapabilityMock.mockResolvedValue(null);
     const { POST } = await import('@/app/api/workspace/messages/attachments/route');

@@ -34,6 +34,9 @@ async function postHandler(request: NextRequest) {
       return NextResponse.json({ error: 'No file provided' }, { status: 400 });
     }
     const file = fileResult.data;
+    if (file.size === 0) {
+      return NextResponse.json({ error: 'The file is empty' }, { status: 400 });
+    }
 
     const rawMessageId = parsedForm.data.get('message_id');
     if (rawMessageId !== null && typeof rawMessageId !== 'string') {

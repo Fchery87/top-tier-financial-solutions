@@ -92,6 +92,18 @@ describe('/api/workspace/leads/[id] id validation and missing records', () => {
     expectNoErrorLog();
   });
 
+  it.each([
+    ['an upper-case uuid', VALID_LEAD_ID.toUpperCase()],
+    ['a uuid without a version digit, which Postgres accepts', '12345678-1234-0000-0000-123456789abc'],
+  ])('still looks up %s', async (_label, id) => {
+    dbMock.select.mockReturnValue(queryChain([{ id, firstName: 'Lead' }]));
+    const { GET } = await import('@/app/api/workspace/leads/[id]/route');
+    const response = await GET(new NextRequest(`http://localhost/api/workspace/leads/${id}`), ctx(id));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ id, first_name: 'Lead' });
+  });
+
   it('checks authorization before id validation on GET, PUT, and DELETE', async () => {
     requireCapabilityMock.mockResolvedValue(null);
     const { GET, PUT, DELETE } = await import('@/app/api/workspace/leads/[id]/route');

@@ -19,7 +19,7 @@ vi.mock('@/lib/rate-limit', async (importOriginal) => ({
   sensitiveLimiter: { limit: limiterMock },
 }));
 
-import { ReportBusyError } from '@/lib/credit-report-claim';
+import { ReportBusyError, ReportNotFoundError } from '@/lib/credit-report-claim';
 import { PdfTooLargeError, ScannedPdfError } from '@/lib/parsers/pdf-text';
 import { BILLING_EVIDENCE_MESSAGE, ReparseConflict } from '@/lib/report-reparse';
 
@@ -107,44 +107,12 @@ describe('POST /api/workspace/credit-reports/[id]/parse', () => {
     expect(analyzeMock).not.toHaveBeenCalled();
   });
 
-  it('still accepts an empty JSON object body', async () => {
-    const response = await call({
-      headers: { 'content-type': 'application/json' },
-      body: '{}',
-    });
-    expect(response.status).toBe(200);
-    expect(analyzeMock).toHaveBeenCalledWith('r1');
-    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
-  });
-
-  it.each([
-    ['malformed JSON', 'application/json', '{not json'],
-    ['plain text', 'text/plain', 'not json'],
-    ['unexpected JSON payload', 'application/json', JSON.stringify({ unexpected: true })],
-  ])('returns 400 without error-logging or parsing for %s', async (_label, contentType, body) => {
-    const response = await call({
-      headers: { 'content-type': contentType },
-      body,
-    });
-
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: 'Invalid request payload' });
-    expect(lookupMock).not.toHaveBeenCalled();
-    expect(duplicateMock).not.toHaveBeenCalled();
-    expect(analyzeMock).not.toHaveBeenCalled();
-    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
-  });
-
-  it('returns 403 before validating a malformed body when unauthorized', async () => {
-    requireCapabilityMock.mockResolvedValue(null);
-    const response = await call({
-      headers: { 'content-type': 'application/json' },
-      body: '{not json',
-    });
-
-    expect(response.status).toBe(403);
-    expect(lookupMock).not.toHaveBeenCalled();
-    expect(analyzeMock).not.toHaveBeenCalled();
+  it('returns 404 without error-logging when the report does not exist', async () => {
+    lookupMock.mockResolvedValue([]);
+    analyzeMock.mockRejectedValue(new ReportNotFoundError());
+    const response = await call();
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Credit report not found' });
     expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
   });
 });

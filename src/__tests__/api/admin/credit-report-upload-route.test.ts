@@ -118,6 +118,17 @@ describe('POST /api/workspace/credit-reports/upload', () => {
     expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
   });
 
+  it('returns 400 without error-logging or writing for an empty file', async () => {
+    const response = await post(upload({ file: new File([], 'empty.txt', { type: 'text/plain' }), client_id: 'c1' }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'The file is empty' });
+    expect(clientLookupMock).not.toHaveBeenCalled();
+    expect(uploadToR2Mock).not.toHaveBeenCalled();
+    expect(insertMock).not.toHaveBeenCalled();
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
+  });
+
   it('returns 403 before validating a non-form body when unauthorized', async () => {
     requireCapabilityMock.mockResolvedValue(null);
     const response = await post(new NextRequest('http://localhost/api/workspace/credit-reports/upload', {

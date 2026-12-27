@@ -18,7 +18,7 @@ export async function GET(
   }
 
   const { id } = await params;
-  if (!z.uuid().safeParse(id).success) {
+  if (!z.guid().safeParse(id).success) {
     return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
   }
 
@@ -57,7 +57,7 @@ export async function PUT(
   }
 
   const { id } = await params;
-  if (!z.uuid().safeParse(id).success) {
+  if (!z.guid().safeParse(id).success) {
     return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
   }
 
@@ -103,7 +103,7 @@ export async function DELETE(
   }
 
   const { id } = await params;
-  if (!z.uuid().safeParse(id).success) {
+  if (!z.guid().safeParse(id).success) {
     return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
   }
 

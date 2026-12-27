@@ -51,7 +51,7 @@ import { onCreditReportImported } from '@/lib/client-requests/hooks';
 import { encryptBureauDiscrepancyData, encryptConsumerProfileData } from '@/lib/db-encryption';
 import { buildPiiDiscrepancies } from '@/lib/credit-analysis-pii';
 import { buildPublicRecordRows, deriveReportDate, resolveInquiryDisputes, resolvePersonalInfoDisputes } from '@/lib/credit-analysis-persistence';
-import { BILLING_PENDING, claimReportForProcessing, releaseReportClaim, ReportBusyError } from '@/lib/credit-report-claim';
+import { BILLING_PENDING, claimReportForProcessing, releaseReportClaim, ReportBusyError, ReportNotFoundError } from '@/lib/credit-report-claim';
 import { escapeHtml } from '@/lib/safe-html';
 
 function determineParserReviewStatus(params: {
@@ -201,7 +201,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
       .from(creditReports)
       .where(eq(creditReports.id, reportId))
       .limit(1);
-    if (!row) throw new Error('Credit report not found');
+    if (!row) throw new ReportNotFoundError();
     return row;
   };
 
@@ -225,7 +225,7 @@ export async function analyzeCreditReport(reportId: string, options: AnalyzeCred
     claimedAt = new Date();
     preloaded = await db.transaction(async tx => {
       const [report] = await tx.select().from(creditReports).where(eq(creditReports.id, reportId)).for('update').limit(1);
-      if (!report) throw new Error('Credit report not found');
+      if (!report) throw new ReportNotFoundError();
       if (!(await claimReportForProcessing(tx, reportId, claimedAt, { reserveFileHash: true }))) throw new ReportBusyError();
       // Roll back the claim itself on conflict, including review state and any billing retry.
       await assertReplaceable(tx, reportId);
