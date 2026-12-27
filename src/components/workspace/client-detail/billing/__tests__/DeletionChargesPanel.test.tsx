@@ -337,6 +337,156 @@ describe('DeletionChargesPanel', () => {
     });
   });
 
+  describe('multi-type charge choice', () => {
+    const multiType = {
+      ...base,
+      id: 'c-multi',
+      bureau: 'experian',
+      creditorName: 'Capital One',
+      accountNumberMasked: '****4321',
+      itemType: 'collection',
+      amountCents: 15000,
+      status: 'needs_review',
+      matchSignals: { kind: 'gone', reviewReason: 'item_types_disagree' },
+      typeChoices: [
+        { itemType: 'collection', amountCents: 15000 },
+        { itemType: 'charge_off', amountCents: 22500 },
+      ],
+    };
+
+    it('says the type and price are still to be chosen instead of the default price in the row while awaiting review', async () => {
+      render(<DeletionChargesPanel {...props} charges={[multiType] as never} />);
+      await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));
+      const panel = screen.getByRole('tabpanel');
+      expect(panel).toHaveTextContent('Type and price to be chosen');
+      expect(panel).not.toHaveTextContent('$150.00');
+    });
+
+    it('shows options and prices with nothing preselected, hides default price until chosen, keeps Verify disabled until chosen, and sends chosenItemType with no amount', async () => {
+      render(<DeletionChargesPanel {...props} charges={[multiType] as never} />);
+      await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));
+      await userEvent.click(screen.getByRole('button', { name: /Review Capital One/ }));
+      const dialog = screen.getByRole('dialog');
+
+      expect(within(dialog).getByText('This account has items of different types at this bureau. Choose the one that sets the price.')).toBeInTheDocument();
+      expect(within(dialog).queryByText(/cannot be edited/i)).not.toBeInTheDocument();
+      expect(within(dialog).getAllByText(/Type and price to be chosen/i).length).toBeGreaterThanOrEqual(2);
+      const before = within(dialog).getByRole('region', { name: 'Before' });
+      expect(before).toHaveTextContent(/Type and price to be chosen/i);
+      expect(before).not.toHaveTextContent(/Collection/);
+
+      const group = within(dialog).getByRole('group', { name: 'Which type sets the price?' });
+      const collectionRadio = within(group).getByRole('radio', { name: 'Collection, $150.00' });
+      const chargeOffRadio = within(group).getByRole('radio', { name: 'Charge-off, $225.00' });
+      expect(collectionRadio).not.toBeChecked();
+      expect(chargeOffRadio).not.toBeChecked();
+
+      const verify = within(dialog).getByRole('button', { name: 'Verify deletion' });
+      await userEvent.click(within(dialog).getByRole('checkbox', { name: /I checked/ }));
+      expect(verify).toBeDisabled();
+
+      await userEvent.click(chargeOffRadio);
+      expect(chargeOffRadio).toBeChecked();
+      expect(verify).toBeEnabled();
+
+      await userEvent.click(verify);
+      await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
+      const [url, init] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toBe('/api/workspace/deletion-charges/c-multi');
+      const body = JSON.parse(init.body as string);
+      expect(body).toMatchObject({ clientId: 'client-1', action: 'verify', acknowledgedFlag: true, chosenItemType: 'charge_off' });
+      expect(body).not.toHaveProperty('amountCents');
+      expect(body).not.toHaveProperty('amount');
+    });
+
+    it('locks the choice and Reject while the charge is being verified', async () => {
+      let finish: (value: unknown) => void = () => {};
+      vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => { finish = resolve; })));
+      render(<DeletionChargesPanel {...props} charges={[multiType] as never} />);
+      await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));
+      await userEvent.click(screen.getByRole('button', { name: /Review Capital One/ }));
+      const dialog = screen.getByRole('dialog');
+      const other = within(dialog).getByRole('radio', { name: 'Collection, $150.00' });
+      await userEvent.click(within(dialog).getByRole('radio', { name: 'Charge-off, $225.00' }));
+      await userEvent.click(within(dialog).getByRole('checkbox', { name: /I checked/ }));
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Verify deletion' }));
+
+      expect(other).toBeDisabled();
+      expect(within(dialog).getByRole('button', { name: 'Reject' })).toBeDisabled();
+      await userEvent.click(other);
+      expect(other).not.toBeChecked();
+
+      finish({ ok: true, status: 200, json: async () => ({ status: 'verified', draft_invoice_id: null }) });
+      await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
+    });
+
+    it('shows no type selector for single-type charges or legacy item_types_disagree charges without choices', async () => {
+      const legacy = { ...multiType, id: 'c-legacy', typeChoices: undefined };
+      render(<DeletionChargesPanel {...props} charges={[charges[0], legacy] as never} />);
+      await userEvent.click(screen.getByRole('button', { name: /Review Midland Credit/ }));
+      expect(within(screen.getByRole('dialog')).queryByRole('group', { name: 'Which type sets the price?' })).not.toBeInTheDocument();
+      await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }));
+
+      await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));
+      await userEvent.click(screen.getByRole('button', { name: /Review Capital One/ }));
+      const legacyDialog = screen.getByRole('dialog');
+      expect(within(legacyDialog).queryByRole('group', { name: 'Which type sets the price?' })).not.toBeInTheDocument();
+      expect(within(legacyDialog).getByText(/price cannot be edited/i)).toBeInTheDocument();
+    });
+
+    it('refreshes the list on ITEM_TYPE_NOT_ALLOWED and ITEM_TYPE_REQUIRED', async () => {
+      for (const code of ['ITEM_TYPE_NOT_ALLOWED', 'ITEM_TYPE_REQUIRED']) {
+        props.onChanged = vi.fn();
+        global.fetch = respond(400, { code, error: 'Server refusal' }) as never;
+        const { unmount } = render(<DeletionChargesPanel {...props} charges={[multiType] as never} />);
+        await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));
+        await userEvent.click(screen.getByRole('button', { name: /Review Capital One/ }));
+        const dialog = screen.getByRole('dialog');
+        await userEvent.click(within(dialog).getByRole('radio', { name: 'Charge-off, $225.00' }));
+        await userEvent.click(within(dialog).getByRole('checkbox', { name: /I checked/ }));
+        await userEvent.click(within(dialog).getByRole('button', { name: 'Verify deletion' }));
+        expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
+        expect(props.onChanged).toHaveBeenCalled();
+        unmount();
+      }
+    });
+
+    it('resets the chosen type when another multi-type charge is opened, and shows the verified type and price once verified', async () => {
+      const secondMulti = { ...multiType, id: 'c-multi-2', creditorName: 'Discover' };
+      const verifiedMulti = { ...multiType, id: 'c-multi-verified', creditorName: 'Amex', status: 'verified', itemType: 'charge_off', amountCents: 22500 };
+      render(<DeletionChargesPanel {...props} charges={[multiType, secondMulti, verifiedMulti] as never} />);
+      await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));
+      await userEvent.click(screen.getByRole('button', { name: /Review Capital One/ }));
+      const firstDialog = screen.getByRole('dialog');
+      await userEvent.click(within(firstDialog).getByRole('radio', { name: 'Charge-off, $225.00' }));
+      expect(within(firstDialog).getByRole('radio', { name: 'Charge-off, $225.00' })).toBeChecked();
+      await userEvent.click(within(firstDialog).getByRole('button', { name: 'Close' }));
+
+      await userEvent.click(screen.getByRole('button', { name: /Review Discover/ }));
+      const secondDialog = screen.getByRole('dialog');
+      expect(within(secondDialog).getByRole('radio', { name: 'Collection, $150.00' })).not.toBeChecked();
+      expect(within(secondDialog).getByRole('radio', { name: 'Charge-off, $225.00' })).not.toBeChecked();
+      await userEvent.click(within(secondDialog).getByRole('button', { name: 'Close' }));
+
+      await userEvent.click(screen.getByRole('tab', { name: /Verified/ }));
+      const verifiedPanel = screen.getByRole('tabpanel');
+      expect(verifiedPanel).toHaveTextContent('Charge-off');
+      expect(verifiedPanel).toHaveTextContent('$225.00');
+      expect(verifiedPanel).not.toHaveTextContent('Type and price to be chosen');
+    });
+
+    it('hides the type selector when rejecting and lets staff reject without picking a type', async () => {
+      render(<DeletionChargesPanel {...props} charges={[multiType] as never} />);
+      await userEvent.click(screen.getByRole('tab', { name: /Needs review/ }));
+      await userEvent.click(screen.getByRole('button', { name: /Review Capital One/ }));
+      const dialog = screen.getByRole('dialog');
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Reject' }));
+      expect(within(dialog).queryByRole('group', { name: 'Which type sets the price?' })).not.toBeInTheDocument();
+      await userEvent.type(within(dialog).getByRole('textbox'), 'Still on report');
+      expect(within(dialog).getByRole('button', { name: 'Confirm rejection' })).toBeEnabled();
+    });
+  });
+
   describe('backfilled charges', () => {
     const backfilled = {
       ...base, id: 'c-5', bureau: 'experian', creditorName: 'Old Collector', accountNumberMasked: '****5', itemType: 'collection', amountCents: 8000,

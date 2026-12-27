@@ -105,10 +105,42 @@ describe('deletion charge routes', () => {
     expect(JSON.stringify(await failed.json())).not.toMatch(/Midland|1234|audit down/);
   });
 
+  it('PATCH passes chosenItemType through and ignores any amount sent in the request body', async () => {
+    storeMock.reviewCharge.mockResolvedValue({ result: 'updated', status: 'verified', roundReady: false, engagementId: 'e1', round: 1 });
+    const { PATCH } = await import('@/app/api/workspace/deletion-charges/[id]/route');
+    const response = await PATCH(json('PATCH', {
+      clientId: 'client-1',
+      action: 'verify',
+      acknowledgedFlag: true,
+      chosenItemType: 'charge_off',
+      amountCents: 1,
+      amount: 1,
+    }), chargeContext);
+    expect(response.status).toBe(200);
+    expect(storeMock.reviewCharge).toHaveBeenCalledWith(expect.objectContaining({
+      chargeId: 'dc1',
+      clientId: 'client-1',
+      action: 'verify',
+      acknowledgedFlag: true,
+      chosenItemType: 'charge_off',
+    }));
+    const passed = storeMock.reviewCharge.mock.calls[0][0];
+    expect(passed).not.toHaveProperty('amountCents');
+    expect(passed).not.toHaveProperty('amount');
+  });
+
+  it('PATCH rejects an invalid chosenItemType before calling the store', async () => {
+    const { PATCH } = await import('@/app/api/workspace/deletion-charges/[id]/route');
+    expect((await PATCH(json('PATCH', { clientId: 'client-1', action: 'verify', chosenItemType: 'not_a_type' }), chargeContext)).status).toBe(400);
+    expect(storeMock.reviewCharge).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['INVALID_TRANSITION', 409],
     ['REASON_REQUIRED', 400],
     ['ACKNOWLEDGEMENT_REQUIRED', 400],
+    ['ITEM_TYPE_REQUIRED', 400],
+    ['ITEM_TYPE_NOT_ALLOWED', 400],
     ['PROOF_REPORT_NOT_APPROVED', 409],
     ['CHARGE_NOT_FOUND', 404],
   ])('PATCH maps %s to %i', async (code, status) => {

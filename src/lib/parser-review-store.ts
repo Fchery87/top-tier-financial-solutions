@@ -17,14 +17,16 @@ export type ParserReviewResult =
 
 const refuse = (status: 404 | 409, code: Extract<ParserReviewResult, { result: 'rejected' }>['code'], error: string): ParserReviewResult => ({ result: 'rejected', status, code, error });
 
-function flagProofRejected(matchSignals: string | null, setReason: boolean): string {
+function flagProofRejected(matchSignals: string | null, setReason: boolean): string | null {
   const plain = readableMatchSignals(matchSignals);
   let base: Record<string, unknown> = {};
   try {
-    const parsed: unknown = plain ? JSON.parse(plain) : {};
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) base = parsed as Record<string, unknown>;
+    const parsed: unknown = matchSignals === null ? {} : JSON.parse(plain ?? '');
+    // Damaged evidence stays as it is: replacing it would drop what it held and let the charge be verified.
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return matchSignals;
+    base = parsed as Record<string, unknown>;
   } catch {
-    base = {};
+    return matchSignals;
   }
   // A charge already in review keeps its own reviewReason; the flag makes both reasons visible.
   const updated = JSON.stringify({ ...base, ...(setReason ? { reviewReason: 'proof_report_rejected' } : {}), proofReportRejected: true });

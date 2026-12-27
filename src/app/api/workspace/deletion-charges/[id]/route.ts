@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/db/client';
+import { negativeItemTypeEnum } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { reviewCharge } from '@/lib/deletion-charge-store';
@@ -19,6 +20,7 @@ const bodySchema = z.object({
   acknowledgedFlag: z.boolean().optional(),
   /** The charges staff were shown and confirmed are other accounts. */
   confirmedDifferentFrom: z.array(z.string().min(1)).max(200).optional(),
+  chosenItemType: z.enum(negativeItemTypeEnum.enumValues).optional(),
 });
 
 /** Refusals that just mean someone else already billed the round, or nothing is left to bill. */
@@ -44,6 +46,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     reason: parsed.data.reason ?? null,
     acknowledgedFlag: parsed.data.acknowledgedFlag === true,
     confirmedDifferentFrom: parsed.data.confirmedDifferentFrom ?? [],
+    chosenItemType: parsed.data.chosenItemType,
     actorUserId: user.id,
     ipAddress,
     now,

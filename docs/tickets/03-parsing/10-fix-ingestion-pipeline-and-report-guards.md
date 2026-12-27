@@ -1,6 +1,6 @@
 # 10: Fix ingestion pipeline bugs, safe re-parse, duplicate detection, public records, and per-bureau report comparison
 
-Status: in review (10a and 10b)
+Status: done (10a and 10b)
 Branch: `feat/ticket-10a-ingestion` (from main 70582fe). [PR #65](https://github.com/Fchery87/top-tier-financial-solutions/pull/65).
 
 > **Scope.** This branch includes both parts. **10a** covers items 1, 2, 3, 4, 5, 7, 8 and 10 of the plan: ingestion pipeline, findings timing, engagement id and report date, migration 0070, duplicate uploads, delete protection, SmartCredit persistence and upload checks. **10b** covers item 6 (non-destructive re-parse) and item 9 (per-bureau comparison).
