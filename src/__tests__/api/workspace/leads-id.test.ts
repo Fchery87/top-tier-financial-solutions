@@ -94,11 +94,13 @@ describe('/api/workspace/leads/[id] id validation and missing records', () => {
 
   it.each([
     ['an upper-case uuid', VALID_LEAD_ID.toUpperCase()],
+    ['a uuid without hyphens', VALID_LEAD_ID.replaceAll('-', '')],
+    ['a uuid in braces', `{${VALID_LEAD_ID}}`],
     ['a uuid without a version digit, which Postgres accepts', '12345678-1234-0000-0000-123456789abc'],
   ])('still looks up %s', async (_label, id) => {
     dbMock.select.mockReturnValue(queryChain([{ id, firstName: 'Lead' }]));
     const { GET } = await import('@/app/api/workspace/leads/[id]/route');
-    const response = await GET(new NextRequest(`http://localhost/api/workspace/leads/${id}`), ctx(id));
+    const response = await GET(new NextRequest(`http://localhost/api/workspace/leads/${encodeURIComponent(id)}`), ctx(id));
 
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ id, first_name: 'Lead' });

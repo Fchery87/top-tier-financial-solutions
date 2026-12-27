@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { z } from 'zod';
 import { db } from '@/db/client';
 import { consultationRequests } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { eq } from 'drizzle-orm';
 import { logServerEvent } from '@/lib/server-logger';
+import { isPostgresUuid } from '@/lib/request-validation';
 import { recordAdminActivity } from '@/lib/admin-activity';
 
 export async function GET(
@@ -18,7 +18,7 @@ export async function GET(
   }
 
   const { id } = await params;
-  if (!z.guid().safeParse(id).success) {
+  if (!isPostgresUuid(id)) {
     return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
   }
 
@@ -57,7 +57,7 @@ export async function PUT(
   }
 
   const { id } = await params;
-  if (!z.guid().safeParse(id).success) {
+  if (!isPostgresUuid(id)) {
     return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
   }
 
@@ -103,7 +103,7 @@ export async function DELETE(
   }
 
   const { id } = await params;
-  if (!z.guid().safeParse(id).success) {
+  if (!isPostgresUuid(id)) {
     return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
   }
 
