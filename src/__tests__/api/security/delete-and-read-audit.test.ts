@@ -189,12 +189,13 @@ describe('DELETE /api/workspace/credit-reports/[id] protects billing proof', () 
 });
 
 describe('lead and message-attachment DELETE handlers audit in the same transaction', () => {
-  const leadDelete = async () => (await import('@/app/api/workspace/leads/[id]/route')).DELETE(del('/api/workspace/leads/row-1'), ctx('row-1'));
+  const leadId = '6f1c2a8e-4b5d-4e7f-9a1b-2c3d4e5f6a7b';
+  const leadDelete = async () => (await import('@/app/api/workspace/leads/[id]/route')).DELETE(del(`/api/workspace/leads/${leadId}`), ctx(leadId));
   const attachmentDelete = async () => (await import('@/app/api/workspace/messages/attachments/route')).DELETE(del('/api/workspace/messages/attachments?id=row-1'));
 
   beforeEach(() => {
     state.selectRows = [{ id: 'row-1', messageId: 'm1', fileUrl: 'message-attachments/k' }];
-    state.deletedRows = [{ id: 'row-1' }];
+    state.deletedRows = [{ id: leadId }];
   });
 
   it('leads/[id] logs a lead deletion via the transaction', async () => {
@@ -202,7 +203,7 @@ describe('lead and message-attachment DELETE handlers audit in the same transact
     expect(response.status).toBe(204);
     expect(dbMock.transaction).toHaveBeenCalledTimes(1);
     expect(recordAdminActivityMock).toHaveBeenCalledWith(txMock, expect.objectContaining({
-      actorUserId: 'staff-1', action: 'lead.deleted', subjectType: 'lead', subjectId: 'row-1',
+      actorUserId: 'staff-1', action: 'lead.deleted', subjectType: 'lead', subjectId: leadId,
     }));
     expect(dbMock.delete).not.toHaveBeenCalled();
   });

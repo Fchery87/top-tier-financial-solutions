@@ -12,6 +12,7 @@ const insertMock = vi.hoisted(() => vi.fn());
 const deleteFromR2Mock = vi.hoisted(() => vi.fn());
 const duplicateMock = vi.hoisted(() => vi.fn());
 const engagementMock = vi.hoisted(() => vi.fn());
+const logServerEventMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/db/client', () => ({
   db: {
@@ -21,6 +22,7 @@ vi.mock('@/db/client', () => ({
 }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/r2-storage', () => ({ uploadToR2: uploadToR2Mock, deleteFromR2: deleteFromR2Mock }));
+vi.mock('@/lib/server-logger', () => ({ logServerEvent: logServerEventMock }));
 vi.mock('@/lib/credit-report-duplicates', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/credit-report-duplicates')>()),
   findLiveDuplicate: duplicateMock,
@@ -78,6 +80,57 @@ describe('POST /api/workspace/credit-reports/upload', () => {
     const response = await post(upload({ client_id: 'c1' }));
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'No file provided' });
+  });
+
+  it.each([
+    ['JSON body', 'application/json', JSON.stringify({ client_id: 'c1' })],
+    ['plain text body', 'text/plain', 'not a form'],
+  ])('returns 400 without error-logging or writing when the request is a %s instead of an upload form', async (_label, contentType, body) => {
+    const response = await post(new NextRequest('http://localhost/api/workspace/credit-reports/upload', {
+      method: 'POST',
+      headers: { 'content-type': contentType },
+      body,
+    }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid upload form' });
+    expect(clientLookupMock).not.toHaveBeenCalled();
+    expect(uploadToR2Mock).not.toHaveBeenCalled();
+    expect(insertMock).not.toHaveBeenCalled();
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
+  });
+
+  it('returns 400 without error-logging or writing when the file field is plain text instead of a file', async () => {
+    const form = new FormData();
+    form.set('file', 'plain text instead of file');
+    form.set('client_id', 'c1');
+
+    const response = await post(new NextRequest('http://localhost/api/workspace/credit-reports/upload', {
+      method: 'POST',
+      body: form,
+    }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'No file provided' });
+    expect(clientLookupMock).not.toHaveBeenCalled();
+    expect(uploadToR2Mock).not.toHaveBeenCalled();
+    expect(insertMock).not.toHaveBeenCalled();
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
+  });
+
+  it('returns 403 before validating a non-form body when unauthorized', async () => {
+    requireCapabilityMock.mockResolvedValue(null);
+    const response = await post(new NextRequest('http://localhost/api/workspace/credit-reports/upload', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    }));
+
+    expect(response.status).toBe(403);
+    expect(clientLookupMock).not.toHaveBeenCalled();
+    expect(uploadToR2Mock).not.toHaveBeenCalled();
+    expect(insertMock).not.toHaveBeenCalled();
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
   });
 
   it('returns 400 when the client id is missing', async () => {

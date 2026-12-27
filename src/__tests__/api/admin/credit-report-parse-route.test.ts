@@ -7,11 +7,13 @@ const analyzeMock = vi.hoisted(() => vi.fn());
 const lookupMock = vi.hoisted(() => vi.fn());
 const duplicateMock = vi.hoisted(() => vi.fn());
 const limiterMock = vi.hoisted(() => vi.fn());
+const logServerEventMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
 vi.mock('@/lib/credit-analysis', () => ({ analyzeCreditReport: analyzeMock }));
 vi.mock('@/db/client', () => ({ db: { select: () => ({ from: () => ({ where: () => ({ limit: lookupMock }) }) }) } }));
 vi.mock('@/lib/credit-report-duplicates', () => ({ findLiveDuplicate: duplicateMock }));
+vi.mock('@/lib/server-logger', () => ({ logServerEvent: logServerEventMock }));
 vi.mock('@/lib/rate-limit', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/rate-limit')>()),
   sensitiveLimiter: { limit: limiterMock },
@@ -21,9 +23,9 @@ import { ReportBusyError } from '@/lib/credit-report-claim';
 import { PdfTooLargeError, ScannedPdfError } from '@/lib/parsers/pdf-text';
 import { BILLING_EVIDENCE_MESSAGE, ReparseConflict } from '@/lib/report-reparse';
 
-const call = async () => {
+const call = async (init?: RequestInit) => {
   const { POST } = await import('@/app/api/workspace/credit-reports/[id]/parse/route');
-  return POST(new Request('http://localhost/x', { method: 'POST' }) as never, { params: Promise.resolve({ id: 'r1' }) });
+  return POST(new Request('http://localhost/x', { method: 'POST', ...init }) as never, { params: Promise.resolve({ id: 'r1' }) });
 };
 
 describe('POST /api/workspace/credit-reports/[id]/parse', () => {
@@ -103,5 +105,46 @@ describe('POST /api/workspace/credit-reports/[id]/parse', () => {
     requireCapabilityMock.mockResolvedValue(null);
     expect((await call()).status).toBe(403);
     expect(analyzeMock).not.toHaveBeenCalled();
+  });
+
+  it('still accepts an empty JSON object body', async () => {
+    const response = await call({
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(response.status).toBe(200);
+    expect(analyzeMock).toHaveBeenCalledWith('r1');
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
+  });
+
+  it.each([
+    ['malformed JSON', 'application/json', '{not json'],
+    ['plain text', 'text/plain', 'not json'],
+    ['unexpected JSON payload', 'application/json', JSON.stringify({ unexpected: true })],
+  ])('returns 400 without error-logging or parsing for %s', async (_label, contentType, body) => {
+    const response = await call({
+      headers: { 'content-type': contentType },
+      body,
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid request payload' });
+    expect(lookupMock).not.toHaveBeenCalled();
+    expect(duplicateMock).not.toHaveBeenCalled();
+    expect(analyzeMock).not.toHaveBeenCalled();
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
+  });
+
+  it('returns 403 before validating a malformed body when unauthorized', async () => {
+    requireCapabilityMock.mockResolvedValue(null);
+    const response = await call({
+      headers: { 'content-type': 'application/json' },
+      body: '{not json',
+    });
+
+    expect(response.status).toBe(403);
+    expect(lookupMock).not.toHaveBeenCalled();
+    expect(analyzeMock).not.toHaveBeenCalled();
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
   });
 });

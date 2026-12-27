@@ -102,7 +102,7 @@ export async function PUT(
     if (type === 'template') {
       const { name, content, requiredDisclosures, cancellationPeriodDays, isActive, version } = body;
 
-      await db
+      const [updated] = await db
         .update(agreementTemplates)
         .set({
           ...(name && { name }),
@@ -113,7 +113,12 @@ export async function PUT(
           ...(version && { version }),
           updatedAt: new Date(),
         })
-        .where(eq(agreementTemplates.id, id));
+        .where(eq(agreementTemplates.id, id))
+        .returning({ id: agreementTemplates.id });
+
+      if (!updated) {
+        return NextResponse.json({ error: 'Template not found' }, { status: 404 });
+      }
 
       return NextResponse.json({ message: 'Template updated successfully' });
     } else {

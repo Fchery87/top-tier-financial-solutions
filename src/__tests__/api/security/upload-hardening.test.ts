@@ -13,6 +13,7 @@ const r2Mock = vi.hoisted(() => ({
 const recordSensitiveReadMock = vi.hoisted(() => vi.fn());
 const recordLetterProofMock = vi.hoisted(() => vi.fn());
 const uploadClientDocumentMock = vi.hoisted(() => vi.fn());
+const logServerEventMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-session', () => ({ requireCapability: requireCapabilityMock }));
@@ -23,7 +24,7 @@ vi.mock('@/lib/r2-storage', async (importOriginal) => ({
 vi.mock('@/lib/sensitive-read-audit', () => ({ recordSensitiveRead: recordSensitiveReadMock }));
 vi.mock('@/lib/deletion-charge-store', () => ({ recordLetterProof: recordLetterProofMock }));
 vi.mock('@/lib/client-documents/store', () => ({ uploadClientDocument: uploadClientDocumentMock, listClientDocuments: vi.fn() }));
-vi.mock('@/lib/server-logger', () => ({ logServerEvent: vi.fn() }));
+vi.mock('@/lib/server-logger', () => ({ logServerEvent: logServerEventMock }));
 vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers()) }));
 
 const PDF = new TextEncoder().encode('%PDF-1.7\n%real pdf bytes');
@@ -74,6 +75,57 @@ describe('POST /api/workspace/messages/attachments', () => {
     const response = await POST(multipart(url, { message_id: 'm1' }, { bytes: PDF, type: 'application/pdf', name: 'letter.pdf' }));
     expect(response.status).toBe(201);
     expect(r2Mock.uploadToR2).toHaveBeenCalledWith(expect.any(Buffer), 'letter.pdf', 'application/pdf', 'message-attachments');
+  });
+
+  it.each([
+    ['JSON body', 'application/json', JSON.stringify({ message_id: 'm1' })],
+    ['plain text body', 'text/plain', 'not a form'],
+  ])('returns 400 without error-logging or writing when the request is a %s instead of an upload form', async (_label, contentType, body) => {
+    const { POST } = await import('@/app/api/workspace/messages/attachments/route');
+    const response = await POST(new NextRequest(url, {
+      method: 'POST',
+      headers: { 'content-type': contentType },
+      body,
+    }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid upload form' });
+    expect(dbMock.select).not.toHaveBeenCalled();
+    expect(r2Mock.uploadToR2).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
+  });
+
+  it('returns 400 without error-logging or writing when the file field is plain text instead of a file', async () => {
+    const form = new FormData();
+    form.set('file', 'plain text instead of file');
+    form.set('message_id', 'm1');
+
+    const { POST } = await import('@/app/api/workspace/messages/attachments/route');
+    const response = await POST(new NextRequest(url, { method: 'POST', body: form }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'No file provided' });
+    expect(dbMock.select).not.toHaveBeenCalled();
+    expect(r2Mock.uploadToR2).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
+  });
+
+  it('returns 401 before validating a non-form body when unauthorized', async () => {
+    requireCapabilityMock.mockResolvedValue(null);
+    const { POST } = await import('@/app/api/workspace/messages/attachments/route');
+    const response = await POST(new NextRequest(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    }));
+
+    expect(response.status).toBe(401);
+    expect(dbMock.select).not.toHaveBeenCalled();
+    expect(r2Mock.uploadToR2).not.toHaveBeenCalled();
+    expect(dbMock.insert).not.toHaveBeenCalled();
+    expect(logServerEventMock.mock.calls.filter(([entry]) => entry?.level === 'error')).toEqual([]);
   });
 });
 

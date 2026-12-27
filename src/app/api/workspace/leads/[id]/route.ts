@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { db } from '@/db/client';
 import { consultationRequests } from '@/db/schema';
 import { requireCapability } from '@/lib/admin-session';
@@ -17,6 +18,9 @@ export async function GET(
   }
 
   const { id } = await params;
+  if (!z.uuid().safeParse(id).success) {
+    return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
+  }
 
   try {
     const [lead] = await db.select().from(consultationRequests).where(eq(consultationRequests.id, id));
@@ -53,6 +57,9 @@ export async function PUT(
   }
 
   const { id } = await params;
+  if (!z.uuid().safeParse(id).success) {
+    return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
+  }
 
   try {
     const body = await request.json();
@@ -96,6 +103,9 @@ export async function DELETE(
   }
 
   const { id } = await params;
+  if (!z.uuid().safeParse(id).success) {
+    return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
+  }
 
   try {
     const found = await db.transaction(async (tx) => {

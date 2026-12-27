@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { analyzeCreditReport } from '@/lib/credit-analysis';
@@ -10,6 +11,9 @@ import { uniqueViolationConstraint } from '@/lib/unique-violation';
 import { logServerEvent } from '@/lib/server-logger';
 import { sensitiveLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
+import { readJsonBody, validationErrorResponse } from '@/lib/request-validation';
+
+const parseBodySchema = z.object({}).strict();
 
 async function postHandler(
   request: NextRequest,
@@ -18,6 +22,23 @@ async function postHandler(
   const adminUser = await requireCapability('disputes:write');
   if (!adminUser) {
     return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 403 }));
+  }
+
+  let rawBody: string;
+  try {
+    rawBody = await request.text();
+  } catch {
+    return NextResponse.json({ error: 'Invalid request payload' }, { status: 400 });
+  }
+
+  if (rawBody.trim().length > 0) {
+    const parsed = await readJsonBody(
+      new Request('http://localhost', { method: 'POST', body: rawBody }),
+      parseBodySchema,
+    );
+    if (parsed.kind !== 'valid') {
+      return validationErrorResponse(parsed);
+    }
   }
 
   const { id } = await params;

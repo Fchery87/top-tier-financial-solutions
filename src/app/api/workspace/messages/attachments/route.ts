@@ -7,6 +7,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { uploadToR2, getSignedDownloadUrl, deleteFromR2 } from '@/lib/r2-storage';
 import { uploadLimiter } from '@/lib/rate-limit';
 import { rateLimited } from '@/lib/rate-limit-middleware';
+import { readFormData, requiredFile } from '@/lib/request-validation';
 import { logServerEvent } from '@/lib/server-logger';
 import { contentMatchesDeclaredType, DOCUMENT_UPLOAD_MIME_TYPES, servedContentType } from '@/lib/client-documents/file-safety';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
@@ -23,14 +24,22 @@ async function postHandler(request: NextRequest) {
       return capabilityDeniedResponse(NextResponse.json({ error: 'Unauthorized' }, { status: 401 }));
     }
 
-    const formData = await request.formData();
-    const file = formData.get('file') as File;
-    const messageId = formData.get('message_id') as string;
-
-    if (!file) {
-      return NextResponse.json({ error: 'No file provided' }, { status: 400 });
+    const parsedForm = await readFormData(request);
+    if (parsedForm.kind !== 'valid') {
+      return NextResponse.json({ error: 'Invalid upload form' }, { status: 400 });
     }
 
+    const fileResult = requiredFile(parsedForm.data, 'file');
+    if (fileResult.kind !== 'valid') {
+      return NextResponse.json({ error: 'No file provided' }, { status: 400 });
+    }
+    const file = fileResult.data;
+
+    const rawMessageId = parsedForm.data.get('message_id');
+    if (rawMessageId !== null && typeof rawMessageId !== 'string') {
+      return NextResponse.json({ error: 'Message ID must be text' }, { status: 400 });
+    }
+    const messageId = rawMessageId ?? '';
     if (!messageId) {
       return NextResponse.json({ error: 'Message ID is required' }, { status: 400 });
     }
