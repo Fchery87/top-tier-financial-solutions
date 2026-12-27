@@ -149,7 +149,7 @@ async function postHandler(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'The creditor on this letter cannot be read, so a rewrite cannot be checked. Correct the creditor name first.' }, { status: 422 });
     }
     if (lintContext.accountUnverifiable) {
-      return NextResponse.json({ error: 'An account number on this letter cannot be read, so a rewrite cannot be checked. The dispute record must be repaired first.' }, { status: 422 });
+      return NextResponse.json({ error: 'An account number on this letter cannot be read, so a rewrite cannot be checked. The dispute record must be repaired first.', code: ACCOUNT_NUMBER_UNREADABLE_BODY.code }, { status: 422 });
     }
     let selectedStart: number | undefined = selectionStart;
     let selectedEnd: number | undefined = selectionEnd;

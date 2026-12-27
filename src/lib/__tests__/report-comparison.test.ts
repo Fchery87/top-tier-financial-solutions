@@ -76,6 +76,23 @@ describe('compareReportData', () => {
       expect(result).toMatchObject({ items_removed: [{ id: 'i-x' }], items_added: [], accounts_removed: ['lvnv|collection|transunion'], ambiguous_items: 1, ambiguous_accounts: 1 });
     });
 
+    describe('in a combined report', () => {
+      const combined = (id: string, accounts: ReportData['accounts'], items: ReportData['negativeItems']): ReportData => ({ report: { ...report(id, 'approved'), bureau: 'combined' }, accounts, negativeItems: items });
+      const ex = (id: string, number: string) => acct(id, number, { bureau: 'experian' });
+
+      it('still compares readable rows of the same month at another bureau', () => {
+        const side = (id: string, experian: string, amount: number) => combined(id, [acct(`${id}-tu`, 'XXXX4444'), ex(`${id}-ex`, experian)],
+          [item(`${id}-i`, 'Midland', { creditAccountId: `${id}-tu`, onTransunion: true, amount })]);
+        expect(gridComparisonFor(side('old', bad, 1000), side('new', 'XXXX5555', 2000))).toMatchObject({ changedCount: 1, newCount: 0, removedCount: 0, newAccountRowIds: [], ambiguousItems: 0, ambiguousAccounts: 1 });
+      });
+
+      it('claims no change for an item that stands on an unreadable row of another bureau', () => {
+        const side = (id: string, number: string) => combined(id, [acct(`${id}-tu`, number), ex(`${id}-ex`, 'XXXX5555')],
+          [item(`${id}-i`, 'Midland', { creditAccountId: `${id}-tu`, onTransunion: true, onExperian: true })]);
+        expect(compareReportData(side('old', bad), side('new', 'XXXX4444'))).toMatchObject({ ...none, ambiguous_items: 1 });
+      });
+    });
+
     it('gives no total debt change when a debt could be counted twice, but keeps the bureau totals', () => {
       const change = (o: object) => compareReportData(pull('old', [acct('a', 'XXXX4444')]), pull('new', [acct('b', bad, { balance: 2000, ...o })]));
       expect(change({})).toMatchObject({ debt_change: null, debt_change_by_bureau: { transunion: 1000 } });

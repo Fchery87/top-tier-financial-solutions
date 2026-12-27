@@ -428,17 +428,21 @@ export default function AgreementPage() {
               </div>
             </Card>
           ) : agreement.content_unreadable || agreement.content === null ? (
-            <Card className="bg-destructive/10 border-destructive/30">
-              <CardContent className="p-6 flex items-start gap-4">
-                <AlertTriangle className="w-8 h-8 text-destructive flex-shrink-0" aria-hidden="true" />
-                <div>
-                  <h2 className="font-semibold text-destructive">Agreement unavailable</h2>
-                  <p className="text-sm text-muted-foreground">
-                    This agreement could not be read. Please contact our team for a new copy.
-                  </p>
-                </div>
-              </CardContent>
-            </Card>
+            <div className="space-y-6">
+              <Card className="bg-destructive/10 border-destructive/30">
+                <CardContent className="p-6 flex items-start gap-4">
+                  <AlertTriangle className="w-8 h-8 text-destructive flex-shrink-0" aria-hidden="true" />
+                  <div>
+                    <h2 className="font-semibold text-destructive">Agreement unavailable</h2>
+                    <p className="text-sm text-muted-foreground">
+                      This agreement could not be read. Please contact our team for a new copy.
+                    </p>
+                  </div>
+                </CardContent>
+              </Card>
+              {/* The right to cancel does not depend on being able to show the text. */}
+              {displayedIsOpen && cancelCard}
+            </div>
           ) : agreement.status === 'cancelled' ? (
             <Card className="bg-card/80 border-border/50">
               <CardContent className="p-6 flex items-start gap-4">

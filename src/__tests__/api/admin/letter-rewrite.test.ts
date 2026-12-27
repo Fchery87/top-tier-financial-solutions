@@ -130,6 +130,16 @@ describe('POST /api/workspace/disputes/[id]/letter/rewrite', () => {
     expect(rewriteLetterMock).not.toHaveBeenCalled();
   });
 
+  it("answers with the same code when the dispute's own number cannot be read", async () => {
+    mockDisputeQueries({ ...dispute, accountNumber: `v3:lost-key:${'0'.repeat(32)}:${'0'.repeat(32)}:${'ab'.repeat(8)}` });
+    const { POST } = await import('@/app/api/workspace/disputes/[id]/letter/rewrite/route');
+    const response = await POST(request({ mode: 'rewrite' }), { params: Promise.resolve({ id: 'dispute-1' }) });
+
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toMatchObject({ code: 'ACCOUNT_NUMBER_UNREADABLE' });
+    expect(rewriteLetterMock).not.toHaveBeenCalled();
+  });
+
   it('does not persist a rewrite that fabricates source data', async () => {
     mockDisputeQueries();
     rewriteLetterMock.mockResolvedValue({

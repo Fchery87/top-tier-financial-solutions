@@ -115,13 +115,31 @@ function identity(row: Account) {
 /** What is left to recognise an account by without its number: the month opened, or the creditor when there is none. */
 const slot = (row: Account) => openedAt('opened', row) ?? `creditor|${normalizeCreditor(row.creditorName)}`;
 
+/** The account an item reports at a bureau: that bureau's own row of the linked account, else the linked row. */
+function accountAt(data: ReportData, item: Item, bureau: SpecificBureau): Account | undefined {
+  const linked = item.creditAccountId ? data.accounts.find(row => row.id === item.creditAccountId) : undefined;
+  return (linked?.tradelineKey && linked.bureau !== bureau
+    ? data.accounts.find(row => row.tradelineKey === linked.tradelineKey && row.bureau === bureau) : undefined) ?? linked;
+}
+
+type Unsure = (row: Account, bureau?: string | null) => boolean;
+
 /**
- * An account whose number cannot be read could be any of its month in either report, so none of those is compared. Else
- * one account would read as removed and added, or two would read as one.
+ * An account whose number cannot be read could be any of its bureau and month in either report, so none of those is
+ * compared. Else one account would read as removed and added, or two would read as one.
  */
-function unsureOf(...pulls: ReportData[]): (row: Account) => boolean {
-  const slots = new Set(pulls.flatMap(data => data.accounts).filter(numberUnreadable).map(slot));
-  return row => slots.has(slot(row));
+function unsureOf(...pulls: ReportData[]): Unsure {
+  const at = (row: Account, bureau: string | null = canonicalBureau(row.bureau)) => `${bureau}|${slot(row)}`;
+  const slots = new Set<string>();
+  for (const data of pulls) {
+    for (const row of data.accounts) if (numberUnreadable(row)) slots.add(at(row));
+    // An item can stand on such a row at a bureau that has no row of its own.
+    for (const item of data.negativeItems) for (const bureau of SPECIFIC_BUREAUS) {
+      const account = present(item, bureau) ? accountAt(data, item, bureau) : undefined;
+      if (account && numberUnreadable(account)) slots.add(at(account, bureau));
+    }
+  }
+  return (row, bureau) => slots.has(at(row, bureau));
 }
 
 /** How many rows were left out for that reason. The larger side counts, as in ambiguousRows. */
@@ -157,20 +175,16 @@ function unplacedItems(...pulls: ReportData[]): number {
     && !item.correctedFields?.some(field => field.startsWith('on_'))).length;
 }
 
-function facts(data: ReportData, other: ReportData, unsure: (row: Account) => boolean) {
-  const accounts = new Map(data.accounts.map(row => [row.id, row]));
+function facts(data: ReportData, other: ReportData, unsure: Unsure) {
   const result: PullComparisonNegativeItem[] = [];
   const unsureItems: PullComparisonNegativeItem[] = [];
   for (const row of data.negativeItems) {
-    const linked = row.creditAccountId ? accounts.get(row.creditAccountId) : undefined;
     const statuses = { transunion: row.transunionStatus, experian: row.experianStatus, equifax: row.equifaxStatus };
     for (const bureau of SPECIFIC_BUREAUS) {
       if (!present(row, bureau)) continue;
       if (!covers(data, bureau) || !covers(other, bureau)) continue;
-      const sibling = linked?.tradelineKey && linked.bureau !== bureau
-        ? data.accounts.find(a => a.tradelineKey === linked.tradelineKey && a.bureau === bureau) : null;
-      const account = sibling ?? linked;
-      (account && unsure(account) ? unsureItems : result).push({ id: row.id, creditorName: row.creditorName, itemType: row.itemType, amount: row.amount,
+      const account = accountAt(data, row, bureau);
+      (account && unsure(account, bureau) ? unsureItems : result).push({ id: row.id, creditorName: row.creditorName, itemType: row.itemType, amount: row.amount,
         bureau, status: statuses[bureau], identity: account ? identity(account) : undefined });
     }
   }
@@ -219,7 +233,7 @@ function changes(older: ReportData, newer: ReportData) {
   const items = compareCreditReportPulls({ olderNegativeItems: before, newerNegativeItems: after });
   return { ...items, 
     ambiguousItems: ambiguousRows(before, after, itemKey) + leftOut(was.unsureItems, is.unsureItems),
-    ambiguousAccounts: ambiguousRows(from.accounts, to.accounts, accountKey) + leftOut(older.accounts.filter(unsure), newer.accounts.filter(unsure)),
+    ambiguousAccounts: ambiguousRows(from.accounts, to.accounts, accountKey) + leftOut(older.accounts.filter(row => unsure(row)), newer.accounts.filter(row => unsure(row))),
     // Which bureaus a report covers is still read from every row it has.
     newAccounts: accountChanges(from, to, older), removedAccounts: accountChanges(to, from, newer) };
 }
