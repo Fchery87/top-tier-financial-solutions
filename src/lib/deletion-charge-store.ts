@@ -85,7 +85,7 @@ export function decideReview(input: {
 
 /** Null only when a charge has no stored evidence. Damaged evidence throws: it could hide a question staff must settle. */
 function parseSignals(raw: string | null): Record<string, unknown> | null {
-  if (!raw) return null;
+  if (raw === null || raw === undefined) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(readableMatchSignals(raw) ?? '');

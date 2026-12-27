@@ -14,7 +14,7 @@ Work through this once, before the first real client. [DEPLOY.md](DEPLOY.md) cov
 ## Settings on the host
 
 - [ ] The host accepts request bodies a little over 10 MB. Reports, evidence, bureau letters and portal documents (up to 10 MB each) go through the app server, not straight to storage. Staff can also send up to 20 evidence files in one upload (about 200 MB at most). If the host's limit is lower than that, tell staff to upload large files one at a time.
-- [ ] The host can send a 64 MB response. A merged dispute packet can be that large. Downloading smaller rounds helps only while each letter with its enclosures fits the host's limit, so do not pick a host whose limit is below your largest single letter packet.
+- [ ] The host can send responses well over 64 MB. A dispute packet holds up to 64 MB of enclosures, plus the letters and the PDF itself, so allow about 100 MB. Downloading smaller rounds helps only while each letter with its enclosures fits the host's limit, so do not pick a host whose limit is below your largest single letter packet.
 - [ ] `DATABASE_URL` points at the Neon `production` branch. Staging has its own branch.
 - [ ] `ENCRYPTION_KEY` (or the keyring) is the same one that encrypted the current data. A new key makes the stored client data unreadable. Keep a copy in a password manager.
 - [ ] `BETTER_AUTH_SECRET`, `BETTER_AUTH_BASE_URL` and `NEXT_PUBLIC_APP_URL` are set for that environment.

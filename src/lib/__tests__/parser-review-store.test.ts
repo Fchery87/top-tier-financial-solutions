@@ -179,7 +179,7 @@ describe('parser review store', () => {
     });
   });
 
-  it.each(['{"kind":"gone","typeCh', '[]', '42'])('leaves damaged evidence as it is, so the charge still cannot be verified (%s)', async (damaged) => {
+  it.each(['{"kind":"gone","typeCh', '[]', '42', ''])('leaves damaged evidence as it is, so the charge still cannot be verified (%s)', async (damaged) => {
     dbMock.select
       .mockReturnValueOnce(queryChain([report({ parserReviewStatus: 'approved' })]))
       .mockReturnValueOnce(queryChain([{ id: 'dc1', status: 'detected', matchSignals: damaged }]));

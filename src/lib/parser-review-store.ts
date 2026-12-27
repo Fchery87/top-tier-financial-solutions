@@ -21,7 +21,7 @@ function flagProofRejected(matchSignals: string | null, setReason: boolean): str
   const plain = readableMatchSignals(matchSignals);
   let base: Record<string, unknown> = {};
   try {
-    const parsed: unknown = plain ? JSON.parse(plain) : {};
+    const parsed: unknown = matchSignals === null ? {} : JSON.parse(plain ?? '');
     // Damaged evidence stays as it is: replacing it would drop what it held and let the charge be verified.
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return matchSignals;
     base = parsed as Record<string, unknown>;

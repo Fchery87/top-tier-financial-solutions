@@ -360,7 +360,7 @@ describe('reviewCharge', () => {
       expect(dbMock.insert).not.toHaveBeenCalled();
     });
 
-    it.each([['truncated JSON', '{"kind":"gone","typeChoices":[{"item'], ['an array', '[]'], ['a scalar', '42'], ['JSON null', 'null']])(
+    it.each([['truncated JSON', '{"kind":"gone","typeChoices":[{"item'], ['an array', '[]'], ['a scalar', '42'], ['JSON null', 'null'], ['an empty value', '']])(
       'refuses to verify when the whole evidence is damaged (%s), so the choice cannot be skipped', async (_label, matchSignals) => {
         arrange(multiCharge({ matchSignals }));
         const { reviewCharge } = await import('@/lib/deletion-charge-store');
@@ -1112,9 +1112,9 @@ describe('listCharges', () => {
   });
 
   it('marks a charge unreadable when its whole evidence is damaged, but not when it has none', async () => {
-    dbMock.select.mockReturnValueOnce(queryChain(['{"kind":"go', '[]', '42', null].map((matchSignals, i) => ({ id: `dc${i}`, creditorName: 'Any', matchSignals }))));
+    dbMock.select.mockReturnValueOnce(queryChain(['{"kind":"go', '[]', '42', '', null].map((matchSignals, i) => ({ id: `dc${i}`, creditorName: 'Any', matchSignals }))));
     const { listCharges } = await import('@/lib/deletion-charge-store');
-    expect((await listCharges('c1')).map((row) => row.matchSignalsUnreadable ?? false)).toEqual([true, true, true, false]);
+    expect((await listCharges('c1')).map((row) => row.matchSignalsUnreadable ?? false)).toEqual([true, true, true, true, false]);
   });
 
   it('keeps already-masked numbers and the review flags the UI reads', async () => {
