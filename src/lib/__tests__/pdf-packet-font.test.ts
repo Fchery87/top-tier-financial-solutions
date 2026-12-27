@@ -1,9 +1,9 @@
 // @vitest-environment node
+import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PDFDocument, PDFFont, StandardFonts } from 'pdf-lib';
 import { renderCfpbEvidenceBundle } from '@/lib/cfpb-packets/pdf';
 import { renderPackets } from '@/lib/mail-dispatch/pdf';
-import { PDFParse } from 'pdf-parse';
 import { embedPacketFont, winAnsiSafe } from '@/lib/pdf-text';
 
 const fs = vi.hoisted(() => ({ readFile: vi.fn() }));
@@ -14,13 +14,17 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 const NAMES = ['ABC Łódź Bank', 'Đorđe Şahin', 'Čapek Őrsi', 'Αθήνα Τράπεζα', 'Банк Київ', 'Office of Final Affairs'];
+// Reads the PDF in its own Node process: the native addon pdf-parse loads (@napi-rs/canvas) crashes the Vitest runner
+// from inside its worker threads (see pdf-routing.test.ts).
+const READ_PDF = [
+  "const { PDFParse } = require('pdf-parse');",
+  "PDFParse.setWorker(require('pdf-parse/worker').getData());",
+  "const parser = new PDFParse({ data: new Uint8Array(require('fs').readFileSync(0)) });",
+  "parser.getText({ pageJoiner: '' }).then(async (r) => { await parser.destroy(); process.stdout.write(r.text); })",
+  '  .catch((e) => { console.error(e); process.exit(1); });',
+].join('\n');
 async function text(bytes: Uint8Array): Promise<string> {
-  const parser = new PDFParse({ data: Uint8Array.from(bytes) });
-  try {
-    return (await parser.getText({ pageJoiner: '' })).text.replace(/\s+/g, ' ');
-  } finally {
-    await parser.destroy();
-  }
+  return execFileSync(process.execPath, ['-e', READ_PDF], { cwd: process.cwd(), input: bytes, encoding: 'utf8', timeout: 60_000 }).replace(/\s+/g, ' ');
 }
 
 describe('packet font', () => {
