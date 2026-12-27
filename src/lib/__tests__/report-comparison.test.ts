@@ -51,6 +51,37 @@ describe('compareReportData', () => {
     expect(comparisonGaps({ coverageUnknown: [], unplacedItems: 0, ambiguousItems: 2, ambiguousAccounts: 0 })).toEqual([expect.stringMatching(/^2 negative items could not be told apart/)]);
   });
 
+  describe('an account number that cannot be read', () => {
+    const opened = new Date('2021-03-01T00:00:00Z');
+    const acct = (id: string, accountNumber: string | null, o: Record<string, unknown> = {}) => ({ ...account(id, 'Midland'), bureau: 'transunion', tradelineKey: null, accountNumber, dateOpened: opened, ...o }) as ReportData['accounts'][number];
+    const pull = (id: string, accounts: ReportData['accounts']): ReportData => ({
+      report: { ...report(id, 'approved'), bureau: 'transunion' }, accounts, negativeItems: accounts.map(row => item(`i-${row.id}`, row.creditorName, { creditAccountId: row.id, onTransunion: true })),
+    });
+    const none = { items_removed: [], items_added: [], accounts_removed: [], accounts_added: [] };
+    const bad = '[decryption-failed]';
+
+    it.each([
+      ['newly unreadable', 'XXXX4444', bad],
+      ['readable again', bad, 'XXXX4444'],
+      ['unreadable in both, so not known to be one account', bad, bad],
+    ])('claims no change when it is %s, and says so', (_label, before, after) => {
+      const [a, b] = [pull('old', [acct('a', before, { balance: 1000 })]), pull('new', [acct('b', after, { balance: 2000 })])];
+      expect(compareReportData(a, b)).toMatchObject({ ...none, ambiguous_items: 1, ambiguous_accounts: 1 });
+      expect(gridComparisonFor(a, b)).toMatchObject({ newCount: 0, removedCount: 0, changedCount: 0, newAccountRowIds: [], ambiguousItems: 1, ambiguousAccounts: 1 });
+    });
+
+    it('still compares accounts of another month', () => {
+      const other = { dateOpened: new Date('2015-06-01T00:00:00Z'), creditorName: 'LVNV' };
+      const result = compareReportData(pull('old', [acct('a', bad), acct('x', 'XXXX9999', other)]), pull('new', [acct('b', bad)]));
+      expect(result).toMatchObject({ items_removed: [{ id: 'i-x' }], items_added: [], accounts_removed: ['lvnv|collection|transunion'], ambiguous_items: 1, ambiguous_accounts: 1 });
+    });
+
+    it('goes by creditor when no month opened is shown', () => {
+      const undated = { dateOpened: null };
+      expect(compareReportData(pull('old', [acct('a', '1234', undated)]), pull('new', [acct('b', bad, undated)]))).toMatchObject({ ...none, ambiguous_accounts: 1 });
+    });
+  });
+
   it('names the bureau of an item the report does not cover, and counts no change for it', () => {
     const tu = (id: string, items: ReportData['negativeItems']): ReportData => ({ report: { ...report(id, 'approved'), bureau: 'transunion' }, accounts: [], negativeItems: items });
     const kept = item('o1', 'Midland', { onTransunion: true });

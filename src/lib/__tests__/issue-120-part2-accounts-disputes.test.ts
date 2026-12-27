@@ -931,7 +931,7 @@ describe('Issue #120 Part 2: credit_accounts.account_number and disputes.account
         id, bureau, creditorName: encrypt('Midland Credit')!, originalCreditor: null, accountNumber: encrypt('****4444')!, accountType: 'collection',
         accountStatus: 'collection', paymentStatus: 'collection', dateOpened: opened, balance: 50000, tradelineKey: null, ...o,
       });
-      const arrange = (other: Record<string, unknown>, letter: Record<string, unknown> = {}, linked: Record<string, unknown> = {}) => {
+      const arrange = (other: Record<string, unknown>, letter: Record<string, unknown> = {}, linked: Record<string, unknown> = {}, more: unknown[] = []) => {
         const letterRow = {
           disputeId: 'd-1', round: 1, bureau: 'direct', escalationPath: 'collector', disputeType: 'debt_validation', methodology: 'debt_validation',
           negativeItemId: 'ni-1', itemType: 'collection', creditAccountId: 'acc-ex', sentAt: new Date('2025-01-05T00:00:00.000Z'), responseReceivedAt: null,
@@ -944,7 +944,7 @@ describe('Issue #120 Part 2: credit_accounts.account_number and disputes.account
         holder.db = {
           select: vi.fn()
             .mockReturnValueOnce(chain([letterRow]))
-            .mockReturnValueOnce(chain([account('acc-ex', 'experian', linked), account('acc-tu', 'transunion', other)]))
+            .mockReturnValueOnce(chain([account('acc-ex', 'experian', linked), account('acc-tu', 'transunion', other), ...more]))
             .mockReturnValueOnce(chain(items)),
         };
       };
@@ -984,6 +984,29 @@ describe('Issue #120 Part 2: credit_accounts.account_number and disputes.account
         const { loadDisputeCandidates } = await import('@/lib/deletion-detection');
         arrange({ accountNumber: broken() });
         expect((await loadDisputeCandidates('d-1', 'eng-1', { bureau: 'experian' })).map((candidate) => candidate.bureau)).toEqual(['experian']);
+      });
+
+      it.each(['experian', 'transunion'])('joins no bureau by likeness when an unreadable row may be a second one at %s', async (bureau) => {
+        const { BillingEvidenceError } = await import('@/lib/billing-evidence');
+        const { loadBaselineRow, loadDisputeCandidates, loadEngagementCandidates } = await import('@/lib/deletion-detection');
+        const rival = () => [account('acc-rival', bureau, { accountNumber: broken() })];
+        arrange({}, {}, {}, rival());
+        await expect(loadDisputeCandidates('d-1', 'eng-1')).rejects.toBeInstanceOf(BillingEvidenceError);
+        arrange({}, {}, {}, rival());
+        const listed = await loadEngagementCandidates('eng-1');
+        // The row the item is linked to is not a likeness, so it stays.
+        expect(listed.candidates.map((candidate) => candidate.baseline.id)).toEqual(['acc-ex']);
+        expect(listed.skipped).toEqual([{ negativeItemId: 'ni-1', bureau: 'transunion', reason: 'billing_evidence_unreadable' }]);
+        for (const [wanted, id] of [['experian', 'acc-ex'], ['transunion', null]] as const) {
+          holder.db = {
+            select: vi.fn()
+              .mockReturnValueOnce(chain([{ creditAccountId: 'acc-ex', source: 'parsed', creditorName: encrypt('Midland Credit')!, originalCreditor: null, amount: 50000 }]))
+              .mockReturnValueOnce(chain([account('acc-ex', 'experian'), account('acc-tu', 'transunion'), ...rival()])),
+          };
+          const found = loadBaselineRow({ baselineReportId: 'rep-base', negativeItemId: 'ni-1', bureau: wanted });
+          if (id) await expect(found).resolves.toMatchObject({ id });
+          else await expect(found).rejects.toBeInstanceOf(BillingEvidenceError);
+        }
       });
 
       it('stops the reinsertion check instead of finding no baseline when the billed row cannot be read', async () => {

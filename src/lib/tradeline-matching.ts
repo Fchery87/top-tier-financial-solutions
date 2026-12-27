@@ -10,7 +10,7 @@ export interface BureauTradeline {
   dateOpened: Date | null;
 }
 
-const numberUnreadable = (row: BureauTradeline) => row.accountNumberUnreadable === true || row.accountNumber?.trim() === '[decryption-failed]';
+export const numberUnreadable = (row: Pick<BureauTradeline, 'accountNumber' | 'accountNumberUnreadable'>) => row.accountNumberUnreadable === true || row.accountNumber?.trim() === '[decryption-failed]';
 
 const SPECIFIC_BUREAUS: readonly string[] = ['transunion', 'experian', 'equifax'];
 

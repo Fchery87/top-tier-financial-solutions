@@ -61,6 +61,24 @@ describe('an account number that cannot be read', () => {
     expect(level('[decryption-failed]', 'XXXX4444')).toBe('uncertain');
   });
 
+  it('keeps a match possible that only its digits would have shown', () => {
+    const sold = (before: string | null, after: string | null, prior: object = {}) => matchAccount([{ id: 'a', kind: 'tradeline', ...prior }], 'b', 'experian', {
+      items: [['a', 'First Bank'], ['b', 'Midland']].filter(([id]) => id === 'b' || !('creditorName' in prior || 'accountNumberUnreadable' in prior)).map(([id, creditorName]) => ({ id, creditorName, creditAccountId: `acct-${id}`, creditReportId: `r-${id}`, originalCreditor: null, amount: null })) as unknown as ClientAccounts['items'],
+      accounts: [['a', 'First Bank', before], ['b', 'Midland', after]].map(([id, creditorName, accountNumber]) => ({ id: `acct-${id}`, creditReportId: `r-${id}`, bureau: 'experian', creditorName, originalCreditor: null, accountNumber, dateOpened: null, balance: null, tradelineKey: null })) as unknown as ClientAccounts['accounts'],
+    }).level;
+    expect(sold('XXXX4444', 'XXXX4444')).toBe('uncertain');
+    expect(sold(unreadable, 'XXXX4444')).toBe('uncertain');
+    expect(sold('XXXX4444', unreadable)).toBe('uncertain');
+    expect(sold(unreadable, unreadable)).toBe('uncertain');
+    // The other report shows no number at all, so no digits could agree.
+    expect(sold(unreadable, null)).toBeNull();
+    expect(sold(null, unreadable)).toBeNull();
+    // Only the dispute's own record is left.
+    expect(sold(null, 'XXXX4444', { creditorName: 'First Bank', accountNumberUnreadable: true })).toBe('uncertain');
+    expect(sold(null, 'XXXX4444', { accountNumberUnreadable: true })).toBe('uncertain');
+    expect(sold(null, 'XXXX4444', { creditorName: 'First Bank' })).toBeNull();
+  });
+
   it('on a competing account never makes the match more certain', () => {
     const withRival = (rival: string | null, rivalOpened = opened) => {
       const row = (id: string, report: string, accountNumber: string | null, dateOpened = opened) => ({

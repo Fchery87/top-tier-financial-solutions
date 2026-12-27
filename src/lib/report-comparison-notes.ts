@@ -11,7 +11,7 @@ export function comparisonGaps(gaps: { coverageUnknown: readonly SpecificBureau[
     notes.push(`${gaps.unplacedItems} negative ${gaps.unplacedItems === 1 ? 'item names' : 'items name'} no bureau, so ${gaps.unplacedItems === 1 ? 'it was' : 'they were'} not compared.`);
   }
   const alike = (count: number, noun: string) => {
-    if (count > 0) notes.push(`${count} ${noun} could not be told apart, because one report lists several that read the same. They were not compared.`);
+    if (count > 0) notes.push(`${count} ${noun} could not be told apart, because one report lists several that read the same or an account number could not be read. They were not compared.`);
   };
   alike(gaps.ambiguousItems, 'negative items');
   alike(gaps.ambiguousAccounts, 'accounts');

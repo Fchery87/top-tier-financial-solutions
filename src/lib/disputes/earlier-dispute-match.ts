@@ -20,7 +20,8 @@ export interface PriorItem {
   id?: string;
   kind: string;
   creditorName?: string;
-  accountNumber?: string;
+  accountNumber?: string | null;
+  accountNumberUnreadable?: true;
   itemType?: string;
 }
 
@@ -68,16 +69,19 @@ const openedApart = (a: Date | null, b: Date | null) => a !== null && b !== null
 
 /** Certain needs the creditor and enough more to agree; anything merely plausible is uncertain. */
 function compare(prior: DisputedRow, current: DisputedRow): Level {
+  if (prior.accountNumberUnreadable || current.accountNumberUnreadable) {
+    // Its digits might agree. If the accounts could then be one, that stays possible; it is never certain.
+    const accountNumber = (prior.accountNumberUnreadable ? null : prior.accountNumber) ?? (current.accountNumberUnreadable ? (prior.accountNumberUnreadable ? '0000' : null) : current.accountNumber);
+    return compare({ ...prior, accountNumber, accountNumberUnreadable: undefined }, { ...current, accountNumber, accountNumberUnreadable: undefined }) && 'uncertain';
+  }
   const signals = scoreCandidate(prior, current);
-  const unreadable = prior.accountNumberUnreadable || current.accountNumberUnreadable;
   if (compareMaskedDigits(prior.accountNumber, current.accountNumber) === 'disagree') {
     // A single parsing slip leaves everything else agreeing.
     return signals.creditor === 'agree' && signals.dateOpened === 'agree' && signals.balanceWithin10Percent ? 'uncertain' : null;
   }
-  if (signals.score >= MATCH_THRESHOLDS.present && signals.creditor === 'agree') return unreadable ? 'uncertain' : 'certain';
-  // Two accounts of one company opened at clearly different times are different accounts, unless the numbers agree
-  // or might, were they readable.
-  if (signals.digits !== 'agree' && !unreadable && openedApart(prior.dateOpened, current.dateOpened)) return null;
+  if (signals.score >= MATCH_THRESHOLDS.present && signals.creditor === 'agree') return 'certain';
+  // Two accounts of one company opened at clearly different times are different accounts, unless the numbers agree.
+  if (signals.digits !== 'agree' && openedApart(prior.dateOpened, current.dateOpened)) return null;
   return signals.creditor === 'agree' || signals.score >= MATCH_THRESHOLDS.review ? 'uncertain' : null;
 }
 
@@ -97,10 +101,10 @@ function matchOne(prior: PriorItem, current: ItemRow, bureau: string, data: Clie
     if (earlier.creditAccountId && current.creditAccountId) return null;
     return scoreCandidate(matchRow(earlier, bureau, data.accounts), matchRow(current, bureau, data.accounts)).creditor === 'agree' ? 'uncertain' : null;
   }
-  if (!earlier && !prior.creditorName) return null;
+  if (!earlier && !prior.creditorName && !prior.accountNumberUnreadable) return null;
   const before: DisputedRow = earlier ? matchRow(earlier, bureau, data.accounts) : {
     id: prior.id ?? '', bureau, creditorName: name(prior.creditorName), originalCreditor: null,
-    ...accountNumberFields(prior.accountNumber), accountType: null, accountStatus: null, dateOpened: null, balance: null, isNegative: true,
+    ...accountNumberFields(prior.accountNumber), ...(prior.accountNumberUnreadable ? { accountNumberUnreadable: true as const } : {}), accountType: null, accountStatus: null, dateOpened: null, balance: null, isNegative: true,
   };
   const level = compare(before, matchRow(current, bureau, data.accounts));
   if (level !== 'certain') return level;

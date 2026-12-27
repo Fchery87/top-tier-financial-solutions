@@ -586,7 +586,13 @@ function tradelineRowIds(accounts: SelectedAccount[], linked: SelectedAccount): 
     if (!bureau || account.id === linked.id || account.tradelineKey || !opened || openedMonth(account) !== opened) return [];
     return linkedDecoded === 'unreadable' || decode(account) === 'unreadable' ? [bureau] : [];
   }));
-  return { ids: new Set([linked.id, ...(oneEach ? alike.map((account) => account.id) : [])]), unreadableBureaus };
+  // An unreadable row at a bureau that already has a like one (or the linked one) may be a second, which would drop every
+  // likeness. Which row is the account is then not known, so the bureaus joined only by likeness are uncertain too.
+  const joined = oneEach ? alike.filter((account) => account.id !== linked.id) : [];
+  if ([linked, ...joined].some((account) => unreadableBureaus.has(canonicalBureau(account.bureau) ?? ''))) {
+    return { ids: new Set([linked.id]), unreadableBureaus: new Set([...unreadableBureaus, ...joined.flatMap((account) => canonicalBureau(account.bureau) ?? [])]) };
+  }
+  return { ids: new Set([linked.id, ...joined.map((account) => account.id)]), unreadableBureaus };
 }
 
 /** Whether the letter listed anything besides this account, an inquiry included. Items stored for one account count once. */
