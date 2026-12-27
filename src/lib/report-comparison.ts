@@ -122,24 +122,27 @@ function accountAt(data: ReportData, item: Item, bureau: SpecificBureau): Accoun
     ? data.accounts.find(row => row.tradelineKey === linked.tradelineKey && row.bureau === bureau) : undefined) ?? linked;
 }
 
-type Unsure = (row: Account, bureau?: string | null) => boolean;
-
 /**
  * An account whose number cannot be read could be any of its bureau and month in either report, so none of those is
  * compared. Else one account would read as removed and added, or two would read as one.
  */
-function unsureOf(...pulls: ReportData[]): Unsure {
-  const at = (row: Account, bureau: string | null = canonicalBureau(row.bureau)) => `${bureau}|${slot(row)}`;
-  const slots = new Set<string>();
+function unsureOf(...pulls: ReportData[]) {
+  const at = (row: Account, bureau: string | null) => `${bureau}|${slot(row)}`;
+  const own = (row: Account) => at(row, canonicalBureau(row.bureau));
+  const rows = new Set(pulls.flatMap(data => data.accounts).filter(numberUnreadable).map(own));
+  // An item can stand on such a row at a bureau that has no row of its own. That leaves its items there unsure, not the
+  // accounts: the bureau's own rows can still be read.
+  const items = new Set(rows);
   for (const data of pulls) {
-    for (const row of data.accounts) if (numberUnreadable(row)) slots.add(at(row));
-    // An item can stand on such a row at a bureau that has no row of its own.
     for (const item of data.negativeItems) for (const bureau of SPECIFIC_BUREAUS) {
       const account = present(item, bureau) ? accountAt(data, item, bureau) : undefined;
-      if (account && numberUnreadable(account)) slots.add(at(account, bureau));
+      if (account && numberUnreadable(account)) items.add(at(account, bureau));
     }
   }
-  return (row, bureau) => slots.has(at(row, bureau));
+  return {
+    account: (row: Account) => rows.has(own(row)),
+    itemOn: (row: Account, bureau: SpecificBureau) => items.has(at(row, bureau)),
+  };
 }
 
 /** How many rows were left out for that reason. The larger side counts, as in ambiguousRows. */
@@ -175,7 +178,7 @@ function unplacedItems(...pulls: ReportData[]): number {
     && !item.correctedFields?.some(field => field.startsWith('on_'))).length;
 }
 
-function facts(data: ReportData, other: ReportData, unsure: Unsure) {
+function facts(data: ReportData, other: ReportData, unsure: ReturnType<typeof unsureOf>) {
   const result: PullComparisonNegativeItem[] = [];
   const unsureItems: PullComparisonNegativeItem[] = [];
   for (const row of data.negativeItems) {
@@ -184,7 +187,7 @@ function facts(data: ReportData, other: ReportData, unsure: Unsure) {
       if (!present(row, bureau)) continue;
       if (!covers(data, bureau) || !covers(other, bureau)) continue;
       const account = accountAt(data, row, bureau);
-      (account && unsure(account, bureau) ? unsureItems : result).push({ id: row.id, creditorName: row.creditorName, itemType: row.itemType, amount: row.amount,
+      (account && unsure.itemOn(account, bureau) ? unsureItems : result).push({ id: row.id, creditorName: row.creditorName, itemType: row.itemType, amount: row.amount,
         bureau, status: statuses[bureau], identity: account ? identity(account) : undefined });
     }
   }
@@ -228,12 +231,12 @@ function changes(older: ReportData, newer: ReportData) {
   const unsure = unsureOf(older, newer);
   const [was, is] = [facts(older, newer, unsure), facts(newer, older, unsure)];
   const [before, after] = [was.result, is.result];
-  const sure = (data: ReportData): ReportData => ({ ...data, accounts: data.accounts.filter(row => !unsure(row)) });
+  const sure = (data: ReportData): ReportData => ({ ...data, accounts: data.accounts.filter(row => !unsure.account(row)) });
   const [from, to] = [sure(older), sure(newer)];
   const items = compareCreditReportPulls({ olderNegativeItems: before, newerNegativeItems: after });
   return { ...items, 
     ambiguousItems: ambiguousRows(before, after, itemKey) + leftOut(was.unsureItems, is.unsureItems),
-    ambiguousAccounts: ambiguousRows(from.accounts, to.accounts, accountKey) + leftOut(older.accounts.filter(row => unsure(row)), newer.accounts.filter(row => unsure(row))),
+    ambiguousAccounts: ambiguousRows(from.accounts, to.accounts, accountKey) + leftOut(older.accounts.filter(unsure.account), newer.accounts.filter(unsure.account)),
     // Which bureaus a report covers is still read from every row it has.
     newAccounts: accountChanges(from, to, older), removedAccounts: accountChanges(to, from, newer) };
 }

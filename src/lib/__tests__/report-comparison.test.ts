@@ -91,6 +91,17 @@ describe('compareReportData', () => {
           [item(`${id}-i`, 'Midland', { creditAccountId: `${id}-tu`, onTransunion: true, onExperian: true })]);
         expect(compareReportData(side('old', bad), side('new', 'XXXX4444'))).toMatchObject({ ...none, ambiguous_items: 1 });
       });
+
+      it("still compares a bureau's own readable accounts when only an item there stands on an unreadable row", () => {
+        const side = (id: string, extra: ReportData['accounts']) => combined(id, [acct(`${id}-tu`, bad), acct(`${id}-other`, 'XXXX7777', { bureau: 'experian', dateOpened: new Date('2015-01-01') }), ...extra],
+          [item(`${id}-i`, 'Midland', { creditAccountId: `${id}-tu`, onExperian: true })]);
+        const [withIt, without] = [(id: string) => side(id, [ex(`${id}-ex`, 'XXXX5555')]), (id: string) => side(id, [])];
+
+        const removed = compareReportData(withIt('old'), without('new'));
+        expect(removed.accounts_removed).toHaveLength(1);
+        expect(removed).toMatchObject({ accounts_added: [], items_removed_count: 0, items_added_count: 0, ambiguous_items: 1, ambiguous_accounts: 1 });
+        expect(gridComparisonFor(without('old'), withIt('new'))).toMatchObject({ newAccountRowIds: ['new-ex'], newCount: 0, removedCount: 0, ambiguousItems: 1 });
+      });
     });
 
     it('gives no total debt change when a debt could be counted twice, but keeps the bureau totals', () => {
