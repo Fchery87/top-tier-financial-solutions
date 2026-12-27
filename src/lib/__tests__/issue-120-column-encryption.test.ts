@@ -257,6 +257,7 @@ describe('Issue #120 Part 1 column encryption', () => {
       expect(body.revisions[0].lint_findings).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'threat_language' })]));
       expect(body.revisions[1].lint_findings).toEqual([{ code: 'legacy_warn', severity: 'warn' }]);
       expect(body.revisions[2].lint_findings).toBeNull();
+      expect(body.revisions.map((r: { lint_findings_unreadable: boolean }) => r.lint_findings_unreadable)).toEqual([false, false, true]);
     });
   });
 
@@ -420,7 +421,8 @@ describe('Issue #120 Part 1 column encryption', () => {
       });
       for (const [k, plain] of [['middleName', 'Marie'], ['addressCity', 'Albany'], ['addressState', 'NY'], ['addressZip', '12207']] as const) {
         expect(isCiphertextValue(encrypted[k])).toBe(true);
-        expect(String(encrypted[k])).not.toContain(plain);
+        // Not a substring check: random hex can hold the ZIP code by chance.
+        expect(encrypted[k]).not.toBe(plain);
       }
       const roundtrip = decryptConsumerProfileData(encrypted);
       expect(roundtrip.middleName).toBe('Marie');
@@ -481,6 +483,8 @@ describe('Issue #120 Part 1 column encryption', () => {
         },
       ]);
       expect(JSON.stringify(withUnreadable)).not.toContain(DECRYPTION_FAILED);
+      // Unknown is not missing: the other bureau's readable address is no discrepancy.
+      expect(withUnreadable).toEqual([]);
     });
   });
 
@@ -571,6 +575,7 @@ describe('Issue #120 Part 1 column encryption', () => {
       ]);
       const listed = await listClients({ search: '', status: null, includeArchived: true, archivedOnly: false, sortBy: 'created_at', sortOrder: 'desc', limit: 10, offset: 0 });
       expect(listed.items.map((r) => r.notes)).toEqual(['Encrypted note', 'Legacy plain note', null]);
+      expect(listed.items.map((r) => r.notesUnreadable)).toEqual([false, false, true]);
       expect(JSON.stringify(listed)).not.toContain(DECRYPTION_FAILED);
     });
   });

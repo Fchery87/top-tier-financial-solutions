@@ -35,7 +35,7 @@ vi.mock('@/lib/rate-limit', () => ({
   sensitiveLimiter: {},
 }));
 
-vi.mock('@/lib/db-encryption', () => ({
+vi.mock('@/lib/db-encryption', () => ({ readOptionalText: (value: string | null) => ({ value, unreadable: false }),
   decryptClientData: vi.fn((data) => data),
   encryptClientData: vi.fn((data) => data),
 }));

@@ -4,7 +4,7 @@ import { db } from '@/db/client';
 import { clients, consultationRequests, serviceEngagements, user } from '@/db/schema';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { isTeamRole } from '@/lib/capabilities';
-import { decryptClientData, encryptClientData, type ClientEncryptionInput } from '@/lib/db-encryption';
+import { decryptClientData, encryptClientData, readOptionalText, type ClientEncryptionInput } from '@/lib/db-encryption';
 import { compareDisplayName, matchesClientSearch } from '@/lib/client-workspace/client-search';
 
 export type ServiceType = (typeof serviceEngagements.$inferInsert)['serviceType'];
@@ -281,6 +281,8 @@ export interface ClientListRow {
   zipCode: string | null;
   status: string | null;
   notes: string | null;
+  /** A note is saved but cannot be read; `notes` is then null. */
+  notesUnreadable?: boolean;
   archivedAt: Date | null;
   convertedAt: Date | null;
   createdAt: Date | null;
@@ -312,6 +314,7 @@ function decryptRow(row: ClientListRow): ClientListRow {
     state: text(decrypted.state),
     zipCode: text(decrypted.zipCode),
     notes: text(decrypted.notes),
+    notesUnreadable: readOptionalText(row.notes).unreadable,
   };
 }
 

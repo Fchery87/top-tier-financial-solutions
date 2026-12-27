@@ -69,6 +69,12 @@ async function detectDeletions(reportId: string, report: ApprovedReport, now: Da
     logServerEvent({ level: 'warn', event: 'post_import_billing_deferred', resourceType: 'credit_report', resourceId: reportId });
     return 'deferred';
   }
+  // A removed item whose earlier rejection reason cannot be read is not billed. Billing stays pending so a retry can
+  // check it once the saved reason is readable again, instead of the charge being lost without a word.
+  if (outcome?.result === 'ran' && outcome.plan.skipped.some((skip) => skip.reason === 'billing_evidence_unreadable')) {
+    logServerEvent({ level: 'warn', event: 'post_import_billing_evidence_unreadable', resourceType: 'credit_report', resourceId: reportId });
+    return 'deferred';
+  }
   return undefined;
 }
 

@@ -113,10 +113,15 @@ export function buildPiiDiscrepancies(
     }
   }
 
-  const addressesByBureau: Record<string, Map<string, string>> = {};
+  const addressesByBureau: Record<string, Map<string, { masked: string; street: string }>> = {};
+  // Streets whose full address cannot be read, per bureau; null stands for a street that cannot be read itself.
+  // Such a bureau's address is unknown, so it is never reported as missing.
+  const unknownStreets: Record<string, Set<string | null>> = {};
   for (const bureau of bureaus) {
     addressesByBureau[bureau] = new Map();
+    unknownStreets[bureau] = new Set();
     for (const profile of byBureau[bureau]) {
+      if (profile.addressStreet === DECRYPTION_FAILED) unknownStreets[bureau].add(null);
       const street = usable(profile.addressStreet);
       if (!street) continue;
       if (
@@ -124,24 +129,26 @@ export function buildPiiDiscrepancies(
         || profile.addressState === DECRYPTION_FAILED
         || profile.addressZip === DECRYPTION_FAILED
       ) {
+        unknownStreets[bureau].add(street.toLowerCase());
         continue;
       }
       const city = usable(profile.addressCity);
       const state = usable(profile.addressState);
       const zip = usable(profile.addressZip);
       const key = `${street}, ${city}, ${state} ${zip}`.toLowerCase();
-      addressesByBureau[bureau].set(key, maskAddress({ city, state }));
+      addressesByBureau[bureau].set(key, { masked: maskAddress({ city, state }), street: street.toLowerCase() });
     }
   }
 
-  const allAddresses = new Map<string, string>();
+  const allAddresses = new Map<string, { masked: string; street: string }>();
   for (const addresses of Object.values(addressesByBureau)) {
-    for (const [key, masked] of addresses) allAddresses.set(key, masked);
+    for (const [key, address] of addresses) allAddresses.set(key, address);
   }
 
-  for (const [addressKey, masked] of allAddresses) {
+  for (const [addressKey, { masked, street }] of allAddresses) {
     const presentOn = bureaus.filter((bureau) => addressesByBureau[bureau].has(addressKey));
-    const missingFrom = bureaus.filter((bureau) => !addressesByBureau[bureau].has(addressKey));
+    const missingFrom = bureaus.filter((bureau) => !addressesByBureau[bureau].has(addressKey)
+      && !unknownStreets[bureau].has(street) && !unknownStreets[bureau].has(null));
 
     if (presentOn.length > 0 && missingFrom.length > 0 && missingFrom.length < bureaus.length) {
       rows.push({

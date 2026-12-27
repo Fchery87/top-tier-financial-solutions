@@ -9,7 +9,7 @@ const activityMock = vi.hoisted(() => vi.fn());
 vi.mock('@/db/client', () => ({ db: dbMock }));
 vi.mock('@/lib/admin-activity', () => ({ recordAdminActivity: activityMock }));
 // "Encryption" here is a reversible tag, so the test can tell ciphertext from plaintext.
-vi.mock('@/lib/db-encryption', () => ({
+vi.mock('@/lib/db-encryption', () => ({ readOptionalText: (value: string | null) => ({ value, unreadable: false }),
   DECRYPTION_FAILED: '[decryption-failed]',
   encryptClientData: (data: Record<string, unknown>) =>
     Object.fromEntries(Object.entries(data).map(([key, value]) => [key, typeof value === 'string' ? `enc:${value}` : value])),

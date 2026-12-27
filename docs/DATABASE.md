@@ -68,7 +68,7 @@ Owner-run order, each step against the target `DATABASE_URL`:
    3. Only after step 2 is complete, and with the owner's explicit yes before rotating stored production rows, run `npm run security:rotate-encryption` (dry run), then `npm run security:rotate-encryption -- --execute --run-id <uuid>` to encrypt existing plain rows, backfill `finding_reviews.finding_text_hash`, and clear legacy `dispute_letter_revisions.prompt_used` values to `NULL`.
    4. Run a second dry run (`npm run security:rotate-encryption`) and confirm `rotated=0` (dry runs also authenticate values already under the active key, and stop on a damaged value or an unreadable letter snapshot). Keep all retired keys in `ENCRYPTION_KEYRING` (and `ENCRYPTION_KEY`, if configured) until this verification passes.
 
-   Do not roll the code back past that deploy once rows are encrypted: older code shows, prints, and mails ciphertext. Fix forward, or restore the snapshot from step 1.
+   Do not roll the code back past that deploy once it has served traffic: it encrypts every new save at once, before any rotation, and older code shows, prints, and mails ciphertext. Fix forward, or restore the snapshot from step 1.
 6. Smoke-check the app: client list, a client's reports and the audit report.
 
 Rehearsed end to end on a production copy on 2026-12-19: 3 renames, 5 migrations, and the rotation rewrote 174 of the 178 values it scanned (the other 4 needed no change); every rerun was a no-op.

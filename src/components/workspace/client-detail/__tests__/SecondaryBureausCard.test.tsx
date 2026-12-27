@@ -127,6 +127,8 @@ describe('SecondaryBureausCard', () => {
     fetchMock.mockResolvedValue(ok({ freezes: [{ ...saved, notes: null, notes_unreadable: true }] }));
     render(<SecondaryBureausCard clientId="c-1" bureaus={bureaus} canWrite />);
     await screen.findAllByRole('listitem');
+    fetchMock.mockResolvedValueOnce(ok({ freeze: { ...saved, freeze_status: 'lifted', notes: null, notes_unreadable: true } }))
+      .mockResolvedValueOnce(ok({ freeze: { ...saved, freeze_status: 'lifted', notes: null, notes_unreadable: false } }));
     const ars = row('ars');
     expect(ars.getByLabelText('Notes')).toHaveAccessibleDescription(/could not be read/);
     expect(row('ews').queryByText(/could not be read/)).not.toBeInTheDocument();
@@ -142,6 +144,9 @@ describe('SecondaryBureausCard', () => {
     fireEvent.click(ars.getByRole('button', { name: 'Save Agency ars' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
     expect(sent()).toHaveProperty('notes', null);
+    await waitFor(() => expect(ars.queryByText(/could not be read/)).not.toBeInTheDocument());
+    expect(ars.getByRole('button', { name: 'Save Agency ars' })).toBeDisabled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('tells a read-only viewer that a saved note cannot be read', async () => {

@@ -75,6 +75,7 @@ async function getHandler(request: NextRequest) {
         zip_code: c.zipCode,
         status: c.status,
         notes: c.notes,
+        notes_unreadable: c.notesUnreadable ?? false,
         archived_at: c.archivedAt?.toISOString() ?? null,
         converted_at: c.convertedAt?.toISOString(),
         created_at: c.createdAt?.toISOString(),
