@@ -60,6 +60,23 @@ describe('an account number that cannot be read', () => {
     expect(level('XXXX4444', unreadable)).toBe('uncertain');
     expect(level('[decryption-failed]', 'XXXX4444')).toBe('uncertain');
   });
+
+  it('on a competing account never makes the match more certain', () => {
+    const withRival = (rival: string | null, rivalOpened = opened) => {
+      const row = (id: string, report: string, accountNumber: string | null, dateOpened = opened) => ({
+        item: { id, creditorName: 'Midland', creditAccountId: `acct-${id}`, creditReportId: report, originalCreditor: null, amount: 50000 },
+        account: { id: `acct-${id}`, creditReportId: report, bureau: 'experian', creditorName: 'Midland', originalCreditor: null, accountNumber, dateOpened, balance: 50000, tradelineKey: null },
+      });
+      const rows = [row('a', 'r-a', 'XXXX4444'), row('b', 'r-b', 'XXXX4444'), row('c', 'r-b', rival, rivalOpened)];
+      return matchAccount([{ id: 'a', kind: 'tradeline' }], 'b', 'experian', {
+        items: rows.map(entry => entry.item) as unknown as ClientAccounts['items'], accounts: rows.map(entry => entry.account) as unknown as ClientAccounts['accounts'],
+      }).level;
+    };
+    expect(withRival('XXXX9999')).toBe('certain');
+    expect(withRival('XXXX4444')).toBe('uncertain');
+    expect(withRival(unreadable)).toBe('uncertain');
+    expect(withRival(unreadable, new Date('2015-01-01T00:00:00Z'))).toBe('uncertain');
+  });
 });
 
 describe('a refusal over possible earlier disputes', () => {

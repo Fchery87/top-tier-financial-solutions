@@ -69,13 +69,15 @@ const openedApart = (a: Date | null, b: Date | null) => a !== null && b !== null
 /** Certain needs the creditor and enough more to agree; anything merely plausible is uncertain. */
 function compare(prior: DisputedRow, current: DisputedRow): Level {
   const signals = scoreCandidate(prior, current);
+  const unreadable = prior.accountNumberUnreadable || current.accountNumberUnreadable;
   if (compareMaskedDigits(prior.accountNumber, current.accountNumber) === 'disagree') {
     // A single parsing slip leaves everything else agreeing.
     return signals.creditor === 'agree' && signals.dateOpened === 'agree' && signals.balanceWithin10Percent ? 'uncertain' : null;
   }
-  if (signals.score >= MATCH_THRESHOLDS.present && signals.creditor === 'agree') return prior.accountNumberUnreadable || current.accountNumberUnreadable ? 'uncertain' : 'certain';
-  // Two accounts of one company opened at clearly different times are different accounts, unless the numbers agree.
-  if (signals.digits !== 'agree' && openedApart(prior.dateOpened, current.dateOpened)) return null;
+  if (signals.score >= MATCH_THRESHOLDS.present && signals.creditor === 'agree') return unreadable ? 'uncertain' : 'certain';
+  // Two accounts of one company opened at clearly different times are different accounts, unless the numbers agree
+  // or might, were they readable.
+  if (signals.digits !== 'agree' && !unreadable && openedApart(prior.dateOpened, current.dateOpened)) return null;
   return signals.creditor === 'agree' || signals.score >= MATCH_THRESHOLDS.review ? 'uncertain' : null;
 }
 
@@ -102,10 +104,14 @@ function matchOne(prior: PriorItem, current: ItemRow, bureau: string, data: Clie
   };
   const level = compare(before, matchRow(current, bureau, data.accounts));
   if (level !== 'certain') return level;
-  // Another account on the current report that fits just as well makes the choice a guess.
-  const rival = data.items.some(item => item.id !== current.id && item.creditReportId === current.creditReportId
-    && !sameAccount(item, current, data.accounts) && item.creditAccountId !== null
-    && compare(before, matchRow(item, bureau, data.accounts)) === 'certain');
+  // Another account on the current report that fits just as well makes the choice a guess. So does one that might, were
+  // its number readable: losing a rival's number must never make this match more certain.
+  const rival = data.items.some(item => {
+    if (item.id === current.id || item.creditReportId !== current.creditReportId || item.creditAccountId === null || sameAccount(item, current, data.accounts)) return false;
+    const row = matchRow(item, bureau, data.accounts);
+    const fit = compare(before, row);
+    return fit === 'certain' || (fit === 'uncertain' && row.accountNumberUnreadable === true);
+  });
   return rival ? 'uncertain' : 'certain';
 }
 
