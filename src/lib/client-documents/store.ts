@@ -10,7 +10,7 @@ import {
 import { deleteFromR2, uploadToR2 } from '@/lib/r2-storage';
 import type { DocumentChecklistInput } from '@/lib/document-checklist';
 import { onDocumentAccepted, onDocumentUploaded } from '@/lib/client-requests/hooks';
-import { encryptUserText, readableOptionalText } from '@/lib/db-encryption';
+import { encryptUserText, readableOptionalTextOrNotice, UNREADABLE_REASON_TEXT } from '@/lib/db-encryption';
 export { decideDocumentReview } from '@/lib/client-documents/review-rules';
 
 type DocumentExecutor = Pick<typeof db, 'select'>;
@@ -152,7 +152,7 @@ export async function listClientDocuments(clientId: string): Promise<ClientDocum
     .orderBy(desc(clientIdentityDocuments.createdAt));
   return rows.map((row) => ({
     ...row,
-    rejectionReason: readableOptionalText(row.rejectionReason),
+    rejectionReason: readableOptionalTextOrNotice(row.rejectionReason, UNREADABLE_REASON_TEXT),
   }));
 }
 

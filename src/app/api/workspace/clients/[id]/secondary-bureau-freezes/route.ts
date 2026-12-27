@@ -9,7 +9,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { noEncryptedInput, readJsonBody, validationErrorResponse } from '@/lib/request-validation';
 import { logServerEvent } from '@/lib/server-logger';
 import { SECONDARY_BUREAU_IDS } from '@/lib/typed-dispute-items';
-import { encryptUserText, readableOptionalText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { encryptUserText, readOptionalText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
 
 const bureauSchema = z.enum(SECONDARY_BUREAU_IDS);
 const freezeSchema = z.object({
@@ -27,6 +27,7 @@ const staleVersion = () => NextResponse.json(
 );
 
 function serialize(row: typeof clientSecondaryBureauFreezes.$inferSelect) {
+  const notes = readOptionalText(row.notes);
   return {
     id: row.id,
     client_id: row.clientId,
@@ -35,7 +36,8 @@ function serialize(row: typeof clientSecondaryBureauFreezes.$inferSelect) {
     opt_out_requested: row.optOutRequested,
     requested_at: row.requestedAt?.toISOString() ?? null,
     confirmed_at: row.confirmedAt?.toISOString() ?? null,
-    notes: readableOptionalText(row.notes),
+    notes: notes.value,
+    notes_unreadable: notes.unreadable,
     created_at: row.createdAt?.toISOString() ?? null,
     updated_at: row.updatedAt?.toISOString() ?? null,
   };

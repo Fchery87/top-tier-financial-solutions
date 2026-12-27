@@ -27,6 +27,8 @@ interface Freeze {
   requested_at: string | null;
   confirmed_at: string | null;
   notes: string | null;
+  /** A note is saved but cannot be read; it stays unless staff replace or clear it. */
+  notes_unreadable?: boolean;
   updated_at?: string | null;
 }
 
@@ -127,6 +129,7 @@ function BureauRow({ clientId, url, bureau, saved, canWrite, onSaved }: {
   const [status, setStatus] = React.useState<FreezeStatus>(saved.freeze_status);
   const [optOut, setOptOut] = React.useState(saved.opt_out_requested);
   const [notes, setNotes] = React.useState(saved.notes ?? '');
+  const [clearUnreadable, setClearUnreadable] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [downloading, setDownloading] = React.useState<string | null>(null);
   const [downloadError, setDownloadError] = React.useState<string | null>(null);
@@ -136,7 +139,7 @@ function BureauRow({ clientId, url, bureau, saved, canWrite, onSaved }: {
   const changes = {
     ...(status !== saved.freeze_status ? { freeze_status: status } : {}),
     ...(optOut !== saved.opt_out_requested ? { opt_out_requested: optOut } : {}),
-    ...(notes.trim() !== (saved.notes ?? '') ? { notes: notes.trim() || null } : {}),
+    ...(notes.trim() !== (saved.notes ?? '') ? { notes: notes.trim() || null } : saved.notes_unreadable && clearUnreadable ? { notes: null } : {}),
   };
   const dirty = Object.keys(changes).length > 0;
 
@@ -144,6 +147,7 @@ function BureauRow({ clientId, url, bureau, saved, canWrite, onSaved }: {
     setStatus(freeze.freeze_status);
     setOptOut(freeze.opt_out_requested);
     setNotes(freeze.notes ?? '');
+    setClearUnreadable(false);
     onSaved(freeze);
   }
 
@@ -241,7 +245,21 @@ function BureauRow({ clientId, url, bureau, saved, canWrite, onSaved }: {
             </div>
             <div className="space-y-1">
               <label htmlFor={id('notes')} className="text-xs font-medium">Notes</label>
-              <Textarea id={id('notes')} rows={2} maxLength={2000} value={notes} disabled={saving} onChange={(event) => setNotes(event.target.value)} />
+              <Textarea id={id('notes')} rows={2} maxLength={2000} value={notes} disabled={saving}
+                aria-describedby={saved.notes_unreadable ? id('notes-hint') : undefined}
+                onChange={(event) => { setNotes(event.target.value); if (event.target.value.trim()) setClearUnreadable(false); }} />
+              {saved.notes_unreadable && (
+                <>
+                  <p id={id('notes-hint')} className="text-xs text-muted-foreground">
+                    The saved note could not be read. Leave this blank to keep it, or type a new note to replace it.
+                  </p>
+                  <label className="flex items-center gap-2 text-xs">
+                    <input type="checkbox" className="h-4 w-4" checked={clearUnreadable} disabled={saving}
+                      onChange={(event) => { setClearUnreadable(event.target.checked); if (event.target.checked) setNotes(''); }} />
+                    Clear saved note
+                  </label>
+                </>
+              )}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -285,7 +303,8 @@ function BureauRow({ clientId, url, bureau, saved, canWrite, onSaved }: {
         <div className="space-y-1 text-xs">
           <p>Freeze status: {STATUS_LABELS[saved.freeze_status]}</p>
           <p>Opt-out: {saved.opt_out_requested ? 'Requested' : 'Not requested'}</p>
-          {saved.notes && <p className="whitespace-pre-line">Notes: {saved.notes}</p>}
+          {saved.notes_unreadable ? <p>The saved note could not be read.</p>
+            : saved.notes && <p className="whitespace-pre-line">Notes: {saved.notes}</p>}
         </div>
       )}
     </li>

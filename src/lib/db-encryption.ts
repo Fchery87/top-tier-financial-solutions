@@ -154,6 +154,7 @@ export const DECRYPTION_FAILED = '[decryption-failed]';
 export const UNREADABLE_NOTE_TEXT = 'This note could not be read.';
 export const UNREADABLE_MESSAGE_TEXT = 'This message could not be read.';
 export const UNREADABLE_REASON_TEXT = 'This reason could not be read.';
+export const UNREADABLE_OPTIONAL_TEXT = 'This text could not be read.';
 export const UNREADABLE_INVOICE_LINE_TEXT = 'This line description could not be read.';
 
 /** Thrown when a write receives a damaged encryption envelope, undecryptable ciphertext, or failure placeholder. */
@@ -317,9 +318,19 @@ export function readOptionalText(value: string | null | undefined): { value: str
   return { value: result, unreadable: false };
 }
 
-/** Readable optional text column: decrypted (legacy plaintext passes through), null when undecryptable. */
+/**
+ * Readable optional text column: decrypted (legacy plaintext passes through), null when undecryptable. A null here can
+ * mean "empty" or "unreadable", so anything shown to a person uses `readableOptionalTextOrNotice`, or `readOptionalText`
+ * where the value can be edited.
+ */
 export function readableOptionalText(value: string | null | undefined): string | null {
   return readOptionalText(value).value;
+}
+
+/** Optional text for display only: null stays null (nothing was saved), `notice` when a saved value cannot be read. */
+export function readableOptionalTextOrNotice(value: string | null | undefined, notice: string = UNREADABLE_OPTIONAL_TEXT): string | null {
+  const read = readOptionalText(value);
+  return read.unreadable ? notice : read.value;
 }
 
 /** Readable non-nullable display text: decrypted (legacy plaintext passes through), `fallback` when undecryptable. */

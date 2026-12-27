@@ -612,7 +612,7 @@ describe('Item 3: invoices.description and invoices.refund_reason encrypt on wri
     holder.loggedEvents = [];
   });
 
-  it('encrypts invoices.description on createInvoice and decrypts it in GET /api/workspace/billing and loadClientBilling (unreadable -> null)', async () => {
+  it('encrypts invoices.description on createInvoice and decrypts it in GET /api/workspace/billing and loadClientBilling (unreadable -> a plain notice)', async () => {
     tracker.store.tables.set(clients, [{ id: 'client-1', firstName: encrypt('Ada'), lastName: encrypt('Lovelace'), email: 'ada@example.com', archivedAt: null }]);
     tracker.store.tables.set(serviceEngagements, [{ id: 'eng-1', clientId: 'client-1', serviceType: 'credit_audit', status: 'active', openedAt: new Date() }]);
     tracker.store.tables.set(servicesRenderedEvents, [{ id: 'ev-1', clientId: 'client-1', serviceEngagementId: 'eng-1', eventType: 'credit_audit_delivered', occurredAt: new Date() }]);
@@ -638,7 +638,7 @@ describe('Item 3: invoices.description and invoices.refund_reason encrypt on wri
     expect(String(storedInv.description)).not.toContain('John Doe');
     expect(decrypt(String(storedInv.description))).toBe('Credit audit — John Doe report');
 
-    // Add a second invoice with unreadable ciphertext description to verify list readers yield null.
+    // Add a second invoice with unreadable ciphertext description to verify list readers yield a plain notice.
     const unreadable = `v3:missing:${'a'.repeat(24)}:${'b'.repeat(32)}:${'c'.repeat(32)}`;
     tracker.store.tables.set(invoices, [
       { ...storedInv, id: 'inv-good', invoiceNumber: 'INV-GOOD', status: 'pending', amount: 9900, createdAt: new Date('2026-12-26T00:00:00Z'), client_first_name: encrypt('Ada'), client_last_name: encrypt('Lovelace'), client_email: 'ada@example.com' },
@@ -649,7 +649,7 @@ describe('Item 3: invoices.description and invoices.refund_reason encrypt on wri
     const billingView = await loadClientBilling('client-1', new Date('2026-12-26T00:00:00Z'));
     const byId = Object.fromEntries(billingView!.invoices.map((i) => [i.id, i]));
     expect(byId['inv-good'].description).toBe('Credit audit — John Doe report');
-    expect(byId['inv-bad'].description).toBeNull();
+    expect(byId['inv-bad'].description).toBe('This text could not be read.');
 
     const { GET } = await import('@/app/api/workspace/billing/route');
     const res = await GET(new NextRequest('http://localhost/api/workspace/billing'));
@@ -657,7 +657,7 @@ describe('Item 3: invoices.description and invoices.refund_reason encrypt on wri
     const body = await res.json();
     const listById = Object.fromEntries((body.items as Array<{ id: string; description: string | null }>).map((i) => [i.id, i]));
     expect(listById['inv-good'].description).toBe('Credit audit — John Doe report');
-    expect(listById['inv-bad'].description).toBeNull();
+    expect(listById['inv-bad'].description).toBe('This text could not be read.');
   });
 
   it('encrypts invoices.refund_reason on refund and preserves locked.refundReason as stored on subsequent non-refund updates', async () => {

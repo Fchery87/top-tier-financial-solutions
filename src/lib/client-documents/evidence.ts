@@ -1,7 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { clientIdentityDocuments } from '@/db/schema';
-import { readableOptionalText } from '@/lib/db-encryption';
+import { readableOptionalTextOrNotice } from '@/lib/db-encryption';
 
 /**
  * Dispute evidence reads client_identity_documents only. The legacy client_documents table is retired:
@@ -57,7 +57,7 @@ export function toEvidenceDocuments(rows: IdentityRow[], owner: EvidenceOwner): 
       fileUrl: row.fileUrl,
       fileSize: row.fileSize,
       uploadedBy: row.uploadedByKind === 'staff' ? 'admin' as const : 'client' as const,
-      notes: readableOptionalText(row.notes),
+      notes: readableOptionalTextOrNotice(row.notes),
       createdAt: row.createdAt,
     }))
     .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));

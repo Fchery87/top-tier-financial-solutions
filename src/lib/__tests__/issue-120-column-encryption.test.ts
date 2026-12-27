@@ -672,7 +672,7 @@ describe('Issue #120 Part 1 column encryption', () => {
       expect(body.feedback.map((f: { comment: string | null }) => f.comment)).toEqual([
         'Great experience with my case',
         'Legacy feedback',
-        null,
+        'This text could not be read.',
       ]);
     });
   });
@@ -888,12 +888,12 @@ describe('Issue #120 Part 1 column encryption', () => {
       expect(plainJson.dispute.response_notes).toBe('Legacy response note');
       expect(plainJson.dispute.escalation_reason).toBe('Legacy escalation');
 
-      // GET with unreadable values -> null (no ciphertext, no [decryption-failed])
+      // GET with unreadable values -> a plain notice (no ciphertext, no [decryption-failed])
       store.tables.set(disputes, [{ ...store.tables.get(disputes)![0], responseNotes: UNREADABLE_V3, escalationReason: UNREADABLE_V3 }]);
       const getBad = await GET(new NextRequest('http://localhost/api/workspace/disputes/disp-1'), { params: Promise.resolve({ id: 'disp-1' }) });
       const badJson = await getBad.json();
-      expect(badJson.dispute.response_notes).toBeNull();
-      expect(badJson.dispute.escalation_reason).toBeNull();
+      expect(badJson.dispute.response_notes).toBe('This text could not be read.');
+      expect(badJson.dispute.escalation_reason).toBe('This reason could not be read.');
     });
   });
 
@@ -967,10 +967,10 @@ describe('Issue #120 Part 1 column encryption', () => {
       ]);
 
       const docs = await listClientDocuments('client-1');
-      expect(docs.map((d) => d.rejectionReason)).toEqual(['Name on ID is cropped', 'Legacy rejection', null]);
+      expect(docs.map((d) => d.rejectionReason)).toEqual(['Name on ID is cropped', 'Legacy rejection', 'This reason could not be read.']);
 
       const evidence = await listEvidenceDocuments({ id: 'client-1' });
-      expect(evidence.map((e) => e.notes)).toEqual(['Passport photo page uploaded', 'Legacy doc note', null]);
+      expect(evidence.map((e) => e.notes)).toEqual(['Passport photo page uploaded', 'Legacy doc note', 'This text could not be read.']);
     });
   });
 
@@ -1052,7 +1052,7 @@ describe('Issue #120 Part 1 column encryption', () => {
         { id: 'pay-bad', invoiceId: 'inv-1', clientId: 'client-1', kind: 'payment', method: 'check', amountCents: 1000, reference: null, receivedAt: now, notes: UNREADABLE_V3, createdAt: now },
       ]);
       const billing = await loadClientBilling('client-1', now);
-      expect(billing?.ledger.map((e) => e.notes)).toEqual(['Partial courtesy refund', 'Legacy check note', null]);
+      expect(billing?.ledger.map((e) => e.notes)).toEqual(['Partial courtesy refund', 'Legacy check note', 'This text could not be read.']);
     });
   });
 
@@ -1092,7 +1092,7 @@ describe('Issue #120 Part 1 column encryption', () => {
 
       store.tables.set(clientAgreements, [{ id: 'agr-1', clientId: 'client-1', status: 'cancelled', cancellationReason: UNREADABLE_V3 }]);
       const getBad = await GET(new NextRequest('http://localhost/api/workspace/agreements/agr-1?type=agreement'), { params: Promise.resolve({ id: 'agr-1' }) });
-      expect((await getBad.json()).cancellationReason).toBeNull();
+      expect((await getBad.json()).cancellationReason).toBe('This reason could not be read.');
 
       // Also verify cancelAgreementByClient encrypts its cancellationReason
       store.tables.set(clientAgreements, [{

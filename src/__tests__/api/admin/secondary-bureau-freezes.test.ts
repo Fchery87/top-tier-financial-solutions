@@ -67,6 +67,20 @@ describe('POST /api/workspace/clients/[id]/secondary-bureau-freezes', () => {
     expect(await save({ bureau: 'lexisnexis', notes: null })).toHaveProperty('notes', null);
   });
 
+  it('reports a saved note that cannot be read instead of showing it as empty', async () => {
+    const { encrypt } = await import('@/lib/encryption');
+    const envelope = encrypt('Confirmed by phone')!;
+    const at = envelope.length - 6;
+    const broken = envelope.slice(0, at) + (envelope[at] === '0' ? '1' : '0') + envelope.slice(at + 1);
+    rowsByTable.set(clientSecondaryBureauFreezes, [{ ...EXISTING, notes: broken }, { ...EXISTING, bureau: 'ars', notes: null }, { ...EXISTING, bureau: 'ews', notes: envelope }]);
+    dbMock.select.mockImplementation(() => ({ from: (table: unknown) => queryChain(rowsByTable.get(table) ?? []) }));
+    const { GET } = await import('@/app/api/workspace/clients/[id]/secondary-bureau-freezes/route');
+    const response = await GET(post({}), { params: Promise.resolve({ id: 'client-1' }) });
+    const { freezes } = await response.json();
+    expect(freezes.map((f: { notes: string | null; notes_unreadable: boolean }) => [f.notes, f.notes_unreadable]))
+      .toEqual([[null, true], [null, false], ['Confirmed by phone', false]]);
+  });
+
   it('keeps the requested date when a requested freeze becomes active', async () => {
     rowsByTable.set(clientSecondaryBureauFreezes, [{ ...EXISTING, optOutRequested: false }]);
     const set = await save({ bureau: 'lexisnexis', freeze_status: 'active' });

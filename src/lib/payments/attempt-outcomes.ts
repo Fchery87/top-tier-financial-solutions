@@ -11,7 +11,7 @@ import { holdExpiresAt } from '@/lib/payments/hold';
 import { loadOutstandingBalanceCents } from '@/lib/payments/invoice-balance';
 import { notifyPaymentReturned, notifyPaymentSettled } from '@/lib/payments/notices';
 import { classifyReturn, RETURN_REASONS } from '@/lib/payments/return-reasons';
-import { readableOptionalText } from '@/lib/db-encryption';
+import { readableOptionalTextOrNotice } from '@/lib/db-encryption';
 
 type Actor = { actorUserId: string; ipAddress: string | null; now: Date };
 
@@ -86,7 +86,7 @@ async function findLedgerPayment(attempt: Attempt): Promise<{ id: string; notes:
       ),
     )
     .limit(1);
-  return row ? { ...row, notes: readableOptionalText(row.notes) } : null;
+  return row ? { ...row, notes: readableOptionalTextOrNotice(row.notes) } : null;
 }
 
 export async function markDeposited(input: { attemptId: string; clientId: string } & Actor): Promise<OutcomeResult> {

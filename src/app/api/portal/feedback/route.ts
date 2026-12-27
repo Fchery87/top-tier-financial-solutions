@@ -6,7 +6,7 @@ import { eq, and, desc } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { logServerEvent } from '@/lib/server-logger';
 import { getPortalSessionUser } from '@/lib/portal-session';
-import { encryptUserText, readableOptionalText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { encryptUserText, readableOptionalTextOrNotice, UnreadableEncryptedInputError } from '@/lib/db-encryption';
 import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 async function getAuthenticatedUser() {
@@ -44,7 +44,7 @@ export async function GET(request: NextRequest) {
         id: f.id,
         context: f.context,
         rating: f.rating,
-        comment: readableOptionalText(f.comment),
+        comment: readableOptionalTextOrNotice(f.comment),
         created_at: f.createdAt?.toISOString() || null,
       })),
     });
@@ -67,7 +67,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const context = (body.context as string | undefined) || 'portal_overall';
     const ratingValue = body.rating as number | undefined;
-    const comment = (body.comment as string | undefined) || null;
+    const comment = (body.comment as string | null | undefined) ?? null;
 
     if (typeof ratingValue !== 'number' || Number.isNaN(ratingValue)) {
       return NextResponse.json({ error: 'Rating is required' }, { status: 400 });

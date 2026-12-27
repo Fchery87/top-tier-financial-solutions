@@ -12,7 +12,7 @@ import { logServerEvent } from '@/lib/server-logger';
 import { parsePagination } from '@/lib/pagination';
 import { recordSensitiveRead } from '@/lib/sensitive-read-audit';
 import { noEncryptedInput, readJsonBody, validationErrorResponse } from '@/lib/request-validation';
-import { readableOptionalText } from '@/lib/db-encryption';
+import { readableOptionalTextOrNotice } from '@/lib/db-encryption';
 import { z } from 'zod';
 
 const createInvoiceBodySchema = z.object({
@@ -85,7 +85,7 @@ export async function GET(request: NextRequest) {
     }
     const formattedItems = items.map(({ client_first_name, client_last_name, client_email, ...item }) => ({
       ...item,
-      description: readableOptionalText(item.description),
+      description: readableOptionalTextOrNotice(item.description),
       ...formatClientDisplayIdentity({
         firstName: client_first_name,
         lastName: client_last_name,

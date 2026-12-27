@@ -7,7 +7,7 @@ import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { logServerEvent } from '@/lib/server-logger';
 import { recordAdminActivity } from '@/lib/admin-activity';
 import { onAgreementCancelled, onAgreementExpired } from '@/lib/client-requests/hooks';
-import { encryptUserText, readableOptionalText, UnreadableEncryptedInputError } from '@/lib/db-encryption';
+import { encryptUserText, readableOptionalTextOrNotice, UNREADABLE_REASON_TEXT, UnreadableEncryptedInputError } from '@/lib/db-encryption';
 import { isRefusedUserText, PLAIN_TEXT_INPUT_ERROR } from '@/lib/request-validation';
 
 type AgreementStatus = (typeof agreementStatusEnum.enumValues)[number];
@@ -73,7 +73,7 @@ export async function GET(
 
       return NextResponse.json({
         ...agreement[0],
-        cancellationReason: readableOptionalText(agreement[0].cancellationReason),
+        cancellationReason: readableOptionalTextOrNotice(agreement[0].cancellationReason, UNREADABLE_REASON_TEXT),
         disclosures,
       });
     }
