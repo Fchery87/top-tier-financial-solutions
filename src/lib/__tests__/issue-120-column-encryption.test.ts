@@ -968,9 +968,9 @@ describe('Issue #120 Part 1 column encryption', () => {
 
       // Read encrypted, plain, and unreadable notes/rejectionReason
       store.tables.set(clientIdentityDocuments, [
-        { id: 'd-enc', clientId: 'client-1', documentType: 'government_id', evidenceType: null, fileName: 'a.pdf', fileUrl: 'k1', fileSize: 1, mimeType: 'application/pdf', uploadedByKind: 'client', reviewStatus: 'accepted', notes: writtenDoc!.notes, rejectionReason: rejUpdate!.rejectionReason, createdAt: new Date(), reviewedAt: new Date() },
-        { id: 'd-plain', clientId: 'client-1', documentType: 'government_id', evidenceType: null, fileName: 'b.pdf', fileUrl: 'k2', fileSize: 1, mimeType: 'application/pdf', uploadedByKind: 'client', reviewStatus: 'accepted', notes: 'Legacy doc note', rejectionReason: 'Legacy rejection', createdAt: new Date(), reviewedAt: new Date() },
-        { id: 'd-bad', clientId: 'client-1', documentType: 'government_id', evidenceType: null, fileName: 'c.pdf', fileUrl: 'k3', fileSize: 1, mimeType: 'application/pdf', uploadedByKind: 'client', reviewStatus: 'accepted', notes: UNREADABLE_V3, rejectionReason: UNREADABLE_V3, createdAt: new Date(), reviewedAt: new Date() },
+        { id: 'd-enc', clientId: 'client-1', documentType: 'government_id', evidenceType: null, fileName: 'a.pdf', fileUrl: 'k1', fileSize: 1, mimeType: 'application/pdf', uploadedByKind: 'client', reviewStatus: 'accepted', notes: writtenDoc!.notes, rejectionReason: rejUpdate!.rejectionReason, createdAt: new Date('2026-12-23T00:00:00Z'), reviewedAt: new Date() },
+        { id: 'd-plain', clientId: 'client-1', documentType: 'government_id', evidenceType: null, fileName: 'b.pdf', fileUrl: 'k2', fileSize: 1, mimeType: 'application/pdf', uploadedByKind: 'client', reviewStatus: 'accepted', notes: 'Legacy doc note', rejectionReason: 'Legacy rejection', createdAt: new Date('2026-12-22T00:00:00Z'), reviewedAt: new Date() },
+        { id: 'd-bad', clientId: 'client-1', documentType: 'government_id', evidenceType: null, fileName: 'c.pdf', fileUrl: 'k3', fileSize: 1, mimeType: 'application/pdf', uploadedByKind: 'client', reviewStatus: 'accepted', notes: UNREADABLE_V3, rejectionReason: UNREADABLE_V3, createdAt: new Date('2026-12-21T00:00:00Z'), reviewedAt: new Date() },
       ]);
 
       const docs = await listClientDocuments('client-1');
