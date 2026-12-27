@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@/lib/admin-session';
 import { capabilityDeniedResponse } from '@/lib/capability-denial';
 import { analyzeCreditReport } from '@/lib/credit-analysis';
-import { ReportBusyError } from '@/lib/credit-report-claim';
+import { ReportBusyError, ReportNotFoundError } from '@/lib/credit-report-claim';
 import { ReparseConflict } from '@/lib/report-reparse';
 import { PdfTooLargeError, ScannedPdfError } from '@/lib/parsers/pdf-text';
 import { hasLiveReparseDuplicate } from '@/lib/report-reparse-store';
@@ -40,6 +40,9 @@ async function postHandler(
     }
     if (error instanceof ScannedPdfError || error instanceof PdfTooLargeError) {
       return NextResponse.json({ code: error.code, error: error.message }, { status: 422 });
+    }
+    if (error instanceof ReportNotFoundError) {
+      return NextResponse.json({ error: error.message }, { status: 404 });
     }
     if (error instanceof ReportBusyError) {
       return NextResponse.json({ code: 'REPORT_PROCESSING', error: 'This report is already being processed. Try again in a few minutes.' }, { status: 409 });

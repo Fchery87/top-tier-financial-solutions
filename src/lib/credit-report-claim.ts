@@ -40,6 +40,13 @@ export class ReportBusyError extends Error {
   }
 }
 
+export class ReportNotFoundError extends Error {
+  constructor() {
+    super('Credit report not found');
+    this.name = 'ReportNotFoundError';
+  }
+}
+
 /** True while a pipeline run holds the report: parse_started_at is set and under 30 minutes old. */
 export function isParseLockFresh(parseStartedAt: Date | null | undefined, now: Date): boolean {
   return !!parseStartedAt && parseStartedAt.getTime() >= now.getTime() - PROCESSING_STALE_MS;
