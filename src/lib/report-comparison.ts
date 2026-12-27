@@ -239,7 +239,8 @@ export function compareReportData(older: ReportData, newer: ReportData) {
     items_removed: removed, items_removed_count: removed.length,
     items_added: added, items_added_count: added.length,
     accounts_removed: diff.removedAccounts.map(label), accounts_added: diff.newAccounts.map(label),
-    debt_change: debt(newer.accounts) - debt(older.accounts),
+    // An ungrouped account with an unreadable number may be another bureau's copy of a debt already counted.
+    debt_change: [...older.accounts, ...newer.accounts].some(row => numberUnreadable(row) && !row.tradelineKey) ? null : debt(newer.accounts) - debt(older.accounts),
     debt_change_by_bureau: Object.fromEntries(SPECIFIC_BUREAUS.map(bureau => [bureau,
       covers(older, bureau) && covers(newer, bureau) ? balance(newer, bureau) - balance(older, bureau) : null])),
     older_total_negative_items: older.negativeItems.length, newer_total_negative_items: newer.negativeItems.length,

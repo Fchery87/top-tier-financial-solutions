@@ -76,6 +76,12 @@ describe('compareReportData', () => {
       expect(result).toMatchObject({ items_removed: [{ id: 'i-x' }], items_added: [], accounts_removed: ['lvnv|collection|transunion'], ambiguous_items: 1, ambiguous_accounts: 1 });
     });
 
+    it('gives no total debt change when a debt could be counted twice, but keeps the bureau totals', () => {
+      const change = (o: object) => compareReportData(pull('old', [acct('a', 'XXXX4444')]), pull('new', [acct('b', bad, { balance: 2000, ...o })]));
+      expect(change({})).toMatchObject({ debt_change: null, debt_change_by_bureau: { transunion: 1000 } });
+      expect(change({ tradelineKey: 'new:1' }).debt_change).toBe(1000);
+    });
+
     it('goes by creditor when no month opened is shown', () => {
       const undated = { dateOpened: null };
       expect(compareReportData(pull('old', [acct('a', '1234', undated)]), pull('new', [acct('b', bad, undated)]))).toMatchObject({ ...none, ambiguous_accounts: 1 });
